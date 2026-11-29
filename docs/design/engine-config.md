@@ -278,7 +278,10 @@ verification requires their retained evidence (SPEC.md §9).
   signer on loopback. From version 28, `scope` (a scope identifier) fixes the server to that
   identifier's platforms, or `scopeFrom` (the string `"caller"`) serves each caller the
   platforms of the scope identifiers its token reaches ("The MCP server on scoped platforms
-  (engine version 28)", below); one or neither. The signer reads the member and does nothing with it; the MCP server reads the whole
+  (engine version 28)", below); one or neither. From version 53, `publicURL` names the URL a
+  client sends the MCP server's messages to, for a delegated call's proof ("The MCP server's
+  public URL (ADR-0069; engine version 53)", below). The signer reads the member and uses only
+  `publicURL`, for that proof; the MCP server reads the whole
   file as metadata and holds `identity.issuer`, when it serves HTTP, to an authorization
   server's identifier (an absolute `https` URL with no query and no fragment), which the
   signer does not demand.
@@ -1539,6 +1542,9 @@ What it changes for callers, all in SPEC.md §11:
   each call immediately before it is dispatched, and receipt it with the `delegation` member;
 - `/act` takes `reservation`, through which the subject, the issuing host or an operator reaches
   a delegated action by its key, never a dispatch;
+- the MCP server's streamable HTTP transport relays a delegated run's credential, proof and
+  chain to `/acquire` for a live tool's call (docs/design/mcp-server.md, "Delegated calls";
+  ADR-0069), and from version 53 `/acquire` also accepts a proof made for `mcp.publicURL`;
 - `/posture` adds `delegation-narrowing`, `delegation-sender-constraint` and
   `delegation-grants`, the last naming each platform a delegated call can reach that names no
   `grant` (engine version 16) and so refuses every delegated call `grant-unknown`:
@@ -3469,3 +3475,24 @@ cache refuses safely and never creates a fresh dispatch opportunity. Preserve
 exclude this private journal and cannot serve as a dispatch-history backup. The
 journal's retention, its offline compaction and the procedure for a damaged entry
 are in [action reconciliation](action-reconciliation.md#operating-the-journal).
+
+## The MCP server's public URL (ADR-0069; engine version 53)
+
+From version 53 (`mcpPublicURLVersion` in `go/mcp_delegation.go`), `mcp` takes an optional
+`publicURL`: the URL a client sends the MCP server's messages to, written exactly as clients
+write it, behind any load balancer or proxy that terminates TLS:
+
+```json
+"mcp": {"listen": "127.0.0.1:8788", "resource": "https://engine.example/mcp", "publicURL": "https://engine.example/mcp"}
+```
+
+It is an absolute `https` URL, or an `http` URL of a loopback host, with a path and no user
+information, query or fragment, spelled as it parses. A standard DPoP client names that URL as
+its proof's `htu`. The MCP server relays the proof unchanged (docs/design/mcp-server.md, "Delegated
+calls"), and `/acquire` accepts it beside a proof for its own URL: for `/acquire` alone, and with
+`htm`, `iat`, `ath`, the key's thumbprint and the signature held exactly as before. One memory of
+`jti`s serves both URLs, so a proof is spent once, through the MCP server or directly. Without the
+member, `/acquire` accepts a proof for its own URL alone, and a client of the MCP server makes its
+proof for `http://` followed by the signer's `listen` and `/acquire`. Below version 53 the member
+is refused by name (`mcp.publicURL is a version-53 member; engineVersion 52 has no
+mcp.publicURL`).

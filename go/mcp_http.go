@@ -166,7 +166,9 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	outcome := s.handle(r.Context(), sess, token, body)
+	// a delegated call's headers are read from this request alone and go
+	// with its one message (mcp_delegation.go)
+	outcome := s.handleWith(r.Context(), sess, token, delegationOf(r.Header), body)
 	if initializing {
 		if outcome.initialized {
 			w.Header().Set("Mcp-Session-Id", sess.id)

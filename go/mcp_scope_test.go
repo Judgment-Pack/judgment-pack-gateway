@@ -291,7 +291,7 @@ func TestAnMCPServerOfSeveralScopesVerifiesTheTokenWhateverTheName(t *testing.T)
 	for _, name := range []string{"c.lookup", "b.lookup"} {
 		reads = 0
 		params, _ := json.Marshal(map[string]any{"name": name, "arguments": map[string]any{}})
-		out := f.server.admitCall(f.server.newSession(), tokenA, mcpRequest{id: json.RawMessage("1"), method: "tools/call", params: params})
+		out := f.server.admitCall(f.server.newSession(), tokenA, mcpDelegation{}, mcpRequest{id: json.RawMessage("1"), method: "tools/call", params: params})
 		if out.run != nil || !strings.Contains(string(out.response), "unknown tool: "+name) {
 			t.Fatalf("%s: %s", name, out.response)
 		}

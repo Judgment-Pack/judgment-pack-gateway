@@ -59,6 +59,11 @@ type delegationService struct {
 	keys           delegationKeys
 	operators      map[string]bool
 	bearerReadOnly bool
+	// frontURL is the configuration's mcp.publicURL (ADR-0069): a proof
+	// whose htu names it is accepted at /acquire as well as one naming
+	// /acquire's own URL, every other claim and the one jti memory
+	// unchanged; "" when none is configured.
+	frontURL string
 
 	mu          sync.Mutex
 	credentials map[string]*boundCredential // by the digest of the token
@@ -450,7 +455,11 @@ func (d *delegationService) verifyProof(r *http.Request, token, jkt string, t ti
 		return errors.New("the proof's htm is not the request's method")
 	}
 	htu, _ := memberString(claims, "htu")
-	if htu != "http://"+r.Host+r.URL.Path && htu != "https://"+r.Host+r.URL.Path {
+	own := htu == "http://"+r.Host+r.URL.Path || htu == "https://"+r.Host+r.URL.Path
+	// the MCP server's URL, where one is configured, for /acquire alone:
+	// the request the server relays a delegated call's proof to (ADR-0069)
+	front := d.frontURL != "" && r.URL.Path == "/acquire" && htu == d.frontURL
+	if !own && !front {
 		return errors.New("the proof's htu is not the request's URI")
 	}
 	iat, present, err := integerMember(claims, "iat")
