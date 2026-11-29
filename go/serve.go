@@ -514,9 +514,9 @@ type seriesClaimer interface {
 	claimsSeries() bool
 	// claimSeries makes or takes up a session's series for this instance,
 	// of scope ("" for none), or answers why it does neither.
-	claimSeries(name, scope string) (seriesClaim, error)
+	claimSeries(name, scope string) (seriesClaim, string, error)
 	// seriesHolding answers who holds a session's series, changing nothing.
-	seriesHolding(name string) (seriesClaim, error)
+	seriesHolding(name string) (seriesClaim, string, error)
 }
 
 type scopeKeeper interface {
@@ -1287,8 +1287,10 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // resolved, when not nil, is told the tool a delegated call names once it is
 // one the source's configuration names (the refusal journal's, ADR-0059's
 // amendment).
-func (g *gatewayService) acquireScoped(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireWithScope(sessionID, source, trail, scope, arguments, who, nil, resolved)
+// named is the session id the request's Gateway-Session header names, ""
+// for none (session_headers.go).
+func (g *gatewayService) acquireScoped(sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireNamed(sessionID, named, source, trail, scope, arguments, who, nil, resolved)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1318,6 +1320,12 @@ func (g *gatewayService) acquireWithReconciliation(sessionID, source, trail stri
 }
 
 func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireNamed(sessionID, "", source, trail, scope, arguments, who, reconciliation, resolved)
+}
+
+// acquireNamed is acquireWithScope for a request whose Gateway-Session header
+// names named ("" for none).
+func (g *gatewayService) acquireNamed(sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
@@ -1436,6 +1444,15 @@ func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope
 		if sessionID, labelMinted, err = g.labelledSession(label, spec.scope); err != nil {
 			return nil, err
 		}
+	}
+	// The session the request's Gateway-Session header names, where it
+	// names one, is the session the body names (ADR-0066): held here, once
+	// the caller's reach holds the source's scope and the label is looked up
+	// in that scope's namespace alone, and before the registry, the
+	// admission, the series' claim, a label's record or the source. A label
+	// minted here names an id no header can, and is refused so.
+	if err := sessionHeaderHeld(named, sessionID); err != nil {
+		return nil, ofSession(badRequest{err})
 	}
 	canonicalArgs := canon(arguments)
 
@@ -2703,8 +2720,13 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		// A session another live instance serving the database holds
 		// (open_sessions.go): the caller's calls belong to that instance.
+		// Its holder, in Gateway-Instance (ADR-0066), so a front can route
+		// the call sent again; the sentence still names no instance.
 		var elsewhere sessionHeldElsewhere
 		if errors.As(err, &elsewhere) {
+			if elsewhere.holder != "" {
+				w.Header().Set(instanceHeader, elsewhere.holder)
+			}
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
 		}
@@ -2820,6 +2842,14 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
+		// the Gateway-Session header's form, before the body is read
+		// (ADR-0066); its session is held to the body's below
+		named, err := requestSessionHeader(r)
+		if err != nil {
+			noteRefusal(w, "session")
+			fail(w, badRequest{err})
+			return
+		}
 		limitBodyTo(w, r, g.maxRequest)
 		noteRefusal(w, "body")
 		allowed := members(acquireRequestMembers, "delegation")
@@ -2874,12 +2904,13 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.acquireScoped(session, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
+		out, err := g.acquireScoped(session, named, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)
 			return
 		}
+		headerSession(w, out)
 		writeJSON(w, http.StatusOK, out)
 	})
 
@@ -2949,6 +2980,13 @@ func (g *gatewayService) routes() http.Handler {
 			}
 		} else {
 			limit = g.actScopeCharge(r)
+		}
+		// the Gateway-Session header's form, before the body is read
+		// (ADR-0066); its session is held to the body's at the session step
+		named, err := requestSessionHeader(r)
+		if err != nil {
+			writeActRefusal(w, actRefusal{"session", err.Error()})
+			return
 		}
 		limitBody(w, r)
 		// Every member is read at its own step of the ladder (act), the
@@ -3036,7 +3074,7 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.actKeyed(body["session"], body["platform"], body["tool"], body["arguments"], body["decision"], body["cites"], who, actionKeyMembers{key: body["actionKey"], keyScope: body["keyScope"], reconcile: body["reconcile"], scopeIdentifier: body["scope"], approvals: body["approvals"], dryRun: dryRun, limit: limit,
+		out, err := g.actKeyed(body["session"], body["platform"], body["tool"], body["arguments"], body["decision"], body["cites"], who, actionKeyMembers{key: body["actionKey"], keyScope: body["keyScope"], reconcile: body["reconcile"], scopeIdentifier: body["scope"], approvals: body["approvals"], dryRun: dryRun, limit: limit, sessionHeader: named,
 			resolved: func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }})
 		if err != nil {
 			var limited *limitRefusal
@@ -3062,6 +3100,7 @@ func (g *gatewayService) routes() http.Handler {
 			fail(w, err)
 			return
 		}
+		headerSession(w, out)
 		writeJSON(w, http.StatusOK, out)
 	})
 
@@ -3118,6 +3157,14 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
+		// the Gateway-Session header's form, before the body is read
+		// (ADR-0066); its session is held to the body's below
+		named, err := requestSessionHeader(r)
+		if err != nil {
+			noteRefusal(w, "session")
+			fail(w, badRequest{err})
+			return
+		}
 		limitBody(w, r)
 		// /seal reads a scope member where /acquire does: only where the
 		// configuration fixes some source to a scope identifier (ADR-0041)
@@ -3135,6 +3182,16 @@ func (g *gatewayService) routes() http.Handler {
 		if err != nil {
 			fail(w, badRequest{err})
 			return
+		}
+		// before labelsVersion the body's session is its id, held to the
+		// header's before anything is read; from it, the label's id is
+		// (sealLabelled)
+		if g.labels == nil {
+			if err := sessionHeaderHeld(named, session); err != nil {
+				noteRefusal(w, "session")
+				fail(w, badRequest{err})
+				return
+			}
 		}
 		asked, err := requestScope(body)
 		if err != nil {
@@ -3180,7 +3237,7 @@ func (g *gatewayService) routes() http.Handler {
 		if g.labels != nil {
 			// the session a label in the namespace the request names
 			// (ADR-0051), looked up there alone
-			out, err = g.sealLabelled(session, asked, g.reachOf(who).narrowedTo(asked))
+			out, err = g.sealLabelled(session, named, asked, g.reachOf(who).narrowedTo(asked))
 		} else {
 			out, err = g.sealFor(session, g.reachOf(who).narrowedTo(asked))
 		}

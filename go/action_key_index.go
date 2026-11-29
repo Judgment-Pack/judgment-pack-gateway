@@ -48,6 +48,10 @@ type actionKeyMembers struct {
 	// (ADR-0054, decision 2): it runs the ladder to the dry-run point and
 	// does nothing of the key.
 	dryRun bool
+	// sessionHeader is the session id the request's Gateway-Session header
+	// names, "" for none (ADR-0066), held at the session step to the one the
+	// session member names.
+	sessionHeader string
 	// limit charges the request at step 8a (ADR-0057), where its route
 	// did not charge it at step 3a; nil charges nothing
 	limit func(requestedScope, *caller) error

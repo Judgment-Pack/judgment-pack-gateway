@@ -144,5 +144,26 @@ func TestAPostgresSessionThisInstanceDoesNotHoldIsAnsweredByItsScope(t *testing.
 		if code, out := authed(t, serverOther, "/acquire", acquireBodyFor("held-b", "screening-a", "scope-a"), tokenA); code != http.StatusBadRequest || fmt.Sprint(out["error"]) != fmt.Sprintf(refusalOtherScope, "held-b") {
 			t.Fatalf("A's caller acquires into B's session on the other instance: %d %v", code, out)
 		}
+		// The holder is named to a caller that reaches the session's scope
+		// alone (ADR-0066): A's caller, whether it names the session in the
+		// header or not, is answered without it, as for an unused name.
+		for _, headers := range []map[string][]string{nil, naming("held-b")} {
+			for _, tc := range []struct{ path, body, token, holder string }{
+				{"/seal", `{"session":"held-b"}`, tokenA, ""},
+				{"/seal", `{"session":"held-b","scope":"scope-a"}`, tokenA, ""},
+				{"/acquire", acquireBodyFor("held-b", "screening-a", "scope-a"), tokenA, ""},
+				{"/acquire", acquireBodyFor("held-b", "screening-b", "scope-b"), tokenA, ""},
+				{"/seal", `{"session":"held-b"}`, tokenB, a.kind.fence},
+				{"/acquire", acquireBodyFor("held-b", "screening-b", "scope-b"), tokenB, a.kind.fence},
+			} {
+				code, out, got := headed(t, serverOther, tc.path, tc.body, tc.token, headers)
+				if values := got.Values(instanceHeader); (tc.holder == "" && len(values) != 0) || (tc.holder != "" && (len(values) != 1 || values[0] != tc.holder || !holderPattern.MatchString(values[0]))) {
+					t.Fatalf("%s %s: %d %v names %v, not %q", tc.path, tc.body, code, out, values, tc.holder)
+				}
+				if (tc.holder == "") == (code == http.StatusConflict) {
+					t.Fatalf("%s %s: %d %v", tc.path, tc.body, code, out)
+				}
+			}
+		}
 	})
 }
