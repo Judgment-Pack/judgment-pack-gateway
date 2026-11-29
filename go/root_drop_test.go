@@ -263,7 +263,7 @@ func TestGatewayBuiltWithoutCgo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(data)
+		return strings.ReplaceAll(string(data), "\r\n", "\n") // a Windows checkout may carry CRLF
 	}
 	if !regexp.MustCompile(`(?m)^ENV CGO_ENABLED=0 `).MatchString(read("Dockerfile")) {
 		t.Error("the Dockerfile's build stage does not set CGO_ENABLED=0")

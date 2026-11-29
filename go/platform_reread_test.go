@@ -66,6 +66,10 @@ type rereadFixture struct {
 	// as the start does, holding keysIssuer's keys (identity_reread_test.go)
 	keysFile   string
 	keysIssuer *testIssuer
+	// keysAbsent is the key file the configuration names when keysFile is
+	// unset: a path made once, so that every text names the same file (on
+	// Windows a rooted path is joined to a temporary directory of its own)
+	keysAbsent string
 }
 
 func newRereadFixture(t *testing.T) *rereadFixture {
@@ -109,11 +113,18 @@ func rereadCallers(aAlso ...string) string {
 // extra after it, and the platforms named.
 func (f *rereadFixture) text(t *testing.T, version, callers, extra string, platforms ...string) string {
 	t.Helper()
-	keys := abs(t, "/rereadkeys", "keys.json")
+	if f.keysAbsent == "" {
+		f.keysAbsent = filepath.Join(string(filepath.Separator), "rereadkeys", "keys.json")
+		if !filepath.IsAbs(f.keysAbsent) {
+			f.keysAbsent = filepath.Join(t.TempDir(), "rereadkeys", "keys.json")
+		}
+	}
+	keys := f.keysAbsent
 	if f.keysFile != "" {
 		keys = f.keysFile
 	}
-	identity := `,"identity":{"issuer":"https://login.example","audience":"gateway:acme","keys":"` + keys + `","callerScopes":` + callers + `}`
+	// a path is a JSON string: a Windows path's \ is an escape otherwise
+	identity := `,"identity":{"issuer":"https://login.example","audience":"gateway:acme","keys":` + jsonText(t, keys) + `,"callerScopes":` + callers + `}`
 	var entries []string
 	for _, p := range platforms {
 		entries = append(entries, f.entries[p])
@@ -851,12 +862,12 @@ func TestAPlatformRereadRemovalClosesTheScopesRefusalJournal(t *testing.T) {
 func TestAPlatformRereadChangesADelegationHostsScopeIds(t *testing.T) {
 	f := newRereadFixture(t)
 	pub := hex.EncodeToString(ed25519.NewKeyFromSeed(delegationHostSeed).Public().(ed25519.PublicKey))
-	tokenPath := abs(t, t.TempDir(), "desk-token")
+	tokenPath := filepath.Join(t.TempDir(), "desk-token")
 	if err := os.WriteFile(tokenPath, []byte("desk-admission-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	delegation := func(requester string, ids ...string) string {
-		return `,"delegation":{"hosts":[{"host":"desk","requester":"` + requester + `","scopeIds":["` + strings.Join(ids, `","`) + `"],"keys":["` + pub + `"],"admission":{"url":"https://desk.example/admission","credential":"` + tokenPath + `"}}]}`
+		return `,"delegation":{"hosts":[{"host":"desk","requester":"` + requester + `","scopeIds":["` + strings.Join(ids, `","`) + `"],"keys":["` + pub + `"],"admission":{"url":"https://desk.example/admission","credential":` + jsonText(t, tokenPath) + `}}]}`
 	}
 	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), delegation("service:desk", callerScopeA), "alpha"))
 	cfg, _, err := loadEngineConfig(h.path, stubAccounts(h.users))
