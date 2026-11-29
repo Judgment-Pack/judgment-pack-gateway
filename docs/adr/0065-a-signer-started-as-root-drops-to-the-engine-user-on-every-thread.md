@@ -117,7 +117,9 @@ and parsed in full, to learn `engineUser`. It also looks the user up in the acco
 else is read before the drop: no seed, key, connection file, catalog, binding, credentials or
 store. After the drop the start reads the configuration again, as the engine user, and goes on from
 that reading alone. The second reading must name the same `engineUser`, or the start is refused as
-a file that changed between the two reads. So every file the start relies on is read under the
+a file that changed between the two reads. The configuration file must therefore be readable
+by the engine user, and so must the directories on the way to it; one only root can read is
+refused at the second reading, after the drop. So every file the start relies on is read under the
 same checks, and with the same rights, as in the non-root layout.
 
 ### 6. What reports it

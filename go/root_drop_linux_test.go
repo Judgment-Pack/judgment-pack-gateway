@@ -105,3 +105,19 @@ func TestRootDropChild(t *testing.T) {
 	}
 	fmt.Printf("root drop child: verified on %d threads; a switch back to uid 0 regained nothing\n", threads)
 }
+
+// A thread that ends between the listing and its read is passed over,
+// whether its directory is gone or its open file answers ESRCH; any other
+// failure refuses.
+func TestThreadEndedPassedOver(t *testing.T) {
+	for _, err := range []error{os.ErrNotExist, syscall.ENOENT, syscall.ESRCH, &os.PathError{Op: "read", Path: "/proc/self/task/9/status", Err: syscall.ESRCH}} {
+		if !threadEnded(err) {
+			t.Errorf("%v was not taken for an ended thread", err)
+		}
+	}
+	for _, err := range []error{nil, syscall.EACCES, syscall.EIO, &os.PathError{Op: "open", Path: "/proc/self/task/9/status", Err: syscall.EPERM}} {
+		if threadEnded(err) {
+			t.Errorf("%v was taken for an ended thread", err)
+		}
+	}
+}

@@ -190,9 +190,17 @@ func verifyRootDropped(t rootDropTarget) (int, error) {
 	return len(statuses) - 1, nil
 }
 
+// threadEnded is whether a failed read of a thread's status says the
+// thread ended between the listing and the read: its directory gone
+// (ENOENT) or the file open and the thread gone (ESRCH).
+func threadEnded(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
 // threadStatusFiles are /proc/self/status and every thread's own status
 // file under /proc/self/task. A thread that ended between the listing and
-// its read is passed over; any other failure to read one refuses.
+// its read is passed over (threadEnded); any other failure to read one
+// refuses.
 func threadStatusFiles() ([]string, error) {
 	process, err := os.ReadFile("/proc/self/status")
 	if err != nil {
@@ -205,7 +213,7 @@ func threadStatusFiles() ([]string, error) {
 	statuses := []string{string(process)}
 	for _, entry := range entries {
 		data, err := os.ReadFile("/proc/self/task/" + entry.Name() + "/status")
-		if errors.Is(err, os.ErrNotExist) {
+		if threadEnded(err) {
 			continue
 		}
 		if err != nil {

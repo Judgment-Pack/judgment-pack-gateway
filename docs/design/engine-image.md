@@ -114,7 +114,8 @@ Before anything but the configuration is read, the signer drops to `engine` (uid
 65532 alone) on every thread, keeping `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` alone in its
 effective, permitted and bounding sets, nothing inheritable or ambient, with its securebits locked.
 It reads every thread's status back before it goes on, and the start says so in one line. The files
-the operator mounts are owned as for the default layout, the state directory `engine`'s. Root
+the operator mounts are owned as for the default layout, the state directory `engine`'s. The
+configuration is read again after the drop, so it must be readable by `engine`. Root
 needs `CAP_SETPCAP` besides the three for the drop, which Docker's default set gives. The default
 image does not change. `image-root-drop` runs this layout in CI and reads the kernel's status of
 the process and each thread from the host. What it restores is the start-time claim of the

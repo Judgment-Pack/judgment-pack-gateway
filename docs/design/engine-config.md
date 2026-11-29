@@ -3150,7 +3150,8 @@ The user must not have uid `0`, group `0` or group `0` among its groups, and mus
 server's. A platform's user is refused after the drop as the signer's own. Started as another user
 than root, the signer must already be the engine user, and nothing is switched. The configuration
 is the one file read as root. It is read again after the drop, as the engine user, and the start
-goes on from that reading, which must name the same `engineUser`. Root needs `CAP_SETPCAP`
+goes on from that reading, which must name the same `engineUser`, so the configuration file and
+the directories on the way to it must be readable by the engine user. Root needs `CAP_SETPCAP`
 besides the three for the drop. The gateway is built without cgo, which the drop requires.
 
 The start says it in one line, `start: engineUser: dropped root to <user> (uid …, gid …, groups …)

@@ -14,8 +14,12 @@
 #   does, reports signer-root-drop enforced, and judges the platform-user
 #   switch and the source's sandbox as the default layout does (the image's
 #   own user, file capabilities, the same configuration);
-# - run as uid 0 with engineUser naming a platform's user, the start drops
-#   and is then refused by the non-root checks, unchanged, with no store made;
+# - run as uid 0 with a platform whose user is the engine user, the start
+#   drops and is then refused by the non-root checks, unchanged, at the
+#   platform check (the signer's own user), with no store made. The engine
+#   user is engine, as the image lays the state directory and the 0700
+#   gateway binary out for it: a drop to another user is refused earlier,
+#   since that user cannot read the binary or reach the seed;
 #   run as uid 0 without engineUser or rootSigner, it is refused as before.
 set -e
 image="${ENGINE_IMAGE:-engine:ci}"
@@ -34,10 +38,10 @@ printf '%s' '{"API_TOKEN":"synthetic-token"}' > "${dir}/secrets/records.json"
 chmod 0600 "${dir}/secrets/records.json"
 chmod 0700 "${dir}/state"
 config() {
-  printf '{"engineVersion":"%s","authority":"gateway:ci","seed":"/var/lib/engine/gateway.seed","store":"/var/lib/engine/store","registry":"/var/lib/engine/registry.jsonl","decisionRecords":"/var/lib/engine/decisions","listen":"127.0.0.1:8787","catalog":"/srv/catalog","adapters":"/usr/local/bin"%s,"platforms":{"records":{"binding":"%s","credentials":{"live":{"file":"/run/secrets/records.json"}},"user":"engine-1"}}}' "$1" "$2" "${binding}" > "${dir}/etc/$3"
+  printf '{"engineVersion":"%s","authority":"gateway:ci","seed":"/var/lib/engine/gateway.seed","store":"/var/lib/engine/store","registry":"/var/lib/engine/registry.jsonl","decisionRecords":"/var/lib/engine/decisions","listen":"127.0.0.1:8787","catalog":"/srv/catalog","adapters":"/usr/local/bin"%s,"platforms":{"records":{"binding":"%s","credentials":{"live":{"file":"/run/secrets/records.json"}},"user":"%s"}}}' "$1" "$2" "${binding}" "${4:-engine-1}" > "${dir}/etc/$3"
 }
 config 53 ',"engineUser":"engine"' dropped.json
-config 53 ',"engineUser":"engine-1"' platform-user.json
+config 53 ',"engineUser":"engine"' platform-user.json engine
 config 53 '' plain.json
 # The owners the engine holds each file to, as image-sandbox-start.sh: the
 # catalog and the credentials' directory root's, the credential the
@@ -96,7 +100,9 @@ printf '%s\n' "${dropped}" | grep -qx 'source-user-switch enforced' || { echo "a
 sudo rm -rf "${dir}/state/store" "${dir}/state/registry.jsonl" "${dir}/state/decisions"
 if serve platform-user.json --user 0; then echo "the engine started as a platform's user: ${log}"; exit 1; fi
 [ "${exited}" = 1 ] || { echo "the refused start exited ${exited}: ${log}"; exit 1; }
-printf '%s\n' "${log}" | grep -q '^start: platform records: user engine-1 is the signer.s own' || { echo "the drop to a platform's user was refused for another reason: ${log}"; exit 1; }
+# only a dropped signer (euid 65532) reaches this check: at euid 0 the root
+# check refuses first, with the message the plain.json case asserts
+printf '%s\n' "${log}" | grep -q '^start: platform records: user engine is the signer.s own' || { echo "the platform on the engine user was refused for another reason: ${log}"; exit 1; }
 if sudo test -e "${dir}/state/store"; then echo "the refused start made the store"; exit 1; fi
 if serve plain.json --user 0; then echo "run as root without engineUser or rootSigner the engine started: ${log}"; exit 1; fi
 [ "${exited}" = 1 ] || { echo "the refused start exited ${exited}: ${log}"; exit 1; }
