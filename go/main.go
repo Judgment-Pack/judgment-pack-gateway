@@ -516,6 +516,10 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	if opts.receiptSink != nil {
 		service.forwarder = newReceiptForwarder(opts.receiptSink)
 	}
+	// the first key admission, before anything is served (ADR-0068)
+	if err := service.startReceiptKeys(opts.receiptKeyWindow); err != nil {
+		return err
+	}
 	if opts.labels {
 		// the store's labels: files of labels/ on the filesystem kind, and
 		// the rows of gateway.session_labels on the PostgreSQL kind; a kind
@@ -1116,6 +1120,9 @@ type serveOptions struct {
 	// refusalJournal is the refusalJournal member (ADR-0059); nil journals
 	// nothing
 	refusalJournal *refusalJournalConfig
+	// receiptKeyWindow is the configuration's receiptKeyWindow, in
+	// seconds (ADR-0068); 0 signs every receipt with signer
+	receiptKeyWindow int
 	// signer signs in place of the seed's key where it is not nil (ADR-0050)
 	signer           signer
 	requireActionKey bool

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -42,7 +43,7 @@ func (g *gatewayService) limitedHandler(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if limitExempt[r.URL.Path] {
+		if limitExempt[r.URL.Path] || strings.HasPrefix(r.URL.Path, admissionRoute) {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -42,6 +42,8 @@ import { RegistryWalk, rotationKind } from "./rotation.ts";
 import type { ReachedKey, RotationStatus } from "./rotation.ts";
 import { isScopeIdentifier, structureV2, structureV3 } from "./structure.ts";
 import { descriptorStatus } from "./descriptors.ts";
+import { covering, loadAdmissions, noAdmissions } from "./admission.ts";
+import type { Admissions } from "./admission.ts";
 
 export type Status =
   | "ok"
@@ -617,7 +619,7 @@ function isRemovalTime(s: string): boolean {
 
 // judge is the ladder of §1.4 for one receipt: at most one status, the
 // first failure in order.
-function judge(parsed: Value | null, bytesDigest: string, root: string, session: string, file: string, keys: readonly ReachedKey[], authority: string, retention: Retention): Judged {
+function judge(parsed: Value | null, bytesDigest: string, root: string, session: string, file: string, keys: readonly ReachedKey[], authority: string, retention: Retention, admissions: Admissions = noAdmissions): Judged {
   // 1. malformed: unparseable, a name twice, or a structural violation of
   // the receipt's version.
   if (parsed === null || parsed.type !== "object" || hasDuplicate(parsed)) {
@@ -652,18 +654,28 @@ function judge(parsed: Value | null, bytesDigest: string, root: string, session:
   // 3. key-mismatch: the key id of no key the registry's walk reached
   // (§3b), the key pinned first.
   const receiptKeyId = str(member(receipt, "keyId"));
-  const keyPos = keys.findIndex((k) => k.keyId === receiptKeyId);
+  let keyPos = keys.findIndex((k) => k.keyId === receiptKeyId);
+  let receiptKey: ReachedKey | undefined = keys[keyPos];
+  if (keyPos < 0) {
+    // §3g: a key an admission that loads admits at the receipt's
+    // servedAt, standing at the place of the key that admitted it.
+    const admitted = covering(admissions, receiptKeyId, str(member(receipt, "servedAt")));
+    if (admitted !== null) {
+      keyPos = admitted.keyPos;
+      receiptKey = admitted.key;
+    }
+  }
   // The key the key id names verifies a receipt of its own algorithm
   // alone: alg names it, and a key of the other algorithm is the key
   // failure, with no signature tried.
-  if (keyPos < 0 || keys[keyPos]!.alg !== alg) {
+  if (keyPos < 0 || receiptKey === undefined || receiptKey.alg !== alg) {
     return judged("key-mismatch");
   }
   // 4. signature-mismatch: over everything but the receipt's own
   // top-level signature, under its version's prefix, under the key its
   // key id names.
   const unsigned: ObjectValue = { type: "object", members: receipt.members.filter((m) => m.name !== "signature") };
-  if (!signed(keys[keyPos]!, alg, receiptPrefix[version]!, unsigned, signature)) {
+  if (!signed(receiptKey, alg, receiptPrefix[version]!, unsigned, signature)) {
     return judged("signature-mismatch");
   }
   // 5. misfiled: the file's stem is its callIndex, and the directory its
@@ -1200,6 +1212,8 @@ export function verifyStore(
   const keys = walk.keys;
   // §1.3a: the removal records, under the keys the walk reached.
   const loaded = loadRemovals(root, keys, budget);
+  // §3g: the key admissions, under the keys the walk reached.
+  const admissions = loadAdmissions(root, keys);
   // §4 step 9: the store's journals (ADR-0056 §6), and --require-journal.
   // A verdict by scope reads its scope's refusal journal alone (ADR-0059 §8).
   const onlyJournal = options.scope === undefined ? undefined : refusalJournalName(options.scope);
@@ -1231,7 +1245,7 @@ export function verifyStore(
         throw new NoVerdict(`receipt ${session}/${file} holds more than ${maxValues} values`);
       });
       stems.set(file.slice(0, -".json".length), citedSignature(parsed));
-      const j = judge(parsed, sha256Hex(bytes), root, session, file, keys, authority, retention);
+      const j = judge(parsed, sha256Hex(bytes), root, session, file, keys, authority, retention, admissions);
       // A witness named is kept beside the bound receiptCost covers: its
       // origin may be 2048 characters.
       if (j.witness !== undefined) {

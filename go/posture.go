@@ -146,7 +146,14 @@ type postureInput struct {
 // signingPosture is what posture reads of a key service's signer: the key
 // version's algorithm and the protection level the service answered. It
 // names neither the key version nor the key.
-type signingPosture struct{ alg, level string }
+type signingPosture struct {
+	alg, level string
+	// receiptWindow is receiptKeyWindow in seconds (ADR-0068 §11), 0
+	// where receipts are signed by the key service; notBefore and notAfter
+	// are the current receipt key's window
+	receiptWindow       int
+	notBefore, notAfter string
+}
 
 // signingPostureOf is the posture of the key k signs with: nil for the
 // seed's key, which no line reports.
@@ -180,8 +187,20 @@ func signingKeyLines(s *signingPosture) []postureLine {
 	if s.level == "unstated" || (s.alg == algES256 && s.level != "HSM") {
 		state = posturePartial
 	}
-	return []postureLine{{protectionSigningKey, state, reason}}
+	lines := []postureLine{{protectionSigningKey, state, reason}}
+	if s.receiptWindow > 0 {
+		receipts := fmt.Sprintf("receipts are signed by short-lived keys the key-service key admits, each for at most %d seconds", s.receiptWindow)
+		if s.notBefore != "" {
+			receipts += ", the current one from " + s.notBefore + " to " + s.notAfter
+		}
+		lines = append(lines, postureLine{protectionReceiptKeys, postureEnforced, receipts})
+	}
+	return lines
 }
+
+// protectionReceiptKeys is the line of a gateway whose receipts short-lived
+// keys sign (ADR-0068 §11).
+const protectionReceiptKeys = "receipt-keys"
 
 // listenerReach is what posture reads of the gateway's listener: whether
 // its address is a loopback address, and whether the gateway authenticates

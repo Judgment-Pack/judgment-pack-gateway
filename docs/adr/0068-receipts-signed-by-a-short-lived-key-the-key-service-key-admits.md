@@ -124,7 +124,9 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
 ### 5. Renewal, fail closed, retirement
 
 - **Renewal.** A key is used for receipts whose `servedAt` its window covers. Once a quarter of the
-  window or less remains, the next key is admitted, with `notBefore` at the admission. The old key
+  window or less remains, the next key is admitted. Its `notBefore` is 30 seconds before the
+  admission, so that a receipt whose `servedAt` was stamped as its call began is still covered. The
+  window still counts from `notBefore`. The old key
   keeps signing receipts whose `servedAt` it covers until its `notAfter`. Its window and the next
   one overlap, so no receipt falls between two windows.
 - **Fail closed.** Where no admitted key covers a receipt's `servedAt`, the store tries one new
@@ -132,7 +134,9 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
   `/acquire` is refused with the signer's fixed sentence. An instance whose window ends without a
   new admission stops signing.
 - **Retirement.** The private key never touches disk. It is zeroed when it is retired: once its
-  `notAfter` passes, when its admission was not acknowledged, and when the gateway stops.
+  `notAfter` passes, when its admission was not written or acknowledged, and when a third key is
+  admitted. For a P-256 key, zeroing reaches the scalar the gateway holds, not copies inside the
+  standard library.
 
 ### 6. Seals, `sealOpenAtStart` and the other statements
 
@@ -140,8 +144,10 @@ Seals of every form, rotation and continuation statements, key-history entries, 
 continuations, removal records, descriptor statements and the operator journal are still signed by
 the key-service key. `gateway seal-open` and a start with `sealOpenAtStart` read an earlier
 process's receipts through that process's admissions in the store. They seal the session with the
-key-service key, as every seal is sealed. `/publickey` still answers the key-service key, never a
-short-lived one.
+key-service key, as every seal is sealed. A dry-run receipt (§1.2c) is still signed by the
+key-service key. `/publickey` still answers the key-service key, never a short-lived one. An export
+(`gateway export`) carries the admissions as `store/key-admissions.jsonl`, so an exported store
+verifies as the store does.
 
 ### 7. ADR-0050 and ADR-0053: what is held
 
@@ -185,11 +191,11 @@ key-service key's place.
 
 ### 11. Posture
 
-`/posture` and `gateway posture` gain the line `receipt-keys`:
-
-- without the member: "every receipt is signed by the configured signer";
-- with it: "receipts are signed by short-lived keys the key-service key admits, each for at most
-  N seconds", followed, while serving, by the current window, `notBefore` to `notAfter`.
+With the member, `/posture` gains the line `receipt-keys`, after the key service's line:
+"receipts are signed by short-lived keys the key-service key admits, each for at most N seconds",
+followed by the current window, `notBefore` to `notAfter`. Without the member there is no such
+line, so the report is the one it was. `gateway posture --config` reads no signer, as before, and
+reports neither line.
 
 ### Consequences
 
