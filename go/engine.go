@@ -188,7 +188,15 @@ import (
 // resolved there before anything is sent, and the receipt says so
 // (ADR-0063). An earlier version refuses the member by name, and a
 // configuration without it reads every citation as a claim, as before.
-const engineVersion = approvalRecordsVersion
+// Version 53 (storeSocketLoginVersion; pgsocket.go) adds the socket form of
+// the PostgreSQL kind's connection string, host= a directory, in which a
+// login may give no password, and storage.connectorUser: the socket and its
+// directory are held at each connect to an owner that is root or that uid,
+// no platform's user nor the gateway's own, that no one else may write,
+// with the listening process's uid checked (ADR-0031, amended for #646). An
+// earlier version refuses both, and a TCP login without a password stays
+// refused at every version.
+const engineVersion = storeSocketLoginVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -199,7 +207,7 @@ const engineVersion = approvalRecordsVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, storeSocketLoginVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -3139,6 +3147,9 @@ func resolveEngineConfig(cfg *engineConfig, account func(name string) (int, stri
 		bindings[p.name] = b
 	}
 	if err := validateEngineSandbox(*cfg, bindings); err != nil {
+		return nil, err
+	}
+	if err := holdStoreSocketApart(cfg); err != nil {
 		return nil, err
 	}
 	return bindings, nil

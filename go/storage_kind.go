@@ -45,9 +45,26 @@ type storageSpec struct {
 	// one another, each session held by the instance that admitted its
 	// first call; false, the default, keeps one instance per database.
 	several bool
+	// version is the configuration's engineVersion: from
+	// storeSocketLoginVersion the connection string may take the socket
+	// form (pgsocket.go).
+	version string
+	// connectorUser is storage.connectorUser (engineVersion 53): the uid,
+	// beside root, that may own the socket of the socket form and listen on
+	// it; 0 where the configuration names none.
+	connectorUser int
+	// heldApart are the uids that may not own that socket, each with who
+	// runs as it: every platform's user and grant user and the MCP server's
+	// (holdStoreSocketApart); the gateway's own is added at the connection
+	// string's read.
+	heldApart map[int]string
 }
 
-var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false}
+var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false}
+
+// maxConnectorUID bounds storage.connectorUser: a uid the kernel reports,
+// short of the 32-bit value that means none.
+const maxConnectorUID = 1<<31 - 2
 
 // maxStartWait bounds startWaitSeconds: past the longest drain of the
 // instance that hands over (operationSeconds at most, and the stop's grace)
@@ -84,7 +101,7 @@ func parseStorage(v value, version string) (*storageSpec, error) {
 	if err != nil || kind != storagePostgreSQL {
 		return nil, fmt.Errorf("storage.kind is %q; without storage the filesystem kind keeps the store at store and registry", storagePostgreSQL)
 	}
-	spec := &storageSpec{kind: kind, connections: pgDefaultConnections, operation: pgDefaultOperation}
+	spec := &storageSpec{kind: kind, connections: pgDefaultConnections, operation: pgDefaultOperation, version: version}
 	connectionValue, _ := obj.get("connection")
 	connection, err := requireObject(connectionValue, "storage.connection")
 	if err != nil {
@@ -147,7 +164,39 @@ func parseStorage(v value, version string) (*storageSpec, error) {
 		}
 		spec.several = mode == "several"
 	}
+	if _, present := obj.get("connectorUser"); present {
+		if !versionAtLeast(version, storeSocketLoginVersion) {
+			return nil, fmt.Errorf("storage.connectorUser is a version-%s member; engineVersion %s has no storage.connectorUser", storeSocketLoginVersion, version)
+		}
+		n, _, err := integerMember(obj, "connectorUser")
+		if err != nil || n < 1 || n > maxConnectorUID {
+			return nil, fmt.Errorf("storage.connectorUser is the uid of the connector that owns the store's Unix socket, an integer from 1 to %d; root owns one without it", maxConnectorUID)
+		}
+		spec.connectorUser = int(n)
+	}
 	return spec, nil
+}
+
+// holdStoreSocketApart records the uids no owner of the store's socket may
+// be -- each platform's user and grant user, and the MCP server's -- once
+// the platforms' users are resolved, and refuses a connectorUser that is
+// one of them.
+func holdStoreSocketApart(cfg *engineConfig) error {
+	if cfg.storage == nil {
+		return nil
+	}
+	held := map[int]string{frontendUID: "the MCP server's user"}
+	for _, p := range cfg.platforms {
+		held[p.uid] = fmt.Sprintf("platform %s's user", p.name)
+		if p.grant != nil {
+			held[p.grant.uid] = fmt.Sprintf("platform %s's grant user", p.name)
+		}
+	}
+	if who, isHeld := held[cfg.storage.connectorUser]; isHeld {
+		return fmt.Errorf("engine configuration: storage.connectorUser is uid %d, %s; the connector runs as a user of its own", cfg.storage.connectorUser, who)
+	}
+	cfg.storage.heldApart = held
+	return nil
 }
 
 // storageRefusals refuses, at the configuration's load, what the
@@ -219,6 +268,22 @@ func storageConnection(spec *storageSpec) (pgDSN, error) {
 	if err != nil {
 		return pgDSN{}, fmt.Errorf("storage.connection: %w", err)
 	}
+	if d.socketDir == "" {
+		if spec.connectorUser != 0 {
+			return pgDSN{}, errors.New("storage.connectorUser names the connector whose Unix socket the connection string reaches, and the connection string names a host over TCP, not the socket form (host= a directory)")
+		}
+		return d, nil
+	}
+	if !versionAtLeast(spec.version, storeSocketLoginVersion) {
+		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form; engineVersion %s takes a host over TCP and a password", storeSocketLoginVersion, spec.version)
+	}
+	policy := &pgSocketPolicy{connector: spec.connectorUser, heldApart: map[int]string{}}
+	for uid, who := range spec.heldApart {
+		policy.heldApart[uid] = who
+	}
+	// the gateway's own user: a source given no user of its own runs as it
+	policy.heldApart[os.Geteuid()] = "the gateway's own user"
+	d.socket = policy
 	return d, nil
 }
 

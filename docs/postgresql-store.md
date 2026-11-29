@@ -44,6 +44,9 @@ postgresql://gateway_runtime:<password>@db.example.internal:5432/gateway_store?s
 - The password is required: a connection string without one, or with one that is empty or only
   spaces, is refused. A login without a password makes no SCRAM exchange, so the server proves nothing of itself by it,
   and under `disable` nothing else would.
+- Over TCP the password is required at every engine configuration version, loopback included:
+  any local process could bind a loopback port. A login without one is admitted in the socket
+  form alone ("The socket form", below).
 - The connection string is a secret. The gateway never prints it: not in an error, a log line, a
   receipt, the start's lines or `gateway store migrate`'s report. A configuration names it only by
   reference, a file or an environment variable ("Selecting the kind", below).
@@ -140,6 +143,61 @@ The start prints, on standard error, which reference the string was read from, n
 start: storage: the PostgreSQL storage kind keeps the store and the registry; its connection string was read from the file /run/secrets/gateway-store-url
 start: gateway instance instance-<32 hex> holds the start lease, which runs 30s from each renewal by the database's clock and is renewed every 10s
 ```
+
+## The socket form
+
+From engine configuration version 53 the connection string may name a Unix-domain socket in
+place of a host, in libpq's form, and the login may then give no password:
+
+```text
+postgresql://gateway_runtime@/gateway_store?host=/run/db-connector&sslmode=disable
+```
+
+This is the form for a connector that adds the IAM credential itself and carries TLS to the
+database, such as a cloud SQL proxy listening on a Unix socket. The socket is
+`<dir>/.s.PGSQL.<port>`, 5432 unless the URL gives a port (`postgresql://gateway_runtime@:6543/...`).
+
+- `host=` is an absolute directory, written clean (no `..`, no trailing `/`), at most 92 bytes. A
+  host before the path besides it, a second `host=`, `sslrootcert` or any `sslmode` but `disable`
+  (none included) is refused: a PostgreSQL server offers no TLS on a Unix socket, and the
+  connector carries TLS past it. Below version 53 the form is refused, with a password or without.
+- A password, when given, is a SCRAM-SHA-256 login as over TCP; a password given blank is refused,
+  not read as none.
+- `storage.connectorUser` (version 53) is the connector's uid, an integer from 1 to 2147483646: a
+  uid and not a name, since the connector often runs in a container whose account the gateway's
+  image does not list. Without it only root may own the socket. It is refused beside a TCP host,
+  and where it is a platform's user, a `grant.user`, or the MCP server's user.
+
+At each connect, before a byte is sent, the gateway checks the socket's directory and the socket
+and refuses the connect, naming neither path, unless:
+
+- neither is a symbolic link, the directory is a directory and the socket a socket;
+- each is owned by root or by `connectorUser`, and by none of the platforms' users, the MCP
+  server's user or the gateway's own (a gateway run as root therefore needs `connectorUser`);
+- neither may be written by its group or by others;
+- the process listening on the socket runs as the socket's owner, as the kernel reports it of the
+  connection (`SO_PEERCRED`). Linux alone reports it, so the form is refused elsewhere.
+
+Running the connector: give it a user of its own, not a platform's and not the gateway's; have it
+make the directory (or make it as root, mode 0755) and listen there; and point `host=` at that
+directory. A connector listening on TCP is not admitted without a password, whichever address it
+listens on.
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "connectorUser": 65532
+}
+```
+
+`gateway posture --config` then adds the line `store-connector`, naming the uid.
+
+Open question (#646): on Linux, connecting to a Unix socket takes write permission on it. With
+the socket held to no group or other write, and its owner never the gateway's own user, only a
+gateway that runs as root can connect; the engine image runs the gateway as `engine`, with no
+capability past permissions. Until the maintainer decides, the form is usable where the gateway
+runs as root with a `connectorUser`.
 
 ## TLS
 
