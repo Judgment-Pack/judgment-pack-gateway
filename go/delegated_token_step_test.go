@@ -191,3 +191,61 @@ func TestWorkspaceBindingsAdmitOnlyTheirReadPaths(t *testing.T) {
 		}
 	}
 }
+
+// Two platforms of one binding, fixed to different scope identifiers, each
+// with its own delegated subject (ADR-0026, ADR-0045), load in one
+// configuration, pass serve's start checks that read across platforms, and
+// stay apart: each live
+// source is of its own scope and hands adapter-http its own subject alone,
+// never the other's; the token cache keys each source's tokens by its name
+// and scope (TestTokenCacheHoldsOneTokenPerSourceAndScope). A directory of each scope is served this way with no new
+// mechanism (gateway #633).
+func TestTwoScopedPlatformsOfOneBindingKeepTheirSubjectsApart(t *testing.T) {
+	catalog := catalogWith(t, map[string]string{"records": tokenBinding})
+	ref := "records@" + digestOf(tokenBinding)
+	adapters := `,"adapters":"` + abs(t, t.TempDir(), "bin") + `"`
+	platform := func(name, user, scope, subject string) string {
+		step := `,"tokenStep":{"endpoint":"https://oauth.example/token","signedBy":{"kind":"credentials-api","serviceAccount":"` + testDelegatedAccount + `"},"subject":"` + subject + `","requestScope":"` + testDelegatedScopes + `"}`
+		return tokenPlatformJSON(t, name, ref, user, step, `,"scope":"`+scope+`"`)
+	}
+	text := atVersion(t, delegatedTokenVersion, catalog, adapters,
+		platform("directory-a", "engine-docs", "scope-a", "admin@a.example.com")+","+platform("directory-b", "engine-desk", "scope-b", "admin@b.example.com"))
+	path := filepath.Join(t.TempDir(), "engine.json")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, bindings, err := loadEngineConfig(path, stubAccounts(stubUsers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// serve's start checks that read more than one platform; engineRefusals'
+	// host checks read each platform alone, and the two have users apart
+	if err := scopedLiveReads(cfg, bindings); err != nil {
+		t.Fatalf("scoped live reads: %v", err)
+	}
+	if err := currentBindingOwners(cfg, bindings); err != nil {
+		t.Fatalf("binding owners: %v", err)
+	}
+	sources := deriveSources(cfg, bindings)
+	if err := callReferenceRefusal(sources); err != nil {
+		t.Fatalf("call references: %v", err)
+	}
+	for _, c := range []struct{ source, scope, subject, other string }{
+		{"directory-a/live", "scope-a", "admin@a.example.com", "admin@b.example.com"},
+		{"directory-b/live", "scope-b", "admin@b.example.com", "admin@a.example.com"},
+	} {
+		live, ok := sources[c.source]
+		if !ok || !live.tokenStep {
+			t.Fatalf("%s: no token-step source: %v", c.source, ok)
+		}
+		if live.scope != c.scope {
+			t.Fatalf("%s: of scope %q, want %q", c.source, live.scope, c.scope)
+		}
+		if !slices.Contains(live.argv, "--token-subject="+c.subject) {
+			t.Fatalf("%s: does not hand its own subject: %q", c.source, live.argv)
+		}
+		if slices.ContainsFunc(live.argv, func(arg string) bool { return strings.Contains(arg, c.other) }) {
+			t.Fatalf("%s: hands the other platform's subject: %q", c.source, live.argv)
+		}
+	}
+}
