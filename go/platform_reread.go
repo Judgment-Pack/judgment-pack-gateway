@@ -68,11 +68,13 @@ const (
 	reasonJournal    = "the operator journal entry could not be appended"
 	reasonRecord     = "the added scope identifiers could not be recorded"
 	reasonEntryBound = "the entry would pass 4096 bytes: add or remove fewer platforms per re-read"
+	reasonUserHeld   = "an added platform's user is one a removed platform's calls may still run as"
 )
 
 // rereadReasons are the reasons a body may give.
 var rereadReasons = map[string]bool{reasonUnread: true, reasonOneChange: true, reasonChanged: true, reasonOutside: true,
-	reasonChecks: true, reasonSetup: true, reasonJournal: true, reasonRecord: true, reasonEntryBound: true}
+	reasonChecks: true, reasonSetup: true, reasonJournal: true, reasonRecord: true, reasonEntryBound: true,
+	reasonUserHeld: true}
 
 // signingMembers are the members a key rotation reads (ADR-0050, ADR-0053).
 var signingMembers = []string{"signingKeyVersion", "signingPublicKey", "signingKeyAlgorithm"}
@@ -165,6 +167,57 @@ type platformReread struct {
 	flights   atomic.Pointer[rereadFlights]
 	teardowns sync.WaitGroup
 	ctx       context.Context
+
+	// pending are the removals whose teardown has not ended: their
+	// platforms' calls may still run
+	pendingMu sync.Mutex
+	pending   map[*rereadTeardown]bool
+}
+
+// rereadTeardown is what one removal's teardown holds until it ends.
+type rereadTeardown struct {
+	platforms []platformConfig
+}
+
+// heldUsers refuses an added platform whose user, or whose grant.user,
+// is one a removed platform's calls may still run as: a platform this
+// re-read removes, or one whose teardown has not ended (ADR-0064 §5). The
+// start holds no two platforms to one user, nor a platform's user to
+// another's grant.user; a removed platform whose calls still run is still
+// one of the platforms. A restart, or a later re-read once the teardown has
+// ended, may give the user to another platform.
+func (r *platformReread) heldUsers(d rereadDiff) *rereadRefusal {
+	held := slices.Clone(d.removed)
+	r.pendingMu.Lock()
+	for t := range r.pending {
+		held = append(held, t.platforms...)
+	}
+	r.pendingMu.Unlock()
+	users, grants := map[int]string{}, map[int]string{}
+	for _, p := range held {
+		users[p.uid] = p.name
+		if p.grant != nil {
+			grants[p.grant.uid] = p.name
+		}
+	}
+	refuse := func(name, member, user, other string) *rereadRefusal {
+		return &rereadRefusal{reason: reasonUserHeld, added: d.added, removed: d.removed,
+			detail: fmt.Sprintf("platform %s: %s %s is platform %s's, removed by this re-read or by one whose teardown has not ended; add it in a re-read once that teardown has ended", name, member, user, other)}
+	}
+	for _, p := range d.added {
+		if other, dup := users[p.uid]; dup {
+			return refuse(p.name, "user", p.user, other)
+		}
+		if other, dup := grants[p.uid]; dup {
+			return refuse(p.name, "user", p.user, other)
+		}
+		if p.grant != nil {
+			if other, dup := users[p.grant.uid]; dup {
+				return refuse(p.name, "grant.user", p.grant.user, other)
+			}
+		}
+	}
+	return nil
 }
 
 // newPlatformReread is the re-read of the configuration cfg was loaded from,
@@ -831,6 +884,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	refusal := func(reason string, err error) *rereadRefusal {
 		return &rereadRefusal{reason: reason, detail: err.Error(), added: d.added, removed: d.removed}
 	}
+	if out := r.heldUsers(d); out != nil {
+		return out
+	}
 	derived, err := r.start(&cfg, bindings)
 	if err != nil {
 		return refusal(reasonChecks, err)
@@ -1038,7 +1094,15 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if len(removedSources) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {
 		return nil
 	}
-	// the teardown, once every request admitted before the swap has ended
+	// the teardown, once every request admitted before the swap has ended;
+	// until it ends, a removed platform's user is held from an added one
+	held := &rereadTeardown{platforms: d.removed}
+	r.pendingMu.Lock()
+	if r.pending == nil {
+		r.pending = map[*rereadTeardown]bool{}
+	}
+	r.pending[held] = true
+	r.pendingMu.Unlock()
 	r.teardowns.Add(1)
 	go func() {
 		defer r.teardowns.Done()
@@ -1058,6 +1122,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 		}
 		g.tokens.dropSources(removedSources)
+		r.pendingMu.Lock()
+		delete(r.pending, held)
+		r.pendingMu.Unlock()
 	}()
 	return nil
 }

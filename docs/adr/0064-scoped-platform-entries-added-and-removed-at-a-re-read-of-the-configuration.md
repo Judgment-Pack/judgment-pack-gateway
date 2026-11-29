@@ -157,6 +157,12 @@ shared scopes and refusal scopes are dropped and never served.
   its tally written, then closed), and every cached token of the removed sources. A platform added
   again later starts with no token.
 - A scope that another platform still names is not torn down.
+- Until the teardown has ended, a removed platform's user and its `grant.user` are held as the
+  start holds a platform's: a re-read that adds a platform whose user is one of them, or whose
+  `grant.user` is a removed platform's user, is refused with the reason `an added platform's user
+  is one a removed platform's calls may still run as`, and nothing changes. That holds for a
+  platform removed by the same re-read as for one removed earlier whose teardown has not ended.
+  Once it has, or at a restart, the user may be another platform's.
 - Sessions of a removed scope stay in the store. A further call into one is answered as for a
   source never configured. No record is removed, and the scope-id records stay. Removing a
   scope's records stays `gateway remove-scope` with the gateway stopped (ADR-0034).
