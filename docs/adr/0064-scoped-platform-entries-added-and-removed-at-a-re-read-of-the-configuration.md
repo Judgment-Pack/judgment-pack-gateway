@@ -261,3 +261,5 @@ a rotation and a platform change in one re-read refused; version 52's SIGHUP as 
 watcher; an add under `limits.shared` and two instances disagreeing; an append that fails
 refusing with nothing changed; and the watcher applying a change, not retrying a refused digest
 until it changes, and refusing a partial write.
+
+`scripts/checks/image-platform-reread.sh` holds an add and a refused add in the engine image.
