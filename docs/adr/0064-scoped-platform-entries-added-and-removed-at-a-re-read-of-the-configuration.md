@@ -177,9 +177,18 @@ shared scopes and refusal scopes are dropped and never served.
 A refused re-read changes nothing in force, in memory or in the store's records. What a candidate's
 setup may leave behind is only what a start naming the added scope makes before it serves: the
 scope's row of `gateway.limit_rates`, with its first batch leased, and its refusal journal's key
-with no entry. Neither is a record, and a later add of the scope reads both. A scope-id record can
-be left with no swap only by a crash between the record and the swap: the record names a scope
-identifier, as any start's does, and holds no session.
+with no entry. Neither is a record, and a later add of the scope reads both. On the filesystem kind
+a refused re-read may also have completed a `remove-scope` run cut off for an added scope (section
+5, step 4): the start completes the same run for each scope it journals, and the completion is the
+one `gateway remove-scope` would have made, so what it leaves is what a start naming the scope
+leaves, whether or not the re-read is applied. A scope-id record can be left with no swap only by
+a crash between the record and the swap: the record names a scope identifier, as any start's
+does, and holds no session.
+
+A re-read refused at the scope-id record (section 5, step 6) has already appended its `applied`
+entry durably (step 5). It is followed by a `refused` entry with the same `config` digest, the
+same `added` and `removed`, and the reason `the added scope identifiers could not be recorded`,
+appended best effort as every refused re-read's entry is (section 8).
 
 ### 8. The operator journal (D8)
 
@@ -194,6 +203,15 @@ identifier, as any start's does, and holds no session.
   configured signer. An append that fails refuses the re-read, changes nothing, and is said on
   stderr. A refused re-read's entry is appended best effort. A re-read that adds and removes
   nothing is recorded as applied with both arrays empty.
+- An `applied` entry is followed by a `refused` entry for the same `config` digest only where the
+  scope-id record failed after the entry was appended (section 7). The pair reads as one re-read
+  refused: what is in force is what the entries before the pair put in force, and the `applied`
+  entry put nothing in force. An operator reading the journal takes the later entry of the same
+  digest as the re-read's outcome, and the next entry of another digest as the next re-read.
+  `gateway verify` and verify-ts read each entry as an entry on its own, its members and its form,
+  and judge no pairing, so the pair adds no finding. Where the `refused` entry's best-effort
+  append failed too, stderr says so, and the `applied` entry stands alone with nothing swapped;
+  `/posture` then names the configuration in force and the re-read as refused.
 - **The filesystem kind:** the existing append (`beginOperatorJournal`, `appendEntry`).
 - **PostgreSQL:** the seal-open path. The run-time login inserts the entry in a write transaction
   of its own, fenced on the start lease, through `pgOperatorJournalCall.insert`, reading the
