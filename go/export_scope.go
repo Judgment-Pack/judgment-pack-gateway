@@ -54,6 +54,14 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		}
 	}
 	ret := &retention{removals: records.artifacts, sessions: records.sessions}
+	// a receipt a short-lived key signed is attributed through its
+	// admission, as the export's verifier reads it (ADR-0068 §6)
+	admissions, err := exportAdmissions(cut, in.storeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("key admissions: %w", err)
+	}
+	probe := attributionProbe
+	probe.admissions = func(keys []reachedKey) *admissionSet { return loadAdmissions(admissions, keys) }
 	holdings := map[string]*scopeHolding{}
 	// unproven are each session's receipt files that fail the signed orders
 	unproven := map[string][]string{}
@@ -68,7 +76,7 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			if signature, ok := topLevelSignature(data); ok {
 				signatures[entry] = signature
 			}
-			r, status, err := checkReceiptProbed(data, attributionProbe, series, entry+".json", in.authority, walk.keys, nil)
+			r, status, err := checkReceiptProbed(data, probe, series, entry+".json", in.authority, walk.keys, nil)
 			if err != nil {
 				return nil, err
 			}

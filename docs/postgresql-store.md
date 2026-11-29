@@ -44,6 +44,9 @@ postgresql://gateway_runtime:<password>@db.example.internal:5432/gateway_store?s
 - The password is required: a connection string without one, or with one that is empty or only
   spaces, is refused. A login without a password makes no SCRAM exchange, so the server proves nothing of itself by it,
   and under `disable` nothing else would.
+- Over TCP the password is required at every engine configuration version, loopback included:
+  any local process could bind a loopback port. A login without one is admitted in the socket
+  form alone ("The socket form", below).
 - The connection string is a secret. The gateway never prints it: not in an error, a log line, a
   receipt, the start's lines or `gateway store migrate`'s report. A configuration names it only by
   reference, a file or an environment variable ("Selecting the kind", below).
@@ -140,6 +143,70 @@ The start prints, on standard error, which reference the string was read from, n
 start: storage: the PostgreSQL storage kind keeps the store and the registry; its connection string was read from the file /run/secrets/gateway-store-url
 start: gateway instance instance-<32 hex> holds the start lease, which runs 30s from each renewal by the database's clock and is renewed every 10s
 ```
+
+## The socket form
+
+From engine configuration version 53 the connection string may name a Unix-domain socket in
+place of a host, in libpq's form, and the login may then give no password:
+
+```text
+postgresql://gateway_runtime@/gateway_store?host=/run/db-connector&sslmode=disable
+```
+
+This is the form for a connector that adds the IAM credential itself and carries TLS to the
+database, such as a cloud SQL proxy listening on a Unix socket. The socket is
+`<dir>/.s.PGSQL.<port>`, 5432 unless the URL gives a port (`postgresql://gateway_runtime@:6543/...`).
+
+- `host=` is an absolute directory, written clean (no `..`, no trailing `/`), at most 92 bytes. A
+  host before the path besides it, a second `host=`, `sslrootcert` or any `sslmode` but `disable`
+  (none included) is refused: a PostgreSQL server offers no TLS on a Unix socket, and the
+  connector carries TLS past it. Below version 53 the form is refused, with a password or without.
+- A password, when given, is a SCRAM-SHA-256 login as over TCP; a password given blank is refused,
+  not read as none.
+- `storage.connectorUser` (version 53) is the connector's uid, an integer from 1 to 2147483646: a
+  uid and not a name, since the connector often runs in a container whose account the gateway's
+  image does not list. Without it only root may own the socket. It is refused beside a TCP host,
+  and where it is a platform's user, a `grant.user`, or the MCP server's user.
+
+At each connect, before a byte is sent, the gateway checks the socket's directory and the socket
+and refuses the connect, naming neither path, unless:
+
+- neither is a symbolic link, the directory is a directory and the socket a socket;
+- each is owned by root or by `connectorUser`, and by none of the platforms' users, the MCP
+  server's user or the gateway's own (a gateway run as root therefore needs `connectorUser`);
+- neither may be written by others, and the directory not by its group (search is allowed);
+- the socket may be written by its group only where that group is the gateway's own (the gid it
+  serves as) and no platform's user, `grant.user` or the MCP server's user is a member of it,
+  primary or supplementary, as the group database answers at the connect. Connecting to a socket
+  takes write on it, and the connector logs in without asking a password: a member of that group
+  could log in to the store. A gateway that is not root connects through this group;
+- the process listening on the socket runs as the socket's owner, as the kernel reports it of the
+  connection (`SO_PEERCRED`). Linux alone reports it, so the form is refused elsewhere.
+
+Running the connector: give it a user of its own, not a platform's and not the gateway's; have it
+make its directory, mode 0755, owned by it, and listen there with the socket 0660 in the gateway's
+own group (for example: the connector a member of that group, with a umask of 0117 and the
+socket's group set to it, or a set-group-id directory of that group); and point `host=` at the
+directory. The layout the checks admit, with the gateway serving as group `engine`:
+
+```text
+drwxr-xr-x  connector  connector  /run/db-connector
+srw-rw----  connector  engine     /run/db-connector/.s.PGSQL.5432
+```
+
+The gateway's group must have no platform user as a member. A connector listening on TCP is not admitted without a password, whichever address it
+listens on.
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "connectorUser": 65540
+}
+```
+
+`gateway posture --config` then adds the line `store-connector`, naming the uid and the
+gateway's group.
 
 ## TLS
 
@@ -404,8 +471,16 @@ records itself as the session's holder when it admits the call, before the sourc
 
 - **Route a session to its instance.** A router, or the caller, sends every call of a session --
   its acquisitions and its seal -- to the instance that answered its first call. The session is a
-  member of the request's body, not a header. Another instance answers such a call `409`, before
-  the source runs, with one fixed sentence that names no instance:
+  member of the request's body, and from v0.42.0 also named in headers a router reads
+  ([ADR-0066](adr/0066-a-session-and-its-holding-instance-named-in-headers.md); SPEC.md §6,
+  "Session headers"): every answer that opens or continues a session names its id in
+  `Gateway-Session`, a request may repeat it there, and one whose header names another session
+  than its body is refused `400`. Another instance answers such a call `409`, before
+  the source runs, with one fixed sentence that names no instance, and with the holding
+  instance's row of `gateway.start_lease` (`instance-` and 32 hexadecimal digits, drawn at its
+  start; no host, and no credential) in `Gateway-Instance`, so a router can send the call again to
+  that instance; a caller that does not reach the session's scope is answered as before, with no
+  such header. The sentence is:
   `session <id> is held by another gateway instance serving this database: a session is served by
   the instance that admitted its first call, so send its calls and its seal to that instance, or
   acquire into a new session`. It is not forwarded.
@@ -500,6 +575,20 @@ records itself as the session's holder when it admits the call, before the sourc
   lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change: the start
   lease does not compare them between instances, so stop every instance, change the
   configuration, and start them.
+- **Platforms added and removed at a re-read** (engine version 53; ADR-0064). Each instance reads
+  its own configuration file again, at `SIGHUP` and when the file's SHA-256 changes, with no
+  coordination between instances. Roll every change to every instance: change each instance's
+  file, or signal each one. While the instances disagree, a scope is served only by the instances
+  that name it; elsewhere a call to its tools is answered as for a source never configured. Under
+  `limits.shared`, N stays the live lease count, so while only some instances name a scope its
+  in-flight and per-caller limits under-admit by the share of the instances that do not: at most
+  ceil(limit/N) per instance that names it. The rate is unaffected. This under-admission is
+  accepted. The start does not compare platform sets, so an instance started from the new file is
+  admitted beside instances on the old one. An added scope's identifier is recorded in
+  `gateway.scope_identifiers` and its rate row made in `gateway.limit_rates` as at a start; a
+  removal deletes no row, and `gateway remove-scope` stays the stopped-gateway step. The re-read's
+  operator journal entry is inserted as seal-open's is, by the run-time login in a write
+  transaction of its own fenced on the start lease.
 
 The filesystem kind stays one instance per store and registry.
 

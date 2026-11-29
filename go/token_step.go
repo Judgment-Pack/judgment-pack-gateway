@@ -51,6 +51,11 @@ type tokenStepConfig struct {
 	// from assertionAlgorithmVersion (ADR-0027, amendment #513); empty, the
 	// algorithm is the key's, as before.
 	assertionAlgorithm string
+	// identityAudience is identityToken's audience (ADR-0067): the token the
+	// platform's metadata server issues for it is itself the upstream
+	// bearer, of an http or a remote mcp live operation, and nothing else
+	// here is set beside it.
+	identityAudience string
 }
 
 var tokenStepMembers = map[string]bool{
@@ -88,6 +93,11 @@ const assertionAlgorithmVersion = "34"
 // (35, receiptSinkVersion, ADR-0049). engine.go reads this constant as the
 // newest version.
 const keyServiceSignerVersion = "36"
+
+// identityTokenVersion is the engine configuration version that admits
+// tokenStep.identityToken (ADR-0067): 53, the v0.42.0 engine version.
+// engine.go lists it in engineVersions.
+const identityTokenVersion = "53"
 
 // reservedEngineVersions are versions a change not yet merged takes: none
 // is read, and the newest version counts them. None is reserved now.
@@ -266,6 +276,19 @@ func parseTokenStep(v value, name, op, version string) (*tokenStepConfig, error)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", where, err)
 	}
+	if identity, present := obj.get("identityToken"); present {
+		if !versionAtLeast(version, identityTokenVersion) {
+			return nil, fmt.Errorf("%s.identityToken is a version-%s member; engineVersion %s has no identityToken", where, identityTokenVersion, version)
+		}
+		if err := exactlyMembers(obj, map[string]bool{"identityToken": true}, "platform "+name+" credentials."+op+".tokenStep, beside identityToken,"); err != nil {
+			return nil, err
+		}
+		audience, err := parseIdentityToken(identity, where)
+		if err != nil {
+			return nil, err
+		}
+		return &tokenStepConfig{identityAudience: audience}, nil
+	}
 	if _, delegated := obj.get("signedBy"); delegated {
 		if !versionAtLeast(version, delegatedTokenVersion) {
 			return nil, fmt.Errorf("%s.signedBy is a version-%s member; engineVersion %s has no signedBy", where, delegatedTokenVersion, version)
@@ -378,6 +401,29 @@ func parseFederatedToken(v value, where string) (string, error) {
 	return "", fmt.Errorf("%s: audience is 1 to 256 ASCII letters, digits and the characters . _ ~ : / @ -", where)
 }
 
+// parseIdentityToken reads tokenStep.identityToken (ADR-0067): an object of
+// exactly kind, "metadata" alone, and audience, in audienceForm, as
+// federatedToken is read. No member names an address: the adapters have
+// the metadata server's built in. A refusal names the member and repeats
+// no value.
+func parseIdentityToken(v value, where string) (string, error) {
+	where += ".identityToken"
+	obj, err := requireObject(v, "identityToken")
+	if err != nil {
+		return "", fmt.Errorf("%s: %v", where, err)
+	}
+	if err := exactlyMembers(obj, map[string]bool{"kind": true, "audience": true}, where); err != nil {
+		return "", err
+	}
+	if kind, ok := memberString(obj, "kind"); !ok || kind != federatedTokenMetadata {
+		return "", fmt.Errorf("%s: kind is %q, the platform's metadata server, at the address the adapters have built in", where, federatedTokenMetadata)
+	}
+	if audience, ok := memberString(obj, "audience"); ok && audienceForm.MatchString(audience) {
+		return audience, nil
+	}
+	return "", fmt.Errorf("%s: audience is 1 to 256 ASCII letters, digits and the characters . _ ~ : / @ -", where)
+}
+
 // parseDelegatedTokenStep reads a token step of the signedBy form
 // (ADR-0045): exactly endpoint, of the endpoint form with no placeholder;
 // signedBy, an object of exactly kind, "credentials-api" alone, and
@@ -458,6 +504,18 @@ func tokenStepMatch(p platformConfig, b binding) error {
 	if p.tokenStep == nil {
 		return nil
 	}
+	if p.tokenStep.identityAudience != "" {
+		// An identity token step (ADR-0067) is the bearer of an http live
+		// operation that sends one, or of a remote mcp server, which sends
+		// its credential as the bearer alone; a server the adapter runs
+		// sends none.
+		if b.live != nil && b.live.http == nil && b.live.gcpAsset == nil && b.live.url != "" {
+			return nil
+		}
+		if b.live == nil || b.live.http == nil {
+			return fmt.Errorf("credentials.live names a tokenStep of identityToken, and binding %s's live operation is neither of the http shape nor a remote mcp server, which alone send a bearer", p.binding)
+		}
+	}
 	if b.live == nil || b.live.http == nil {
 		return fmt.Errorf("credentials.live names a tokenStep, and binding %s's live operation is not of the http shape, which alone takes one", p.binding)
 	}
@@ -471,6 +529,9 @@ func tokenStepMatch(p platformConfig, b binding) error {
 // flag and its value one word, in place of the binding's --bearer: the
 // token is the bearer.
 func tokenStepArgv(t *tokenStepConfig) []string {
+	if t.identityAudience != "" {
+		return []string{"--identity-token-audience=" + t.identityAudience}
+	}
 	if t.serviceAccount != "" {
 		argv := []string{"--token-endpoint=" + t.endpoint, "--signed-by-service-account=" + t.serviceAccount, "--token-subject=" + t.subject, "--token-scope=" + t.requestScope}
 		if t.scopesByRule {
@@ -502,6 +563,39 @@ func tokenStepArgv(t *tokenStepConfig) []string {
 		argv = append(argv, "--token-scope="+t.requestScope)
 	}
 	return argv
+}
+
+// identityBearerArgv is a remote mcp server's command line with an identity
+// token step's flag in place of the binding's --bearer (ADR-0067): one or
+// the other is the bearer, never both. Only the adapter's own flags, before
+// any "--", are looked at.
+func identityBearerArgv(argv []string, op operation, t *tokenStepConfig) []string {
+	if t == nil || t.identityAudience == "" || op.url == "" {
+		return argv
+	}
+	out := make([]string, 0, len(argv))
+	for i, arg := range argv {
+		if arg == "--" {
+			return append(out, argv[i:]...)
+		}
+		if arg == "--bearer="+op.bearer {
+			out = append(out, tokenStepArgv(t)...)
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+// withAdapterFlag is argv with flag added to the adapter's own flags: before
+// the first "--", which begins a server's words, or at the end.
+func withAdapterFlag(argv []string, flag string) []string {
+	for i, arg := range argv {
+		if arg == "--" {
+			return append(append(append([]string(nil), argv[:i]...), flag), argv[i:]...)
+		}
+	}
+	return append(append([]string(nil), argv...), flag)
 }
 
 // sealedTokenVariable is the environment variable adapter-http is handed a
@@ -667,6 +761,19 @@ func (c *tokenCache) drop(key tokenKey, sealed string) {
 	}
 }
 
+// dropSources drops every entry of the sources named, whatever scope it is
+// kept under: a platform removed by a re-read keeps no token, so one added
+// again starts with none (platform_reread.go).
+func (c *tokenCache) dropSources(sources map[string]bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.entries {
+		if sources[key.source] {
+			delete(c.entries, key)
+		}
+	}
+}
+
 // sourceExited is a source that ran and exited with a status other than
 // zero; its text is what runSource has always said of one.
 type sourceExited struct {
@@ -722,8 +829,13 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 	if !spec.tokenStep {
 		return g.runSource(source, spec, stdin)
 	}
-	if err := tokenStepAdmits(source, spec, stdin); err != nil {
-		return nil, "", "", err
+	// An http source's request is held to its paths and methods before a
+	// token is obtained for it; an mcp source's tool is held by the
+	// adapter's allowlist, as with no token step.
+	if spec.shape == "http" {
+		if err := tokenStepAdmits(source, spec, stdin); err != nil {
+			return nil, "", "", err
+		}
 	}
 	ctx, timeout, cancel := g.sourceRunContext(source, spec)
 	defer cancel()
@@ -844,6 +956,10 @@ func tokenStepAdmits(source string, spec sourceSpec, stdin []byte) error {
 func (g *gatewayService) obtainToken(ctx context.Context, timeout time.Duration, source string, spec sourceSpec) (string, int, error) {
 	run := spec
 	run.argv = append(append([]string(nil), spec.argv...), "--token-only")
+	if spec.shape == "mcp" {
+		// adapter-mcp's own flags end at its first "--" (ADR-0067).
+		run.argv = withAdapterFlag(spec.argv, "--token-only")
+	}
 	result, _, _, err := g.runOnce(ctx, timeout, source, run, nil)
 	// An expired reference is the source's endpoint's answer to a request's
 	// reference; a token request sends none, so the report beside a token

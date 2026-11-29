@@ -66,13 +66,19 @@ const (
 	refusalActionInScope = refusalOtherScope
 	// refusalHeldElsewhere is a read's and a seal's, where instances serve
 	// one database beside one another, into a session another instance
-	// holds whose row of the start lease is live. It names no instance.
+	// holds whose row of the start lease is live. It names no instance: the
+	// answer's Gateway-Instance header does (ADR-0066).
 	refusalHeldElsewhere = "session %s is held by another gateway instance serving this database: a session is served by the instance that admitted its first call, so send its calls and its seal to that instance, or acquire into a new session"
 )
 
 // sessionHeldElsewhere is refusalHeldElsewhere: answered 409, before the
-// source runs.
-type sessionHeldElsewhere struct{ error }
+// source runs, naming holder, the holding instance's row of the start lease,
+// in Gateway-Instance ("" names none: a holder that could not be read again
+// after a simultaneous take-up).
+type sessionHeldElsewhere struct {
+	error
+	holder string
+}
 
 // leftInStore is why this process may not take up a session it does not
 // hold -- a badRequest, or, where another live instance holds it, a
@@ -124,11 +130,12 @@ func (g *gatewayService) leftInStore(sessionID, scope string, acquiring bool) er
 // receipt (claimSeries); a seal reads who holds it and changes nothing.
 func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) error {
 	var claim seriesClaim
+	var holder string
 	var err error
 	if acquiring {
-		claim, err = g.claimer.claimSeries(sessionID, scope)
+		claim, holder, err = g.claimer.claimSeries(sessionID, scope)
 	} else {
-		claim, err = g.claimer.seriesHolding(sessionID)
+		claim, holder, err = g.claimer.seriesHolding(sessionID)
 	}
 	switch {
 	case err != nil:
@@ -136,7 +143,7 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 	case claim == seriesOfOtherScope:
 		return badRequest{fmt.Errorf(refusalOtherScope, sessionID)}
 	case claim == seriesHeldElsewhere:
-		return sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID)}
+		return sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), holder}
 	case claim == seriesLeftOpen:
 		return badRequest{fmt.Errorf(refusalLeftOpen, sessionID)}
 	}

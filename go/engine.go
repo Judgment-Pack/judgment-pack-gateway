@@ -196,7 +196,37 @@ import (
 // before. Version 53 (mixedCaseIDVersion; http_request_target.go) also has
 // {alnumId} admit upper-case letters, case preserved, and adapter-http is
 // told so (ADR-0045, Amendment A2); under an earlier version it is
-// lowercase alone. One key, delegatedScopeRuleVersion, lists 53 below.
+// lowercase alone. Version 53 (identityTokenVersion) also admits
+// credentials.live.tokenStep's identityToken, an upstream bearer the
+// metadata server issues (ADR-0067). Version 53 (dropRootVersion;
+// root_drop.go) also adds engineUser: a signer started as root switches to
+// that user on every thread before anything else, keeping CAP_SETUID,
+// CAP_SETGID and CAP_KILL alone, its securebits locked, and is then held to
+// the non-root checks (ADR-0065). An earlier version refuses the member by
+// name, and it is refused beside rootSigner. Version 53
+// (storeSocketLoginVersion; pgsocket.go) also adds the socket form of the
+// PostgreSQL kind's connection string, host= a directory, in which a login
+// may give no password, and storage.connectorUser: the socket and its
+// directory are held at each connect to an owner that is root or that uid,
+// no platform's user nor the gateway's own, that no one else may write but
+// the gateway's own group with no platform user a member, with the
+// listening process's uid checked (ADR-0031, amended for #646). An earlier
+// version refuses both, and a TCP login without a password stays refused at
+// every version. Version 53 (receiptKeyWindowVersion; receipt_keys.go) also
+// adds receiptKeyWindow: each receipt is signed by a short-lived key the
+// key-service key admits for at most that many seconds (ADR-0068). An
+// earlier version refuses the member by name, and a configuration without
+// it signs every receipt with the configured signer, as before. Version 53
+// (mcpPublicURLVersion; mcp_delegation.go) also adds mcp.publicURL, the URL
+// a client POSTs the MCP server's messages to, for which /acquire also
+// accepts a delegated call's DPoP proof (ADR-0069). An earlier version
+// refuses the member by name, and a configuration without it accepts a
+// proof for /acquire's own URL alone, as before. Version 53
+// (platformRereadVersion; platform_reread.go) also adds no member: serve
+// re-reads its configuration at SIGHUP and when a watcher sees the file
+// change, adding and removing platform entries, and re-reads the caller
+// identity key file (ADR-0064). An earlier version has SIGHUP as the
+// rotation alone. One key, delegatedScopeRuleVersion, lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -230,6 +260,10 @@ const maxEngineConfigBytes = 1 << 20
 
 type engineConfig struct {
 	configPath string // internal path for approval-bound adapter snapshot arguments
+	// document is the file's bytes as read, which a platform re-read
+	// (platformRereadVersion, platform_reread.go) holds the file read
+	// again to; nil where the configuration was not read from a file
+	document []byte
 	// retention is the retention member (retentionVersion, retain.go); nil
 	// when the configuration carries none, and nothing is removed by age.
 	retention *retentionConfig
@@ -268,6 +302,9 @@ type engineConfig struct {
 	// approvalRecords is the gateway's approval-record directory
 	// (ADR-0063), "" where the configuration names none
 	approvalRecords string
+	// receiptKeyWindow is the window, in seconds, of a short-lived
+	// receipt key (ADR-0068); 0 where the configuration names none
+	receiptKeyWindow int
 	// witness makes the signer a checkpoint witness (ADR-0013); nil when the
 	// configuration has none.
 	witness *witnessSpec
@@ -299,6 +336,9 @@ type engineConfig struct {
 	// kind keeps them at store and registry, as before the member. With it,
 	// store and registry are "".
 	storage *storageSpec
+	// engineUser is the user a signer started as root drops to
+	// (dropRootVersion, ADR-0065; root_drop.go); "" where none is named.
+	engineUser string
 }
 
 // mcpConfig is the `mcp` member (docs/design/mcp-server.md): where the MCP
@@ -322,12 +362,16 @@ type mcpConfig struct {
 	// reaches (ADR-0037), and each acquisition names its platform's scope
 	// identifier; false when not given.
 	scopeFromCaller bool
+	// publicURL is the URL a client POSTs this server's messages to
+	// (engineVersion 53, ADR-0069): /acquire accepts a delegated call's
+	// proof made for it as well as for its own URL; "" when not given.
+	publicURL string
 }
 
 var mcpMembers = map[string]bool{
 	"listen": true, "resource": false, "origins": false,
 	"sessions": false, "idleSeconds": false, "concurrency": false, "callsPerMinute": false,
-	"scope": false, "scopeFrom": false,
+	"scope": false, "scopeFrom": false, "publicURL": false,
 }
 
 // mcpBounds are the four bounds' defaults and ranges, in the note's order.
@@ -417,6 +461,10 @@ type identitySpec struct {
 	issuer   string
 	audience string
 	keys     string // an absolute path to a JSON Web Key Set
+	// keysNamed is keys as the configuration names it, where the start
+	// held the file's way and keys became the path it resolved to
+	// (version 53): what a re-read walks again (holdKeyFile)
+	keysNamed string
 	// callers is callerScopes (version 27); its zero value, the member
 	// absent, is checked with every subject "unscoped".
 	callers callerScopes
@@ -543,7 +591,7 @@ var engineMembers = map[string]bool{
 	"mcp": false, "witness": false, "witnessedBy": false, "sandbox": false, "delegation": false,
 	"sealOpenAtStart": false, "signingKeyVersion": false, "signingPublicKey": false, "signingKeyAlgorithm": false, "acceptOtherHostsOverPlainHTTP": false, "measureSandboxAtStart": false,
 	"receiptSink": false, "retention": false, "keyHistoryVersion": false, "limits": false, "refusalJournal": false,
-	"approvalRecords": false,
+	"approvalRecords": false, "engineUser": false, "receiptKeyWindow": false,
 }
 
 var platformMembers = map[string]bool{
@@ -772,6 +820,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 			cfg.hostRuntime = true
 		}
 	}
+	if cfg.engineUser, err = parseEngineUser(obj, version, cfg.rootSigner); err != nil {
+		return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
+	}
 	listen, err := requireString(obj, "listen")
 	if err != nil {
 		return engineConfig{}, errors.New("engine configuration: listen must be a string")
@@ -807,6 +858,12 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 	for _, name := range names {
 		if err := validPlatformName(name); err != nil {
 			return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
+		}
+		// From platformRereadVersion a name is at most the 256 bytes a
+		// platform-reread entry admits (ADR-0064 §8), so a start never
+		// serves a platform whose re-read gateway verify would reject.
+		if versionAtLeast(version, platformRereadVersion) && len(name) > platformNameBound {
+			return engineConfig{}, fmt.Errorf("engine configuration: a platform name is at most %d bytes from engineVersion %s; one is %d", platformNameBound, platformRereadVersion, len(name))
 		}
 		raw, _ := platforms.get(name)
 		p, err := requireObject(raw, "platform "+name)
@@ -1091,6 +1148,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 	if err := decisionRecordsApart(cfg.decisionRecords, cfg.platforms, nestedAsSpelled); err != nil {
 		return engineConfig{}, err
 	}
+	if cfg.receiptKeyWindow, err = parseReceiptKeyWindow(obj, version, cfg.signingKeyVersion != "", cfg.receiptSink); err != nil {
+		return engineConfig{}, err
+	}
 	if err := approvalRecordsApart(cfg.approvalRecords, cfg.platforms, nestedAsSpelled); err != nil {
 		return engineConfig{}, err
 	}
@@ -1255,6 +1315,19 @@ func parseMCPConfig(v value, version string) (*mcpConfig, error) {
 		}
 		m.resource = s
 	}
+	if _, present := obj.get("publicURL"); present {
+		if !versionAtLeast(version, mcpPublicURLVersion) {
+			return nil, fmt.Errorf("mcp.publicURL is a version-%s member; engineVersion %s has no mcp.publicURL", mcpPublicURLVersion, version)
+		}
+		s, err := requireString(obj, "publicURL")
+		if err != nil {
+			return nil, errors.New("mcp.publicURL must be a string")
+		}
+		if err := validPublicURL(s); err != nil {
+			return nil, fmt.Errorf("mcp.publicURL: %v", err)
+		}
+		m.publicURL = s
+	}
 	if originsValue, present := obj.get("origins"); present {
 		arr, ok := originsValue.(vArray)
 		if !ok {
@@ -1330,6 +1403,11 @@ func requireAbsolutePath(obj *vObject, name string) (string, error) {
 	}
 	return cleanAbsolutePath(name, s)
 }
+
+// platformNameBound is the longest platform name, in bytes, from
+// platformRereadVersion: the bound of a name in a platform-reread entry
+// (rereadPlatformForm).
+const platformNameBound = 256
 
 // validPlatformName is why a platform name cannot be one, or nil: it is a
 // source name's first segment, an environment value and a word an operator
@@ -1927,6 +2005,9 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				scope: p.scope, notRetained: p.notRetained, gcpAsset: newGCPAssetSource(op, p.tokenSource, p.artifactRetained)}
 		} else if b.live != nil {
 			argv := mcpServerArgv(adapter("adapter-mcp"), *b.live, p.credentials["live"], cfg.runtime, p.endpoint, p.name+"/"+b.live.name, append(ownerFileArguments(cfg, p, b.live), approvedArguments(cfg, p, b.live)...)...)
+			// An identity token step's flag in place of the binding's
+			// --bearer (ADR-0067, tokenStepMatch).
+			argv = identityBearerArgv(argv, *b.live, p.tokenStep)
 			// Each as one word, flag=value: a value of "--" as its own word
 			// would be the delimiter the adapter splits its line at.
 			var check []string
@@ -1942,7 +2023,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if len(b.live.command) > 0 {
 				argv = append(append(argv, "--"), b.live.command...)
 			}
-			sources[p.name+"/live"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", binding: p.binding, tools: b.live.tools, check: check, endpoint: b.live.url, descriptorProvenance: platformProvenance(p, b, "live"), approval: approvalOf(p, b.live), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.live), grant: grant, scope: p.scope, notRetained: p.notRetained}
+			sources[p.name+"/live"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", binding: p.binding, tools: b.live.tools, check: check, endpoint: b.live.url, descriptorProvenance: platformProvenance(p, b, "live"), approval: approvalOf(p, b.live), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.live), grant: grant, scope: p.scope, notRetained: p.notRetained, tokenStep: p.tokenStep != nil}
 		}
 		// The write operation, for a platform that allows writes: the
 		// executor is adapter-mcp on the binding's write server with the
@@ -2363,6 +2444,17 @@ func engineRefusals(cfg *engineConfig, host engineHost) ([]string, error) {
 			return nil, fmt.Errorf("storage.connection.file: %v", err)
 		}
 		cfg.storage.file = resolved
+	}
+	// The caller identity key file, from version 53, where a re-read reads
+	// it again (ADR-0064's amendment, F): its way is held as the seed's is,
+	// the file itself owned by root or the signer and written by its owner
+	// alone, and the path the start reads is the resolved one.
+	if versionAtLeast(cfg.version, platformRereadVersion) && cfg.identity != nil {
+		resolved, err := holdKeyFile(cfg.identity.keys, host)
+		if err != nil {
+			return nil, fmt.Errorf("identity.keys: %v", err)
+		}
+		cfg.identity.keysNamed, cfg.identity.keys = cfg.identity.keys, resolved
 	}
 	// The decision-record directory, whose records a write is held to: a
 	// record found there stands for one the runtime wrote only as far as
@@ -3019,7 +3111,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow}
 }
 
 // maxKeySetBytes bounds the issuer's key file.
@@ -3040,7 +3132,14 @@ func loadIdentity(spec *identitySpec) (*identityConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity.keys: %v", err)
 	}
-	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers}, nil
+	// the file as the configuration names it and the digest of the bytes
+	// read: what an identity key re-read holds the key file to
+	// (identity_reread.go)
+	named := spec.keys
+	if spec.keysNamed != "" {
+		named = spec.keysNamed
+	}
+	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers, keysPath: named, keysDigest: rereadDigest(data)}, nil
 }
 
 // loadEngineConfig reads and resolves a configuration file: the file, every
@@ -3051,11 +3150,18 @@ func loadEngineConfig(path string, account func(name string) (int, string, error
 	if err != nil {
 		return engineConfig{}, nil, fmt.Errorf("engine configuration: %v", err)
 	}
+	return loadEngineConfigBytes(path, data, account)
+}
+
+// loadEngineConfigBytes is loadEngineConfig of the bytes data read from
+// path: the bytes a platform re-read digests are the bytes it parses.
+func loadEngineConfigBytes(path string, data []byte, account func(name string) (int, string, error)) (engineConfig, map[string]binding, error) {
 	cfg, err := parseEngineConfig(data)
 	if err != nil {
 		return engineConfig{}, nil, err
 	}
 	cfg.configPath, _ = filepath.Abs(path)
+	cfg.document = data
 	bindings, err := resolveEngineConfig(&cfg, account)
 	if err != nil {
 		return engineConfig{}, nil, err
@@ -3152,6 +3258,9 @@ func resolveEngineConfig(cfg *engineConfig, account func(name string) (int, stri
 		bindings[p.name] = b
 	}
 	if err := validateEngineSandbox(*cfg, bindings); err != nil {
+		return nil, err
+	}
+	if err := holdStoreSocketApart(cfg); err != nil {
 		return nil, err
 	}
 	return bindings, nil

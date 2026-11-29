@@ -92,6 +92,12 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 		label, sessionID, labelMinted = sessionID, id, minted
 	}
+	// the header's session is the body's (ADR-0066): from labelsVersion, the
+	// id the label names in the namespace of none, before the session's state
+	// is read; a label minted here names an id no header can
+	if err := sessionHeaderHeld(keyMembers.sessionHeader, sessionID); err != nil {
+		return nil, actRefusal{"session", err.Error()}
+	}
 	if reason := g.sessionOpen(sessionID, asked.value); reason != "" {
 		return nil, actRefusal{"session", reason}
 	}
@@ -100,7 +106,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		return nil, actRefusal{"platform", err.Error()}
 	}
 	source := platform + "/write"
-	spec, known := g.sources[source]
+	sources := g.sourcesNow()
+	spec, known := sources[source]
 	if refusal := g.actPlatformScope(platform, spec, known, asked, who); refusal != nil {
 		return nil, refusal
 	}
@@ -341,7 +348,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		// one key exclusive across processes and restarts on their own.
 		namespace := g.actionNamespaceIn(who, key, spec.scope)
 		defer g.actionLocks.lock(namespace)()
-		fingerprint, err := actionFingerprintWith(platform, tool, arguments, decisionV, citesV, approvals, spec, recovery, g.sources[platform+"/live"])
+		fingerprint, err := actionFingerprintWith(platform, tool, arguments, decisionV, citesV, approvals, spec, recovery, sources[platform+"/live"])
 		if err != nil {
 			return nil, actRefusal{"action-key", err.Error()}
 		}

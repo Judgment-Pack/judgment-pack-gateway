@@ -107,6 +107,20 @@ no refusal of its own is reached; the supported minimum is `--cap-drop ALL --cap
 capabilities: it holds whatever the container runtime gives root, which is a deployment outside
 this note's claim.
 
+**A platform that strips file capabilities.** There the image as built cannot start: `engine`
+holds none of the three. Run it as uid 0 with `"engineUser": "engine"` in the configuration
+(engine version 53, [ADR-0065](../adr/0065-a-signer-started-as-root-drops-to-the-engine-user-on-every-thread.md)).
+Before anything but the configuration is read, the signer drops to `engine` (uid 65532, group
+65532 alone) on every thread, keeping `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` alone in its
+effective, permitted and bounding sets, nothing inheritable or ambient, with its securebits locked.
+It reads every thread's status back before it goes on, and the start says so in one line. The files
+the operator mounts are owned as for the default layout, the state directory `engine`'s. The
+configuration is read again after the drop, so it must be readable by `engine`. Root
+needs `CAP_SETPCAP` besides the three for the drop, which Docker's default set gives. The default
+image does not change. `image-root-drop` runs this layout in CI and reads the kernel's status of
+the process and each thread from the host. What it restores is the start-time claim of the
+non-root layout, no more: a signer holding `CAP_SETUID` can still switch to any user.
+
 **The source sandbox.** The image carries `adapter-sandbox`, through which an engine
 configuration of version 13 or later launches every source, bubblewrap at `/usr/bin/bwrap`, the
 first of the fixed locations the helper looks in, and `/bin/true` for bubblewrap's start check.

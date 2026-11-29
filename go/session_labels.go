@@ -423,8 +423,10 @@ func (g *gatewayService) sessionTaken(scope, id string) (bool, error) {
 // and nowhere else. A label not there, and a namespace the caller does not
 // reach, are answered no such session, with nothing else read: not the
 // registry, and nothing of another scope. A label there seals its session as
-// /seal seals one by its id.
-func (g *gatewayService) sealLabelled(label string, asked requestedScope, reach scopeReach) (map[string]any, error) {
+// /seal seals one by its id, once the session id the request's
+// Gateway-Session header names, where it names one (named), is that
+// session's (ADR-0066).
+func (g *gatewayService) sealLabelled(label, named string, asked requestedScope, reach scopeReach) (map[string]any, error) {
 	if err := requireSession(label); err != nil {
 		return nil, badRequest{err}
 	}
@@ -442,6 +444,9 @@ func (g *gatewayService) sealLabelled(label string, asked requestedScope, reach 
 	}
 	if id == "" {
 		return nil, noSuch
+	}
+	if err := sessionHeaderHeld(named, id); err != nil {
+		return nil, badRequest{err}
 	}
 	out, err := g.sealFor(id, reach)
 	var refused badRequest

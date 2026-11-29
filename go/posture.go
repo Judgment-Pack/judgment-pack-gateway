@@ -66,6 +66,10 @@ const (
 	// under the read-only rule adds (ADR-0045, Amendment A1): each such
 	// source and the scopes it asks for. One with none reports no such line.
 	protectionDelegatedScopes = "delegated-token-scopes"
+	// The line a configuration whose storage names connectorUser adds
+	// (engineVersion 53, pgsocket.go): the store's socket is held to root or
+	// that uid at each connect. One that names none reports no such line.
+	protectionStoreConnector = "store-connector"
 )
 
 // envPostureProbe and the two probe arguments together select the probe
@@ -132,6 +136,12 @@ type postureInput struct {
 	// signing is the key service's key the gateway signs with, which adds
 	// its line; nil, the seed's key, adds none.
 	signing *signingPosture
+	// storeConnector is storage.connectorUser, which adds its line; 0 adds
+	// none.
+	storeConnector int
+	// storeGroup is the gateway's own group, the one the store's socket may
+	// give write to, named with storeConnector.
+	storeGroup int
 	// limits is the configuration's limits (ADR-0057), which adds the
 	// request-limits line and the limits member; nil adds neither.
 	limits *limitsConfig
@@ -141,16 +151,31 @@ type postureInput struct {
 	sharedLimits *sharedState
 	// refusalJournal adds the fixed refusal-journal line; nil adds none
 	refusalJournal *refusalJournalConfig
+	// rootDrop is the drop made at this start (ADR-0065), which adds the
+	// signer-root-drop line; nil adds none. engineUser is the
+	// configuration's member, read to hold the two reads together.
+	rootDrop   *rootDropped
+	engineUser string
 	// unauthenticated is the serving instance's count of unauthenticated
 	// refusals, given to every caller; nil, as gateway posture has, leaves
 	// it out.
 	unauthenticated *int64
+	// configuration is the configuration line a serving gateway of
+	// platformRereadVersion or later adds (platform_reread.go); nil adds none
+	configuration []postureLine
 }
 
 // signingPosture is what posture reads of a key service's signer: the key
 // version's algorithm and the protection level the service answered. It
 // names neither the key version nor the key.
-type signingPosture struct{ alg, level string }
+type signingPosture struct {
+	alg, level string
+	// receiptWindow is receiptKeyWindow in seconds (ADR-0068 §11), 0
+	// where receipts are signed by the key service; notBefore and notAfter
+	// are the current receipt key's window
+	receiptWindow       int
+	notBefore, notAfter string
+}
 
 // signingPostureOf is the posture of the key k signs with: nil for the
 // seed's key, which no line reports.
@@ -184,8 +209,20 @@ func signingKeyLines(s *signingPosture) []postureLine {
 	if s.level == "unstated" || (s.alg == algES256 && s.level != "HSM") {
 		state = posturePartial
 	}
-	return []postureLine{{protectionSigningKey, state, reason}}
+	lines := []postureLine{{protectionSigningKey, state, reason}}
+	if s.receiptWindow > 0 {
+		receipts := fmt.Sprintf("receipts are signed by short-lived keys the key-service key admits, each for at most %d seconds", s.receiptWindow)
+		if s.notBefore != "" {
+			receipts += ", the current one from " + s.notBefore + " to " + s.notAfter
+		}
+		lines = append(lines, postureLine{protectionReceiptKeys, postureEnforced, receipts})
+	}
+	return lines
 }
+
+// protectionReceiptKeys is the line of a gateway whose receipts short-lived
+// keys sign (ADR-0068 §11).
+const protectionReceiptKeys = "receipt-keys"
 
 // listenerReach is what posture reads of the gateway's listener: whether
 // its address is a loopback address, and whether the gateway authenticates
@@ -367,7 +404,7 @@ func hostPosture(in postureInput) postureReport {
 		seedPosture(in),
 		programConfinementPosture(programs),
 		listenerPosture(in),
-	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(append(readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources)...), signingKeyLines(in.signing)...), append(requestLimitsLines(in), refusalJournalLines(in)...)...)...)...),
+	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(append(readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources)...), signingKeyLines(in.signing)...), append(append(append(append(requestLimitsLines(in), refusalJournalLines(in)...), in.configuration...), rootDropLines(in.rootDrop)...), storeConnectorLines(in)...)...)...)...),
 		readOnly: readOnlySourcePostures(in.sources)}
 	if in.limits != nil {
 		report.limits = limitsPosture(in)
@@ -583,11 +620,23 @@ func cmdPosture(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, postureUsage)
 			return 2
 		}
-		var err error
+		// a root process drops to engineUser as serve --config does, so the
+		// report is of the signer that serve would run (ADR-0065)
+		host := osEngineHost()
+		dropped, engineUser, err := rootDropAtStart(args[1], host.euid, host.account)
+		if err != nil {
+			fmt.Fprintln(stderr, "posture:", err)
+			return 1
+		}
 		if in, err = postureOfConfig(args[1], osEngineHost().account); err != nil {
 			fmt.Fprintln(stderr, "posture:", err)
 			return 1
 		}
+		if err := sameEngineUser(engineUser, in.engineUser); err != nil {
+			fmt.Fprintln(stderr, "posture:", err)
+			return 1
+		}
+		in.rootDrop = dropped
 	case strings.HasPrefix(args[0], "--"):
 		fmt.Fprintln(stderr, postureUsage)
 		return 2
@@ -622,8 +671,13 @@ func postureOfConfig(path string, account func(string) (int, string, error)) (po
 	}
 	in := postureInput{configured: true, seed: cfg.seed, sources: deriveSources(cfg, bindings),
 		listener: listenerReach{loopback: listenIsLoopback(cfg.listen), authenticated: cfg.identity != nil}}
+	in.engineUser = cfg.engineUser
 	in.limits = cfg.limits
 	in.refusalJournal = cfg.refusalJournal
+	if cfg.storage != nil {
+		in.storeConnector = cfg.storage.connectorUser
+		in.storeGroup = os.Getegid()
+	}
 	in.callerScopes = "no-identity"
 	if cfg.identity != nil {
 		in.callerScopes = callerScopesMode(&identityConfig{callers: cfg.identity.callers})
@@ -649,3 +703,25 @@ func seedNotNamed(in postureInput) (postureLine, bool) {
 // openSeed opens it, following a link, and without opening it, so a FIFO
 // at the path does not block the report.
 var seedStatPath = os.Stat
+
+// storeConnectorLines is the line storage.connectorUser adds: the uid,
+// beside root, that the store's Unix socket and the process listening on it
+// are held to at each connect (pgsocket.go). A public report names no
+// account, so it says "the connector user" without the uid.
+func storeConnectorLines(in postureInput) []postureLine {
+	if in.storeConnector == 0 {
+		return nil
+	}
+	if !pgSocketPeerChecked {
+		return []postureLine{{protectionStoreConnector, postureNotEnforced,
+			"this platform reports no uid of the process listening on a Unix socket, so the gateway refuses the socket form of the store's connection string here"}}
+	}
+	who, group := fmt.Sprintf("the connector user, uid %d", in.storeConnector), fmt.Sprintf("the gateway's own group, gid %d", in.storeGroup)
+	if in.public {
+		who, group = "the connector user", "the gateway's own group"
+	}
+	return []postureLine{{protectionStoreConnector, postureEnforced,
+		"the store's connection string in its socket form reaches the database only through a Unix socket owned by root or " + who +
+			", in a directory of the same owners, neither a symbolic link, writable by others or owned by a platform's user, the MCP server's or the gateway's own; the directory writable by no group, and the socket by " + group +
+			" alone, of which no platform's user, grant user or the MCP server's user is a member; and with the process listening on it running as the socket's owner, checked at each connect"}}
+}

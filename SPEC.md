@@ -42,6 +42,10 @@ byte.
 registry lines by which a gateway rotates its signing key, which a verifier follows from
 the key it pinned. A registry that holds none is read exactly as before.
 
+**It is normative too for the key admission (§3g), version 1,** from engine configuration version 53:
+the statement by which the gateway's key admits a short-lived key that signs receipts. A store that
+holds none is read exactly as before, and the receipt's form does not change.
+
 **It is normative too for a second signature algorithm (§1.5), ECDSA P-256 (`ES256`),** from
 engine configuration version 40: the member `alg` by which a record names it, and its key, key id
 and signature. A record an Ed25519 key signs is unchanged by it, byte for byte.
@@ -893,6 +897,7 @@ decision record, the policy and any delegation's budget can all change in betwee
 <root>/labels/<hex>.json                        optional: the reference gateway's session labels
                                                 (§3a); a verifier passes the directory over
 <root>/journals/<journal>.jsonl                 optional: one journal entry per line (§3f)
+<root>/key-admissions.jsonl                     optional: one key admission per line (§3g)
 ```
 
 The registry is a separate file: one canonical seal object per line, newline
@@ -1099,7 +1104,7 @@ statuses of the ladder and do not replace it.)
 |---|---|---|
 | 1 | `malformed` | unparseable, duplicate member names, missing `signature`, `callIndex` not an integer, `resultDigest` not of the stated form, or `signature` not hex; for version 3, **any** violation of a structural constraint §1.2a states — a member required absent, a member of another type than stated, a nullable member neither `null` nor of its stated shape, `kind` or `shape` outside its enumeration, the object for the kind missing or its sibling present, a digest or a signature not of its stated form, `pageItems` present and not an array of digests, `requester` `null`, `cites` not an array of objects of the stated shape, `policy` present and not a digest, `action.approvals` present and not of its stated form, `action.approvalsResolved` present and not `true` or present without `action.approvals`, `decision.recordBytes` present and not `"exact"`, `witness` present and not an object whose `origin`, `keyId` and `trail` are each of their stated forms, `delegation` or `reconciler` present and not of its stated form (§11.7), `scope` present and not a string of its stated form, `artifact` present and not the string `"not-retained"` or on a receipt that is not an acquisition — and never a relational one but the comparisons within one receipt that §11.7 states: `caller` `null` or naming another issuer or subject than `delegation.subject`, an action's `requester` likewise, and `reconciler` on a receipt that is not an acquisition carrying `reconciliation` |
 | 2 | `unsupported-version` | `receiptVersion` is neither `"2"` nor `"3"` |
-| 3 | `key-mismatch` | `keyId` is not the key id of a key the verifier reached (§3b): the key it pinned, or a key a rotation it followed rotated to |
+| 3 | `key-mismatch` | `keyId` is not the key id of a key the verifier reached (§3b): the key it pinned, or a key a rotation it followed rotated to; nor of a key an admission that loads admits at the receipt's `servedAt` (§3g) |
 | 4 | `signature-mismatch` | the signature does not verify, under the key `keyId` names, over the input §1.2 or §1.2a defines for the receipt's version |
 | 5 | `misfiled` | the filename stem is not `callIndex`, **or** `sessionId` is not the directory name |
 | 6 | `authority-mismatch` | `authority` is not the expected authority |
@@ -1130,7 +1135,8 @@ Per session, over the receipts that passed:
 - otherwise each `prevSignature` must name the previous receipt's `signature`,
   each receipt's `receiptVersion` must equal the session head's
   (`callIndex` 0), and each receipt's key must be the key of the receipt before
-  it or a key the walk of §3b reached after that one, and the **first** break of
+  it or a key the walk of §3b reached after that one (a key an admission admits stands, for this, at
+  the place of the key that signed its admission, §3g), and the **first** break of
   any of these kinds, walking the passing
   receipts in index order, reports one **`chain-broken`** for the session — the
   session-level finding, with `callIndex` `null`, exactly as a `prevSignature`
@@ -2104,6 +2110,75 @@ in a refusal journal, or a refusal body in `operator`, does not load.
 The call's entry in the operator journal is written as ADR-0056, section 5, sets out, by `retain`,
 `seal-open` and `store rotate` as by the commands of §6.
 
+## 3g. The key admission
+
+From engine configuration version 53, a gateway configured with `receiptKeyWindow` signs its receipts
+with a short-lived key it holds in memory. Its own key, the key-service key (§1.5, ADR-0050), admits
+each such key by a signed statement, the **key admission**
+(`docs/adr/0068-receipts-signed-by-a-short-lived-key-the-key-service-key-admits.md`). A receipt's form
+is unchanged. Its `keyId` names the admitted key, and its `alg` is the admitted key's.
+
+**The statement.** One canonical line (§1.1) of exactly these members:
+
+| Member | Form |
+|---|---|
+| `admissionVersion` | the string `"1"` |
+| `kind` | the string `"key-admission"` |
+| `keyId` | 32 lowercase hexadecimal characters: the key id of the key that signed the statement |
+| `alg` | optional: the string `"ES256"`, present exactly when the signing key is a P-256 key (§1.5); the admitted key is then a P-256 key too |
+| `admittedKey` | the admitted key: 64 lowercase hexadecimal characters, its 32 bytes; 66 in a statement holding `alg`, its compressed point; held to its algorithm's key rule |
+| `admittedKeyId` | 32 lowercase hexadecimal characters: the key id of `admittedKey` |
+| `instance` | 32 lowercase hexadecimal characters: the process that holds the admitted key |
+| `notBefore`, `notAfter` | `YYYY-MM-DDThh:mm:ssZ` in UTC, each an instant the calendar holds, `notBefore` before `notAfter` |
+| `windowBound` | an integer from 1 to 3600: the configured window, in seconds |
+| `signature` | 128 lowercase hexadecimal characters: Ed25519, or ES256 where the statement holds `alg` |
+
+`signature` is made over `"judgment-pack-gateway/key-admission/1:"` followed by `canon` of the record
+without `signature`, every other member kept. The prefix is the statement's own: no other kind's
+signature verifies as an admission's, and no admission's verifies as another kind's.
+
+**Where it is kept.** The filesystem kind writes it to `<root>/key-admissions.jsonl`, one statement per
+line, durably and before the first receipt the admitted key signs. The PostgreSQL kind writes it as
+the document `key-admission.<admittedKeyId>` of no scope. It is made once, so no two instances admit
+one key id. A gateway whose `receiptSink` is named delivers it, under `deliveryVersion` `"3"`, as the
+envelope of kind `"key-admission"` whose member `admission` is the statement. The sink acknowledges it
+before the first receipt it admits is signed. `GET /publickey/admission/{keyId}` answers the line
+(§6).
+
+**When it loads.** A verifier reads the store's admissions after the walk of §3b, and loads one when
+all of these hold:
+
+1. it parses as one object holding exactly its members, each of its form;
+2. its `keyId` names a key the walk reached: the key pinned, or a key a followed rotation reached;
+3. its `alg` names that key's algorithm, Ed25519 where it holds none;
+4. its signature verifies under that key over its input above;
+5. `admittedKeyId` is the key id of `admittedKey` (§1.2, §1.5);
+6. `notAfter` − `notBefore` is at most `windowBound` seconds.
+
+A line that does not load is passed over: it admits nothing and is no finding. Where two lines that
+load name one `admittedKeyId` with different keys, neither admits anything.
+
+**What it admits.** A receipt whose `keyId` is the key id of no key the walk reached passes §1.4
+order 3 when an admission that loads names that `keyId` and covers the receipt's `servedAt`:
+`notBefore` ≤ `servedAt` < `notAfter`. A `servedAt` that is not of the form `YYYY-MM-DDThh:mm:ssZ` is
+covered by no admission. Order 4 then verifies the receipt under `admittedKey`, by the receipt's
+`alg`, which must be the admitted key's. A receipt no admission covers is `key-mismatch`.
+
+- An admitted key stands, wherever keys are ordered by the walk (§1.4's chain rule, §1.3a's removal
+  records, §3's seals), at the place of the key that signed its admission.
+- An admitted key verifies receipts alone. A seal of every form, a rotation or continuation
+  statement, a store continuation, a removal record, a descriptor statement and a journal entry
+  load only under a key the walk reached, as before.
+
+**What it establishes, and what it does not.** An admission establishes that the gateway's key
+admitted the key for the window. The window bounds the `servedAt` a receipt claims, not the time it
+was signed. A key copied out of a gateway's memory signs receipts dated inside its window after the
+window has ended. The registry (§4) finds the sessions such receipts make or lengthen
+(`unregistered-session`, `count-exceeds-seal`), and a verifier of single receipts (§5a) cannot. A
+receipt carried into the specification's dialect is checked there under one profile key and is
+refused when an admitted key signed it (ADR-0068, section 10).
+
+
 ## 4. Registry-anchored verification
 
 `verify_with_registry(verify_store, store_root, key, registry_path, authority)`:
@@ -2699,7 +2774,7 @@ HTTP: the gateway terminates no TLS on either form.
 
 | Method | Path        | Body / result |
 |--------|-------------|---------------|
-| POST   | `/acquire`  | `{session, source, arguments, trail, scope}`, `trail` and `scope` optional → runs the configured source, attests, chains, retains; returns `{result, receipt}` — `{result, receipt, salts}` for a version 3 receipt, below — where `receipt` is the complete receipt object of §1.2 — every member, `keyId` and `signature` included, the same object written under `receipts/<session>/<index>.json`. The response body is ordinary JSON, not the receipt's canonical form: a caller checking the signature canonicalizes the receipt per §1.1 first — a caller holding the binary has `gateway canon` for exactly that — and then applies the coverage rule of §1.2 or §1.2a according to the receipt's `receiptVersion`. No receipt is accepted from the caller. `session` must be a flat token (§3a) or the call is refused `400` before the source runs, and a sealed session is refused `400` before the source runs too — sealed by this gateway process, or, for a session this process does not hold in memory, sealed in the registry (§3) as §4 loads it: a seal whose `keyId` is the gateway's own and whose signature verifies under its public key, an empty registry and any discarded line establishing no seal — so a seal stays final across a restart; a seal made after an interruption (§3c) is such a seal. For such a session, a registry that cannot be read (§4.1) is a refusal too, never taken for the absence of a seal — and so is a registry that is not there, since the gateway made it when it started (§3); a session this process holds is judged by its own record of the seals it wrote, and a seal whose writing failed after the record may have reached the registry leaves that session sealed. A session this process does not hold and the registry does not seal is then looked up in the store, and is refused `400` before the source runs where the store holds a receipt in it — any entry of its directory whose name ends in `.json`, whatever it holds — where the store holds it as anything but a directory, a link included, and where the store cannot show it, which is never taken for empty: a gateway keeps a session's chain in memory, so one another process left open is not continued from the store, whose last receipts may have been taken away (§2), and stays `unregistered-session` (§4 step 3). A session directory that holds no receipt is taken up. Where gateway instances serve one store beside one another (the reference gateway's PostgreSQL storage kind, by its configuration), a session is held by the instance that admitted its first call, which keeps its chain: a session another instance holds while that instance still serves is refused `409` before the source runs, with a fixed sentence that names no instance, and the caller sends the session's calls to the instance that holds it; once that instance has stopped, the session is judged as one another process left open, and one that holds no receipt is taken up. |
+| POST   | `/acquire`  | `{session, source, arguments, trail, scope}`, `trail` and `scope` optional → runs the configured source, attests, chains, retains; returns `{result, receipt}` — `{result, receipt, salts}` for a version 3 receipt, below — where `receipt` is the complete receipt object of §1.2 — every member, `keyId` and `signature` included, the same object written under `receipts/<session>/<index>.json`. The response body is ordinary JSON, not the receipt's canonical form: a caller checking the signature canonicalizes the receipt per §1.1 first — a caller holding the binary has `gateway canon` for exactly that — and then applies the coverage rule of §1.2 or §1.2a according to the receipt's `receiptVersion`. No receipt is accepted from the caller. `session` must be a flat token (§3a) or the call is refused `400` before the source runs, and a sealed session is refused `400` before the source runs too — sealed by this gateway process, or, for a session this process does not hold in memory, sealed in the registry (§3) as §4 loads it: a seal whose `keyId` is the gateway's own and whose signature verifies under its public key, an empty registry and any discarded line establishing no seal — so a seal stays final across a restart; a seal made after an interruption (§3c) is such a seal. For such a session, a registry that cannot be read (§4.1) is a refusal too, never taken for the absence of a seal — and so is a registry that is not there, since the gateway made it when it started (§3); a session this process holds is judged by its own record of the seals it wrote, and a seal whose writing failed after the record may have reached the registry leaves that session sealed. A session this process does not hold and the registry does not seal is then looked up in the store, and is refused `400` before the source runs where the store holds a receipt in it — any entry of its directory whose name ends in `.json`, whatever it holds — where the store holds it as anything but a directory, a link included, and where the store cannot show it, which is never taken for empty: a gateway keeps a session's chain in memory, so one another process left open is not continued from the store, whose last receipts may have been taken away (§2), and stays `unregistered-session` (§4 step 3). A session directory that holds no receipt is taken up. Where gateway instances serve one store beside one another (the reference gateway's PostgreSQL storage kind, by its configuration), a session is held by the instance that admitted its first call, which keeps its chain: a session another instance holds while that instance still serves is refused `409` before the source runs, with a fixed sentence that names no instance and the holding instance in its `Gateway-Instance` header ("Session headers", below), and the caller sends the session's calls to the instance that holds it; once that instance has stopped, the session is judged as one another process left open, and one that holds no receipt is taken up. |
 | POST   | `/seal`     | `{session, scope}`, `scope` optional and read only where some source is fixed to a scope identifier, as `/acquire` reads it ("Caller scope identifiers", below) → seals the session's final count; returns the seal record. A session this process does not hold is refused `400`: one sealed in the registry as sealed, the registry read as for `/acquire` (one that cannot be read refuses), one the store holds receipts in, or holds as anything but a directory, or cannot show, as `/acquire` refuses it — its count is not sealed from the store, for the reason `/acquire` does not continue it; `gateway seal-open`, with the gateway stopped — or, where gateway instances serve one store beside one another, once the instance that held it no longer serves — seals it as a seal made after an interruption (§3c) — and any other as no such session. Where gateway instances serve one store beside one another, a session another instance holds while that instance still serves is refused `409` with the fixed sentence `/acquire` gives, and is not sealed. |
 
 **Request limits (engine configuration version 44, ADR-0057).** Where the configuration carries
@@ -2788,11 +2863,38 @@ written then verifies what is minted now. `gateway verify` takes
 | GET    | `/registry` | → the raw registry bytes, for a verifier to fetch the anchor from the key holder. A registry that cannot be read (§4.1), or that is not there — the gateway made it when it started (§3) — is answered `500`, never as the empty body a verifier reads as no seals; the answer's body is `{"error":"the registry could not be read; the gateway says why on its stderr"}` whatever the reason, naming neither the registry's path nor the platform's error, since a caller needs no token, and the reason is written on the gateway's stderr. |
 | GET    | `/publickey`| → `{algorithm, keyId, publicKey, authority}`: for an Ed25519 key `algorithm` is `"ed25519"` and `publicKey` its 64 lowercase hexadecimal characters, as before; for a P-256 key (§1.5, engine configuration version 40) `algorithm` is `"ES256"`, `publicKey` its compressed point in 66, and `keyId` its key id. The value is the record's `alg` identifier for P-256 and the legacy string `"ed25519"` for Ed25519, which is not an `alg` value and is not changed. Convenience only — a verifier that obtains the key here and then audits this same gateway has checked consistency, not authenticity (§5). |
 | GET    | `/publickey/history` | → canon of `{keyHistoryVersion, keys}`, every key the registry proves the gateway signed under, each later key with the two statements of the rotation to it, carried across a store rotation (§3e). A history that cannot be read or does not hold is answered `500` with `{"error":"the key history could not be read; the gateway says why on its stderr"}`, never in part. |
+| GET    | `/publickey/admission/{keyId}` | → the key admission (§3g) whose `admittedKeyId` is `keyId`, its line without its `0x0A`, from engine configuration version 53 with `receiptKeyWindow`; `404` `{"error":"no admission names the key id"}` where the store holds none, and for a `keyId` not of 32 lowercase hexadecimal characters. |
 
 A `source` is an operator-configured subprocess that reads the canonical arguments on
 stdin and emits a JSON result on stdout. The gateway attaches no transport of its own
 — it attests whatever bytes a configured source returns, which is exactly the inline
 core's boundary: **proof of the bytes, not proof of their truth.**
+
+**Session headers (ADR-0066).** Every `/acquire` or `/act` answered `200` names the session id its
+receipt carries (`receipt.sessionId`; from labelsVersion the minted id, never the label) in the
+response header `Gateway-Session`, and, where gateway instances serve one store beside one
+another, the answering instance, which holds the session, in `Gateway-Instance` (its form below);
+a `/seal` answer and a refusal name neither. A request to
+`/acquire`, `/act` or `/seal` may name a session id in the request header `Gateway-Session`. Sent
+more than once, or not a flat token of §3a, it is refused `400`
+`{"error": "the Gateway-Session header must be sent once, naming one session id of the form ^[A-Za-z0-9._-]{1,128}$"}`
+after the token and a caller of one scope's charge and before the body is read (`/act`: with
+`"refusedAt": "session"`, after its step 3a). The body's `session` stays required: a header names
+no session the body does not. Where both name one, the header must name the session the body names
+-- the body's `session`, byte for byte, or from labelsVersion the session id the label names in
+its namespace -- or the request is refused `400`
+`{"error": "the Gateway-Session header names another session than the request's session member: a request names one session, so send the header with the session id the session member names, or send no header"}`
+(`/act`: at the session step), a sentence that names neither, before the registry, the store, the
+admission or the source: on `/acquire` once the caller's reach holds the source's scope and the
+label is looked up there; on `/seal` before anything is read, or from labelsVersion once the label
+is found in a namespace the caller reaches. A label's first call names no id, and is refused with
+a header. Where gateway instances serve one store beside one another, the `409` of a session
+another instance holds carries `Gateway-Instance`: that instance's identifier in the database's
+start lease, `instance-` and 32 lowercase hexadecimal digits, drawn at random at its start, which
+names no host and grants nothing; its sentence still names no instance. It is answered only to a
+caller whose reach holds the session's scope, since a session of a scope the caller does not reach
+is answered as before (`400` of another scope on `/acquire`, `no such session` on `/seal`) and
+before the holder is read. No receipt, seal, registry line or verifier reads either header.
 
 ### Caller scope identifiers
 
@@ -2831,7 +2933,7 @@ configuration does not grant its subject`; neither names a scope identifier or t
 They, and the claim's form refusal, are answered before the route reads the request on every
 route that takes a token, but the witness's `/witness/*` routes: those verify the token under
 the same identity, do not read the claim, and carry no scope data. `/registry`,
-`/publickey` and `/publickey/history` take no token.
+`/publickey`, `/publickey/history` and `/publickey/admission/{keyId}` take no token.
 A claim wider than the entry is refused, never narrowed. A request under a delegation (§11)
 carries no claim and its subject is the issuing host's statement: it reaches the sources of no
 scope identifier where its subject's claimless token would, and never a scope identifier, unless
@@ -4769,7 +4871,11 @@ string of 1 to 256 bytes, not seen before while a proof of its `iat` could still
 method), `htu`, `iat` (within 60 seconds of the gateway's time either way) and `ath` (the unpadded
 base64url SHA-256 of the credential). `htu` is `"http://"` or `"https://"`, the request's `Host`,
 and the request's path, with no query and no fragment: the gateway serves plain HTTP, and may be
-reached through a proxy that terminates TLS, so either scheme is read. A request may also carry the chain it believes it acts under as the body member
+reached through a proxy that terminates TLS, so either scheme is read. Where the configuration
+names `mcp.publicURL` (engine version 53), `/acquire`, and not `/act`, also accepts a proof whose
+`htu` is exactly that URL, the one a client sends the MCP server's messages to, since the MCP server
+relays a delegated call's proof unchanged; every other claim, and the one memory of `jti`s, are
+the same for both URLs. A request may also carry the chain it believes it acts under as the body member
 `delegation`; the gateway never admits on it, and refuses the call when its `canon` bytes are not
 the bound chain's.
 

@@ -76,6 +76,10 @@ func journalDigest(data []byte) string {
 
 // --- the envelope (ADR-0056 §2, §3) ------------------------------------------
 
+// errJournalPastBound is what an entry past journalLineBound is refused
+// with, as a platform re-read tells it apart (platform_reread.go).
+var errJournalPastBound = errors.New("past the bound")
+
 // signedJournalEntry is an entry of journal, signed through the configured
 // signer, as its line with its 0x0A; a line past the bound is refused.
 func signedJournalEntry(key *signingKey, journal string, ordinal int64, previous, at string, body *vObject) ([]byte, error) {
@@ -99,7 +103,7 @@ func signedJournalEntry(key *signingKey, journal string, ordinal int64, previous
 	obj.set("signature", vString(hex.EncodeToString(signature)))
 	line := canon(obj)
 	if len(line) > journalLineBound {
-		return nil, fmt.Errorf("the journal entry is %d bytes, past the bound of %d", len(line), journalLineBound)
+		return nil, fmt.Errorf("the journal entry is %d bytes, %w of %d", len(line), errJournalPastBound, journalLineBound)
 	}
 	return append(line, '\n'), nil
 }
@@ -142,6 +146,53 @@ var operatorBodies = map[string]map[string]bool{
 	// --unscoped (gateway #611): the journal of the sources of no scope,
 	// named by both members, which are required here
 	refusalJournalResetKind: {"by": true, "refusalJournalBytes": true, "refusalJournalDigest": true},
+	// a platform re-read (ADR-0064 §8): its outcome, the platforms it added
+	// and removed, the file's digest, and on a refusal its reason
+	platformRereadKind: {"outcome": true, "added": true, "removed": true, "config": true, "reason": false},
+	// an identity key re-read (ADR-0064's amendment): its outcome, the key
+	// ids it added and removed, the key file's digest, and on a refusal its
+	// reason
+	identityKeysRereadKind: {"outcome": true, "added": true, "removed": true, "keyFile": true, "reason": false},
+}
+
+// rereadPlatforms is whether v is a re-read body's added or removed: an
+// array of exactly {platform, scope} objects, each platform a name of the
+// form the journal reads (rereadPlatformForm) and each scope a scope
+// identifier, in platform byte order with no name twice.
+func rereadPlatforms(v value) bool {
+	items, isArray := v.(vArray)
+	if !isArray {
+		return false
+	}
+	previous := ""
+	for i, item := range items {
+		obj, isObject := item.(*vObject)
+		if !isObject || !exactMembers(obj, map[string]bool{"platform": true, "scope": true}) || !scopeMember(obj, "scope") {
+			return false
+		}
+		name, ok := memberString(obj, "platform")
+		if !ok || !rereadPlatformForm(name) || i > 0 && name <= previous {
+			return false
+		}
+		previous = name
+	}
+	return true
+}
+
+// rereadPlatformForm is the form a platform name has in a re-read body, as
+// gateway verify and verify-ts both read it: 1 to 256 bytes, no "/", "="
+// or character below U+0020 or U+007F, and no leading or trailing space.
+// The engine's own check of a name (validPlatformName) is narrower.
+func rereadPlatformForm(name string) bool {
+	if len(name) == 0 || len(name) > platformNameBound || strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '=' {
+			return false
+		}
+	}
+	return true
 }
 
 func hexMember(obj *vObject, name string, n int) (string, bool) {
@@ -285,10 +336,34 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			var n int64
 			n, holds = recordCount(body, name)
 			holds = holds && n > 0
-		case "refusalJournalDigest":
+		case "refusalJournalDigest", "config", "keyFile":
 			_, holds = hexMember(body, name, 64)
+		case "outcome":
+			outcome, _ := memberString(body, name)
+			holds = outcome == rereadApplied || outcome == rereadRefused
+		case "added", "removed":
+			v, _ := body.get(name)
+			if kind == identityKeysRereadKind {
+				holds = rereadKeyIDs(v)
+			} else {
+				holds = rereadPlatforms(v)
+			}
+		case "reason":
+			reason, _ := memberString(body, name)
+			if kind == identityKeysRereadKind {
+				holds = identityRereadReasons[reason]
+			} else {
+				holds = rereadReasons[reason]
+			}
 		}
 		if !holds {
+			return false
+		}
+	}
+	// a re-read gives its reason exactly where it was refused (ADR-0064 §8)
+	if kind == platformRereadKind || kind == identityKeysRereadKind {
+		outcome, _ := memberString(body, "outcome")
+		if _, withReason := body.get("reason"); withReason != (outcome == rereadRefused) {
 			return false
 		}
 	}

@@ -241,7 +241,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 258 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 277 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -267,6 +267,14 @@ is not the line before it (`journal-order`); a torn last piece (`journal-torn-ta
 journal is gone, and the operator journal's second entry is `remove-scope`'s, naming no removal
 record (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest` (no
 finding, `journal-from`); and the same entry with `refusalJournalDigest` dropped and signed again
+(`journal-entry-forged`, at ordinal 1). The four `v3-journal-platform-reread*` vectors are
+`v3-journal-holds` with a second operator entry, a platform re-read's (ADR-0064 §8): one applied,
+adding and removing a platform, and one refused, naming its reason (each no finding,
+`journal-from`); and the applied entry with a `reason` added, and with its `added` out of
+platform byte order, each signed again (`journal-entry-forged`, at ordinal 1). The two
+`v3-journal-identity-keys-reread*` vectors are `v3-journal-holds` with a second operator entry, an
+identity key re-read's (ADR-0064's amendment): one applied, adding one key id and removing another
+(no finding, `journal-from`); and the same entry with its `added` out of byte order, signed again
 (`journal-entry-forged`, at ordinal 1). They cover: a valid sealed version 3 session; an action receipt whose
 citation and decision record both resolve; `citation-unresolved` for a wrong
 signature; `malformed` for the right signature cited in another case, since a
@@ -358,6 +366,19 @@ carries no `reconciliation`. A verifier written before the members (v0.23.0, in 
 TypeScript) answers `ok` for every one of them but the tampered member, and reads `caller` as
 naming the subject: that is the compatibility §11.7 states, and these vectors hold the readers
 that know the members to more.
+
+Ten, `v3-admission-*`, are the key admission's (`SPEC.md` §3g; ADR-0068): receipts signed by a
+short-lived key that the pinned key admits in `key-admissions.jsonl`. `admits-the-receipt` and
+`renewal-overlap` verify `ok`. `absent`, `forged`, `signer-not-reached`, `key-id-not-the-keys`,
+`window-over-its-bound` and `bound-over-the-ceiling` each break one load condition, so no admission
+loads and every receipt is `key-mismatch`. `served-before-the-window` and `served-at-the-window-end`
+each put one receipt's `servedAt` outside the window, and that receipt alone is `key-mismatch`.
+
+Three, `v3-admission-es256-*`, are the same under ECDSA P-256 (ADR-0053): they give
+`"publicKeyAlg": "ES256"` and pin `TEST-P256-PUBLIC-KEY`, which admits a short-lived P-256 key by
+an admission carrying `alg: "ES256"`, and the seal is the pinned key's. `admits-the-receipt` is `ok`;
+`forged`, signed by another P-256 key, admits nothing; `served-at-the-window-end` refuses its second
+receipt alone.
 
 Two, `v3-call-ref-valid` and `v3-call-ref-absent`, are a call reference's (`SPEC.md` §1.2a,
 `callRef`; ADR-0060), made from `v3-scope-valid`'s session without its scope by a signer that, like

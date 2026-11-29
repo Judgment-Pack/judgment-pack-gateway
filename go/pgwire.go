@@ -6,7 +6,8 @@ package main
 // standard library alone (ADR-0001, boundary_test.go), so the kind cannot
 // take a driver: this file is the part of one it uses, and no more.
 //
-// What it does: a TCP connection, TLS through the protocol's SSLRequest with
+// What it does: a TCP connection, or one to a connector's Unix socket whose
+// owner it checks at each connect (pgsocket.go), TLS through the protocol's SSLRequest with
 // the server's certificate checked against its host name (or no TLS at all,
 // to a loopback host only, and only once the connection's remote address is
 // a loopback address), the SCRAM-SHA-256 login with the server's
@@ -86,6 +87,13 @@ type pgDSN struct {
 	tls            bool
 	rootCertFile   string
 	connectTimeout time.Duration
+	// socketDir is the socket form's host=, an absolute directory, or ""
+	// for a host over TCP (engineVersion 53, pgsocket.go). Only there may
+	// password be "".
+	socketDir string
+	// socket is who may own that socket, which storageConnection gives a
+	// string of the socket form; a connect with none is refused.
+	socket *pgSocketPolicy
 }
 
 const pgDSNPrinted = "(the store's connection string)"
@@ -95,11 +103,20 @@ func (pgDSN) GoString() string { return pgDSNPrinted }
 
 // errPgDSN is the one sentence a connection string out of form is refused
 // with: it quotes nothing of the string.
-var errPgDSN = errors.New("the store's connection string is not a postgresql:// URL naming a host, a user, a password and a database, with sslmode verify-full or, to a loopback host, disable, and no other parameter than sslrootcert and connect_timeout")
+var errPgDSN = errors.New("the store's connection string is not a postgresql:// URL naming a host, a user, a password and a database, with sslmode verify-full or, to a loopback host, disable, and no other parameter than sslrootcert and connect_timeout, nor one of the socket form: no host before the path, host= an absolute directory, sslmode=disable, and a password or none")
+
+// errPgNoPassword is the refusal of a connection string over TCP that gives
+// no password: the sentence above, and where a login without one is
+// admitted.
+var errPgNoPassword = fmt.Errorf("%w; a login without a password is admitted only in the socket form, host= the directory of a Unix socket the gateway verifies the owner of (engineVersion %s, docs/postgresql-store.md, \"The socket form\")", errPgDSN, storeSocketLoginVersion)
 
 // parsePgDSN reads a connection string of the URL form,
-// postgresql://user:password@host:port/database?sslmode=...: the one form
-// the kind takes. A parameter it does not read is refused, never ignored.
+// postgresql://user:password@host:port/database?sslmode=..., or of its
+// socket form, postgresql://user[:password]@[:port]/database?host=/dir&sslmode=disable
+// (pgsocket.go): the two forms the kind takes. A parameter it does not read
+// is refused, never ignored. Whether the configuration's engineVersion
+// admits the socket form, and who may own the socket, storageConnection
+// decides.
 func parsePgDSN(text string) (pgDSN, error) {
 	text = strings.TrimSpace(text)
 	u, err := url.Parse(text)
@@ -107,24 +124,41 @@ func parsePgDSN(text string) (pgDSN, error) {
 		return pgDSN{}, errPgDSN
 	}
 	d := pgDSN{host: u.Hostname(), port: u.Port(), user: u.User.Username(), tls: true, connectTimeout: pgDefaultConnect}
-	d.password, _ = u.User.Password()
+	var passwordGiven bool
+	d.password, passwordGiven = u.User.Password()
 	d.database = strings.TrimPrefix(u.Path, "/")
 	if d.port == "" {
 		d.port = pgDefaultPort
 	}
-	// a password is required: a login without one has the server prove
-	// nothing of itself (no SCRAM exchange), so under sslmode=disable
-	// nothing would tell the gateway's server from another (#440); a
-	// password of only spaces is no password either
-	if d.host == "" || d.user == "" || strings.TrimSpace(d.password) == "" || d.database == "" || strings.Contains(d.database, "/") ||
-		strings.ContainsRune(d.user+d.database+d.password, 0) {
-		return pgDSN{}, errPgDSN
-	}
-	if n, err := strconv.Atoi(d.port); err != nil || n < 1 || n > 65535 {
-		return pgDSN{}, errPgDSN
-	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
+		return pgDSN{}, errPgDSN
+	}
+	if values, given := query["host"]; given {
+		// the socket form: the directory alone names where the server is,
+		// so a host before the path besides it is refused, not chosen
+		// between
+		if len(values) != 1 || d.host != "" || !pgSocketDirForm(values[0]) {
+			return pgDSN{}, errPgDSN
+		}
+		d.socketDir = values[0]
+		delete(query, "host")
+	}
+	// a password given is never blank: one of only spaces is no password,
+	// and a string that writes the separator with nothing after it is out
+	// of form, not a login without one
+	if (d.host == "" && d.socketDir == "") || d.user == "" || d.database == "" || strings.Contains(d.database, "/") ||
+		(passwordGiven && strings.TrimSpace(d.password) == "") || strings.ContainsRune(d.user+d.database+d.password, 0) {
+		return pgDSN{}, errPgDSN
+	}
+	// over TCP a password is required: a login without one has the server
+	// prove nothing of itself (no SCRAM exchange), so under sslmode=disable
+	// nothing would tell the gateway's server from another, and any local
+	// process could have bound a loopback port (#440, #646)
+	if !passwordGiven && d.socketDir == "" {
+		return pgDSN{}, errPgNoPassword
+	}
+	if n, err := strconv.Atoi(d.port); err != nil || n < 1 || n > 65535 {
 		return pgDSN{}, errPgDSN
 	}
 	for name, values := range query {
@@ -157,7 +191,13 @@ func parsePgDSN(text string) (pgDSN, error) {
 			return pgDSN{}, errPgDSN
 		}
 	}
-	if !d.tls && !pgLoopback(d.host) {
+	// the socket form is sslmode=disable, said: a PostgreSQL server offers
+	// no TLS on a Unix socket, and the connector carries TLS to the
+	// database, so verify-full there would be refused at every connect
+	if d.socketDir != "" && d.tls {
+		return pgDSN{}, errPgDSN
+	}
+	if !d.tls && d.socketDir == "" && !pgLoopback(d.host) {
 		return pgDSN{}, errPgDSN
 	}
 	if !d.tls && d.rootCertFile != "" {
@@ -286,11 +326,17 @@ func pgConnect(d pgDSN, deadline time.Time) (*pgConn, error) {
 	if until := time.Now().Add(d.connectTimeout); until.Before(deadline) {
 		deadline = until
 	}
-	raw, err := pgDial(net.JoinHostPort(d.host, d.port), deadline)
-	if err != nil {
+	var raw net.Conn
+	var err error
+	if d.socketDir != "" {
+		// held to its owner at each connect; nothing is sent otherwise
+		if raw, err = pgDialSocket(d, deadline); err != nil {
+			return nil, err
+		}
+	} else if raw, err = pgDial(net.JoinHostPort(d.host, d.port), deadline); err != nil {
 		return nil, pgTransport(err)
 	}
-	if !d.tls && !pgPeerIsLoopback(raw.RemoteAddr()) {
+	if !d.tls && d.socketDir == "" && !pgPeerIsLoopback(raw.RemoteAddr()) {
 		raw.Close()
 		return nil, &pgTransportError{"sslmode=disable reached a remote address that is not a loopback address; nothing was sent"}
 	}
@@ -485,6 +531,11 @@ func (c *pgConn) startup(d pgDSN) error {
 					// refused, as libpq's require_auth=scram-sha-256 does
 					return &pgTransportError{"the server admitted the login without the password exchange the connection string asks for"}
 				}
+				if scram == nil && d.socketDir == "" {
+					// a login without a password is admitted through the
+					// socket the store is held to alone (parsePgDSN)
+					return &pgTransportError{"the server admitted a login without a password other than through the socket form"}
+				}
 				if scram != nil && !scram.verified {
 					return &pgTransportError{"the server ended the login before it proved it holds the password's verifier"}
 				}
@@ -492,6 +543,9 @@ func (c *pgConn) startup(d pgDSN) error {
 			case 10: // AuthenticationSASL
 				if scram != nil {
 					return &pgTransportError{"the server asked for a second login exchange"}
+				}
+				if d.password == "" {
+					return &pgTransportError{"the server asks for a password exchange, and the connection string gives no password"}
 				}
 				if !pgOffers(body[4:], "SCRAM-SHA-256") {
 					return &pgTransportError{"the server offers no SCRAM-SHA-256 login"}
