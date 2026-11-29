@@ -526,14 +526,15 @@ class ConfigurationTest(unittest.TestCase):
         required = {job['name'] for job in self.spec['jobs'].values()}
         self.assertEqual(set(names), required | set(self.spec.get('skipped_jobs', [])))
         self.assertEqual(self.spec.get('skipped_jobs', []), [])
-        # The go matrix is three native operating systems, never one, Windows in shards.
+        # The go matrix is three native operating systems, never one, macOS and Windows in shards.
         self.assertEqual(sorted(values['os'] for values in legs(self.ci['jobs']['go'])),
-                         ['macos-latest', 'ubuntu-latest', 'windows-latest', 'windows-latest'])
+                         ['macos-latest', 'macos-latest', 'ubuntu-latest', 'windows-latest', 'windows-latest'])
 
-    def test_the_windows_shards_test_the_core_once_and_the_other_legs_whole(self):
-        """Each leg runs the core's tests by one step: `go test -timeout 30m ./...`, or on Windows one shard of
-        the script's split, the shards being 1 to N of its --of N. The sandbox boundary tests run
-        once on each operating system."""
+    def test_the_shards_test_the_core_once_and_the_linux_leg_whole(self):
+        """Each leg runs the core's tests by one step: on Linux `go test -timeout 30m ./...`, on macOS
+        and Windows one shard of the script's split, the shards being 1 to N of its --of N, under
+        the leg names and evidence keys `· shard K of N` and `-K`. The sandbox boundary tests run
+        once on each operating system, in the first shard."""
         go = self.ci['jobs']['go']
         steps = {step['name']: step for step in go['steps']}
         whole, shard = steps['Tests'], steps['Tests, one shard of two']
@@ -541,19 +542,29 @@ class ConfigurationTest(unittest.TestCase):
         command = shard['run']
         self.assertEqual(option(command, '--dir'), ['go'])
         self.assertEqual(option(command, '--shard'), ['${SHARD}'])
-        self.assertEqual(shard['env'], {'SHARD': '${{ matrix.shard }}'})
+        self.assertEqual(shard['env'], {'PYTHON': "${{ runner.os == 'Windows' && 'python' || 'python3' }}",
+                                        'SHARD': '${{ matrix.shard }}'})
         self.assertEqual(shard.get('working-directory'), '.')
-        self.assertTrue(command.startswith('python .github/go_test_shard.py '))
+        self.assertTrue(command.startswith('"${PYTHON}" .github/go_test_shard.py '))
         count = int(option(command, '--of')[0])
-        windows = [values for values in legs(go) if values['os'] == 'windows-latest']
-        self.assertEqual(sorted(values['shard'] for values in windows), [str(k) for k in range(1, count + 1)])
+        sharded = ('macos-latest', 'windows-latest')
+        for os_label in sharded:
+            with self.subTest(os=os_label):
+                mine = [values for values in legs(go) if values['os'] == os_label]
+                self.assertEqual(sorted(values['shard'] for values in mine), [str(k) for k in range(1, count + 1)])
+                for values in mine:
+                    self.assertEqual((values['part'], values['key']), (
+                        ' · shard %s of %d' % (values['shard'], count), '-' + values['shard']))
         sandbox = {}
         for values in legs(go):
             with self.subTest(leg=expand(go['name'], values)):
                 ran = [step['name'] for step in (whole, shard) if runs_on_leg(step.get('if'), values)]
-                self.assertEqual(ran, ['Tests, one shard of two' if values['os'] == 'windows-latest' else 'Tests'])
+                self.assertEqual(ran, ['Tests, one shard of two' if values['os'] in sharded else 'Tests'])
+                if values['os'] not in sharded:
+                    self.assertEqual((values['part'], values['key']), ('', ''))
                 if runs_on_leg(steps['Native sandbox boundary tests'].get('if'), values):
                     sandbox[values['os']] = sandbox.get(values['os'], 0) + 1
+                    self.assertEqual(values['shard'], '1')
         self.assertEqual(sandbox, {'ubuntu-latest': 1, 'macos-latest': 1, 'windows-latest': 1})
 
     def test_the_macos_leg_runs_on_main_and_nightly_and_no_leg_else_drops_out(self):
@@ -563,7 +574,7 @@ class ConfigurationTest(unittest.TestCase):
         go = self.ci['jobs']['go']
         on_push = sorted(expand(go['name'], values) for values in legs(go, 'push'))
         macos = [name for name in on_push if name.startswith('macos-latest')]
-        self.assertEqual(len(macos), 1)
+        self.assertEqual(macos, ['macos-latest · Go 1.26 · shard 1 of 2', 'macos-latest · Go 1.26 · shard 2 of 2'])
         for event, has_macos in (('push', True), ('schedule', True), ('pull_request', False),
                                  ('merge_group', False)):
             with self.subTest(event=event):

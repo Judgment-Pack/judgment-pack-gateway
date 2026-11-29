@@ -149,7 +149,7 @@
     "ci": {
       "$comment": [
         "Only a push to main is evidence: ci.yml has no dispatch, so the fresh route is a re-run of all jobs of main's run.",
-        "Every job and every matrix leg is required; none is skipped on main. The go legs include native adapter sandbox boundary tests (on Windows in the first shard) and run the workflow's own steps; the Windows leg runs the core's tests in two shards, each a leg of its own,",
+        "Every job and every matrix leg is required; none is skipped on main. The go legs include native adapter sandbox boundary tests (on Windows and macOS in the first shard) and run the workflow's own steps; the Windows and macOS legs run the core's tests in two shards each, each shard a leg of its own,",
         "not dev.json's, so their checks are none: the job's success is the API's, and the evidence adds the leg's",
         "platform and toolchain. The two check lanes run every dev.json check between them, each check in one lane, and each lane every setup step: a lane's evidence is its setup steps, the check job's every check's result, read from the lanes' summaries."
       ],
@@ -199,8 +199,17 @@
           "profile": "go-linux",
           "checks": []
         },
-        "go-macos-latest": {
-          "name": "macos-latest · Go 1.26",
+        "go-macos-latest-1": {
+          "name": "macos-latest · Go 1.26 · shard 1 of 2",
+          "job_id": "go",
+          "labels": [
+            "macos-latest"
+          ],
+          "profile": "go-macos",
+          "checks": []
+        },
+        "go-macos-latest-2": {
+          "name": "macos-latest · Go 1.26 · shard 2 of 2",
           "job_id": "go",
           "labels": [
             "macos-latest"
