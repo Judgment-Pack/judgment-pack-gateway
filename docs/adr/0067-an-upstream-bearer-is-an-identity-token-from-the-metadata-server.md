@@ -106,6 +106,12 @@ process the one that asks the metadata server.
   against a process that asks the metadata server itself.
 - Bad, because the operator still writes a `sealKey` into the live credentials file. It is a seal
   key and not a credential the upstream takes, and it can be generated at the start of the instance.
+- Bad, because the runs that are not acquisitions, the check of an identity-token binding and the
+  reconcile or capture of its descriptors, take no token from the signer. The engine gives them the
+  source's command line with `--identity-token-audience` and no sealed token, so the adapter,
+  running as the platform's user, fetches the token from the metadata server in that run. The
+  signer holds no token for them, and the fetch is no acquisition and makes no receipt. Their
+  failures are those of decision 9, and no token is cached or evicted by them.
 - IPv6-only compute is not served, as in ADR-0043.
 
 ## More information
