@@ -1239,6 +1239,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 				return refusal(reasonSetup, err)
 			}
 			st := newStoreOnWith("", view.artifacts(), view.receipts(), g.store.seed, g.store.signing, g.authority)
+			st.receiptKeys = g.store.receiptKeys // the instance's one ring (ADR-0068 §8)
 			if err := holdStoreUnderKey(st, g.registry); err != nil {
 				discard()
 				return refusal(reasonSetup, fmt.Errorf("scope %s: %w", key, err))
