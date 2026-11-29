@@ -65,6 +65,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var headers repeated
 	fs.Var(&headers, "header", "NAME=VALUE sent on every request; may be given more than once")
 	paths := fs.String("paths", "", "the only paths a request may name, comma-separated (required)")
+	alnumIDCase := fs.String("alnum-id-case", "", "mixed has a path's {alnumId} segment admit upper-case letters too, case preserved (ADR-0045, Amendment A2); without it {alnumId} is lowercase letters and digits alone")
 	methods := fs.String("methods", "POST", "the methods a request may name, comma-separated: GET, POST")
 	maxOutput := fs.Int64("max-output", 1<<20, "bound on the envelope in bytes; keep it at or below the gateway's --source-max-output")
 	timeout := fs.Duration("timeout", 20*time.Second, "time allowed for the request. The gateway's source timeout (thirty seconds by default, or the --source-timeout given that source) starts before the adapter does, so keep this under it, with further margin for that start and for the adapter's report: the margin is what a request reaching this deadline needs to be reported rather than killed")
@@ -92,7 +93,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 || *endpoint == "" || *paths == "" {
-		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only]]")
+		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only]]")
 		return 2
 	}
 	if *checkPath != "" && !*check {
@@ -108,8 +109,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "adapter-http:", err)
 		return 2
 	}
+	if *alnumIDCase != "" && *alnumIDCase != "mixed" {
+		fmt.Fprintln(stderr, "adapter-http: --alnum-id-case is mixed")
+		return 2
+	}
 	cfg := httpsource.Config{
-		Endpoint: *endpoint, Credentials: *credentials, Bearer: *bearer, CredentialHeader: *credentialHeader,
+		MixedCaseIDs: *alnumIDCase == "mixed",
+		Endpoint:     *endpoint, Credentials: *credentials, Bearer: *bearer, CredentialHeader: *credentialHeader,
 		Headers: headers, Paths: split(*paths), Methods: split(*methods), MaxOutput: *maxOutput, CAFile: *caFile,
 		CheckPath: *checkPath, ErrorCodes: errorCodes,
 	}

@@ -36,6 +36,14 @@ const (
 	// httpTemplatesVersion is the engine version from which an http path
 	// may be a template.
 	httpTemplatesVersion = "31"
+	// httpAlnumIDPlaceholder is ADR-0045's placeholder of letters and
+	// digits.
+	httpAlnumIDPlaceholder = "{alnumId}"
+	// mixedCaseIDVersion is the engine configuration version from which
+	// {alnumId} admits upper-case letters too, case preserved (ADR-0045,
+	// Amendment A2): 53, the version delegatedScopeRuleVersion is, which
+	// engine.go lists in engineVersions for both.
+	mixedCaseIDVersion = "53"
 )
 
 // httpPlaceholder is a placeholder an http path may carry as a whole
@@ -51,7 +59,7 @@ type httpPlaceholder struct {
 var httpPlaceholders = []httpPlaceholder{
 	{httpIDPlaceholder, httpTemplateCheckID, httpTemplatesVersion, isGUID},
 	{"{numericId}", "0", delegatedTokenVersion, isNumericID},
-	{"{alnumId}", "0", delegatedTokenVersion, isAlnumID},
+	{httpAlnumIDPlaceholder, "0", delegatedTokenVersion, isAlnumID},
 }
 
 // isNumericID is whether s is 1 to 32 ASCII digits and nothing else.
@@ -75,6 +83,20 @@ func isAlnumID(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		if !('0' <= s[i] && s[i] <= '9' || 'a' <= s[i] && s[i] <= 'z') {
+			return false
+		}
+	}
+	return true
+}
+
+// isMixedCaseAlnumID is whether s is 1 to 64 ASCII letters of either case
+// and digits and nothing else: {alnumId} from mixedCaseIDVersion.
+func isMixedCaseAlnumID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !('0' <= s[i] && s[i] <= '9' || 'a' <= s[i] && s[i] <= 'z' || 'A' <= s[i] && s[i] <= 'Z') {
 			return false
 		}
 	}
@@ -155,27 +177,34 @@ func isGUID(s string) bool {
 // paths: equal to a fixed one, or to a template in every segment but the
 // {id} one, which is a GUID. A path so admitted is as well formed as the
 // binding's own, which httpPathProblem held.
-func httpPathAdmitted(paths []string, path string) bool {
+func httpPathAdmitted(paths []string, path string, mixedCaseIDs bool) bool {
 	for _, configured := range paths {
-		if httpTemplateMatches(configured, path) {
+		if httpTemplateMatches(configured, path, mixedCaseIDs) {
 			return true
 		}
 	}
 	return false
 }
 
-func httpTemplateMatches(template, path string) bool {
+// httpTemplateMatches is whether path is template's, its placeholder's
+// segment of the placeholder's form; with mixedCaseIDs (mixedCaseIDVersion)
+// {alnumId}'s admits upper-case letters too.
+func httpTemplateMatches(template, path string, mixedCaseIDs bool) bool {
 	if !httpTemplated(template) {
 		return template == path
 	}
 	p := httpPlaceholderOf(template)
+	admits := p.admits
+	if mixedCaseIDs && p.name == httpAlnumIDPlaceholder {
+		admits = isMixedCaseAlnumID
+	}
 	want, got := strings.Split(template, "/"), strings.Split(path, "/")
 	if len(want) != len(got) {
 		return false
 	}
 	for i := range want {
 		if want[i] == p.name {
-			if !p.admits(got[i]) {
+			if !admits(got[i]) {
 				return false
 			}
 		} else if want[i] != got[i] {
@@ -194,7 +223,7 @@ func httpTemplateMatches(template, path string) bool {
 // digits; and a path with no percent sign that is the endpoint's path
 // followed by an admitted one. endpoint is of the endpoint form, which
 // parseHTTPOperation held.
-func httpLinkAdmitted(endpoint string, paths []string, link string) bool {
+func httpLinkAdmitted(endpoint string, paths []string, link string, mixedCaseIDs bool) bool {
 	if link == "" || len(link) > maxHTTPLinkBytes || !visibleASCII(link) || strings.ContainsAny(link, `#\`) {
 		return false
 	}
@@ -231,7 +260,7 @@ func httpLinkAdmitted(endpoint string, paths []string, link string) bool {
 	if !strings.HasPrefix(rawPath, under+"/") {
 		return false
 	}
-	return httpPathAdmitted(paths, rawPath[len(under):])
+	return httpPathAdmitted(paths, rawPath[len(under):], mixedCaseIDs)
 }
 
 // httpEffectivePort is the port a URL of the scheme reaches: the one

@@ -67,6 +67,10 @@ type Config struct {
 	// each exactly as it will be sent under the endpoint, or a template
 	// whose one {id} segment a GUID fills (target.go).
 	Paths []string
+	// MixedCaseIDs, --alnum-id-case=mixed, has {alnumId} admit upper-case
+	// letters too, case preserved (ADR-0045, Amendment A2): the engine gives
+	// it from engine version 53. Without it {alnumId} is lowercase alone.
+	MixedCaseIDs bool
 	// Methods are the methods a request may name; POST alone when empty.
 	Methods []string
 	// MaxOutput bounds the envelope in bytes, and so the response body.
@@ -634,13 +638,13 @@ type requestTarget struct {
 func (p *prepared) admits(cfg Config, req Request) (requestTarget, error) {
 	var t requestTarget
 	if req.Link != "" {
-		path, rawQuery, err := linkTarget(p.base, cfg.Paths, req.Link)
+		path, rawQuery, err := linkTarget(p.base, cfg.Paths, req.Link, cfg.MixedCaseIDs)
 		if err != nil {
 			return t, err
 		}
 		t = requestTarget{path: path, rawQuery: rawQuery, link: true}
 	} else {
-		if !pathAdmitted(cfg.Paths, req.Path) {
+		if !pathAdmitted(cfg.Paths, req.Path, cfg.MixedCaseIDs) {
 			return t, fmt.Errorf("path %q is not one this source may request: %v", req.Path, cfg.Paths)
 		}
 		t.path = req.Path

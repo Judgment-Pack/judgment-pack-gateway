@@ -775,6 +775,11 @@ gateway serve ./store gateway.seed gateway:acme ./registry.jsonl --receipt-versi
   and every other segment as written; two placeholders, one within a segment, or any other
   brace are refused, and `--check-path` is a fixed path. `--methods`
   names the methods, `GET` and `POST`, and is `POST` alone by default.
+- `--alnum-id-case mixed`, which the engine gives from engine version 53 to a source whose
+  `--paths` carry `{alnumId}`, has that segment admit ASCII letters of either case and digits, 1
+  to 64, sent as written ([ADR-0045](../docs/adr/0045-a-delegated-subject-token-signed-by-the-credentials-api.md),
+  Amendment A2); without it `{alnumId}` is lowercase letters and digits alone. No other value is
+  taken.
 - `--credentials` is a JSON object of strings, a file the adapter's identity can read and the
   signer's cannot ([SECURITY.md](../SECURITY.md)); it is at most 1 MiB and held to exact member
   names with a duplicate refused, so every value in it is one the redactor knows. Exactly one

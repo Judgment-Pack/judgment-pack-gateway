@@ -2124,7 +2124,9 @@ service-account key is held anywhere the gateway runs
   requested; a 429 or 503 of the metadata server or the credentials API is a throttled answer.
 - **Paths that name a Workspace object.** From this version an http path may carry, in place of
   `{id}`, `{numericId}` (1 to 32 ASCII digits) or `{alnumId}` (1 to 64 lowercase ASCII letters
-  and digits), a whole segment, at most one placeholder of any kind in a path. `{id}` keeps
+  and digits; from engine version 53, letters of either case, case preserved, and adapter-http
+  is handed `--alnum-id-case=mixed`; ADR-0045, Amendment A2), a whole segment, at most one
+  placeholder of any kind in a path. `{id}` keeps
   taking a GUID alone. An address is never a path segment: a request names one in a query
   member (`users?customer=my_customer&query=email:…`, `groups?userKey=…`).
 - **Upgrading.** A file of version 32 or earlier loads and derives its sources as before. Under

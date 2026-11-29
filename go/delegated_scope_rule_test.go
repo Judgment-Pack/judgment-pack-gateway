@@ -142,8 +142,9 @@ func TestDelegatedScopesBelowVersion53AreTheFive(t *testing.T) {
 			}
 		}
 	}
-	// Under the rule the same step differs by the rule's flag and the
-	// scopes posture shows, and by nothing else.
+	// Under the rule the same step differs by the rule's flag, the scopes
+	// posture shows and {alnumId}'s case (mixedCaseIDVersion, the same 53),
+	// and by nothing else.
 	five := "https://www.googleapis.com/auth/admin.reports.audit.readonly"
 	text := delegatedScopeConfig(t, approvalRecordsVersion, five)
 	_, before, err := load(t, text)
@@ -157,6 +158,7 @@ func TestDelegatedScopesBelowVersion53AreTheFive(t *testing.T) {
 	ruled := after["records/live"]
 	ruled.argv = slices.DeleteFunc(slices.Clone(ruled.argv), func(arg string) bool { return arg == "--token-scope-rule=readonly" })
 	ruled.tokenScopes = ""
+	ruled.requestMixedCaseIDs = false
 	if len(ruled.argv) != len(after["records/live"].argv)-1 || !reflect.DeepEqual(before["records/live"], ruled) {
 		t.Fatalf("a version-53 step differs from a version-52 one by more than the rule: %q %q", before["records/live"].argv, after["records/live"].argv)
 	}

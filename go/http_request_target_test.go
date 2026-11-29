@@ -23,6 +23,10 @@ type httpRequestCase struct {
 	PadLinkTo int             `json:"padLinkTo"`
 	Path      *string         `json:"path"`
 	RawQuery  *string         `json:"rawQuery"`
+	// AlnumIDCase, "mixed", holds the case as engine version 53 does,
+	// adapter-http given --alnum-id-case=mixed (ADR-0045, Amendment A2);
+	// absent, as an earlier version does.
+	AlnumIDCase string `json:"alnumIdCase"`
 }
 
 type httpRequestTable struct {
@@ -44,9 +48,17 @@ type httpRequestTable struct {
 
 // spec is the token step's source the case is read under, and its
 // request, the link extended to padLinkTo.
+func (c httpRequestCase) mixedCaseIDs(t *testing.T) bool {
+	t.Helper()
+	if c.AlnumIDCase != "" && c.AlnumIDCase != "mixed" {
+		t.Fatalf("alnumIdCase %q", c.AlnumIDCase)
+	}
+	return c.AlnumIDCase == "mixed"
+}
+
 func (c httpRequestCase) spec(t *testing.T, table httpRequestTable) (sourceSpec, []byte) {
 	t.Helper()
-	spec := sourceSpec{requestEndpoint: table.Endpoint, requestPaths: table.Paths, requestMethods: table.Methods}
+	spec := sourceSpec{requestEndpoint: table.Endpoint, requestPaths: table.Paths, requestMethods: table.Methods, requestMixedCaseIDs: c.mixedCaseIDs(t)}
 	if c.Endpoint != "" {
 		spec.requestEndpoint = c.Endpoint
 	}

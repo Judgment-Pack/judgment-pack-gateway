@@ -815,12 +815,12 @@ func tokenStepAdmits(source string, spec sourceSpec, stdin []byte) error {
 	case hasLink:
 		link, ok := memberString(request, "link")
 		_, hasQuery := request.get("query")
-		if !ok || hasQuery || !httpLinkAdmitted(spec.requestEndpoint, spec.requestPaths, link) {
+		if !ok || hasQuery || !httpLinkAdmitted(spec.requestEndpoint, spec.requestPaths, link, spec.requestMixedCaseIDs) {
 			return refused
 		}
 	default:
 		path, ok := memberString(request, "path")
-		if !ok || !httpPathAdmitted(spec.requestPaths, path) || !httpQueryObject(request) {
+		if !ok || !httpPathAdmitted(spec.requestPaths, path, spec.requestMixedCaseIDs) || !httpQueryObject(request) {
 			return refused
 		}
 	}

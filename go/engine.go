@@ -193,7 +193,10 @@ import (
 // scope under https://www.googleapis.com/auth/, its name ending .readonly,
 // none refused by name, and /posture shows them (ADR-0045, Amendment A1).
 // An earlier version keeps the five scopes, and its sources are derived as
-// before.
+// before. Version 53 (mixedCaseIDVersion; http_request_target.go) also has
+// {alnumId} admit upper-case letters, case preserved, and adapter-http is
+// told so (ADR-0045, Amendment A2); under an earlier version it is
+// lowercase alone. One key, delegatedScopeRuleVersion, lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -1901,7 +1904,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if b.live.http.checkPath != "" {
 				check = []string{"--check-path=" + b.live.http.checkPath}
 			}
-			spec := sourceSpec{argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
+			spec := sourceSpec{argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
 				errorCodes: b.live.http.errorCodes}
 			if p.tokenStep != nil && p.tokenStep.scopesByRule {
 				spec.tokenScopes = p.tokenStep.requestScope
@@ -1910,6 +1913,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				spec.requestEndpoint = b.live.http.endpoint
 				spec.requestPaths = append([]string(nil), b.live.http.paths...)
 				spec.requestMethods = append([]string(nil), b.live.http.methods...)
+				spec.requestMixedCaseIDs = versionAtLeast(cfg.version, mixedCaseIDVersion)
 			}
 			sources[p.name+"/live"] = spec
 		} else if b.live != nil && b.live.gcpAsset != nil {

@@ -144,9 +144,10 @@ Option 4 adds an exchange the platform's compute does not need: it already has a
    33 a binding path may carry, in place of `{id}`, one of two placeholders of their own, each a
    whole segment, at most one placeholder in a path of any kind:
    - `{numericId}`: 1 to 32 ASCII digits and nothing else.
-   - `{alnumId}`: 1 to 64 lowercase ASCII letters and digits and nothing else.
-   Neither admits a character that changes what a path names, an uppercase letter, or the empty
-   segment. They are two names rather than one wider form so a path that takes a number takes
+   - `{alnumId}`: 1 to 64 lowercase ASCII letters and digits and nothing else; from engine
+     version 53, ASCII letters of either case, case preserved (Amendment A2).
+   Neither admits a character that changes what a path names, an uppercase letter (before
+   version 53, for `{alnumId}`), or the empty segment. They are two names rather than one wider form so a path that takes a number takes
    only a number. A binding with either under an earlier engine version is refused by name, as a
    template is under version 30. The engine and the adapter hold a request to them alike, against
    the one table ADR-0040 decided (`testdata/http-requests/cases.json`).
@@ -251,3 +252,24 @@ access.
 Consequence: bad, because a deployment may now ask for any read-only scope its delegation was
 granted, a mailbox's or a drive's among them; what the service account reads is then bounded by
 the administrator's grant and the rule, not by a list this repository reviewed scope by scope.
+
+## Amendment A2: `{alnumId}` admits upper-case letters (gateway #641, engine version 53)
+
+The tower decided (2026-11-29) that `{alnumId}` admits `A-Z` as well. A Workspace customer
+identifier such as `C0…` could not fill a path, and `my_customer` names only the caller's own
+customer.
+
+1. **The form.** From engine version 53 `{alnumId}` is 1 to 64 ASCII letters of either case and
+   digits, and nothing else; the segment is sent as the request wrote it, case preserved. A
+   segment of letters and digits changes what a path names in no case: no `/`, `.`, `%`, `@`,
+   `-`, `_`, non-ASCII letter or empty segment is admitted, and the 64-character bound stands.
+   `{numericId}` and `{id}` are unchanged.
+2. **Earlier versions.** Under version 52 or earlier `{alnumId}` is lowercase alone, as decision
+   9 decided, and a request with an upper-case letter in it is refused, by the engine and by the
+   adapter.
+3. **adapter-http.** The engine hands a source whose binding's paths carry `{alnumId}`
+   `--alnum-id-case=mixed`, last on its command line, from version 53, and holds a token step's
+   request to the same form before a token is obtained. The adapter takes `mixed` alone; without
+   the flag `{alnumId}` is lowercase alone. The request table
+   (`testdata/http-requests/cases.json`) holds the cases of the rule `alnum-id-mixed-case`, read
+   under `alnumIdCase: "mixed"` by both, beside the lowercase cases read without it.
