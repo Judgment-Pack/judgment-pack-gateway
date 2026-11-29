@@ -38,6 +38,13 @@ const platformRereadVersion = "53"
 // file's digest (ADR-0064 §9); a test shortens it.
 var rereadWatchInterval = 5 * time.Second
 
+// rereadOrdinalLost, where a test sets it, is called in each PostgreSQL
+// transaction of a re-read's entry before the insert, with the attempt's
+// number from 1; an error it answers ends that transaction as the insert's
+// would, a unique violation as the journal's next ordinal lost to another
+// instance.
+var rereadOrdinalLost func(attempt int) error
+
 // rereadAppendCut, where a test sets it, fails the operator journal's append
 // of a re-read's entry before anything is written.
 var rereadAppendCut func() error
@@ -780,8 +787,13 @@ func (g *gatewayService) appendRereadEntry(body *vObject) error {
 		return errors.New("the store's kind keeps no operator journal")
 	}
 	var err error
-	for range 3 {
+	for attempt := range 3 {
 		err = kind.ofNoScope().transact(pgWriteCommitted, func(tx pgTx) error {
+			if rereadOrdinalLost != nil {
+				if err := rereadOrdinalLost(attempt + 1); err != nil {
+					return err
+				}
+			}
 			registry, _, err := pgLog{k: kind, name: "registry"}.readTx(tx, 0)
 			if err != nil {
 				return err

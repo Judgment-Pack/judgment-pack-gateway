@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // The platform re-read (ADR-0064) on the PostgreSQL kind: an add under
@@ -180,5 +186,155 @@ func TestTwoPostgresInstancesDisagreeingServeAScopeWhereItIsNamed(t *testing.T) 
 	}
 	if applied != 2 {
 		t.Fatalf("%d applied entries: %v", applied, bodies)
+	}
+}
+
+// rereadPgSecret is the refusal journal key of scopeKey as the store holds
+// it, read without making one, or nil where none is held.
+func rereadPgSecret(t *testing.T, h *rereadRig, scopeKey string) []byte {
+	t.Helper()
+	k, err := pgSecrets{h.g.kind.(*pgKind)}.getSecret(refusalKeyName(refusalJournalName(scopeKey)))
+	if faultOf(err) == faultAbsent {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// An add refused after its scope was set up, then applied: the scope's
+// gateway.limit_rates row is the one the refused add made, and its refusal
+// journal's key is the one the refused add read or made.
+func TestAPostgresPlatformRereadAddedAgainReusesItsRowAndKey(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA)+`,"refusalJournal":{}`, "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := f.pgInstance(t, path)
+	if h.g.refusals == nil {
+		t.Fatal("the instance keeps no refusal journal")
+	}
+	rereadAppendCut = func() error { return errors.New("the append was cut") }
+	t.Cleanup(func() { rereadAppendCut = nil })
+	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+`,"refusalJournal":{}`, "alpha", "beta"))
+	if said := h.reread(); !strings.Contains(said, "reread: refused: "+reasonJournal) {
+		t.Fatalf("stderr: %q", said)
+	}
+	rows := func() int {
+		return len(asOwnerIn(t, db, pgRowScope(callerScopeB), `SELECT scope FROM gateway.limit_rates WHERE scope = $1`, pgRowScope(callerScopeB)).rows)
+	}
+	refusedRows, refusedKey := rows(), rereadPgSecret(t, h, callerScopeB)
+	if refusedRows > 1 || len(refusedKey) != 32 || h.g.limiter.scopeOf(callerScopeB) != nil {
+		t.Fatalf("after the refused add: %d rows, a key of %d bytes", refusedRows, len(refusedKey))
+	}
+	rereadAppendCut = nil
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 1 platforms added (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if n := rows(); n != 1 {
+		t.Fatalf("the scope's rate rows after the applied add: %d", n)
+	}
+	s := h.g.limiter.scopeOf(callerScopeB)
+	if s == nil || s.journal == nil || !bytes.Equal(s.journal.secret, refusedKey) || !bytes.Equal(rereadPgSecret(t, h, callerScopeB), refusedKey) {
+		t.Fatal("the applied add's refusal journal key is not the refused add's")
+	}
+}
+
+// A re-read whose entry loses the journal's next ordinal on its first try
+// and both tries after refuses, with nothing swapped.
+func TestAPostgresPlatformRereadThatLosesItsOrdinalThriceChangesNothing(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA), "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := f.pgInstance(t, path)
+	var attempts []int
+	rereadOrdinalLost = func(attempt int) error {
+		attempts = append(attempts, attempt)
+		return &pgError{code: pgUniqueViolation}
+	}
+	t.Cleanup(func() { rereadOrdinalLost = nil })
+	_, before := journalBodiesOf(t, pgRowsFile(t, db, "journal_records"))
+	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	said := h.reread()
+	if !strings.Contains(said, "reread: refused: "+reasonJournal) || !strings.Contains(said, "nothing was changed") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if len(attempts) != 3 || attempts[2] != 3 {
+		t.Fatalf("the tries: %v", attempts)
+	}
+	if h.g.served.Load() != nil || h.sourceNames() != "alpha/history" || h.g.limiter.scopeOf(callerScopeB) != nil {
+		t.Fatalf("after the lost ordinal: %s", h.sourceNames())
+	}
+	if _, after := journalBodiesOf(t, pgRowsFile(t, db, "journal_records")); len(after) != len(before) {
+		t.Fatalf("the journal holds %d entries, %d before", len(after), len(before))
+	}
+	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("s-b", "beta/history", callerScopeB), "all"); code == http.StatusOK || !strings.Contains(out, "unknown source") {
+		t.Fatalf("beta after the lost ordinal: %d %s", code, out)
+	}
+	// a loss on the first try alone is tried again and applied
+	attempts = nil
+	rereadOrdinalLost = func(attempt int) error {
+		attempts = append(attempts, attempt)
+		if attempt == 1 {
+			return &pgError{code: pgUniqueViolation}
+		}
+		return nil
+	}
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 1 platforms added (beta)") || len(attempts) != 2 {
+		t.Fatalf("one loss: %q, tries %v", said, attempts)
+	}
+}
+
+// On PostgreSQL a SIGHUP runs the platform re-read through the handler the
+// gateway installs, and an add is applied; a key rotation stays refused.
+func TestAPostgresSIGHUPAppliesAPlatformRereadAndRefusesARotation(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA), "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := rereadWatchInterval
+	rereadWatchInterval = time.Hour
+	t.Cleanup(func() { rereadWatchInterval = old })
+	h, _ := f.pgInstance(t, path)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	installRotationOnHangup(ctx, h.g, h.said, func(error) {})
+	await := func(what string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !strings.Contains(h.said.String(), what) && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !strings.Contains(h.said.String(), what) {
+			t.Fatalf("no %q: %q", what, h.said.String())
+		}
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	await("reread: applied: 1 platforms added (beta)")
+	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("s-b", "beta/history", callerScopeB), "b"); code != http.StatusOK {
+		t.Fatalf("B's caller on beta: %d %s", code, out)
+	}
+	key := `,"signingKeyVersion":"` + ksVersion1 + `","signingPublicKey":"` + hex.EncodeToString(make([]byte, 32)) + `"`
+	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+key, "alpha", "beta"))
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	await(errRotationOnKind.Error())
+	if strings.Count(h.said.String(), "reread: applied") != 1 || h.sourceNames() != "alpha/history,beta/history" {
+		t.Fatalf("after the rotation's refusal: %s\n%q", h.sourceNames(), h.said.String())
 	}
 }

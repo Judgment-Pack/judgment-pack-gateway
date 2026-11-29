@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -642,5 +644,237 @@ func TestAPlatformRereadPastTheEntryBoundRefusesAndChangesNothing(t *testing.T) 
 	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), append([]string{"alpha"}, names[:8]...)...))
 	if said := h.reread(); !strings.Contains(said, "reread: applied: 8 platforms added") {
 		t.Fatalf("eight of them: %q", said)
+	}
+}
+
+// An added gcp-asset source whose read-only start check fails refuses the
+// re-read, its reason the start checks', and nothing changes.
+func TestAPlatformRereadWhoseGCPAssetCheckFailsChangesNothing(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	dir := t.TempDir()
+	h.r.start = func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
+		sources := helperSources(deriveSources(*c, b))
+		if spec, added := sources["beta/history"]; added {
+			s := gcpStandIn(dir, gcpStandInOp, `{"refused":{"reason":"credential-scope-unknown","subject":null}}`, sourceExitRefused, ``, 0)
+			s.scope = spec.scope
+			sources["beta/history"] = s
+		}
+		return sources, nil
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	rereadRefusedNothingChanged(t, h, h.reread(), "credential-scope-unknown", reasonChecks, "alpha/history")
+	if runs := gcpStandInRuns(dir); len(runs) != 1 || !strings.HasPrefix(runs[0], "TOKEN:") {
+		t.Fatalf("the read-only check's runs: %v", runs)
+	}
+	if h.g.limiter.scopeOf(callerScopeB) != nil {
+		t.Fatal("the refused scope has a limiter scope")
+	}
+	h.g.tokens.mu.Lock()
+	n := len(h.g.tokens.entries)
+	h.g.tokens.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the token cache after the refusal: %d entries", n)
+	}
+}
+
+// rereadJournals opens the rig's refusal journals on the filesystem kind,
+// as the start does, and puts each in front of its limiter scope.
+func rereadJournals(t *testing.T, h *rereadRig) *refusalJournals {
+	t.Helper()
+	if err := h.g.openRefusalJournals(&refusalJournalConfig{maxBytes: refusalDefaultCap}, h.said); err != nil {
+		t.Fatal(err)
+	}
+	j := h.g.refusals
+	for key, s := range j.scopes {
+		if held := h.g.limiter.scopes[key]; held != nil {
+			held.journal = s
+		}
+	}
+	j.start()
+	t.Cleanup(j.stop)
+	return j
+}
+
+// On the filesystem kind, an add of a scope whose remove-scope run was cut
+// off completes that removal first, as the start does; a completion that
+// fails refuses the re-read, and nothing changes.
+func TestAPlatformRereadCompletesACutOffRemoveScopeFirst(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	rereadJournals(t, h)
+	dir := filepath.Join(h.g.storeRoot, journalsDir)
+	name := refusalJournalName(callerScopeB)
+	data := []byte("{\"claimed\":1}\n")
+	write := func(file string, b []byte) {
+		if err := os.WriteFile(filepath.Join(dir, file), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldKey := []byte(strings.Repeat("ab", 32) + "\n")
+	write(name+".key", oldKey)
+	write(name+".forwarded", []byte("0\n"))
+	body := removalBody("remove-scope", "operator-1", callerScopeB)
+	body.set("registryFrom", vInt(0))
+	body.set("removalFrom", vInt(0))
+	body.set("removalBytes", vInt(1))
+	body.set("removalDigest", vString(strings.Repeat("0", 64)))
+	describeRefusalRemoval(body, data)
+	line, err := signedJournalEntry(h.g.store.signing.key(), operatorJournal, 0, "", "2026-11-23T00:00:00Z", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(operatorJournal+".jsonl", line)
+	// the journal the entry names, held where it is not a regular file: the
+	// completion fails
+	write("held.jsonl", data)
+	if err := os.Symlink(filepath.Join(dir, "held.jsonl"), filepath.Join(dir, name+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	added := f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "beta")
+	h.write(added)
+	rereadRefusedNothingChanged(t, h, h.reread(), "refusal journal: journal "+name, reasonSetup, "alpha/history")
+	if h.g.limiter.scopeOf(callerScopeB) != nil || h.g.refusals.scopes[callerScopeB] != nil {
+		t.Fatal("the refused scope's limiter scope or refusal journal is set up")
+	}
+	if key, err := os.ReadFile(filepath.Join(dir, name+".key")); err != nil || !bytes.Equal(key, oldKey) {
+		t.Fatalf("the cut-off journal's key after the refusal: %q %v", key, err)
+	}
+	// the journal the entry names, in place: completed, then the scope's
+	// journal made anew
+	if err := os.Remove(filepath.Join(dir, name+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	write(name+".jsonl", data)
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 1 platforms added (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, name+".jsonl")); err == nil && bytes.Equal(got, data) {
+		t.Fatal("the cut-off journal stands after the add")
+	}
+	if key, err := os.ReadFile(filepath.Join(dir, name+".key")); err == nil && bytes.Equal(key, oldKey) {
+		t.Fatal("the cut-off journal's key stands after the add")
+	}
+	if h.g.limiter.scopeOf(callerScopeB) == nil || h.g.limiter.scopeOf(callerScopeB).journal == nil {
+		t.Fatal("the added scope has no refusal journal")
+	}
+}
+
+// A removal hands the removed scope's refusal journal to its writer once
+// every call admitted before it has ended: its queue and its tally are
+// written, and it leaves the walk.
+func TestAPlatformRereadRemovalClosesTheScopesRefusalJournal(t *testing.T) {
+	f := newRereadFixture(t)
+	limits := `,"limits":{"scopes":{"` + callerScopeA + `":{"inFlight":4},"` + callerScopeB + `":{"inFlight":1}}}`
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), limits, "alpha", "beta"))
+	j := rereadJournals(t, h)
+	// B's caller on beta with a session out of its form, refused once
+	// admitted to beta's scope: a record for its queue
+	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("bad session", "beta/history", callerScopeB), "b"); code != http.StatusBadRequest {
+		t.Fatalf("a session out of its form: %d %s", code, out)
+	}
+	barrier := t.TempDir()
+	held := make(chan int, 1)
+	go func() {
+		body := `{"session":"s-held","source":"beta/history","scope":"` + callerScopeB + `","arguments":` + string(canon(barrierArg(barrier))) + `}`
+		code, _ := h.raw(http.MethodPost, "/acquire", body, "b")
+		held <- code
+	}()
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(barrier, releaseFile), nil, 0o600) })
+	awaitFileWithin(t, filepath.Join(barrier, startedFile))
+	// a second call on beta, past its one in flight: refused and tallied
+	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("s-past", "beta/history", callerScopeB), "b"); code == http.StatusOK {
+		t.Fatalf("a call past inFlight: %d %s", code, out)
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	scopeOf := func() *refusalScope {
+		j.orderMu.Lock()
+		defer j.orderMu.Unlock()
+		return j.scopes[callerScopeB]
+	}
+	if scopeOf() == nil {
+		t.Fatal("the removed scope's journal left the walk with a call in flight")
+	}
+	if err := os.WriteFile(filepath.Join(barrier, releaseFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-held; code != http.StatusOK {
+		t.Fatalf("the call in flight: %d", code)
+	}
+	h.r.teardowns.Wait()
+	if scopeOf() != nil {
+		t.Fatal("the removed scope's journal is still in the walk")
+	}
+	kinds := map[string]int{}
+	for _, body := range refusalBodies(t, h.g.storeRoot, callerScopeB) {
+		kinds[rereadMember(body, "kind")]++
+	}
+	if kinds[`"refusal"`] < 1 || kinds[`"tally"`] < 1 {
+		t.Fatalf("the removed scope's journal: %v", kinds)
+	}
+	if h.g.limiter.scopeOf(callerScopeA) == nil || h.g.limiter.scopeOf(callerScopeA).journal == nil {
+		t.Fatal("the scope that stays lost its journal")
+	}
+}
+
+// An add or a removal may change an issuing host's scopeIds by the scope
+// added or removed, swapped in with it; a host changed otherwise refuses.
+func TestAPlatformRereadChangesADelegationHostsScopeIds(t *testing.T) {
+	f := newRereadFixture(t)
+	pub := hex.EncodeToString(ed25519.NewKeyFromSeed(delegationHostSeed).Public().(ed25519.PublicKey))
+	tokenPath := abs(t, t.TempDir(), "desk-token")
+	if err := os.WriteFile(tokenPath, []byte("desk-admission-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delegation := func(requester string, ids ...string) string {
+		return `,"delegation":{"hosts":[{"host":"desk","requester":"` + requester + `","scopeIds":["` + strings.Join(ids, `","`) + `"],"keys":["` + pub + `"],"admission":{"url":"https://desk.example/admission","credential":"` + tokenPath + `"}}]}`
+	}
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), delegation("service:desk", callerScopeA), "alpha"))
+	cfg, _, err := loadEngineConfig(h.path, stubAccounts(h.users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.g.delegation, err = loadDelegation(cfg.delegation); err != nil || h.g.delegation == nil {
+		t.Fatalf("the delegation: %v", err)
+	}
+	h.g.installReread(h.r)
+	ids := func() string {
+		return strings.Join(slices.Sorted(maps.Keys(h.g.delegation.hosts["desk"].scopeIDSet())), ",")
+	}
+	h.write(f.text(t, "53", rereadCallers(), delegation("service:desk", callerScopeA, limitsScopeC), "alpha", "gamma"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 1 platforms added (gamma)") {
+		t.Fatalf("an added scope's scopeIds: %q", said)
+	}
+	if got, want := ids(), strings.Join(slices.Sorted(slices.Values([]string{callerScopeA, limitsScopeC})), ","); got != want {
+		t.Fatalf("the host's scopeIds after the add: %s, want %s", got, want)
+	}
+	served := h.g.served.Load()
+	for _, c := range []struct{ name, text string }{
+		{"another scope's id", f.text(t, "53", rereadCallers(), delegation("service:desk", callerScopeA, limitsScopeC, callerScopeB), "alpha", "gamma")},
+		{"another scope's id beside a removal", f.text(t, "53", rereadCallers(), delegation("service:desk", callerScopeB), "alpha")},
+		{"the requester", f.text(t, "53", rereadCallers(), delegation("service:desk-2", callerScopeA), "alpha")},
+	} {
+		h.write(c.text)
+		said := h.reread()
+		if !strings.Contains(said, "reread: refused: "+reasonOutside+": ") || !strings.Contains(said, "member delegation changed") {
+			t.Fatalf("%s: stderr %q", c.name, said)
+		}
+		if h.g.served.Load() != served || h.sourceNames() != "alpha/history,gamma/history" || ids() != strings.Join(slices.Sorted(slices.Values([]string{callerScopeA, limitsScopeC})), ",") {
+			t.Fatalf("%s: after the refusal: %s, scopeIds %s", c.name, h.sourceNames(), ids())
+		}
+		bodies := h.operatorBodies()
+		if last := bodies[len(bodies)-1]; rereadMember(last, "outcome") != `"refused"` || rereadMember(last, "reason") != `"`+reasonOutside+`"` {
+			t.Fatalf("%s: the journal's entry: %s", c.name, canon(last))
+		}
+	}
+	h.write(f.text(t, "53", rereadCallers(), delegation("service:desk", callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (gamma)") {
+		t.Fatalf("a removed scope's scopeIds: %q", said)
+	}
+	if got := ids(); got != callerScopeA {
+		t.Fatalf("the host's scopeIds after the removal: %s", got)
 	}
 }
