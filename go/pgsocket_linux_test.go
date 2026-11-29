@@ -72,7 +72,7 @@ func pgSocketFixture(t *testing.T) (dir string, d pgDSN) {
 		<-done
 	})
 	d = pgDSN{socketDir: dir, port: "5432", user: "u", database: "d", connectTimeout: 10 * time.Second,
-		socket: &pgSocketPolicy{connector: os.Getuid(), heldApart: map[int]string{}}}
+		socket: &pgSocketPolicy{connector: os.Getuid(), heldApart: map[int]string{}, group: os.Getegid()}}
 	return dir, d
 }
 
@@ -104,17 +104,52 @@ func TestTheStoreSocketIsHeldToItsOwnerAtEachConnect(t *testing.T) {
 		t.Fatalf("a login without a password through a socket its connector owns: %v", err)
 	}
 
-	// no group or other write, on the directory and on the socket
-	for _, path := range []string{dir, pgSocketPath(dir, "5432")} {
-		for _, mode := range []os.FileMode{0o775, 0o757} {
+	// no other write on either, and no group write on the directory
+	socket := pgSocketPath(dir, "5432")
+	for _, path := range []string{dir, socket} {
+		for _, mode := range []os.FileMode{0o757, 0o752} {
 			if err := os.Chmod(path, mode); err != nil {
 				t.Fatal(err)
 			}
-			refusedSaying(t, pgSocketConnect(t, d), "written by its group or by others", dir)
+			refusedSaying(t, pgSocketConnect(t, d), "written by others", dir)
 			if err := os.Chmod(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
+	}
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	refusedSaying(t, pgSocketConnect(t, d), "or a directory by its group", dir)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// group write on the socket: admitted in the gateway's own group with
+	// no platform user a member; refused with one a member, or in another
+	// group
+	if err := os.Chmod(socket, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgSocketConnect(t, d); err != nil {
+		t.Fatalf("a socket 0770 in the gateway's own group, no platform user a member: %v", err)
+	}
+	realGroups := pgUserGroups
+	t.Cleanup(func() { pgUserGroups = realGroups })
+	member := d
+	member.socket = &pgSocketPolicy{connector: os.Getuid(), heldApart: map[int]string{}, group: os.Getegid(), members: []pgSocketMember{{"engine-test-1", "platform a's user"}}}
+	pgUserGroups = func(string) ([]int, error) { return []int{65601, os.Getegid()}, nil }
+	refusedSaying(t, pgSocketConnect(t, member), "of which platform a's user is a member", dir)
+	pgUserGroups = func(string) ([]int, error) { return []int{65601}, nil }
+	if err := pgSocketConnect(t, member); err != nil {
+		t.Fatalf("a socket 0770 whose group has no platform member: %v", err)
+	}
+	pgUserGroups = realGroups
+	another := d
+	another.socket = &pgSocketPolicy{connector: os.Getuid(), heldApart: map[int]string{}, group: os.Getegid() + 1}
+	refusedSaying(t, pgSocketConnect(t, another), "not the gateway's own group", dir)
+	if err := os.Chmod(socket, 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	// an owner held apart: a platform's user, or the gateway's own

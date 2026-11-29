@@ -192,7 +192,7 @@ import (
 // the PostgreSQL kind's connection string, host= a directory, in which a
 // login may give no password, and storage.connectorUser: the socket and its
 // directory are held at each connect to an owner that is root or that uid,
-// no platform's user nor the gateway's own, that no one else may write,
+// no platform's user nor the gateway's own, that no one else may write but the gateway's own group with no platform user a member,
 // with the listening process's uid checked (ADR-0031, amended for #646). An
 // earlier version refuses both, and a TCP login without a password stays
 // refused at every version.

@@ -174,30 +174,39 @@ and refuses the connect, naming neither path, unless:
 - neither is a symbolic link, the directory is a directory and the socket a socket;
 - each is owned by root or by `connectorUser`, and by none of the platforms' users, the MCP
   server's user or the gateway's own (a gateway run as root therefore needs `connectorUser`);
-- neither may be written by its group or by others;
+- neither may be written by others, and the directory not by its group (search is allowed);
+- the socket may be written by its group only where that group is the gateway's own (the gid it
+  serves as) and no platform's user, `grant.user` or the MCP server's user is a member of it,
+  primary or supplementary, as the group database answers at the connect. Connecting to a socket
+  takes write on it, and the connector logs in without asking a password: a member of that group
+  could log in to the store. A gateway that is not root connects through this group;
 - the process listening on the socket runs as the socket's owner, as the kernel reports it of the
   connection (`SO_PEERCRED`). Linux alone reports it, so the form is refused elsewhere.
 
 Running the connector: give it a user of its own, not a platform's and not the gateway's; have it
-make the directory (or make it as root, mode 0755) and listen there; and point `host=` at that
-directory. A connector listening on TCP is not admitted without a password, whichever address it
+make its directory, mode 0755, owned by it, and listen there with the socket 0660 in the gateway's
+own group (for example: the connector a member of that group, with a umask of 0117 and the
+socket's group set to it, or a set-group-id directory of that group); and point `host=` at the
+directory. The layout the checks admit, with the gateway serving as group `engine`:
+
+```text
+drwxr-xr-x  connector  connector  /run/db-connector
+srw-rw----  connector  engine     /run/db-connector/.s.PGSQL.5432
+```
+
+The gateway's group must have no platform user as a member. A connector listening on TCP is not admitted without a password, whichever address it
 listens on.
 
 ```json
 "storage": {
   "kind": "postgresql",
   "connection": { "file": "/run/secrets/gateway-store-url" },
-  "connectorUser": 65532
+  "connectorUser": 65540
 }
 ```
 
-`gateway posture --config` then adds the line `store-connector`, naming the uid.
-
-Open question (#646): on Linux, connecting to a Unix socket takes write permission on it. With
-the socket held to no group or other write, and its owner never the gateway's own user, only a
-gateway that runs as root can connect; the engine image runs the gateway as `engine`, with no
-capability past permissions. Until the maintainer decides, the form is usable where the gateway
-runs as root with a `connectorUser`.
+`gateway posture --config` then adds the line `store-connector`, naming the uid and the
+gateway's group.
 
 ## TLS
 

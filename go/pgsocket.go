@@ -15,7 +15,14 @@ package main
 //   - each is owned by root or by storage.connectorUser, a uid;
 //   - neither is owned by a uid held apart: a platform's user or grant user,
 //     the MCP server's user, or the gateway's own;
-//   - neither may be written by its group or by others;
+//   - neither may be written by others, nor the directory by its group;
+//   - the socket may be written by its group only where that group is the
+//     gateway's own (its effective gid) and no platform's user, grant user
+//     or the MCP server's user is a member of it, by its primary group or a
+//     supplementary one, as the group database answers at the connect: on
+//     Linux connecting to a socket takes write on it, so a member of a group
+//     the socket gives write to could log in to the database without a
+//     password, as the connector's credential;
 //   - the process listening on the socket, as the kernel reports it of the
 //     connected socket (SO_PEERCRED), runs as the socket's owner.
 //
@@ -27,7 +34,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -60,11 +69,45 @@ type pgSocketPolicy struct {
 	connector int
 	// heldApart are the uids no owner may be, each with who runs as it.
 	heldApart map[int]string
+	// group is the gateway's own group, its effective gid: the one group
+	// the socket may give write to.
+	group int
+	// members are the accounts none of which may be a member of that group
+	// where the socket gives it write: every platform's user and grant
+	// user, and the MCP server's.
+	members []pgSocketMember
+}
+
+// pgSocketMember is an account, by name, with who runs as it.
+type pgSocketMember struct{ name, who string }
+
+// pgUserGroups is every group a user is a member of, its primary group and
+// its supplementary ones, as the group database answers; a test replaces
+// it.
+var pgUserGroups = func(name string) ([]int, error) {
+	account, err := user.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := account.GroupIds()
+	if err != nil {
+		return nil, err
+	}
+	var gids []int
+	for _, id := range append(ids, account.Gid) {
+		gid, err := strconv.Atoi(id)
+		if err != nil {
+			return nil, fmt.Errorf("gid %q is not a number", id)
+		}
+		gids = append(gids, gid)
+	}
+	return gids, nil
 }
 
 // pgSocketEntry is what lstat(2) reports of the socket or its directory.
 type pgSocketEntry struct {
 	uid  int
+	gid  int
 	perm os.FileMode
 	link bool
 	// kind is true for a directory where the directory is judged, and for
@@ -100,8 +143,31 @@ func (p *pgSocketPolicy) judge(dir bool, e pgSocketEntry) error {
 	if err := p.owner(what, e.uid); err != nil {
 		return err
 	}
-	if e.perm&0o022 != 0 {
-		return &pgTransportError{fmt.Sprintf("%s may be written by its group or by others (mode %04o); nothing was sent", what, e.perm)}
+	if e.perm&0o002 != 0 || (dir && e.perm&0o020 != 0) {
+		return &pgTransportError{fmt.Sprintf("%s may be written by others, or a directory by its group (mode %04o); nothing was sent", what, e.perm)}
+	}
+	if e.perm&0o020 != 0 {
+		return p.writingGroup(e.gid)
+	}
+	return nil
+}
+
+// writingGroup holds the group a socket gives write to: the gateway's own,
+// with none of the accounts held apart among its members.
+func (p *pgSocketPolicy) writingGroup(gid int) error {
+	if gid != p.group {
+		return &pgTransportError{fmt.Sprintf("the socket may be written by its group, gid %d, which is not the gateway's own group, gid %d; nothing was sent", gid, p.group)}
+	}
+	for _, m := range p.members {
+		gids, err := pgUserGroups(m.name)
+		if err != nil {
+			return &pgTransportError{fmt.Sprintf("the groups of %s could not be read, so the socket's group, which may write it, is not known to leave it out; nothing was sent", m.who)}
+		}
+		for _, member := range gids {
+			if member == gid {
+				return &pgTransportError{fmt.Sprintf("the socket may be written by its group, gid %d, of which %s is a member, who could log in to the database through it; nothing was sent", gid, m.who)}
+			}
+		}
 	}
 	return nil
 }

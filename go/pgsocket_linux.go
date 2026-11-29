@@ -52,7 +52,7 @@ func pgSocketEntryOf(path string, dir bool) (pgSocketEntry, error) {
 	if dir {
 		kind = info.IsDir()
 	}
-	return pgSocketEntry{uid: int(st.Uid), perm: info.Mode().Perm(), link: info.Mode()&os.ModeSymlink != 0, kind: kind}, nil
+	return pgSocketEntry{uid: int(st.Uid), gid: int(st.Gid), perm: info.Mode().Perm(), link: info.Mode()&os.ModeSymlink != 0, kind: kind}, nil
 }
 
 // pgDialSocket connects to the socket the connection string's socket form

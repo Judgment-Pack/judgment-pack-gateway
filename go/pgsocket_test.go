@@ -119,7 +119,7 @@ func TestTheSocketFormIsAVersion53Form(t *testing.T) {
 // its own: judged on entries as lstat(2) and SO_PEERCRED would report them,
 // so the refusals hold whoever runs the test, root included.
 func TestEachCheckOfTheStoreSocketRefusesOnItsOwn(t *testing.T) {
-	policy := &pgSocketPolicy{connector: 4242, heldApart: map[int]string{65601: "platform a's user", 1000: "the gateway's own user"}}
+	policy := &pgSocketPolicy{connector: 4242, heldApart: map[int]string{65601: "platform a's user", 1000: "the gateway's own user"}, group: 5000}
 	good := pgSocketEntry{uid: 4242, perm: 0o755, kind: true}
 	for _, dir := range []bool{true, false} {
 		if err := policy.judge(dir, good); err != nil {
@@ -137,8 +137,8 @@ func TestEachCheckOfTheStoreSocketRefusesOnItsOwn(t *testing.T) {
 			{pgSocketEntry{uid: 4343, perm: 0o755, kind: true}, "neither root nor storage.connectorUser"},
 			{pgSocketEntry{uid: 65601, perm: 0o755, kind: true}, "platform a's user"},
 			{pgSocketEntry{uid: 1000, perm: 0o755, kind: true}, "the gateway's own user"},
-			{pgSocketEntry{uid: 4242, perm: 0o775, kind: true}, "written by its group or by others"},
-			{pgSocketEntry{uid: 4242, perm: 0o757, kind: true}, "written by its group or by others"},
+			{pgSocketEntry{uid: 4242, gid: 4343, perm: 0o775, kind: true}, "written by"},
+			{pgSocketEntry{uid: 4242, gid: 5000, perm: 0o757, kind: true}, "written by others"},
 		} {
 			if err := policy.judge(dir, tc.entry); err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "nothing was sent") {
 				t.Fatalf("directory %v, %+v: %v", dir, tc.entry, err)
@@ -195,14 +195,62 @@ func TestThePostureNamesTheStoreConnectorUID(t *testing.T) {
 	if lines := storeConnectorLines(postureInput{}); len(lines) != 0 {
 		t.Fatalf("no connectorUser gave %v", lines)
 	}
-	lines := storeConnectorLines(postureInput{storeConnector: 4242})
+	lines := storeConnectorLines(postureInput{storeConnector: 4242, storeGroup: 5000})
 	if len(lines) != 1 || lines[0].name != protectionStoreConnector {
 		t.Fatalf("lines %v", lines)
 	}
-	if pgSocketPeerChecked && (lines[0].state != postureEnforced || !strings.Contains(lines[0].reason, "uid 4242")) {
+	if pgSocketPeerChecked && (lines[0].state != postureEnforced || !strings.Contains(lines[0].reason, "uid 4242") || !strings.Contains(lines[0].reason, "gid 5000")) {
 		t.Fatalf("the line does not name the connector's uid: %v", lines[0])
 	}
-	if public := storeConnectorLines(postureInput{storeConnector: 4242, public: true}); strings.Contains(public[0].reason, "4242") {
+	if public := storeConnectorLines(postureInput{storeConnector: 4242, storeGroup: 5000, public: true}); strings.Contains(public[0].reason, "4242") || strings.Contains(public[0].reason, "5000") {
 		t.Fatalf("a public report names the uid: %v", public[0])
+	}
+}
+
+// The socket may give write to its group only where that group is the
+// gateway's own and no platform's user, grant user or the MCP server's user
+// is a member of it, primary or supplementary; the directory gives none.
+func TestTheStoreSocketsGroupWriteIsTheGatewaysGroupWithNoPlatformMember(t *testing.T) {
+	groups := map[string][]int{"engine-1": {65601}, "grantee": {65602, 7000}, "engine-mcp": {65533}}
+	real := pgUserGroups
+	t.Cleanup(func() { pgUserGroups = real })
+	pgUserGroups = func(name string) ([]int, error) {
+		gids, ok := groups[name]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return gids, nil
+	}
+	policy := &pgSocketPolicy{connector: 4242, heldApart: map[int]string{}, group: 5000, members: []pgSocketMember{
+		{"engine-1", "platform a's user"}, {"grantee", "platform a's grant user"}, {"engine-mcp", "the MCP server's user"}}}
+	socket := pgSocketEntry{uid: 4242, gid: 5000, perm: 0o770, kind: true}
+	if err := policy.judge(false, socket); err != nil {
+		t.Fatalf("a socket 0770 in the gateway's own group with no platform member: %v", err)
+	}
+	for _, tc := range []struct {
+		dir   bool
+		entry pgSocketEntry
+		set   func()
+		says  string
+	}{
+		{false, pgSocketEntry{uid: 4242, gid: 5001, perm: 0o770, kind: true}, nil, "which is not the gateway's own group"},
+		{false, pgSocketEntry{uid: 4242, gid: 5000, perm: 0o772, kind: true}, nil, "written by others"},
+		{true, pgSocketEntry{uid: 4242, gid: 5000, perm: 0o770, kind: true}, nil, "or a directory by its group"},
+		{false, socket, func() { groups["engine-1"] = []int{65601, 5000} }, "of which platform a's user is a member"},
+		{false, socket, func() { groups["grantee"] = []int{5000} }, "of which platform a's grant user is a member"},
+		{false, socket, func() { groups["engine-mcp"] = []int{65533, 5000} }, "of which the MCP server's user is a member"},
+		{false, socket, func() { delete(groups, "grantee") }, "could not be read"},
+	} {
+		saved := map[string][]int{}
+		for k, v := range groups {
+			saved[k] = v
+		}
+		if tc.set != nil {
+			tc.set()
+		}
+		if err := policy.judge(tc.dir, tc.entry); err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "nothing was sent") {
+			t.Fatalf("%+v: %v", tc.entry, err)
+		}
+		groups = saved
 	}
 }

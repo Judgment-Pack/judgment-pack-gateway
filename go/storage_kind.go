@@ -58,6 +58,9 @@ type storageSpec struct {
 	// (holdStoreSocketApart); the gateway's own is added at the connection
 	// string's read.
 	heldApart map[int]string
+	// groupMembers are the accounts that may not be members of a group the
+	// socket gives write to (holdStoreSocketApart).
+	groupMembers []pgSocketMember
 }
 
 var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false}
@@ -186,12 +189,16 @@ func holdStoreSocketApart(cfg *engineConfig) error {
 		return nil
 	}
 	held := map[int]string{frontendUID: "the MCP server's user"}
+	members := []pgSocketMember{{frontendUser, "the MCP server's user"}}
 	for _, p := range cfg.platforms {
 		held[p.uid] = fmt.Sprintf("platform %s's user", p.name)
+		members = append(members, pgSocketMember{p.user, held[p.uid]})
 		if p.grant != nil {
 			held[p.grant.uid] = fmt.Sprintf("platform %s's grant user", p.name)
+			members = append(members, pgSocketMember{p.grant.user, held[p.grant.uid]})
 		}
 	}
+	cfg.storage.groupMembers = members
 	if who, isHeld := held[cfg.storage.connectorUser]; isHeld {
 		return fmt.Errorf("engine configuration: storage.connectorUser is uid %d, %s; the connector runs as a user of its own", cfg.storage.connectorUser, who)
 	}
@@ -277,7 +284,7 @@ func storageConnection(spec *storageSpec) (pgDSN, error) {
 	if !versionAtLeast(spec.version, storeSocketLoginVersion) {
 		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form; engineVersion %s takes a host over TCP and a password", storeSocketLoginVersion, spec.version)
 	}
-	policy := &pgSocketPolicy{connector: spec.connectorUser, heldApart: map[int]string{}}
+	policy := &pgSocketPolicy{connector: spec.connectorUser, heldApart: map[int]string{}, group: os.Getegid(), members: spec.groupMembers}
 	for uid, who := range spec.heldApart {
 		policy.heldApart[uid] = who
 	}

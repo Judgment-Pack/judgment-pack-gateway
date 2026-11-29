@@ -104,7 +104,16 @@ the maintainer (below).
      user, and the gateway's own (a source given no user of its own runs as it). A gateway that
      runs as root therefore needs a connector user, and a `connectorUser` that is one of these is
      refused at the configuration's load;
-   - neither may be written by its group or by others (no `0o022` bit);
+   - neither may be written by others, and the directory not by its group (search is allowed);
+   - the socket may be written by its group only where that group is the gateway's own, the
+     effective gid it serves as, and no platform's user, `grant.user` or the MCP server's user is
+     a member of it, by its primary group or a supplementary one, as the group database answers at
+     the connect (a member that cannot be looked up refuses the connect). On Linux connecting to a
+     socket takes write on it, and through this socket the connector logs in as the database's IAM
+     user with no password asked: the write bit is what keeps a platform's user from logging in
+     to the store. It is not what keeps an impostor from listening there, which the directory's
+     checks and the peer's uid do. A gateway that is not root, the engine image's `engine`
+     included, connects through this group;
    - once connected, the process listening on the socket, by the uid the kernel reports of the
      connected socket (`SO_PEERCRED`), runs as the socket's owner. A `fstat(2)` of the connected
      descriptor reports the client's own end of the socket, not the inode the path names, so it
@@ -116,10 +125,14 @@ the maintainer (below).
    A passwordless login over the socket therefore relies on: the kernel's account of the
    socket's owner and of the listening process's uid; root and the connector user being the only
    accounts that can bind the path and listen there; the connector holding the database's
-   credential and its TLS to the right server; and no platform's user, the MCP server's or the
-   gateway's own being either of those. It does not rely on the parent directories of the
-   socket's directory, which the checks do not judge: a directory swapped in above it is refused
-   by the peer's uid unless root or the connector user listens there. A login over the socket
+   credential and its TLS to the right server; no platform's user, the MCP server's or the
+   gateway's own being either of those; and no platform's user, grant user or the MCP server's
+   user being a member of the gateway's group where the socket gives that group write. It does
+   not rely on the parent directories of the socket's directory, which the checks do not judge
+   (decided by the maintainer, 2026-11-29): a directory swapped in above it is refused by the
+   peer's uid unless root or the connector user listens there. The example layout: the connector
+   runs as a uid of its own, the directory is 0755 owned by the connector, and the socket is 0660
+   owned by the connector in the gateway's group. A login over the socket
    that gives a password is still a SCRAM-SHA-256 exchange, and gets the same checks: SCRAM
    proves the server holds the password's verifier, but over a socket without TLS a process that
    bound the path could pass the exchange through to the server and then read and change every
@@ -333,11 +346,8 @@ the maintainer (below).
   run-time login may do, backup and restore, and what is not supported.
 - `docs/design/store-contract.md` describes the contract and the filesystem kind; its list of
   what a kind must pass now runs on this kind too.
-- Open to the maintainer (#646): connecting to a Unix socket takes write permission on it, and the
-  checks refuse a socket its group or others may write and one the gateway's own user owns. A
-  gateway that is not root, the engine image's included, which holds no capability past
-  permissions, can therefore reach no socket the checks admit. Recommended: keep the checks as
-  they are for the directory, and for the socket admit group write where the socket's group is
-  the gateway's own group and no platform's user's, refusing other write as now.
+- Decided by the maintainer (#646, 2026-11-29): a gateway that is not root reaches the socket by
+  group write in its own group, with no platform's user or grant user a member of that group;
+  other write stays refused, and the directory gives no group write.
 - Not changed: SPEC.md; the frozen corpus; the filesystem kind and its bytes; the verifier, which
   reads SPEC.md §1.3's layout, so it reads a store of this kind through its export.

@@ -135,6 +135,9 @@ type postureInput struct {
 	// storeConnector is storage.connectorUser, which adds its line; 0 adds
 	// none.
 	storeConnector int
+	// storeGroup is the gateway's own group, the one the store's socket may
+	// give write to, named with storeConnector.
+	storeGroup int
 	// limits is the configuration's limits (ADR-0057), which adds the
 	// request-limits line and the limits member; nil adds neither.
 	limits *limitsConfig
@@ -629,6 +632,7 @@ func postureOfConfig(path string, account func(string) (int, string, error)) (po
 	in.refusalJournal = cfg.refusalJournal
 	if cfg.storage != nil {
 		in.storeConnector = cfg.storage.connectorUser
+		in.storeGroup = os.Getegid()
 	}
 	in.callerScopes = "no-identity"
 	if cfg.identity != nil {
@@ -668,11 +672,12 @@ func storeConnectorLines(in postureInput) []postureLine {
 		return []postureLine{{protectionStoreConnector, postureNotEnforced,
 			"this platform reports no uid of the process listening on a Unix socket, so the gateway refuses the socket form of the store's connection string here"}}
 	}
-	who := fmt.Sprintf("the connector user, uid %d", in.storeConnector)
+	who, group := fmt.Sprintf("the connector user, uid %d", in.storeConnector), fmt.Sprintf("the gateway's own group, gid %d", in.storeGroup)
 	if in.public {
-		who = "the connector user"
+		who, group = "the connector user", "the gateway's own group"
 	}
 	return []postureLine{{protectionStoreConnector, postureEnforced,
 		"the store's connection string in its socket form reaches the database only through a Unix socket owned by root or " + who +
-			", in a directory of the same owners, neither a symbolic link, writable by its group or by others, or owned by a platform's user, the MCP server's or the gateway's own, and with the process listening on it running as the socket's owner, checked at each connect"}}
+			", in a directory of the same owners, neither a symbolic link, writable by others or owned by a platform's user, the MCP server's or the gateway's own; the directory writable by no group, and the socket by " + group +
+			" alone, of which no platform's user, grant user or the MCP server's user is a member; and with the process listening on it running as the socket's owner, checked at each connect"}}
 }
