@@ -100,7 +100,12 @@ platforms name):
 
 - `limits.scopes[<scope>]`: present, absent or different.
 - `identity.callerScopes`: a subject's grant of that scope added or taken away. A subject added
-  or removed, or an entry changed in any other way, is another difference.
+  or removed, or an entry changed in any other way, is another difference. callerScopes stays
+  strict: a re-read may add or take away an existing subject's grant of an added or removed scope,
+  but it never adds or removes a subject; a new subject is identity material and belongs with the
+  re-read of the caller identity key file (D14). For example, a collector caller already listed
+  may be given the new scope's grant in the re-read that adds the scope's platform; a caller not
+  yet listed may not.
 - `delegation.hosts[i].scopeIds`: that scope added or taken away. A host whose list differs in any
   other way, or is added or removed, is another difference.
 
@@ -240,6 +245,8 @@ identifier, as any start's does, and holds no session.
   rewritten in place between two reads is re-read as it then is.
 - A refused re-read's journal entry is best effort; a refusal whose entry could not be appended is
   on stderr alone.
+- Re-reading the caller identity key file (D14) is not covered here. It follows as its own change
+  on #633.
 
 ## Tests
 
