@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -321,18 +320,14 @@ func TestAPostgresSIGHUPAppliesAPlatformRereadAndRefusesARotation(t *testing.T) 
 		}
 	}
 	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB), "alpha", "beta"))
-	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
-		t.Fatal(err)
-	}
+	hangupSelf(t)
 	await("reread: applied: 1 platforms added (beta)")
 	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("s-b", "beta/history", callerScopeB), "b"); code != http.StatusOK {
 		t.Fatalf("B's caller on beta: %d %s", code, out)
 	}
 	key := `,"signingKeyVersion":"` + ksVersion1 + `","signingPublicKey":"` + hex.EncodeToString(make([]byte, 32)) + `"`
 	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+key, "alpha", "beta"))
-	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
-		t.Fatal(err)
-	}
+	hangupSelf(t)
 	await(errRotationOnKind.Error())
 	if strings.Count(h.said.String(), "reread: applied") != 1 || h.sourceNames() != "alpha/history,beta/history" {
 		t.Fatalf("after the rotation's refusal: %s\n%q", h.sourceNames(), h.said.String())

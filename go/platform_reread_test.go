@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -525,9 +524,7 @@ func TestBelow53SIGHUPIsTheRotationAlone(t *testing.T) {
 			if version == "52" && h.said.String() != "" {
 				t.Fatalf("a watcher below 53: %q", h.said.String())
 			}
-			if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
-				t.Fatal(err)
-			}
+			hangupSelf(t)
 			// at 53 the watcher applied beta's add, and SIGHUP a re-read
 			// that changes nothing
 			want, n := "rotate: the configuration names no signingKeyVersion", 1
