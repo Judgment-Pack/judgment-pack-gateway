@@ -179,6 +179,10 @@ type sourceSpec struct {
 	// sends (engineVersion 21, token_step.go): an acquisition is then handed
 	// the source's sealed token, held in tokens.
 	tokenStep bool
+	// tokenScopes are the scopes a signedBy token step asks for, as
+	// configured, where they were held to the read-only rule
+	// (delegatedScopeRuleVersion), which /posture shows; "" otherwise.
+	tokenScopes string
 	// notRetained is whether the source keeps no payload (engineVersion 22,
 	// SPEC.md §1.3a): its result is returned and digested, nothing is
 	// written under artifacts/, and its version 3 receipt carries artifact

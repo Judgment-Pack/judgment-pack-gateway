@@ -2087,6 +2087,16 @@ service-account key is held anywhere the gateway runs
     `…/auth/admin.directory.rolemanagement.readonly` and `…/auth/admin.reports.audit.readonly`
     (`…` is `https://www.googleapis.com`). Any other scope is refused at load;
     `admin.directory.user.security` among them, since it also deletes a user's tokens.
+  - From engine version 53 `requestScope` is held to a rule instead (ADR-0045, Amendment A1):
+    1 to 1024 bytes of scopes separated by single spaces, each once, each
+    `https://www.googleapis.com/auth/` followed by dot-separated labels of lowercase letters,
+    digits and hyphens, each starting with a letter, whose last is `readonly`. No wildcard, no
+    other host or path, no upper case, no trailing slash. A fixed list in code refuses
+    `admin.directory.user.security` and every name under it by a dot, whatever it ends in, by a
+    sentence of its own. A read-only scope not named so is admitted only by a reviewed exception
+    in code. The scopes are not part of the binding digest; the sealed token is bound to them.
+    `/posture` adds a `delegated-token-scopes` line, `enforced`, naming each such source and the
+    scopes it asks for.
 - **What adapter-http is handed.** `--token-endpoint=E --signed-by-service-account=SA
   --token-subject=S --token-scope=SCOPES`, in place of `--client-id` and the other credential
   flags.
@@ -2097,6 +2107,7 @@ service-account key is held anywhere the gateway runs
 | `--signed-by-service-account` | `signedBy.serviceAccount` |
 | `--token-subject` | `subject` |
 | `--token-scope` | `requestScope` |
+| `--token-scope-rule` | `readonly`, from engine version 53: the adapter holds `--token-scope` to the rule |
 
 - **The flow.** At each token request: an access token of the compute's own identity from the
   metadata server, `GET /computeMetadata/v1/instance/service-accounts/default/token` at the

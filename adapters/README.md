@@ -828,9 +828,11 @@ gateway serve ./store gateway.seed gateway:acme ./registry.jsonl --receipt-versi
   the claims `iss` SA, `sub` S, `scope` SCOPES, `aud` the token endpoint, `iat` and `exp` five
   minutes apart, then `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with the signed JWT
   as `assertion`. Both addresses are built in; no flag or environment variable names another. SA
-  is `NAME@PROJECT.iam.gserviceaccount.com`; SCOPES are the Admin SDK's read-only scopes alone,
-  each once. A signed JWT of other claims is not sent. Every failure before the token request
-  exits 3, a 429 or 503 is a throttled answer, exit 7, and no diagnostic quotes an answer, the
+  is `NAME@PROJECT.iam.gserviceaccount.com`; SCOPES are the Admin SDK's five read-only scopes
+  alone, each once, or, with `--token-scope-rule readonly`, which the engine gives from engine
+  version 53, scopes of ADR-0045's read-only rule (Amendment A1): each
+  `https://www.googleapis.com/auth/` and a name ending `.readonly`, none refused by name.
+  A signed JWT of other claims is not sent. Every failure before the token request exits 3, a 429 or 503 is a throttled answer, exit 7, and no diagnostic quotes an answer, the
   subject, the scopes or SA. The credentials file holds `sealKey`; no key is read.
 - `--federated-token-metadata-audience AUDIENCE`, in place of `--assertion-key` and
   `--federated-token-file`, has the token step ask the Google Cloud metadata server
