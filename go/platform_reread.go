@@ -104,15 +104,41 @@ func (g *gatewayService) limitsNow() *limitsConfig {
 }
 
 // rereadFlights counts the requests admitted under one set: a removal's
-// teardown waits for those of the set it replaced.
+// teardown waits for those of the set it replaced. set is that set, nil
+// for the start's.
 type rereadFlights struct {
 	n       atomic.Int64
 	retired atomic.Bool
 	done    chan struct{}
 	once    sync.Once
+	set     *servedSet
 }
 
-func newRereadFlights() *rereadFlights { return &rereadFlights{done: make(chan struct{})} }
+func newRereadFlights(set *servedSet) *rereadFlights {
+	return &rereadFlights{done: make(chan struct{}), set: set}
+}
+
+// admittedKey is the request context's key of the set a request was
+// admitted under (heldHandler).
+type admittedKey struct{}
+
+type admittedSet struct{ set *servedSet }
+
+// admittedSources is the sources of the set the request was admitted
+// under, read once at its admission: its charge, its acquisition and the
+// flights it is counted on are of that one set, whatever a re-read swaps in
+// meanwhile (ADR-0064 §6). A request admitted under no set, below
+// platformRereadVersion, has the sources in force.
+func (g *gatewayService) admittedSources(req *http.Request) map[string]sourceSpec {
+	a, admitted := req.Context().Value(admittedKey{}).(admittedSet)
+	switch {
+	case !admitted:
+		return g.sourcesNow()
+	case a.set == nil:
+		return g.sources
+	}
+	return a.set.sources
+}
 
 func (f *rereadFlights) leave() {
 	if f.n.Add(-1) == 0 && f.retired.Load() {
@@ -248,7 +274,7 @@ func newPlatformReread(cfg engineConfig) *platformReread {
 	}
 	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms)}
 	r.seen = r.inForce.digest
-	r.flights.Store(newRereadFlights())
+	r.flights.Store(newRereadFlights(nil))
 	r.setView(rereadView{})
 	return r
 }
@@ -295,17 +321,27 @@ func (g *gatewayService) installReread(r *platformReread) {
 	}
 }
 
-// heldHandler counts each request against the set it is admitted under;
-// next itself below platformRereadVersion.
+// heldHandler counts each request against the set it is admitted under,
+// and serves it that set; next itself below platformRereadVersion. A
+// request counted on flights a swap replaced before the count was made is
+// counted again on the flights in force: the replaced set's teardown may
+// not have waited for it.
 func (r *platformReread) heldHandler(next http.Handler) http.Handler {
 	if r == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		f := r.flights.Load()
-		f.n.Add(1)
-		defer f.leave()
-		next.ServeHTTP(w, req)
+		for {
+			f := r.flights.Load()
+			f.n.Add(1)
+			if r.flights.Load() != f {
+				f.leave()
+				continue
+			}
+			defer f.leave()
+			next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), admittedKey{}, admittedSet{set: f.set})))
+			return
+		}
 	})
 }
 
@@ -1085,8 +1121,10 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 		}
 	}
-	replaced := r.flights.Swap(newRereadFlights())
+	// the set first, then its flights: a request counted on the new
+	// flights is served the new set
 	g.served.Store(set)
+	replaced := r.flights.Swap(newRereadFlights(set))
 	g.mu.Unlock()
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})

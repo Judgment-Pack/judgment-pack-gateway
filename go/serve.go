@@ -1297,8 +1297,8 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // resolved, when not nil, is told the tool a delegated call names once it is
 // one the source's configuration names (the refusal journal's, ADR-0059's
 // amendment).
-func (g *gatewayService) acquireScoped(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireWithScope(sessionID, source, trail, scope, arguments, who, nil, resolved)
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireWithScopeIn(sources, sessionID, source, trail, scope, arguments, who, nil, resolved)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1328,10 +1328,16 @@ func (g *gatewayService) acquireWithReconciliation(sessionID, source, trail stri
 }
 
 func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireWithScopeIn(g.sourcesNow(), sessionID, source, trail, scope, arguments, who, reconciliation, resolved)
+}
+
+// acquireWithScopeIn is acquireWithScope over the sources given: /acquire's
+// are those of the set its request was admitted under (admittedSources).
+func (g *gatewayService) acquireWithScopeIn(sources map[string]sourceSpec, sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
-	spec, known := g.sourcesNow()[source]
+	spec, known := sources[source]
 	if !known || strings.HasSuffix(source, "/write") {
 		// A write source is the executor's alone (executor.md): a read
 		// that writes is not a read, and /acquire names no such source.
@@ -2788,10 +2794,11 @@ func (g *gatewayService) routes() http.Handler {
 	// identifier (ADR-0026): /acquire reads a scope member only then, and a
 	// gateway fixing none reads it as any member it does not know, as it did
 	// before the member existed.
-	// read at each request: a platform re-read may add or remove the
-	// platforms fixed to one (platform_reread.go)
-	scopedNow := func() bool {
-		for _, spec := range g.sourcesNow() {
+	// read at each request, of the set it was admitted under: a platform
+	// re-read may add or remove the platforms fixed to one
+	// (platform_reread.go)
+	scopedNow := func(r *http.Request) bool {
+		for _, spec := range g.admittedSources(r) {
 			if spec.scope != "" {
 				return true
 			}
@@ -2828,6 +2835,9 @@ func (g *gatewayService) routes() http.Handler {
 		if !ok {
 			return
 		}
+		// the sources of the set the request was admitted under, read once:
+		// its charge and its acquisition are of that set
+		sources := g.admittedSources(r)
 		// a caller of one scope is charged to it before the body is read
 		// (ADR-0057, decision 2)
 		oneScope, one := g.oneScopeOf(who)
@@ -2840,7 +2850,7 @@ func (g *gatewayService) routes() http.Handler {
 		limitBodyTo(w, r, g.maxRequest)
 		noteRefusal(w, "body")
 		allowed := members(acquireRequestMembers, "delegation")
-		if scopedNow() {
+		if scopedNow(r) {
 			allowed = withMember(allowed, "scope")
 		}
 		body, err := requestMembers(r.Body, allowed)
@@ -2884,14 +2894,14 @@ func (g *gatewayService) routes() http.Handler {
 		// hold, and before it and everything after it: a request whose
 		// scope is not established is charged to no scope, and is refused
 		// by that check as before
-		if spec, known := g.sourcesNow()[source]; !one && known && !strings.HasSuffix(source, "/write") &&
+		if spec, known := sources[source]; !one && known && !strings.HasSuffix(source, "/write") &&
 			requireSession(session) == nil && acquisitionHeld(spec, scope, g.reachOf(who)) {
 			if err := chargeRequest(r, who, limitScopeKey(spec.scope)); err != nil {
 				writeLimitFailure(w, err, "")
 				return
 			}
 		}
-		out, err := g.acquireScoped(session, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
+		out, err := g.acquireScoped(sources, session, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)
@@ -3140,7 +3150,7 @@ func (g *gatewayService) routes() http.Handler {
 		// configuration fixes some source to a scope identifier (ADR-0041)
 		noteRefusal(w, "body")
 		allowed := sealRequestMembers
-		if scopedNow() {
+		if scopedNow(r) {
 			allowed = withMember(allowed, "scope")
 		}
 		body, err := requestMembers(r.Body, allowed)
@@ -3225,7 +3235,7 @@ func (g *gatewayService) routes() http.Handler {
 		// removed from the configuration, once its verdict is made, and a
 		// verdict covering one is refused with the same answer.
 		reach := g.reachOf(who)
-		if !reach.every && (scopedNow() || !reach.none) {
+		if !reach.every && (scopedNow(r) || !reach.none) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": reachRefusalVerify})
 			return
 		}
