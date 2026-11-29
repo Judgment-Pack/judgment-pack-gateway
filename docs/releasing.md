@@ -146,7 +146,7 @@ request carries `Signed-off-by:` naming its own author; a commit an app made is 
    `./gateway conform --corpus corpus` in it.
 3. Merge the pull request, and let main's CI run at the merge commit complete: that run is the
    evidence the release takes ([below](#the-ci-evidence-the-release-takes)), for 48 hours from
-   its start.
+   the start of the oldest attempt it takes evidence from.
 
 ## Tag
 
@@ -248,7 +248,15 @@ the evidence only when all of this holds, and refuses otherwise:
   was cancelled or is still running, and the gate never looks past one for an older green run.
   The nightly run of `main`'s tip is such a run: a release waits while it runs at the tagged
   commit, and refuses if it failed there;
-- it completed and succeeded, and started at most 48 hours before the gate reads it;
+- it completed and succeeded, and its newest attempt is the one read. A job that attempt did not
+  run again (after a re-run of failed jobs) is taken from the attempt of the same run it last ran
+  in: only when that attempt is at the same commit and completed (`attempt-identity`), lists the job
+  as run there on a GitHub-hosted runner and succeeded at the same commit (`job-identity`,
+  `job-result`, `job-runner`), with the very times and runner the newest attempt reports for it, so
+  that no later run of it exists (`job-execution`), and holds its evidence artifact. Every job's
+  latest run succeeded. The oldest attempt any evidence is taken from started at most 48 hours
+  before the gate reads it (`run-age`). This is a change of this repository's to the kit's gate,
+  to be upstreamed to the kit;
 - every job and leg succeeded on a GitHub-hosted runner with its labels: `check`, `check ·
   go-tests` and `check · rest`, `ubuntu-latest · Go 1.26`, `macos-latest · Go 1.26 · shard 1 of 2`,
   `macos-latest · Go 1.26 · shard 2 of 2`, `windows-latest · Go 1.26 · shard 1 of 2` and
@@ -326,8 +334,8 @@ Measured from the API, job start to completion, before this:
 
 The gate's own cost is measured at the next release, not promised here. The development kit's
 gate job, which sets up no toolchain, took 16 s at its `v0.10.0` (run 40390217399); this one also
-sets up Go (9 s in `main`'s `check` job), Node and Python. A refusal adds the fresh route: a full CI
-run and a re-run.
+sets up Go (9 s in `main`'s `check` job), Node and Python. A refusal adds the fresh route: a re-run
+of the CI run's failed jobs, or of all of them, and a re-run of the release.
 
 ### The window that remains
 
@@ -363,7 +371,7 @@ What to do with a draft depends on which job failed:
 
 | The job that failed | The draft | What to do |
 | --- | --- | --- |
-| `CI at the tag` | none was made | read the refusal: the step's last line, or the `release-evidence-<attempt>` artifact. Take the fresh route once: re-run **all** jobs of `main`'s CI run at the tagged commit (`gh run rerun <run id> --repo Judgment-Pack/judgment-pack-gateway`; a re-run of the failed jobs alone leaves the others' evidence in an earlier attempt and refuses), which also works after `main` has moved on and is the route for a run older than 48 hours or a newer runner image; when that run has completed, re-run the release run's failed jobs. `run-unfinished` means `main`'s run at the commit was still running: wait for it, then re-run the failed jobs. A second refusal, or evidence that cannot be made at that commit: fix the cause on `main` and release a new version. Nothing re-runs or dispatches CI by itself |
+| `CI at the tag` | none was made | read the refusal: the step's last line, or the `release-evidence-<attempt>` artifact. Take the fresh route once. When jobs of `main`'s CI run at the tagged commit failed, re-run its failed jobs (`gh run rerun <run id> --failed --repo Judgment-Pack/judgment-pack-gateway`): the gate takes each job that did not run again from the attempt it ran in. A failed `check · go-tests` or `check · rest` lane re-runs `check` as well, which then reads the other lane's summary under the new attempt's number and fails: re-run all jobs there. Re-run **all** jobs (`gh run rerun <run id> --repo Judgment-Pack/judgment-pack-gateway`) for a run whose oldest evidence is older than 48 hours or for a newer runner image; either works after `main` has moved on. When that run has completed, re-run the release run's failed jobs. `run-unfinished` means `main`'s run at the commit was still running: wait for it, then re-run the failed jobs. A second refusal, or evidence that cannot be made at that commit: fix the cause on `main` and release a new version. Nothing re-runs or dispatches CI by itself |
 | Any other job before `Attest and draft release` | none was made | re-run the failed jobs |
 | `Attest and draft release` | may exist, and may lack assets | read it, delete it by hand, then re-run the failed jobs. The job refuses to run while a release under the tag exists, draft or published, and refuses when it cannot find out |
 | `Publish release`, before the push | needs looking at: it may be as it was made, changed, incomplete or gone; nothing is in the registry | read why the job failed, and look at the Releases page. **Keep** a draft that is as it was made, and re-run the failed jobs: that job only publishes the release id the run drafted. Do not publish a draft that was changed or is incomplete. Where the draft cannot be published, release a new version |

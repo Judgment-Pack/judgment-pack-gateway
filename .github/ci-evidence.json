@@ -148,7 +148,7 @@
   "workflows": {
     "ci": {
       "$comment": [
-        "Only a push to main is evidence: ci.yml has no dispatch, so the fresh route is a re-run of all jobs of main's run.",
+        "Only a push to main is evidence: ci.yml has no dispatch, so the fresh route is a re-run of main's run: of its failed jobs, each job then taken from the attempt it last ran in, or of all of them.",
         "Every job and every matrix leg is required; none is skipped on main. The go legs include native adapter sandbox boundary tests (on Windows and macOS in the first shard) and run the workflow's own steps; the Windows and macOS legs run the core's tests in two shards each, each shard a leg of its own,",
         "not dev.json's, so their checks are none: the job's success is the API's, and the evidence adds the leg's",
         "platform and toolchain. The two check lanes run every dev.json check between them, each check in one lane, and each lane every setup step: a lane's evidence is its setup steps, the check job's every check's result, read from the lanes' summaries."
