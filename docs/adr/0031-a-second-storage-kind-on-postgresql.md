@@ -113,7 +113,9 @@ the maintainer (below).
    - the socket may be written by its group only where that group is the gateway's own, the
      effective gid it serves as, and no platform's user, `grant.user` or the MCP server's user is
      a member of it, by its primary group or a supplementary one, as the group database answers at
-     the connect (a member that cannot be looked up refuses the connect). A platform a re-read of
+     the connect (a member that cannot be looked up refuses the connect; in a build without cgo,
+     which the release binaries are, the group database is `/etc/group` alone, so a membership
+     that only NSS supplies is not seen). A platform a re-read of
      the configuration adds (ADR-0064) is held to the same before it is served, and refused where
      it is not; from its swap each connect holds the socket apart from the platforms in force and
      those whose teardown has not ended. On Linux connecting to a
@@ -137,8 +139,9 @@ the maintainer (below).
    gateway's own being either of those; and no platform's user, grant user or the MCP server's
    user being a member of the gateway's group where the socket gives that group write. It does
    not rely on the parent directories of the socket's directory, which the checks do not judge
-   (decided by the maintainer, 2026-11-29): a directory swapped in above it is refused by the
-   peer's uid unless root or the connector user listens there. The example layout: the connector
+   (decided by the maintainer, 2026-11-29): the ancestors are not checked, and the peer's uid
+   stands in for them, since a directory swapped in above it is refused by the peer's uid unless
+   root or the connector user listens there. The example layout: the connector
    runs as a uid of its own, the directory is 0755 owned by the connector, and the socket is 0660
    owned by the connector in the gateway's group. A login over the socket
    that gives a password is still a SCRAM-SHA-256 exchange, and gets the same checks: SCRAM

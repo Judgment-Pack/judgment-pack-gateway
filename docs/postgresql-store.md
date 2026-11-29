@@ -183,6 +183,14 @@ and refuses the connect, naming neither path, unless:
 - the process listening on the socket runs as the socket's owner, as the kernel reports it of the
   connection (`SO_PEERCRED`). Linux alone reports it, so the form is refused elsewhere.
 
+Two limits of these checks. The group database is read through Go's `os/user`, which in a build
+without cgo (the release binaries and the engine image are built so) reads `/etc/group` alone: a
+group membership that only NSS supplies (LDAP, SSSD) is not seen, so a platform user who is a
+member of the gateway's group by NSS alone is not caught. Keep such an account out of that group
+in `/etc/group` as well. And the ancestors of the socket's directory are not checked: a directory
+swapped in above it is refused by the peer's uid unless root or the connector user listens there,
+so the peer uid stands in for them.
+
 Running the connector: give it a user of its own, not a platform's and not the gateway's; have it
 make its directory, mode 0755, owned by it, and listen there with the socket 0660 in the gateway's
 own group (for example: the connector a member of that group, with a umask of 0117 and the
