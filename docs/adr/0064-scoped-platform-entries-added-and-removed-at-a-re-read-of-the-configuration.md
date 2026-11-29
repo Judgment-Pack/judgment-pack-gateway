@@ -26,6 +26,112 @@ deciders: maintainer
 > - **`/posture`** adds a `configuration` line. `/healthz` is unchanged byte for byte.
 > - **Several PostgreSQL instances** each re-read their own file. Nothing coordinates them, and
 >   while they disagree the shared limits under-admit by the disagreeing share. That is accepted.
+> - **The caller identity key file** (the amendment below, D14): each re-read reads the file
+>   `identity.keys` names beside the configuration file. A key file changed alone replaces the key
+>   set in force in one step, after its `identity-keys-reread` entry is durable; changed beside
+>   anything else, the re-read is refused.
+
+## Amendment (2026-11-29): the caller identity key file
+
+The maintainer decided D14 on gateway #633 on 2026-11-29: the key file that `identity.keys` names
+(engine-config.md, `identity`) is read again under the same triggers, SIGHUP and the watcher, as a
+change of its own. A changed key set replaces the old one in one step, and a file that does not
+load refuses the re-read. The gateway still fetches no key over the network: an operator job
+fetches the issuer's key set and writes the file.
+
+### A. What is read
+
+- From 53, where the gateway loaded its identity's keys from a file at start, each re-read reads
+  two files: the configuration file (section 2), then the key file at the path the start read.
+  Both are read whatever the trigger.
+- The configuration's `identity` member stays as section 4 holds it: only the `callerScopes`
+  grants of an added or removed scope may differ. `identity.keys` names the same path at every
+  re-read; the file at that path is what changes.
+- The key file passes the start's own reading of it (`loadIdentity`), no more and no less: opened
+  as a regular file (`openRegular`), at most 1 MiB (`maxKeySetBytes`), and read by `parseKeySet`,
+  the parser of everything the gateway signs, with every key's form (a key id; RSA of 2048 bits
+  or more, P-256 or Ed25519; a `use`, `key_ops` and `alg` that allow verifying), each key id once,
+  and a set of no key refused. Its path was held to an absolute, clean path when the configuration
+  was read. The start holds the key file to no owner and no mode, and the re-read holds it to none
+  either.
+- A key file that cannot be read, or does not load, refuses the re-read whatever else changed,
+  since the re-read cannot tell whether it changed. The keys in force stay. A file read half
+  written is one that does not load.
+
+### B. One change kind per re-read (amending section 3)
+
+- **Key file changed:** its SHA-256 differs from that of the key file in force.
+- The key file changed beside the signing key, or beside any other member of the configuration
+  file (the platforms, or a member section 4 lets a platform re-read change): the re-read is
+  refused, `one change per re-read`, and nothing of either is applied. Change one, re-read, then
+  the other.
+- The key file alone changed: the re-read is an identity key re-read (C to E). It runs on the
+  filesystem kind, on PostgreSQL and beside a witness.
+- The key file unchanged: section 3, as before.
+
+### C. The swap
+
+- The key set read is held to the key set in force by key id: an id the file has and the set in
+  force does not is added, an id gone is removed, and an id in both whose key or algorithm differs
+  is both removed and added.
+- The new set replaces the old one in one step, one pointer swapped. A verification reads the key
+  set once and verifies against that set whole: `engineToken`'s two verifications of one token,
+  under the engine's audience and then the witness's, read the same set. A call is verified against
+  the old set or the new one, never a mix.
+- A call verified before the swap keeps the caller it proved, and completes. A token signed by a
+  removed key is refused from the swap on; nothing a call under it did before is undone. Nothing is
+  torn down, as a key set holds nothing of a scope.
+- The caller scopes, the platforms and every other part of the configuration in force stay as
+  they are.
+
+### D. The operator journal
+
+- The body is one of its own, `identity-keys-reread`, beside `platform-reread`. Its `added` and
+  `removed` are key ids where the platform body's are `{platform, scope}` objects; a body of its
+  own keeps one shape per body for a verifier, and leaves the platform body as it is. It has
+  `kind`, `registryFrom` and `removalFrom`, as every operator body, and:
+  - `outcome`: `"applied"` or `"refused"`;
+  - `added` and `removed`: arrays of key ids, each a string of one byte or more, in byte order and
+    each once in its array; an id may be in both, where its key was replaced;
+  - `keyFile`: the SHA-256 of the key file read, 64 lowercase hexadecimal characters;
+  - `reason`: present exactly where `outcome` is `"refused"`, and one of
+    `the caller identity key file could not be read or does not load`, `one change per re-read`,
+    `the operator journal entry could not be appended` and
+    `the entry would pass 4096 bytes: add or remove fewer keys per re-read`.
+- It holds no key: no modulus, exponent, coordinate or public key.
+- The entry of an applied re-read is appended durably before the swap, by section 8's path on
+  either kind. An append that fails refuses the re-read and changes nothing. A refused re-read's
+  entry is appended best effort, with both arrays empty. A key file that could not be read has no
+  digest: its refusal is on stderr and `/posture` alone, as a configuration file's that cannot be
+  read.
+- The entry is bounded at 4096 bytes, as every entry (ADR-0056). `added` and `removed` share about
+  3600 bytes of it: about 79 key ids in all at 43 bytes each (an RFC 7638 thumbprint in base64url),
+  and about 190 at 16 bytes. A re-read whose entry would be larger is refused with the fourth
+  reason, and nothing changes. A start writes no such entry and has no such bound.
+- `gateway verify` and verify-ts read the body: its members, each of its form, the order of each
+  array, and its reason. It names no record range, so it adds no finding. Two corpus vectors carry
+  it.
+
+### E. The watcher, `/posture` and stderr (amending sections 9 and 10)
+
+- The watcher reads the key file's SHA-256 beside the configuration file's, every
+  `rereadWatchInterval` (5 seconds), and runs the re-read where either differs from the digest the
+  last re-read read of that file. A digest whose re-read was refused is not tried again until its
+  file changes again, and a file that cannot be read is no change. SIGHUP reads both files whatever
+  their digests.
+- `/posture`'s `configuration` line adds the SHA-256 of the key file in force and its count of
+  keys. A caller that does not reach every source reads the line withheld, as before.
+- stderr says `reread: applied: caller identity keys: <a> added, <r> removed; the key file in force
+  has SHA-256 <digest> and holds <n> keys`, or `reread: refused: <reason>: <why>; nothing was
+  changed`, where a file that does not load is said with the reason the start gives for it.
+
+### F. As before
+
+- No key is fetched over the network.
+- `gateway mcp` reads the key file at its start alone, as it reads the configuration (section 2,
+  D11): a running `gateway mcp` verifies against the keys its start read until it is restarted.
+- The gate is engine version 53, `platformRereadVersion`; no version is added. Below 53 the key
+  file is read once, at start, as before.
 
 ## Context
 
@@ -277,8 +383,9 @@ appended best effort as every refused re-read's entry is (section 8).
   rewritten in place between two reads is re-read as it then is.
 - A refused re-read's journal entry is best effort; a refusal whose entry could not be appended is
   on stderr alone.
-- Re-reading the caller identity key file (D14) is not covered here. It follows as its own change
-  on #633.
+- The key file is held at a re-read to what the start holds it to, which is no owner and no mode
+  (the amendment, A). An operator job that writes it should write the whole file and rename it into
+  place; a file read half written is refused, and read again once it changes.
 
 ## Tests
 
@@ -292,3 +399,14 @@ refusing with nothing changed; and the watcher applying a change, not retrying a
 until it changes, and refusing a partial write.
 
 `scripts/checks/image-platform-reread.sh` holds an add and a refused add in the engine image.
+
+`go/identity_reread_test.go` and `go/identity_reread_pg_test.go` hold the amendment: a token of a
+key new in the file refused before the re-read and admitted after; a removed key's tokens refused
+after; a replaced key both removed and added; a half-written file, an empty key set and a key the
+start refuses each refused with the keys in force unchanged; a key file changed beside the
+platforms, the signing key or another member refused; an append that fails and an entry past the
+bound refused with nothing changed; the watcher applying a key file change and not retrying a
+refused digest; a call in flight across a removal completing, verifications across swaps (run
+under `-race`) and `engineToken`'s two verifications held to one set; version 52 reading the file
+at start alone; the body as gateway verify reads it; and on PostgreSQL the entry inserted, and an
+insert that loses its ordinal thrice refusing with the keys unchanged.
