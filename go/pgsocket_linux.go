@@ -55,6 +55,28 @@ func pgSocketEntryOf(path string, dir bool) (pgSocketEntry, error) {
 	return pgSocketEntry{uid: int(st.Uid), gid: int(st.Gid), perm: info.Mode().Perm(), link: info.Mode()&os.ModeSymlink != 0, kind: kind}, nil
 }
 
+// pgJudgeSocket holds the socket's directory and the socket the connection
+// string's socket form names, each by lstat(2), to policy: the checks a
+// connect makes before its dial, and a platform re-read makes of the users
+// it adds. It answers the socket as lstat reported it.
+func pgJudgeSocket(d pgDSN, policy *pgSocketPolicy) (pgSocketEntry, error) {
+	dir, err := pgSocketEntryOf(d.socketDir, true)
+	if err != nil {
+		return pgSocketEntry{}, err
+	}
+	if err := policy.judge(true, dir); err != nil {
+		return pgSocketEntry{}, err
+	}
+	sock, err := pgSocketEntryOf(pgSocketPath(d.socketDir, d.port), false)
+	if err != nil {
+		return pgSocketEntry{}, err
+	}
+	if err := policy.judge(false, sock); err != nil {
+		return pgSocketEntry{}, err
+	}
+	return sock, nil
+}
+
 // pgDialSocket connects to the socket the connection string's socket form
 // names, held to its policy at each connect: the directory and the socket by
 // lstat(2) before the dial, and the listening process by SO_PEERCRED after
@@ -66,21 +88,11 @@ func pgDialSocket(d pgDSN, deadline time.Time) (net.Conn, error) {
 	if d.socket == nil {
 		return nil, &pgTransportError{"the socket form of the connection string was given no owner to hold the socket to; nothing was sent"}
 	}
-	dir, err := pgSocketEntryOf(d.socketDir, true)
+	sock, err := pgJudgeSocket(d, d.socket)
 	if err != nil {
-		return nil, err
-	}
-	if err := d.socket.judge(true, dir); err != nil {
 		return nil, err
 	}
 	path := pgSocketPath(d.socketDir, d.port)
-	sock, err := pgSocketEntryOf(path, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := d.socket.judge(false, sock); err != nil {
-		return nil, err
-	}
 	dialer := net.Dialer{Deadline: deadline}
 	conn, err := dialer.Dial("unix", path)
 	if err != nil {

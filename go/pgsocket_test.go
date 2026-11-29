@@ -91,7 +91,7 @@ func TestTheSocketFormIsAVersion53Form(t *testing.T) {
 		t.Fatalf("the socket form with a password under version 52: %v", err)
 	}
 	d, err := read(storageSpec{version: "53", connectorUser: 4242, heldApart: map[int]string{65601: "platform a's user"}}, socket)
-	if err != nil || d.socket == nil || d.socket.connector != 4242 || d.socket.heldApart[65601] == "" || d.socket.heldApart[os.Geteuid()] != "the gateway's own user" {
+	if err != nil || d.socket == nil || d.socket.connector != 4242 || d.socket.heldApart[65601] == "" || d.socket.own[os.Geteuid()] != "the gateway's own user" {
 		t.Fatalf("the socket form under version 53: %+v %v", d.socket, err)
 	}
 	if _, err := read(storageSpec{version: "53", connectorUser: 4242}, "postgresql://gw:pw@127.0.0.1/store?sslmode=disable"); err == nil || !strings.Contains(err.Error(), "not the socket form") {

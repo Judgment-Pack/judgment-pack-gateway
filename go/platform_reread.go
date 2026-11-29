@@ -70,12 +70,13 @@ const (
 	reasonEntryBound = "the entry would pass 4096 bytes: add or remove fewer platforms per re-read"
 	reasonUserHeld   = "an added platform's user is one a removed platform's calls may still run as"
 	reasonScopeHeld  = "an added scope's teardown has not ended"
+	reasonSocketHeld = "the store's socket is not held apart from an added platform's users"
 )
 
 // rereadReasons are the reasons a body may give.
 var rereadReasons = map[string]bool{reasonUnread: true, reasonOneChange: true, reasonChanged: true, reasonOutside: true,
 	reasonChecks: true, reasonSetup: true, reasonJournal: true, reasonRecord: true, reasonEntryBound: true,
-	reasonUserHeld: true, reasonScopeHeld: true}
+	reasonUserHeld: true, reasonScopeHeld: true, reasonSocketHeld: true}
 
 // signingMembers are the members a key rotation reads (ADR-0050, ADR-0053).
 var signingMembers = []string{"signingKeyVersion", "signingPublicKey", "signingKeyAlgorithm"}
@@ -225,6 +226,13 @@ type platformReread struct {
 	// platforms' calls may still run
 	pendingMu sync.Mutex
 	pending   map[*rereadTeardown]bool
+
+	// storeSocket is the store's connection string where it takes the
+	// socket form, nil otherwise; socketPlatforms, under pendingMu, are the
+	// platforms in force its policy holds the socket apart from, with
+	// those of pending (holdSocketApart, ADR-0031)
+	storeSocket     *pgDSN
+	socketPlatforms []platformConfig
 }
 
 // rereadTeardown is what one removal's teardown holds until it ends: its
@@ -294,6 +302,49 @@ func (r *platformReread) heldUsers(d rereadDiff) *rereadRefusal {
 	return nil
 }
 
+// socketHeld refuses an added platform whose user or grant user the store's
+// socket, where the store takes the socket form, is not held apart from:
+// the socket and its directory judged as a connect judges them, holding
+// apart the added platforms' users and grant users (ADR-0031, ADR-0064 §5).
+// A start's platforms are judged at its first connect; without this a
+// re-read's would be judged by no connect before their adapters run.
+func (r *platformReread) socketHeld(d rereadDiff) *rereadRefusal {
+	if r.storeSocket == nil || len(d.added) == 0 {
+		return nil
+	}
+	if _, err := pgJudgeSocket(*r.storeSocket, r.storeSocket.socket.holding(d.added)); err != nil {
+		detail := err.Error()
+		var judged *pgTransportError
+		if errors.As(err, &judged) {
+			// the check's own sentence: no connection was tried
+			detail = strings.TrimSuffix(judged.what, "; nothing was sent")
+		}
+		return &rereadRefusal{reason: reasonSocketHeld, added: d.added, removed: d.removed, detail: detail}
+	}
+	return nil
+}
+
+// holdSocketApart gives the store's socket policy, where the store takes
+// the socket form, the platforms in force (inForce, where not nil) with
+// extra and those whose teardown has not ended, so that each connect holds
+// the socket apart from every user a platform's calls may run as, and a
+// removed platform's drop out once its teardown has ended.
+func (r *platformReread) holdSocketApart(inForce, extra []platformConfig) {
+	if r.storeSocket == nil {
+		return
+	}
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	if inForce != nil {
+		r.socketPlatforms = inForce
+	}
+	platforms := append(slices.Clone(r.socketPlatforms), extra...)
+	for t := range r.pending {
+		platforms = append(platforms, t.platforms...)
+	}
+	r.storeSocket.socket.holdPlatforms(platforms)
+}
+
 // newPlatformReread is the re-read of the configuration cfg was loaded from,
 // nil below platformRereadVersion and for a configuration not read from a
 // file: SIGHUP is then the rotation alone, as before.
@@ -360,6 +411,11 @@ func (g *gatewayService) installReread(r *platformReread) {
 		return
 	}
 	g.reread = r
+	if k, isPg := g.kind.(*pgKind); isPg && k.pool.dsn.socket != nil {
+		d := k.pool.dsn
+		r.storeSocket = &d
+		r.socketPlatforms = slices.Collect(maps.Values(r.inForce.platforms))
+	}
 	if g.identity != nil {
 		g.identity.reread = new(atomic.Pointer[callerScopes])
 		// the key file the start read is read again at each re-read, and
@@ -1021,6 +1077,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if out := r.heldScopes(d); out != nil {
 		return out
 	}
+	if out := r.socketHeld(d); out != nil {
+		return out
+	}
 	derived, err := r.start(&cfg, bindings)
 	if err != nil {
 		return refusal(reasonChecks, err)
@@ -1207,6 +1266,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if g.refusals != nil {
 		g.refusals.addScopes(c.refusals)
 	}
+	// the store's socket held apart from the added users before they are
+	// served, and from the removed ones until their teardown ends
+	r.holdSocketApart(cfg.platforms, d.removed)
 	if g.identity != nil && cfg.identity != nil && g.identity.reread != nil {
 		callers := cfg.identity.callers
 		g.identity.reread.Store(&callers)
@@ -1231,6 +1293,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
 	replaced.retire()
 	if len(removedSources) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {
+		r.holdSocketApart(nil, nil)
 		return nil
 	}
 	// the teardown, once every request admitted before the swap has ended;
@@ -1267,6 +1330,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		r.pendingMu.Lock()
 		delete(r.pending, held)
 		r.pendingMu.Unlock()
+		r.holdSocketApart(nil, nil)
 	}()
 	return nil
 }

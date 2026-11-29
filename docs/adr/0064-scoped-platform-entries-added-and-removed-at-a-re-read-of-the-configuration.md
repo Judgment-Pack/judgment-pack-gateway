@@ -262,6 +262,17 @@ The whole new set is built off to the side, in this order:
    the refusal journals' scopes, the caller scopes and the delegation hosts' scope ids, and the
    configuration in force.
 
+On a store reached through the socket form (ADR-0031, amended for #646), before step 2 the
+socket and its directory are judged as a connect judges them, holding them apart from the added
+platforms' users and `grant.user`s: an added user that owns either, or that is a member of the
+group the socket gives write to, refuses the re-read with the reason `the store's socket is not
+held apart from an added platform's users`, and nothing changes (as built after the v0.42.0
+clean room: the start's platforms are judged at its first connect, and a re-read's would
+otherwise be judged by no connect before their adapters run). At the swap, the policy every
+later connect judges the socket by holds apart the platforms in force and those whose teardown
+has not ended, in place of the start's; a removed platform's users drop out once its teardown
+has ended.
+
 The sources of unchanged platforms are the ones in force: they are not rebuilt. A failure at any
 step before the swap leaves the running set exactly as it was; the candidate's limiter scopes,
 shared scopes and refusal scopes are dropped and never served.

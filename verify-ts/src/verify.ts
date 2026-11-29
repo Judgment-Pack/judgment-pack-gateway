@@ -2028,6 +2028,7 @@ const rereadReasons: ReadonlySet<string> = new Set([
   "the entry would pass 4096 bytes: add or remove fewer platforms per re-read",
   "an added platform's user is one a removed platform's calls may still run as",
   "an added scope's teardown has not ended",
+  "the store's socket is not held apart from an added platform's users",
 ]);
 
 // rereadPlatformForm is the form a platform name has in a re-read body, as

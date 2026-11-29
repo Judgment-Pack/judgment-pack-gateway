@@ -108,7 +108,10 @@ the maintainer (below).
    - the socket may be written by its group only where that group is the gateway's own, the
      effective gid it serves as, and no platform's user, `grant.user` or the MCP server's user is
      a member of it, by its primary group or a supplementary one, as the group database answers at
-     the connect (a member that cannot be looked up refuses the connect). On Linux connecting to a
+     the connect (a member that cannot be looked up refuses the connect). A platform a re-read of
+     the configuration adds (ADR-0064) is held to the same before it is served, and refused where
+     it is not; from its swap each connect holds the socket apart from the platforms in force and
+     those whose teardown has not ended. On Linux connecting to a
      socket takes write on it, and through this socket the connector logs in as the database's IAM
      user with no password asked: the write bit is what keeps a platform's user from logging in
      to the store. It is not what keeps an impostor from listening there, which the directory's

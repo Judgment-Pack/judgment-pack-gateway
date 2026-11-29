@@ -38,6 +38,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // storeSocketLoginVersion is the engine configuration version from which the
@@ -67,15 +68,62 @@ type pgSocketPolicy struct {
 	// connector is storage.connectorUser, the connector's uid, or 0 where
 	// the configuration names none: root alone owns the socket then.
 	connector int
-	// heldApart are the uids no owner may be, each with who runs as it.
-	heldApart map[int]string
+	// own are uids no owner may be whatever the platforms, each with who
+	// runs as it: the gateway's own.
+	own map[int]string
 	// group is the gateway's own group, its effective gid: the one group
 	// the socket may give write to.
 	group int
+
+	// mu holds heldApart and members, which a platform re-read replaces
+	// (holdPlatforms) while a connect judges the socket by them
+	mu sync.RWMutex
+	// heldApart are the uids no owner may be, each with who runs as it:
+	// every platform's user and grant user, and the MCP server's.
+	heldApart map[int]string
 	// members are the accounts none of which may be a member of that group
 	// where the socket gives it write: every platform's user and grant
 	// user, and the MCP server's.
 	members []pgSocketMember
+}
+
+// storeSocketHeldApart is who of platforms, and the MCP server's user, no
+// owner of the store's socket may be, by uid, and who may be no member of a
+// group the socket gives write to, by name: each platform's user and grant
+// user, and the MCP server's.
+func storeSocketHeldApart(platforms []platformConfig) (map[int]string, []pgSocketMember) {
+	held := map[int]string{frontendUID: "the MCP server's user"}
+	members := []pgSocketMember{{frontendUser, "the MCP server's user"}}
+	for _, p := range platforms {
+		held[p.uid] = fmt.Sprintf("platform %s's user", p.name)
+		members = append(members, pgSocketMember{p.user, held[p.uid]})
+		if p.grant != nil {
+			held[p.grant.uid] = fmt.Sprintf("platform %s's grant user", p.name)
+			members = append(members, pgSocketMember{p.grant.user, held[p.grant.uid]})
+		}
+	}
+	return held, members
+}
+
+// holdPlatforms holds the socket apart from platforms' users and grant
+// users, and the MCP server's, in place of those it held: a platform
+// re-read's set in force, with the platforms whose teardown has not ended
+// (ADR-0064 §5, §6). A removed platform's users drop out once they are in
+// neither.
+func (p *pgSocketPolicy) holdPlatforms(platforms []platformConfig) {
+	held, members := storeSocketHeldApart(platforms)
+	p.mu.Lock()
+	p.heldApart, p.members = held, members
+	p.mu.Unlock()
+}
+
+// holding is a policy of p's connector, group and own uids that holds the
+// socket apart from platforms' users and grant users alone: what a re-read
+// judges the socket by for the platforms it adds, as a connect judges it
+// for the start's.
+func (p *pgSocketPolicy) holding(platforms []platformConfig) *pgSocketPolicy {
+	held, members := storeSocketHeldApart(platforms)
+	return &pgSocketPolicy{connector: p.connector, own: p.own, group: p.group, heldApart: held, members: members}
 }
 
 // pgSocketMember is an account, by name, with who runs as it.
@@ -119,7 +167,13 @@ type pgSocketEntry struct {
 // process that listens on it. None of the sentences names the path, which
 // the connection string gives.
 func (p *pgSocketPolicy) owner(what string, uid int) error {
-	if who, held := p.heldApart[uid]; held {
+	p.mu.RLock()
+	who, held := p.heldApart[uid]
+	p.mu.RUnlock()
+	if own, isOwn := p.own[uid]; isOwn {
+		who, held = own, true
+	}
+	if held {
 		return &pgTransportError{fmt.Sprintf("%s is owned by uid %d, %s, which the store's socket is held apart from; nothing was sent", what, uid, who)}
 	}
 	if uid != 0 && uid != p.connector {
@@ -158,7 +212,11 @@ func (p *pgSocketPolicy) writingGroup(gid int) error {
 	if gid != p.group {
 		return &pgTransportError{fmt.Sprintf("the socket may be written by its group, gid %d, which is not the gateway's own group, gid %d; nothing was sent", gid, p.group)}
 	}
-	for _, m := range p.members {
+	// a re-read replaces members whole and never changes one in place
+	p.mu.RLock()
+	members := p.members
+	p.mu.RUnlock()
+	for _, m := range members {
 		gids, err := pgUserGroups(m.name)
 		if err != nil {
 			return &pgTransportError{fmt.Sprintf("the groups of %s could not be read, so the socket's group, which may write it, is not known to leave it out; nothing was sent", m.who)}

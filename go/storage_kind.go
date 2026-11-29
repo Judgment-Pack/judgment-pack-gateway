@@ -18,6 +18,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -188,16 +189,7 @@ func holdStoreSocketApart(cfg *engineConfig) error {
 	if cfg.storage == nil {
 		return nil
 	}
-	held := map[int]string{frontendUID: "the MCP server's user"}
-	members := []pgSocketMember{{frontendUser, "the MCP server's user"}}
-	for _, p := range cfg.platforms {
-		held[p.uid] = fmt.Sprintf("platform %s's user", p.name)
-		members = append(members, pgSocketMember{p.user, held[p.uid]})
-		if p.grant != nil {
-			held[p.grant.uid] = fmt.Sprintf("platform %s's grant user", p.name)
-			members = append(members, pgSocketMember{p.grant.user, held[p.grant.uid]})
-		}
-	}
+	held, members := storeSocketHeldApart(cfg.platforms)
 	cfg.storage.groupMembers = members
 	if who, isHeld := held[cfg.storage.connectorUser]; isHeld {
 		return fmt.Errorf("engine configuration: storage.connectorUser is uid %d, %s; the connector runs as a user of its own", cfg.storage.connectorUser, who)
@@ -284,12 +276,9 @@ func storageConnection(spec *storageSpec) (pgDSN, error) {
 	if !versionAtLeast(spec.version, storeSocketLoginVersion) {
 		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form; engineVersion %s takes a host over TCP and a password", storeSocketLoginVersion, spec.version)
 	}
-	policy := &pgSocketPolicy{connector: spec.connectorUser, heldApart: map[int]string{}, group: os.Getegid(), members: spec.groupMembers}
-	for uid, who := range spec.heldApart {
-		policy.heldApart[uid] = who
-	}
 	// the gateway's own user: a source given no user of its own runs as it
-	policy.heldApart[os.Geteuid()] = "the gateway's own user"
+	policy := &pgSocketPolicy{connector: spec.connectorUser, own: map[int]string{os.Geteuid(): "the gateway's own user"},
+		heldApart: maps.Clone(spec.heldApart), group: os.Getegid(), members: spec.groupMembers}
 	d.socket = policy
 	return d, nil
 }
