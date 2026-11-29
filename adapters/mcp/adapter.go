@@ -27,6 +27,7 @@ import (
 	"adapters/internal/canon"
 	"adapters/internal/redact"
 	"adapters/internal/sandbox"
+	"adapters/mcphttp"
 )
 
 // Config is the operator's configuration of one adapter invocation, from
@@ -415,7 +416,13 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 		if stopErr != nil {
 			message = stopErr.Error() + "; the acquisition had also failed: " + message
 		}
-		return nil, errors.New(redact.Redact(message, secrets))
+		text := redact.Redact(message, secrets)
+		// A server's 401 to an identity token it was handed is the source
+		// refusing the token: the status the signer evicts a cached token by.
+		if cfg.IdentityAudience != "" && errors.Is(err, mcphttp.ErrUnauthorized) {
+			return nil, identityFailure(IdentityRejectedBySource, text)
+		}
+		return nil, errors.New(text)
 	}
 	rpc := srv.rpc
 	// The handshake: a version this client speaks, a server that offers

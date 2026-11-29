@@ -92,8 +92,9 @@ process the one that asks the metadata server.
    sentence is added.
 9. **Failures.** For `adapter-http`, every metadata failure is ADR-0043's no credential (exit 3).
    A flavored 429 or 503 is ADR-0029's throttled answer (exit 7). For `adapter-mcp`, every metadata
-   failure, a throttled answer included, is no credential (exit 3), and a seal it cannot open is
-   exit 6. The signer reads both as it reads `adapter-http`'s.
+   failure, a throttled answer included, is no credential (exit 3), a seal it cannot open is
+   exit 6, and a server's 401 to the token it was handed is ADR-0027's "the source refused the
+   token" (exit 5), so the signer drops the token it holds, as it does for `adapter-http`. The signer reads both as it reads `adapter-http`'s.
 
 ### Consequences
 
@@ -105,8 +106,6 @@ process the one that asks the metadata server.
   against a process that asks the metadata server itself.
 - Bad, because the operator still writes a `sealKey` into the live credentials file. It is a seal
   key and not a credential the upstream takes, and it can be generated at the start of the instance.
-- Bad, because `adapter-mcp` does not report a server's 401 as ADR-0027's "the source refused the
-  token" (exit 5), so a token the server refuses is held until its refresh. Revisit if that is seen.
 - IPv6-only compute is not served, as in ADR-0043.
 
 ## More information

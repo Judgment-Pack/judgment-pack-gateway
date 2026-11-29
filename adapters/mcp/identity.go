@@ -39,7 +39,11 @@ const SealedTokenVariable = "ADAPTER_HTTP_SEALED_TOKEN"
 // token step's statuses adapter-http reports, which the gateway reads.
 const (
 	IdentityNoCredential = 3
-	IdentitySealUnusable = 6
+	// IdentityRejectedBySource is the server refusing the token with a 401:
+	// adapter-http's "the source refused the access token" (exit 5), so the
+	// signer drops the token it holds as it does for the http path.
+	IdentityRejectedBySource = 5
+	IdentitySealUnusable     = 6
 )
 
 const (
