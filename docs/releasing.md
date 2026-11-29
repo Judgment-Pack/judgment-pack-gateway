@@ -83,9 +83,9 @@ pull request on top of main and of the groups ahead of it, and runs CI and `DCO`
 (`merge_group`) before main moves, so a pull request is no longer brought up to date with main
 by hand or by a workflow. The two check lanes on a merge group run the steps its changes map to, as
 on a pull request; the push to main that follows runs the whole list, and that run is the
-evidence a release takes. A pull request and a merge group run the `go` matrix without its macOS
-leg, which branch protection does not require; the push to main that follows runs it, and so does
-a nightly run of main's tip. A new push to a pull request cancels that pull request's CI run in
+evidence a release takes. A pull request and a merge group run the `go` matrix without its two macOS
+legs, which branch protection does not require; the push to main that follows runs them, and so
+does a nightly run of main's tip. A new push to a pull request cancels that pull request's CI run in
 progress; a run of main or of a merge group is never cancelled.
 
 `DCO` is a workflow of this repository (`.github/workflows/dco.yml`): every commit of the pull
@@ -124,7 +124,10 @@ request carries `Signed-off-by:` naming its own author; a commit an app made is 
 
 1. Open a pull request that adds `docs/releases/<tag>.md`: what changed since the last release, what
    an operator must do, and what the release does not establish. It is reviewed like any other
-   change, and it is the text the release page will carry.
+   change, and it is the text the release page will carry. While the notes are written, between
+   releases, they are headed `# <tag> (draft)`; the release-prep pull request removes "(draft)",
+   so that the first line is `# <tag>` exactly, and the draft's own remarks with it. The release
+   refuses notes headed any other way (`The release has notes a person wrote`).
 2. Validate locally, from a clean checkout of the branch:
 
    ```bash
@@ -143,7 +146,7 @@ request carries `Signed-off-by:` naming its own author; a commit an app made is 
    `./gateway conform --corpus corpus` in it.
 3. Merge the pull request, and let main's CI run at the merge commit complete: that run is the
    evidence the release takes ([below](#the-ci-evidence-the-release-takes)), for 48 hours from
-   its start.
+   the start of the oldest attempt it takes evidence from.
 
 ## Tag
 
@@ -245,20 +248,30 @@ the evidence only when all of this holds, and refuses otherwise:
   was cancelled or is still running, and the gate never looks past one for an older green run.
   The nightly run of `main`'s tip is such a run: a release waits while it runs at the tagged
   commit, and refuses if it failed there;
-- it completed and succeeded, and started at most 48 hours before the gate reads it;
+- it completed and succeeded, and its newest attempt is the one read. A job that attempt did not
+  run again (after a re-run of failed jobs) is taken from the attempt of the same run it last ran
+  in: only when that attempt is at the same commit and completed (`attempt-identity`), lists the job
+  as run there on a GitHub-hosted runner and succeeded at the same commit (`job-identity`,
+  `job-result`, `job-runner`), with the very times and runner the newest attempt reports for it, so
+  that no later run of it exists (`job-execution`), and holds its evidence artifact. Every job's
+  latest run succeeded. The oldest attempt any evidence is taken from started at most 48 hours
+  before the gate reads it (`run-age`). This is a change of this repository's to the kit's gate,
+  to be upstreamed to the kit;
 - every job and leg succeeded on a GitHub-hosted runner with its labels: `check`, `check ·
-  go-tests` and `check · rest`, `ubuntu-latest · Go 1.26`, `macos-latest · Go 1.26`, `windows-latest · Go 1.26 · shard 1 of 2`
-  and `windows-latest · Go 1.26 · shard 2 of 2`, the three operating systems each by legs of its
-  own (Windows runs the core's tests in two shards, each top-level test in exactly one; the script
-  that splits them, `.github/go_test_shard.py`, refuses unless Go selects exactly that), and
+  go-tests` and `check · rest`, `ubuntu-latest · Go 1.26`, `macos-latest · Go 1.26 · shard 1 of 2`,
+  `macos-latest · Go 1.26 · shard 2 of 2`, `windows-latest · Go 1.26 · shard 1 of 2` and
+  `windows-latest · Go 1.26 · shard 2 of 2`, the three operating systems each by legs of its
+  own (macOS and Windows run the core's tests in two shards each, each top-level test in exactly
+  one, and the native sandbox boundary tests in the first; the script that splits them,
+  `.github/go_test_shard.py`, refuses unless Go selects exactly that), and
   `postgresql · superuser` and `postgresql · non-superuser`, the PostgreSQL kind's two passes; none
   was skipped; each lane passed every setup step, and `check` holds every check exactly once
   across the two lanes, each passed, with none left out and none run twice;
 - each job's evidence names the commit and the inputs the release's checkout holds; the Go of each
   leg and of the check jobs is the one `release.yml` names (`1.26.11`); the Node and Python of the
   check jobs are the exact versions `dev.json` names (Node `22.23.4`, and Python's `exact`, `3.12.16`), held to the pins of
-  `.github/ci-evidence.json`; the Linux jobs ran on Linux `X64`, the macOS leg on macOS `ARM64` and the
-  Windows leg on Windows `X64`. Every runner's image version is recorded and not compared: GitHub
+  `.github/ci-evidence.json`; the Linux jobs ran on Linux `X64`, the macOS legs on macOS `ARM64` and the
+  Windows legs on Windows `X64`. Every runner's image version is recorded and not compared: GitHub
   serves several builds of one image at once, so a release could not match it;
 - the tag is an annotated tag that names the commit, before and after the evidence is read.
 
@@ -266,7 +279,7 @@ What it reuses and what it still does at the release:
 
 | | On a push to `main` | At the release, before | At the release, now |
 | --- | --- | --- | --- |
-| `ubuntu-latest · Go 1.26`, `macos-latest · Go 1.26`, the two `windows-latest · Go 1.26 · shard N of 2` legs: the core's Go steps, natively | run, evidence recorded | run again | taken from each leg's evidence, never one leg for another |
+| `ubuntu-latest · Go 1.26`, the two `macos-latest · Go 1.26 · shard N of 2` and the two `windows-latest · Go 1.26 · shard N of 2` legs: the core's Go steps, natively | run, evidence recorded | run again | taken from each leg's evidence, never one leg for another |
 | `check · go-tests` and `check · rest`, joined by `check`: the setup steps and every check of `dev.json`, the adapters, the release contents, the plugins, the second implementation, the image, the witness scenario, the agreement of the two paths | run, evidence recorded | run again | taken from its evidence |
 | The tag, `main`, the notes, the `production` reviewer rule; the notices with the release's toolchain, the packing, the checksums and the six archives read; the engine image built, its index held and each architecture's filesystem judged; the archives run on four platforms; the tag again and no release under it; the attestations; the draft; the approval; the draft held to the run's files; the image pushed and read back; the draft held again and the published release held to the run's files | not run | run | run, unchanged and in the same order |
 
@@ -321,8 +334,8 @@ Measured from the API, job start to completion, before this:
 
 The gate's own cost is measured at the next release, not promised here. The development kit's
 gate job, which sets up no toolchain, took 16 s at its `v0.10.0` (run 40390217399); this one also
-sets up Go (9 s in `main`'s `check` job), Node and Python. A refusal adds the fresh route: a full CI
-run and a re-run.
+sets up Go (9 s in `main`'s `check` job), Node and Python. A refusal adds the fresh route: a re-run
+of the CI run's failed jobs, or of all of them, and a re-run of the release.
 
 ### The window that remains
 
@@ -358,7 +371,7 @@ What to do with a draft depends on which job failed:
 
 | The job that failed | The draft | What to do |
 | --- | --- | --- |
-| `CI at the tag` | none was made | read the refusal: the step's last line, or the `release-evidence-<attempt>` artifact. Take the fresh route once: re-run **all** jobs of `main`'s CI run at the tagged commit (`gh run rerun <run id> --repo Judgment-Pack/judgment-pack-gateway`; a re-run of the failed jobs alone leaves the others' evidence in an earlier attempt and refuses), which also works after `main` has moved on and is the route for a run older than 48 hours or a newer runner image; when that run has completed, re-run the release run's failed jobs. `run-unfinished` means `main`'s run at the commit was still running: wait for it, then re-run the failed jobs. A second refusal, or evidence that cannot be made at that commit: fix the cause on `main` and release a new version. Nothing re-runs or dispatches CI by itself |
+| `CI at the tag` | none was made | read the refusal: the step's last line, or the `release-evidence-<attempt>` artifact. Take the fresh route once. When jobs of `main`'s CI run at the tagged commit failed, re-run its failed jobs (`gh run rerun <run id> --failed --repo Judgment-Pack/judgment-pack-gateway`): the gate takes each job that did not run again from the attempt it ran in. A failed `check · go-tests` or `check · rest` lane re-runs `check` as well, which then reads the other lane's summary under the new attempt's number and fails: re-run all jobs there. Re-run **all** jobs (`gh run rerun <run id> --repo Judgment-Pack/judgment-pack-gateway`) for a run whose oldest evidence is older than 48 hours or for a newer runner image; either works after `main` has moved on. When that run has completed, re-run the release run's failed jobs. `run-unfinished` means `main`'s run at the commit was still running: wait for it, then re-run the failed jobs. A second refusal, or evidence that cannot be made at that commit: fix the cause on `main` and release a new version. Nothing re-runs or dispatches CI by itself |
 | Any other job before `Attest and draft release` | none was made | re-run the failed jobs |
 | `Attest and draft release` | may exist, and may lack assets | read it, delete it by hand, then re-run the failed jobs. The job refuses to run while a release under the tag exists, draft or published, and refuses when it cannot find out |
 | `Publish release`, before the push | needs looking at: it may be as it was made, changed, incomplete or gone; nothing is in the registry | read why the job failed, and look at the Releases page. **Keep** a draft that is as it was made, and re-run the failed jobs: that job only publishes the release id the run drafted. Do not publish a draft that was changed or is incomplete. Where the draft cannot be published, release a new version |
