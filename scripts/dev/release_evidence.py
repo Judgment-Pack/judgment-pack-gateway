@@ -692,8 +692,9 @@ def verify_workflow(api, config, source, key, now, here, trail):
     trail['skipped_jobs'] = {name: by_name[name]['conclusion']
                              for name in workflow.get('skipped_jobs', [])}
     # The age is the oldest evidence's: the start of the earliest attempt any of it was taken from.
-    oldest = min([run['run_started_at']] + [record['run_started_at'] for record, _ in earlier.values()],
-                 key=timestamp)
+    # Each job's own start bounds it too, whatever an attempt's record says of the attempt's start.
+    oldest = min([run['run_started_at']] + [record['run_started_at'] for record, _ in earlier.values()] +
+                 [value['started_at'] for value in trail['jobs'].values()], key=timestamp)
     age = (now - timestamp(oldest)).total_seconds()
     need(0 <= age <= config['max_age_hours'] * 3600, 'run-age',
          'run %d: evidence of an attempt started %.1f hours ago; the limit is %d' % (

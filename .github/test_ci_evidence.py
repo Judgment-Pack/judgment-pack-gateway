@@ -56,7 +56,7 @@ KIT_DIGESTS = {
 # copy is held to that digest as it is to the kit's. Each is upstreamed to the kit, and the re-vendor
 # that brings it back drops the entry.
 LOCAL_PATCHES = {
-    'v0.11.0': ('d4da451f80c0ae2866b0a9e78e2f7347a52cebf09451e010cfa6092603628188',
+    'v0.11.0': ('a5f49790a5f0131494d7db8290f68481f8d643c84b2d190ed36ac2de9830f8ef',
                 "evidence of a re-run of failed jobs: a job the newest attempt did not run again is taken "
                 "from the attempt it last ran in (execution(); FailedJobsRerunTest)"),
 }
