@@ -63,6 +63,10 @@ type rereadFixture struct {
 	template string
 	entries  map[string]string
 	users    map[string]int
+	// keysFile, where set, is the identity's key file, which the rig loads
+	// as the start does, holding keysIssuer's keys (identity_reread_test.go)
+	keysFile   string
+	keysIssuer *testIssuer
 }
 
 func newRereadFixture(t *testing.T) *rereadFixture {
@@ -107,6 +111,9 @@ func rereadCallers(aAlso ...string) string {
 func (f *rereadFixture) text(t *testing.T, version, callers, extra string, platforms ...string) string {
 	t.Helper()
 	keys := abs(t, "/rereadkeys", "keys.json")
+	if f.keysFile != "" {
+		keys = f.keysFile
+	}
 	identity := `,"identity":{"issuer":"https://login.example","audience":"gateway:acme","keys":"` + keys + `","callerScopes":` + callers + `}`
 	var entries []string
 	for _, p := range platforms {
@@ -157,10 +164,8 @@ func (f *rereadFixture) rig(t *testing.T, version, text string) *rereadRig {
 		t.Fatal(err)
 	}
 	g.receiptVersion = receiptVersion3
-	issuer := newIssuer(t)
-	id := identityFor(t, issuer)
-	id.callers = cfg.identity.callers
-	g.identity = &id
+	issuer := f.issuerOf(t)
+	g.identity = f.identityOf(t, cfg, issuer)
 	if cfg.limits != nil {
 		g.limits = cfg.limits
 		if g.limiter, err = newRequestLimiter((&fakeLimitClock{}).clock(), cfg.limits.beforeScope, cfg.limits.entries(limitScopeKeys(g.sources))); err != nil {
@@ -189,6 +194,30 @@ func (f *rereadFixture) rig(t *testing.T, version, text string) *rereadRig {
 		"all": tokenFor(t, issuer, "caller-of-all", nil),
 	}
 	return h
+}
+
+// issuerOf is the rig's issuer: the key file's where one is set.
+func (f *rereadFixture) issuerOf(t *testing.T) *testIssuer {
+	if f.keysIssuer != nil {
+		return f.keysIssuer
+	}
+	return newIssuer(t)
+}
+
+// identityOf is the rig's identity: the issuer's keys, or, with a key file,
+// the identity the start loads from it.
+func (f *rereadFixture) identityOf(t *testing.T, cfg engineConfig, issuer *testIssuer) *identityConfig {
+	t.Helper()
+	if f.keysFile != "" {
+		id, err := loadIdentity(cfg.identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := identityFor(t, issuer)
+	id.callers = cfg.identity.callers
+	return &id
 }
 
 func (h *rereadRig) write(text string) {

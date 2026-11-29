@@ -241,7 +241,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 262 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 264 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -271,7 +271,11 @@ finding, `journal-from`); and the same entry with `refusalJournalDigest` dropped
 `v3-journal-holds` with a second operator entry, a platform re-read's (ADR-0064 §8): one applied,
 adding and removing a platform, and one refused, naming its reason (each no finding,
 `journal-from`); and the applied entry with a `reason` added, and with its `added` out of
-platform byte order, each signed again (`journal-entry-forged`, at ordinal 1). They cover: a valid sealed version 3 session; an action receipt whose
+platform byte order, each signed again (`journal-entry-forged`, at ordinal 1). The two
+`v3-journal-identity-keys-reread*` vectors are `v3-journal-holds` with a second operator entry, an
+identity key re-read's (ADR-0064's amendment): one applied, adding one key id and removing another
+(no finding, `journal-from`); and the same entry with its `added` out of byte order, signed again
+(`journal-entry-forged`, at ordinal 1). They cover: a valid sealed version 3 session; an action receipt whose
 citation and decision record both resolve; `citation-unresolved` for a wrong
 signature; `malformed` for the right signature cited in another case, since a
 cited signature has the form §1.2a gives it; `decision-record-mismatch`,

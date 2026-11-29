@@ -62,11 +62,10 @@ func (f *rereadFixture) pgInstance(t *testing.T, path string) (*rereadRig, *kind
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer := newIssuer(t)
-	id := identityFor(t, issuer)
-	id.callers = cfg.identity.callers
+	issuer := f.issuerOf(t)
+	id := f.identityOf(t, cfg, issuer)
 	h := &rereadRig{t: t, path: path, users: users, issuer: issuer, said: &syncBuffer{}}
-	started, err := startEngineOnKind(cfg, testSeed, helperSources(deriveSources(cfg, bindings)), &id, h.said)
+	started, err := startEngineOnKind(cfg, testSeed, helperSources(deriveSources(cfg, bindings)), id, h.said)
 	if err != nil {
 		t.Fatalf("the start: %v\n%s", err, h.said.String())
 	}

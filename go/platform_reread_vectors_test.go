@@ -21,7 +21,6 @@ func TestPlatformRereadVectorsAreWritten(t *testing.T) {
 	if os.Getenv("GATEWAY_WRITE_PLATFORM_REREAD_VECTORS") != "1" {
 		t.Skip("writes the corpus's platform re-read vectors where GATEWAY_WRITE_PLATFORM_REREAD_VECTORS is 1")
 	}
-	const sourceName = "v3-journal-holds"
 	digest := rereadDigest([]byte("a corpus engine configuration"))
 	entries := func(names ...[2]string) vArray {
 		out := vArray{}
@@ -33,11 +32,6 @@ func TestPlatformRereadVectorsAreWritten(t *testing.T) {
 		}
 		return out
 	}
-	type written struct {
-		name, note string
-		body       func() *vObject
-		resign     func(body *vObject) *vObject
-	}
 	applied := func() *vObject {
 		b := rereadBody(rereadApplied, nil, nil, digest, "")
 		b.set("added", entries([2]string{"corpus-p", "corpus-b"}))
@@ -47,7 +41,7 @@ func TestPlatformRereadVectorsAreWritten(t *testing.T) {
 	refused := func() *vObject {
 		return rereadBody(rereadRefused, nil, nil, digest, reasonChanged)
 	}
-	for _, w := range []written{
+	writeOperatorEntryVectors(t, []operatorEntryVector{
 		{"v3-journal-platform-reread", "v3-journal-holds with a second operator entry, a platform re-read's: outcome applied, added corpus-p of the scope corpus-b, removed corpus-q of corpus-c, and config the SHA-256 of the file read (ADR-0064 §8). It names no record range: no finding, and journal-from as in v3-journal-holds.",
 			applied, nil},
 		{"v3-journal-platform-reread-refused", "v3-journal-holds with a second operator entry, a refused platform re-read's: outcome refused, added and removed empty, and its reason one of the fixed sentences (ADR-0064 §8): no finding, and journal-from as in v3-journal-holds.",
@@ -59,7 +53,23 @@ func TestPlatformRereadVectorsAreWritten(t *testing.T) {
 				b.set("added", entries([2]string{"corpus-r", "corpus-b"}, [2]string{"corpus-p", "corpus-b"}))
 				return b
 			}},
-	} {
+	})
+}
+
+// operatorEntryVector is a vector written from v3-journal-holds with a
+// second operator entry of body, signed again with resign's body where
+// resign is set (journal-entry-forged at ordinal 1).
+type operatorEntryVector struct {
+	name, note string
+	body       func() *vObject
+	resign     func(body *vObject) *vObject
+}
+
+// writeOperatorEntryVectors writes each vector to corpus/v3/stores.
+func writeOperatorEntryVectors(t *testing.T, vectors []operatorEntryVector) {
+	t.Helper()
+	const sourceName = "v3-journal-holds"
+	for _, w := range vectors {
 		var source storeVector
 		readJSON(t, corpusPath("v3", "stores", sourceName+".json"), &source)
 		tmp, root, registryPath, _, err := materializeVector(source)
