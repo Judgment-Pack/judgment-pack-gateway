@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1997,7 +1998,10 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				spec.requestEndpoint = b.live.http.endpoint
 				spec.requestPaths = append([]string(nil), b.live.http.paths...)
 				spec.requestMethods = append([]string(nil), b.live.http.methods...)
-				spec.requestMixedCaseIDs = versionAtLeast(cfg.version, mixedCaseIDVersion)
+				// Set only where a path carries {alnumId}, as adapter-http is
+				// handed --alnum-id-case=mixed only there (httpSourceArgv).
+				spec.requestMixedCaseIDs = versionAtLeast(cfg.version, mixedCaseIDVersion) &&
+					slices.ContainsFunc(b.live.http.paths, func(path string) bool { return strings.Contains(path, httpAlnumIDPlaceholder) })
 			}
 			sources[p.name+"/live"] = spec
 		} else if b.live != nil && b.live.gcpAsset != nil {

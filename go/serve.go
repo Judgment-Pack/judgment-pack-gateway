@@ -199,7 +199,8 @@ type sourceSpec struct {
 	requestEndpoint              string
 	requestPaths, requestMethods []string
 	// requestMixedCaseIDs is whether {alnumId} admits upper-case letters
-	// in a request held before a token is obtained (mixedCaseIDVersion).
+	// in a request held before a token is obtained: set only where
+	// mixedCaseIDVersion applies and a path carries {alnumId}.
 	requestMixedCaseIDs bool
 	// errorCodes is, for a source of an http binding that declares them
 	// (ADR-0047, source_access_refused.go), the error codes its reports
