@@ -13,12 +13,46 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 )
 
+// passwdHomes is each account of the image's /etc/passwd whose home is
+// under /home, by home, to its uid: the signer, the MCP server and the
+// platform users, as many as the build made (PLATFORM_USERS), so the
+// count is held in one place. A line not of the form, or a home outside
+// /home but root's, is refused.
+func passwdHomes(path string) (map[string]int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	homes := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) != 7 {
+			return nil, fmt.Errorf("%s: a line of %d fields", path, len(fields))
+		}
+		uid, err := strconv.Atoi(fields[2])
+		if err != nil {
+			return nil, fmt.Errorf("%s: account %s: uid is not a number", path, fields[0])
+		}
+		home := fields[5]
+		switch {
+		case fields[0] == "root" && uid == 0:
+			continue
+		case home != "/home/"+fields[0] || uid == 0:
+			return nil, fmt.Errorf("%s: account %s: home is not /home/%s", path, fields[0], fields[0])
+		}
+		homes[home] = uid
+	}
+	return homes, nil
+}
+
 func main() {
-	homes := map[string]int{"/home/engine": 65532, "/home/engine-mcp": 65533}
-	for n := 1; n <= 8; n++ {
-		homes[fmt.Sprintf("/home/engine-%d", n)] = 65600 + n
+	homes, err := passwdHomes("/etc/passwd")
+	if err != nil {
+		panic(err)
 	}
 	// /home itself is root's and open, whatever the base carries.
 	if err := os.MkdirAll("/home", 0o755); err != nil {

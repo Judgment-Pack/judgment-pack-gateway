@@ -55,19 +55,26 @@ COPY build/mkhomes.go /src/mkhomes.go
 RUN cd /src && GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -o /out/mkhomes mkhomes.go
 # The platform users: a configuration names one per platform, and the
 # engine refuses a platform whose user is root, the signer's, the MCP
-# server's, or another platform's. Eight is a convention, not a limit an operator cannot raise
-# with a derived image; the signer runs as engine (uid 65532, the base's
-# nonroot user, renamed). The homes are made in the final stage, by
+# server's, or another platform's. PLATFORM_USERS of them, engine-1 ...
+# engine-N at uids 65601 ... 65600+N, N from 1 to 999 (uid 66599 at most);
+# eight unless the build says otherwise, the release image's count. The
+# signer runs as engine (uid 65532, the base's nonroot user, renamed). The homes are made in the final stage, by
 # build/mkhomes.go, each its user's alone: a directory COPY lands at the
 # builder's default mode whatever the source had, and the builders differ
 # in what --chmod reaches, so a directory made in place is what holds on
 # every builder.
-RUN set -e; mkdir -p /out/etc; \
+ARG PLATFORM_USERS=8
+RUN set -e; \
+    case "${PLATFORM_USERS}" in ''|*[!0-9]*|0*) echo "PLATFORM_USERS is a whole number from 1 to 999" >&2; exit 1 ;; esac; \
+    [ "${PLATFORM_USERS}" -le 999 ] || { echo "PLATFORM_USERS is a whole number from 1 to 999" >&2; exit 1; }; \
+    mkdir -p /out/etc; \
     printf 'root:x:0:0:root:/root:/sbin/nologin\nengine:x:65532:65532:engine signer:/home/engine:/sbin/nologin\nengine-mcp:x:65533:65533:engine MCP server:/home/engine-mcp:/sbin/nologin\n' > /out/etc/passwd; \
     printf 'root:x:0:\nengine:x:65532:\nengine-mcp:x:65533:\n' > /out/etc/group; \
-    for n in 1 2 3 4 5 6 7 8; do \
-      printf 'engine-%s:x:6560%s:6560%s:platform user %s:/home/engine-%s:/sbin/nologin\n' "$n" "$n" "$n" "$n" "$n" >> /out/etc/passwd; \
-      printf 'engine-%s:x:6560%s:\n' "$n" "$n" >> /out/etc/group; \
+    n=1; while [ "$n" -le "${PLATFORM_USERS}" ]; do \
+      uid=$((65600 + n)); \
+      printf 'engine-%s:x:%s:%s:platform user %s:/home/engine-%s:/sbin/nologin\n' "$n" "$uid" "$uid" "$n" "$n" >> /out/etc/passwd; \
+      printf 'engine-%s:x:%s:\n' "$n" "$uid" >> /out/etc/group; \
+      n=$((n + 1)); \
     done
 
 # The source sandbox's launcher (docs/adr/0030-the-engine-image-carries-the-sandbox-launcher.md):

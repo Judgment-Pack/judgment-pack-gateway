@@ -31,7 +31,7 @@ which is what CI's capability check exists to catch.
 | `/bin/true` | a static one-line program, which bubblewrap's start check runs | the same stage |
 | `/usr/share/engine/bubblewrap/` | bubblewrap's `COPYING` and the exact source tarball it was built from, musl's `COPYRIGHT`, libcap's `License`, and a README naming what is linked | the tarball by content; the two library texts from `build/notices/` |
 | `/usr/share/engine/LICENSE`, `/usr/share/engine/THIRD_PARTY_NOTICES` | the gateway's licence and the notices of the modules its programs link | the checkout's, byte for byte |
-| `/etc/passwd` | the signer's user `engine` (uid 65532), the MCP server's user `engine-mcp` (uid 65533) and eight platform users `engine-1` … `engine-8` (uids 65601 … 65608), each with a home of its own alone | written at build |
+| `/etc/passwd` | the signer's user `engine` (uid 65532), the MCP server's user `engine-mcp` (uid 65533) and the platform users `engine-1` … `engine-N` (uids 65601 … 65600+N), eight unless the build argument `PLATFORM_USERS` says otherwise ("Platform users" below), each with a home of its own alone | written at build |
 
 Not yet in the image, and said so here rather than promised: a container runtime
 for the Airbyte connectors and MCP server images (the section below). `adapter-http`, the
@@ -142,6 +142,34 @@ revision of the same version and carry a `bwrap` and a `/bin/true` of other byte
 the image reproducible byte for byte — a fixed `SOURCE_DATE_EPOCH` and an exporter that rewrites
 timestamps — is a limit accepted here, not a defect: the default builder does not rewrite
 timestamps, and the claim this image makes rests on its contents.
+
+## Platform users
+
+The engine refuses a platform whose user is root, the signer's, the MCP server's or another
+platform's, so a configuration of N platforms needs N platform users. The image makes them at
+build: `PLATFORM_USERS`, a whole number from 1 to 999, defaulting to 8.
+
+```
+docker buildx build --build-arg PLATFORM_USERS=300 …
+```
+
+- **Users and uids.** User `engine-n` has uid and gid 65600+n and the home `/home/engine-n`, its own
+  alone (mode 0700). With N at most 999, the highest uid is 66599. No other account of the image
+  falls in 65601 … 66599. A runtime that maps the container's users onto a host range, such as a
+  rootless one, must map past 66599 for the largest count; the default count already needs 65608.
+- **The default.** At 8 the account files are byte for byte the ones of earlier releases, and the
+  homes are the same ten. `build/mkhomes.go` now makes a home for each account of `/etc/passwd`
+  whose home is under `/home`, so the count is held in the Dockerfile alone. The released image is
+  built at 8 unless a release says otherwise. As stated above, two builds of one commit are the
+  same in content, not in bytes; that holds here too.
+- **What a larger count costs at start.** Under `measureSandboxAtStart`, serve probes each source's
+  sandbox as its user, one source after another, before it serves. Each probe launches the sandbox
+  helper, which launches bubblewrap. On a 16-core development host, outside the image, the helper's
+  probe took about 7 ms and one bubblewrap launch about 5.5 ms: roughly 13 ms a source, about 4 s for
+  300 sources (300 platforms of one live operation each). Each operation of a platform is a source
+  of its own and is probed once. A probe that does not finish within 12 s refuses the start for
+  that source. These figures are an order of magnitude, not a bound; `gateway posture --config`
+  shows each source's result.
 
 ## The processes
 
