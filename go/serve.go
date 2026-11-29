@@ -517,6 +517,8 @@ type seriesClaimer interface {
 	claimSeries(name, scope string) (seriesClaim, string, error)
 	// seriesHolding answers who holds a session's series, changing nothing.
 	seriesHolding(name string) (seriesClaim, string, error)
+	// instanceName is this instance's holder in the start lease.
+	instanceName() string
 }
 
 type scopeKeeper interface {
@@ -2910,7 +2912,7 @@ func (g *gatewayService) routes() http.Handler {
 			fail(w, err)
 			return
 		}
-		headerSession(w, out)
+		headerSession(w, out, g.instanceName())
 		writeJSON(w, http.StatusOK, out)
 	})
 
@@ -3100,7 +3102,7 @@ func (g *gatewayService) routes() http.Handler {
 			fail(w, err)
 			return
 		}
-		headerSession(w, out)
+		headerSession(w, out, g.instanceName())
 		writeJSON(w, http.StatusOK, out)
 	})
 

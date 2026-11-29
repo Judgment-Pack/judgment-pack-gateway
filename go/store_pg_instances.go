@@ -61,6 +61,10 @@ func (k *pgKind) claimsSeries() bool {
 	return k.instance.several && k.fence != ""
 }
 
+// instanceName is this instance's holder in the start lease, the one
+// claimSeries records (ADR-0066, the answers' Gateway-Instance).
+func (k *pgKind) instanceName() string { return k.fence }
+
 // pgSeriesHolding is a row of pgSeriesHolder.
 type pgSeriesHolding struct {
 	holder   string // "" for none

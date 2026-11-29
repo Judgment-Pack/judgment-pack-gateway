@@ -136,8 +136,10 @@ func TestAPostgresSessionThisInstanceDoesNotHoldIsAnsweredByItsScope(t *testing.
 		defer serverA.Close()
 		serverOther := httptest.NewServer(other.service.handler())
 		defer serverOther.Close()
-		if code, out := authed(t, serverA, "/acquire", acquireBodyFor("held-b", "screening-b", "scope-b"), tokenB); code != http.StatusOK {
-			t.Fatalf("B's caller on instance a: %d %v", code, out)
+		// the answer names the instance to B's caller, admitted into its
+		// own scope's session (ADR-0066)
+		if code, out, got := headed(t, serverA, "/acquire", acquireBodyFor("held-b", "screening-b", "scope-b"), tokenB, nil); code != http.StatusOK || got.Get(instanceHeader) != a.kind.fence {
+			t.Fatalf("B's caller on instance a: %d %v %v", code, out, got)
 		}
 		check(t, serverOther, tokenA, `{"session":"held-b"}`, http.StatusBadRequest, "no such session: held-b")
 		check(t, serverOther, tokenB, `{"session":"held-b"}`, http.StatusConflict, fmt.Sprintf(refusalHeldElsewhere, "held-b"))

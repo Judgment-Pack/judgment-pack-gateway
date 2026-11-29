@@ -2796,7 +2796,9 @@ core's boundary: **proof of the bytes, not proof of their truth.**
 
 **Session headers (ADR-0066).** Every `/acquire` or `/act` answered `200` names the session id its
 receipt carries (`receipt.sessionId`; from labelsVersion the minted id, never the label) in the
-response header `Gateway-Session`; a `/seal` answer and a refusal name none. A request to
+response header `Gateway-Session`, and, where gateway instances serve one store beside one
+another, the answering instance, which holds the session, in `Gateway-Instance` (its form below);
+a `/seal` answer and a refusal name neither. A request to
 `/acquire`, `/act` or `/seal` may name a session id in the request header `Gateway-Session`. Sent
 more than once, or not a flat token of §3a, it is refused `400`
 `{"error": "the Gateway-Session header must be sent once, naming one session id of the form ^[A-Za-z0-9._-]{1,128}$"}`

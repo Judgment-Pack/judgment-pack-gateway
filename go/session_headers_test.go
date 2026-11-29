@@ -221,7 +221,7 @@ func TestAnActionHoldsTheSessionHeaderAtItsSessionStep(t *testing.T) {
 		{map[string]any{"result": map[string]any{}}, ""},
 	} {
 		w := httptest.NewRecorder()
-		headerSession(w, tc.out)
+		headerSession(w, tc.out, "")
 		if got := w.Header().Values(sessionHeader); (tc.want == "" && len(got) != 0) || (tc.want != "" && (len(got) != 1 || got[0] != tc.want)) {
 			t.Fatalf("%v names %v", tc.out, got)
 		}

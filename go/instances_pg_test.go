@@ -177,6 +177,17 @@ func TestTwoPostgresInstancesServeTheirOwnSessionsAndRefuseTheOthers(t *testing.
 	if a.service.started.Load() != startedA || b.service.started.Load() != startedB {
 		t.Fatal("a source ran for a session the other instance holds")
 	}
+	// an answer that opens or continues a session names the instance that
+	// answers it, the one that holds the session (ADR-0066)
+	for _, tc := range []struct {
+		server        *httptest.Server
+		session, held string
+	}{{serverA, "a-3", a.kind.fence}, {serverA, "a-3", a.kind.fence}, {serverB, "b-3", b.kind.fence}} {
+		code, out, got := headed(t, tc.server, "/acquire", `{"session":"`+tc.session+`","source":"plain","arguments":{"q":"x"}}`, "", nil)
+		if values := got.Values(instanceHeader); code != http.StatusOK || len(values) != 1 || values[0] != tc.held || !holderPattern.MatchString(values[0]) || got.Get(sessionHeader) != tc.session {
+			t.Fatalf("%s on its instance: %d %v names %v, not %s", tc.session, code, out, values, tc.held)
+		}
+	}
 
 	// the series is made, holding its instance, before the source runs: a
 	// first call whose source fails leaves it held, and the other instance

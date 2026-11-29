@@ -34,12 +34,18 @@ that a front can route on.
 ## Decisions
 
 1. **Headers.** `Gateway-Session` names a session id, on requests and on answers.
-   `Gateway-Instance` names an instance, on the `409` alone.
+   `Gateway-Instance` names an instance: the holder on the `409`, and the answering instance on
+   every answer that opens or continues a session, where instances serve one database beside
+   one another.
 
 2. **Answers.** Every `/acquire` or `/act` answered `200` names the session id its receipt carries
    (`receipt.sessionId`) in `Gateway-Session`. From labelsVersion (ADR-0051) that is the minted
-   id, never the label. A `/seal` answer closes the session and names none, and neither does a
-   refusal. A front records the session-to-instance pairing from the answer it passes back.
+   id, never the label. Where instances serve one database beside one another, the same answer
+   names the answering instance, which now holds the session, in `Gateway-Instance`. That is the
+   instance's holder in the start lease, as on the `409` (decision 5). So a front pairs the session
+   with its backend from the answer alone, and can map a `409`'s holder to a backend from any
+   earlier answer, without a table of sessions. The one-instance forms send no `Gateway-Instance`.
+   A `/seal` answer closes the session and names neither, and neither does any other refusal.
 
 3. **Requests, option (a).** `/acquire`, `/act` and `/seal` read `Gateway-Session`.
    - **Form.** The header must be sent once and be a session id (`^[A-Za-z0-9._-]{1,128}$`, §3a).
@@ -97,8 +103,9 @@ that a front can route on.
      receipts it held do not.
 
 6. **Scopes (ADR-0041).** Neither header discloses anything across scopes.
-   - **`Gateway-Session`** answers only the caller's own session, with the id its receipt
-     already carries.
+   - **`Gateway-Session`, and `Gateway-Instance` on a `200`,** answer only the caller's own
+     session. A `200` is given only to a caller admitted into the session's scope, and names the
+     id its receipt already carries and the instance that answered.
    - **The `409`** is answered only where the caller's reach holds the session's scope. On
      `/acquire`, `claimSeries` reads the source's own scope first. A series of another scope
      answers `seriesOfOtherScope`, refused `400` with no holder, and the source's scope is one
@@ -128,12 +135,11 @@ that a front can route on.
   route a `409`'s retry by the instance it names.
 - Good, because a header and a body that disagree are refused, not served by whichever the
   front or the gateway reads.
-- Bad, because a front learns the instance-to-backend pairing only from answers it passes. The
-  `200` names the session and not the instance. A front that kept no table cannot map a `409`'s
-  holder to a backend without another source.
-- Bad, because a caller can count the instances it reaches and see restarts.
-- Revisit when a front needs the instance named on every answer, or when sessions continue
-  across instances (ADR-0035, option A).
+- Good, because a front learns each backend's instance from the answers it passes. It needs no
+  table of sessions to route a session or a `409`'s retry.
+- Bad, because a caller can count the instances it reaches and see restarts, from its own answers
+  as well as from a `409`.
+- Revisit when sessions continue across instances (ADR-0035, option A).
 
 ## More information
 

@@ -18,7 +18,11 @@ package main
 //     anything is admitted, claimed or run. The body's session stays
 //     required: a header names no session the body does not.
 //   - the 409 of a session another live instance holds names that
-//     instance's row of the start lease, its holder, in Gateway-Instance.
+//     instance's row of the start lease, its holder, in Gateway-Instance;
+//     and every answer that opens or continues a session names this
+//     instance's there, so a front pairs a session with its backend from
+//     the answer alone. Either is answered only to a caller that reaches the
+//     session's scope: a 200 only to one admitted into it.
 //
 // Nothing signed changes: no receipt, seal, registry line or verify-ts
 // reading carries either header.
@@ -75,10 +79,27 @@ func sessionHeaderHeld(named, id string) error {
 }
 
 // headerSession names, on an answer that opens or continues a session, the
-// session id its receipt carries; an answer with no receipt names none.
-func headerSession(w http.ResponseWriter, out map[string]any) {
+// session id its receipt carries, and instance, this instance's holder in
+// the start lease ("" where instances do not serve one database beside one
+// another), which holds the session now; an answer with no receipt names
+// neither.
+func headerSession(w http.ResponseWriter, out map[string]any, instance string) {
 	receipt, _ := out["receipt"].(map[string]any)
-	if id, _ := receipt["sessionId"].(string); id != "" {
-		w.Header().Set(sessionHeader, id)
+	id, _ := receipt["sessionId"].(string)
+	if id == "" {
+		return
 	}
+	w.Header().Set(sessionHeader, id)
+	if instance != "" {
+		w.Header().Set(instanceHeader, instance)
+	}
+}
+
+// instanceName is this instance's holder in the start lease where instances
+// serve one database beside one another, and "" elsewhere.
+func (g *gatewayService) instanceName() string {
+	if g.claimer == nil {
+		return ""
+	}
+	return g.claimer.instanceName()
 }
