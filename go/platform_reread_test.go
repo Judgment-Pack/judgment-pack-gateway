@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -876,5 +876,36 @@ func TestAPlatformRereadChangesADelegationHostsScopeIds(t *testing.T) {
 	}
 	if got := ids(); got != callerScopeA {
 		t.Fatalf("the host's scopeIds after the removal: %s", got)
+	}
+}
+
+// From platformRereadVersion a platform name is at most 256 bytes, the
+// bound a platform-reread entry admits, and a longer one is refused at
+// load by its length alone, so no start serves a platform whose re-read
+// entry gateway verify would reject. Below it a name of any length loads
+// as before (ADR-0064 §8).
+func TestAPlatformNameIsAtMost256BytesFromVersion53(t *testing.T) {
+	catalog := catalogWith(t, map[string]string{"records": tokenBinding})
+	ref := "records@" + digestOf(tokenBinding)
+	adapters := `,"adapters":"` + abs(t, t.TempDir(), "bin") + `"`
+	named := func(version, name string) error {
+		step := `,"tokenStep":{"endpoint":"https://login.example/token","clientId":"client-7","privateKey":"SIGNING_KEY"}`
+		_, _, err := load(t, atVersion(t, version, catalog, adapters, tokenPlatformJSON(t, name, ref, "engine-docs", step, ``)))
+		return err
+	}
+	at256, at257 := strings.Repeat("p", 256), strings.Repeat("p", 257)
+	if err := named(platformRereadVersion, at256); err != nil {
+		t.Fatalf("a name of 256 bytes: %v", err)
+	}
+	if !rereadPlatformForm(at256) || rereadPlatformForm(at257) {
+		t.Fatal("the load bound is not the re-read entry's")
+	}
+	want := "a platform name is at most 256 bytes from engineVersion " + platformRereadVersion + "; one is 257"
+	err := named(platformRereadVersion, at257)
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), at257) {
+		t.Fatalf("a name of 257 bytes: want %q and no name, got %v", want, err)
+	}
+	if err := named(approvalRecordsVersion, at257); err != nil {
+		t.Fatalf("below version %s a name of 257 bytes loads as before: %v", platformRereadVersion, err)
 	}
 }

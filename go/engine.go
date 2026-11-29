@@ -803,6 +803,12 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		if err := validPlatformName(name); err != nil {
 			return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
 		}
+		// From platformRereadVersion a name is at most the 256 bytes a
+		// platform-reread entry admits (ADR-0064 §8), so a start never
+		// serves a platform whose re-read gateway verify would reject.
+		if versionAtLeast(version, platformRereadVersion) && len(name) > platformNameBound {
+			return engineConfig{}, fmt.Errorf("engine configuration: a platform name is at most %d bytes from engineVersion %s; one is %d", platformNameBound, platformRereadVersion, len(name))
+		}
 		raw, _ := platforms.get(name)
 		p, err := requireObject(raw, "platform "+name)
 		if err != nil {
@@ -1325,6 +1331,11 @@ func requireAbsolutePath(obj *vObject, name string) (string, error) {
 	}
 	return cleanAbsolutePath(name, s)
 }
+
+// platformNameBound is the longest platform name, in bytes, from
+// platformRereadVersion: the bound of a name in a platform-reread entry
+// (rereadPlatformForm).
+const platformNameBound = 256
 
 // validPlatformName is why a platform name cannot be one, or nil: it is a
 // source name's first segment, an environment value and a word an operator

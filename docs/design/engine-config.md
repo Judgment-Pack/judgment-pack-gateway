@@ -3166,6 +3166,8 @@ re-read runs at a time.
   would be larger is refused with the reason `the entry would pass 4096 bytes: add or remove fewer
   platforms per re-read`, and nothing changes. A start has no such bound: load many platforms at
   once by naming them all in the file the gateway starts from, and re-read in smaller steps after.
+- **The name's bound.** From engine version 53 a platform name is at most 256 bytes, the most a
+  re-read entry holds; a longer one is refused when the file is read, at start as at a re-read.
 - **What it says.** stderr names each outcome (`reread: applied: ...` or `reread: refused: ...;
   nothing was changed`). `/posture` adds the line `configuration`: the SHA-256 of the configuration
   in force, a digest of its platforms member, the platform count, and the last re-read's outcome,

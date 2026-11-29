@@ -180,7 +180,7 @@ func rereadPlatforms(v value) bool {
 // or character below U+0020 or U+007F, and no leading or trailing space.
 // The engine's own check of a name (validPlatformName) is narrower.
 func rereadPlatformForm(name string) bool {
-	if len(name) == 0 || len(name) > 256 || strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") {
+	if len(name) == 0 || len(name) > platformNameBound || strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") {
 		return false
 	}
 	for _, r := range name {

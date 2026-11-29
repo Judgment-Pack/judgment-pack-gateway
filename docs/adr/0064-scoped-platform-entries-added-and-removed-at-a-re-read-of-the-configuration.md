@@ -192,6 +192,9 @@ identifier, as any start's does, and holds no session.
   with the reason `the entry would pass 4096 bytes: add or remove fewer platforms per re-read`, and
   nothing changes. That is about 8 added platforms at a 256-byte name and a 128-byte scope key, and
   about 50 at about 20 bytes each. A start writes no such entry and has no such bound.
+- From version 53 a platform name is at most 256 bytes when the file is read, at start as at a
+  re-read, so no configuration in force holds a name a re-read entry cannot (gateway verify and
+  verify-ts admit 1 to 256 bytes).
 - `engineVersion` 53 is past `operatorJournalVersion` (45), so every platform re-read writes an
   entry.
 - `gateway verify` and verify-ts read the body: its members, each of its form, and its order. It
