@@ -221,7 +221,8 @@ read is answered at once, and its connection closed after the answer.
 
 A token that passes is sent on, unchanged, to exactly one destination, the signer's
 configured `listen` address, and nowhere else; the signer verifies it again and names the
-same caller on the receipt. This is not the pass-through the protocol forbids — accepting a
+same caller on the receipt. A delegated call is forwarded under its credential instead
+("Delegated calls", below), the bearer having admitted it here. This is not the pass-through the protocol forbids — accepting a
 token issued for some other resource and sending it to that resource's API — because there is
 no other resource: the signer is inside the one the token was issued for. A token whose
 audience is another server's, an MCP gateway's own among them, is refused here however it
@@ -347,6 +348,63 @@ included, so a direct `/acquire` reaches no such tool either
 A session is of one scope identifier (ADR-0036). In the caller form, a caller that reaches two
 scope identifiers names a session per identifier in `_meta`. Otherwise the signer refuses its
 first call of the second identifier into the default session.
+
+## Delegated calls
+
+A run acting under a delegation (SPEC.md §11) reaches the engine's live tools through this
+server as it reaches `/acquire` directly, under engine configuration version 15's
+`delegation` member and with no member of its own
+([ADR-0069](../adr/0069-the-mcp-front-relays-a-delegated-calls-credential-proof-and-chain-to-acquire.md)).
+On the streamable HTTP transport a request carries, beside the bearer it is admitted under:
+
+| Header | What it carries | Bound |
+|---|---|---|
+| `Delegation-Authorization` | the `Authorization` value the run would send to `/acquire`: `DPoP <credential>`, or `Bearer <credential>` for a credential bound with a `null` key | 256 bytes, once |
+| `DPoP` | the RFC 9449 proof of the credential's key | `/acquire`'s 8192 bytes, at most once |
+| `Delegation-Chain` | the chain the run believes it acts under, the body's `delegation` member, as unpadded base64url of its JSON bytes | 32 KiB encoded, at most once |
+
+Headers, not `_meta`, because a credential and its proof are HTTP authentication: SPEC.md §11.4
+presents them as headers, the protocol's authorization puts a credential in a header on this
+transport and never in the message, and this server already reads its caller from a header and
+reads `_meta` for the receipt session alone (ADR-0038). Each request carries one message, so one
+proof goes with one `/acquire`. The stdio transport carries no delegation: its one caller is
+fixed at start, and it has no per-request header.
+
+**The proof names the request this server makes.** The server never makes, changes or re-signs
+a proof, so the run makes it for the `/acquire` request the server sends: `htm` `POST`, and
+`htu` the signer's `/acquire` URL as this server reaches it, `http://` and the configuration's
+`listen` and `/acquire` — for `"listen": "127.0.0.1:8443"`, `http://127.0.0.1:8443/acquire` —
+with `ath` the credential's digest, as §11.4 has it. A proof made for this server's own URL, or
+any other, is refused by `/acquire`'s step 0 (`credential-mismatch`) and starts nothing. The
+operator gives the run that URL with the credential; the server does not announce it.
+
+**What the server does with them.** Only a live tool's `tools/call` reads them. The server holds
+each to its form and bound — the credential under one of the two schemes and naming a delegation
+credential, so the header cannot carry another bearer; the chain one JSON value — and refuses a
+call that fails with `-32602` naming the header and not its value, nothing forwarded; a
+configuration that names no `delegation` refuses every such call the same way, since its
+signer would not read one and the call would otherwise run under the bearer alone. A call that
+passes is forwarded with `Authorization` set to the credential's value and `DPoP` to the proof,
+both byte for byte, and the chain, when given, as the body's `delegation` member, byte for byte
+as the run encoded it; the bearer is not sent on that forward. The server verifies nothing of
+them: the credential, the proof, the chain, the admission read, the grant and the scope binding
+are `/acquire`'s, in its order (SPEC.md §11.4, §11.5), and the receipt names the delegation as a
+direct call's does.
+
+**Nothing is laundered.** The values are read from one request and go to that request's one
+forward. None is kept on the transport session or the server, none reaches another call,
+another transport session or another caller, and the server invents none: a call without them
+is the call it was before, byte for byte, under the bearer. The bearer still admits the request
+at the transport, and in a front that names a scope identifier the tools a call may name are
+still the bearer's (ADR-0038); `/acquire` holds the delegated call to its own chain's scope, so
+the front's reach only narrows it. `initialize`, `tools/list` and the seal tool are made under
+the bearer as before and relay nothing.
+
+**Refusals.** What `/acquire` refuses comes back as the call's error result, `isError` with the
+session, the status and the signer's reason, as every refusal of the signer does, and nothing
+more. A delegated call's `401` refuses the credential or its proof, not the bearer, so it is the
+call's error result and not the transport's `401` with this server's challenge, which would send
+a client to its authorization server for a bearer that is good.
 
 ## Sessions
 

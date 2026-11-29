@@ -1537,6 +1537,9 @@ What it changes for callers, all in SPEC.md §11:
   each call immediately before it is dispatched, and receipt it with the `delegation` member;
 - `/act` takes `reservation`, through which the subject, the issuing host or an operator reaches
   a delegated action by its key, never a dispatch;
+- the MCP server's streamable HTTP transport relays a delegated run's credential, proof and
+  chain to `/acquire` for a live tool's call (docs/design/mcp-server.md, "Delegated calls";
+  ADR-0069), with no member and no version of its own;
 - `/posture` adds `delegation-narrowing`, `delegation-sender-constraint` and
   `delegation-grants`, the last naming each platform a delegated call can reach that names no
   `grant` (engine version 16) and so refuses every delegated call `grant-unknown`:

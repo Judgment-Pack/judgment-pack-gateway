@@ -767,7 +767,14 @@ func rpcFailure(id json.RawMessage, e jsonrpcError) []byte {
 
 // handle admits and answers one message: admit, then the work, inline.
 func (s *mcpServer) handle(ctx context.Context, sess *mcpSession, token string, data []byte) mcpOutcome {
-	outcome := s.admit(sess, token, data)
+	return s.handleWith(ctx, sess, token, mcpDelegation{}, data)
+}
+
+// handleWith is handle for a message that arrived with a delegation's
+// headers (mcp_delegation.go): what the HTTP transport read from the one
+// request that carried the message, and nothing kept from any other.
+func (s *mcpServer) handleWith(ctx context.Context, sess *mcpSession, token string, delegation mcpDelegation, data []byte) mcpOutcome {
+	outcome := s.admitWith(sess, token, delegation, data)
 	if outcome.run != nil {
 		return outcome.run(ctx)
 	}
@@ -781,6 +788,13 @@ func (s *mcpServer) handle(ctx context.Context, sess *mcpSession, token string, 
 // window, the gate, the queue place. A call that passes comes back as work
 // to run, which must be run exactly once.
 func (s *mcpServer) admit(sess *mcpSession, token string, data []byte) mcpOutcome {
+	return s.admitWith(sess, token, mcpDelegation{}, data)
+}
+
+// admitWith is admit with the delegation the message's request carried,
+// which a live tool's call alone reads; every other message, the seal
+// tool's call included, is made under the bearer as before.
+func (s *mcpServer) admitWith(sess *mcpSession, token string, delegation mcpDelegation, data []byte) mcpOutcome {
 	req, perr := parseMCPMessage(data)
 	if perr != nil {
 		if !req.isRequest() {
@@ -811,7 +825,7 @@ func (s *mcpServer) admit(sess *mcpSession, token string, data []byte) mcpOutcom
 	case "tools/list":
 		return mcpOutcome{response: rpcResult(req.id, map[string]any{"tools": s.toolList(sess, token)})}
 	case "tools/call":
-		return s.admitCall(sess, token, req)
+		return s.admitCall(sess, token, delegation, req)
 	default:
 		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcMethodNotFound, "method not supported: " + requestText(req.method)})}
 	}
@@ -900,7 +914,7 @@ func overload(session, reason string) map[string]any {
 // resolves to, first, so that every refusal names it; the window, counted
 // whatever becomes of the call; the shape; the gate; and a place in the
 // queue, whose wait starts here. What passes is returned as work.
-func (s *mcpServer) admitCall(sess *mcpSession, token string, req mcpRequest) mcpOutcome {
+func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDelegation, req mcpRequest) mcpOutcome {
 	session := sess.receiptSession
 	var name string
 	var arguments json.RawMessage
@@ -969,6 +983,12 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, req mcpRequest) mc
 	if invalid == nil && !tool.seal && len(bytes.TrimSpace(arguments)) > 0 && !isObject(arguments) {
 		invalid = &jsonrpcError{rpcInvalidParams, "arguments must be an object"}
 	}
+	// a live tool's call relays the delegation its request carried, held
+	// to form and size alone (mcp_delegation.go); /acquire checks the rest
+	var relay *mcpRelay
+	if invalid == nil && !tool.seal {
+		relay, invalid = s.readDelegation(delegation)
+	}
 	// the window: counted at arrival, whatever becomes of the call
 	if refusal := s.countCall(sess, session); refusal != nil {
 		return mcpOutcome{response: rpcResult(req.id, refusal)}
@@ -995,7 +1015,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, req mcpRequest) mc
 	}
 	deadline := time.Now().Add(s.queueWait)
 	return mcpOutcome{run: func(ctx context.Context) mcpOutcome {
-		return s.runCall(ctx, token, req.id, tool, session, arguments, generation, wake, deadline)
+		return s.runCall(ctx, token, relay, req.id, tool, session, arguments, generation, wake, deadline)
 	}}
 }
 
@@ -1006,7 +1026,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, req mcpRequest) mc
 // gate has reopened since), and when it gets its slot, where the gate's
 // last word counts it as dispatching under the closure's own lock. A seal
 // is woken by nothing (a nil channel never fires).
-func (s *mcpServer) runCall(ctx context.Context, token string, id json.RawMessage, tool mcpTool, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
+func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, id json.RawMessage, tool mcpTool, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
 	closedMeanwhile := func() mcpOutcome {
 		return mcpOutcome{response: rpcResult(id, overload(session, "admission closed for maintenance while the call waited; nothing was forwarded"))}
 	}
@@ -1100,9 +1120,16 @@ func (s *mcpServer) runCall(ctx context.Context, token string, id json.RawMessag
 			scopeJSON, _ := json.Marshal(scope)
 			scopeMember = `,"scope":` + string(scopeJSON)
 		}
-		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}}`)
+		// the chain a delegated call presented, its bytes as the caller
+		// encoded them, one JSON value (readDelegation): /acquire holds it
+		// to the bound chain and admits on nothing it says
+		delegationMember := ""
+		if relay != nil && relay.chain != nil {
+			delegationMember = `,"delegation":` + string(relay.chain)
+		}
+		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}}`)
 	}
-	status, answer, err := s.forward(ctx, path, token, body)
+	status, answer, err := s.forward(ctx, path, token, relay, body)
 	answered = err == nil
 	if err != nil {
 		// the category stays here, token-free and address-free; the
@@ -1110,7 +1137,10 @@ func (s *mcpServer) runCall(ctx context.Context, token string, id json.RawMessag
 		s.diag("mcp: forward to %s did not answer: %s", path, transportErrorCategory(err))
 		return mcpOutcome{response: rpcResult(id, toolError(map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer did not arrive; the call may have run and minted a receipt"}))}
 	}
-	if status == http.StatusUnauthorized {
+	// a delegated call's 401 refuses the credential or its proof, not the
+	// bearer the transport admitted, so it is the call's refusal, answered
+	// as any other the signer gives, and not the transport's
+	if status == http.StatusUnauthorized && relay == nil {
 		reason := signerReason(answer)
 		return mcpOutcome{
 			response:  rpcResult(id, toolError(map[string]any{"session": answerSession(session), "status": status, "error": reason})),
@@ -1207,9 +1237,10 @@ func (s *mcpServer) countCall(sess *mcpSession, session string) map[string]any {
 	return nil
 }
 
-// forward sends one request to the signer under the caller's token and
-// returns the status and the answer's bytes, bounded.
-func (s *mcpServer) forward(ctx context.Context, path, token string, body []byte) (int, []byte, error) {
+// forward sends one request to the signer under the caller's token, or
+// under the delegation the call relays, and returns the status and the
+// answer's bytes, bounded.
+func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpRelay, body []byte) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.forwardTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.signer+path, bytes.NewReader(body))
@@ -1217,7 +1248,15 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, body []byte
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
+	switch {
+	case relay != nil:
+		// the caller's own values, byte for byte: the credential is what
+		// /acquire authenticates, and the proof names this request
+		req.Header.Set("Authorization", relay.authorization)
+		if relay.proof != "" {
+			req.Header.Set("DPoP", relay.proof)
+		}
+	case token != "":
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	res, err := s.client.Do(req)
