@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -595,5 +597,50 @@ func TestTheWatcherRereadsAChangedDigestOnce(t *testing.T) {
 	}
 	if bytes.Contains([]byte(h.said.String()), []byte("engine-other")) {
 		t.Fatalf("a refusal repeats a value: %q", h.said.String())
+	}
+}
+
+// An entry past 4096 bytes refuses the re-read with its fixed reason and
+// changes nothing: nine platforms of the longest name a re-read entry holds
+// (256 bytes), of the longest scope identifier, are past it; eight fit.
+func TestAPlatformRereadPastTheEntryBoundRefusesAndChangesNothing(t *testing.T) {
+	f := newRereadFixture(t)
+	ref := "postgres@" + digestOf(rereadBinding)
+	scope := strings.Repeat("s", maxScopeBytes)
+	var names []string
+	for i := range 9 {
+		prefix := fmt.Sprintf("long-%d-", i)
+		name := prefix + strings.Repeat("n", 256-len(prefix))
+		user := "engine-long-" + strconv.Itoa(i)
+		names = append(names, name)
+		f.entries[name] = platformJSONFor(t, name, ref, user, `,"scope":"`+scope+`"`, "history")
+		f.users[user] = 2100 + i
+	}
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 0 removed") {
+		t.Fatalf("a re-read that changes nothing: %q", said)
+	}
+	before, served := len(h.operatorBodies()), h.g.served.Load()
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), append([]string{"alpha"}, names...)...))
+	said := h.reread()
+	if !strings.Contains(said, "reread: refused: "+reasonEntryBound+": ") || !strings.Contains(said, "; nothing was changed") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if reasonEntryBound != "the entry would pass 4096 bytes: add or remove fewer platforms per re-read" || !rereadReasons[reasonEntryBound] {
+		t.Fatalf("the reason: %q", reasonEntryBound)
+	}
+	if h.g.served.Load() != served || h.sourceNames() != "alpha/history" || h.g.limiter.scopeOf(scope) != nil || len(h.operatorBodies()) != before {
+		t.Fatalf("after a re-read past the bound: %s, %d entries", h.sourceNames(), len(h.operatorBodies()))
+	}
+	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("s-l", names[0]+"/history", scope), "all"); code != http.StatusBadRequest || !strings.Contains(out, "unknown source") {
+		t.Fatalf("an added platform after the refusal: %d %s", code, out)
+	}
+	if _, posture := h.raw(http.MethodGet, "/posture", "", "all"); !strings.Contains(posture, "was refused: "+reasonEntryBound) {
+		t.Fatalf("/posture: %s", posture)
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), append([]string{"alpha"}, names[:8]...)...))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 8 platforms added") {
+		t.Fatalf("eight of them: %q", said)
 	}
 }

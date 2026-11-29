@@ -1976,7 +1976,7 @@ const rereadReasons: ReadonlySet<string> = new Set([
   "an added scope could not be set up",
   "the operator journal entry could not be appended",
   "the added scope identifiers could not be recorded",
-  "the operator journal entry would be past its bound",
+  "the entry would pass 4096 bytes: add or remove fewer platforms per re-read",
 ]);
 
 // rereadPlatformForm is the form a platform name has in a re-read body, as

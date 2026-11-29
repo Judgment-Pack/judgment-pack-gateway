@@ -76,6 +76,10 @@ func journalDigest(data []byte) string {
 
 // --- the envelope (ADR-0056 §2, §3) ------------------------------------------
 
+// errJournalPastBound is what an entry past journalLineBound is refused
+// with, as a platform re-read tells it apart (platform_reread.go).
+var errJournalPastBound = errors.New("past the bound")
+
 // signedJournalEntry is an entry of journal, signed through the configured
 // signer, as its line with its 0x0A; a line past the bound is refused.
 func signedJournalEntry(key *signingKey, journal string, ordinal int64, previous, at string, body *vObject) ([]byte, error) {
@@ -99,7 +103,7 @@ func signedJournalEntry(key *signingKey, journal string, ordinal int64, previous
 	obj.set("signature", vString(hex.EncodeToString(signature)))
 	line := canon(obj)
 	if len(line) > journalLineBound {
-		return nil, fmt.Errorf("the journal entry is %d bytes, past the bound of %d", len(line), journalLineBound)
+		return nil, fmt.Errorf("the journal entry is %d bytes, %w of %d", len(line), errJournalPastBound, journalLineBound)
 	}
 	return append(line, '\n'), nil
 }

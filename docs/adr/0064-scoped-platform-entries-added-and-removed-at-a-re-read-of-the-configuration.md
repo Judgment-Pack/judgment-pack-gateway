@@ -183,8 +183,10 @@ identifier, as any start's does, and holds no session.
   of its own, fenced on the start lease, through `pgOperatorJournalCall.insert`, reading the
   registry, the removal records and the journal's end in that transaction. A transaction that
   loses the journal's next ordinal to another instance is tried again, at most twice more.
-- An entry is bounded at 4096 bytes (ADR-0056). A re-read whose entry would be larger is refused:
-  add or remove fewer platforms per re-read.
+- An entry is bounded at 4096 bytes (ADR-0056). A re-read whose entry would be larger is refused
+  with the reason `the entry would pass 4096 bytes: add or remove fewer platforms per re-read`, and
+  nothing changes. That is about 8 added platforms at a 256-byte name and a 128-byte scope key, and
+  about 50 at about 20 bytes each. A start writes no such entry and has no such bound.
 - `engineVersion` 53 is past `operatorJournalVersion` (45), so every platform re-read writes an
   entry.
 - `gateway verify` and verify-ts read the body: its members, each of its form, and its order. It

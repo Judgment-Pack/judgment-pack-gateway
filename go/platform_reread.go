@@ -60,7 +60,7 @@ const (
 	reasonSetup      = "an added scope could not be set up"
 	reasonJournal    = "the operator journal entry could not be appended"
 	reasonRecord     = "the added scope identifiers could not be recorded"
-	reasonEntryBound = "the operator journal entry would be past its bound"
+	reasonEntryBound = "the entry would pass 4096 bytes: add or remove fewer platforms per re-read"
 )
 
 // rereadReasons are the reasons a body may give.
@@ -961,7 +961,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if err := g.appendRereadEntry(body); err != nil {
 		discard()
 		reason := reasonJournal
-		if strings.Contains(err.Error(), "past the bound") {
+		if errors.Is(err, errJournalPastBound) {
 			reason = reasonEntryBound
 		}
 		out := refusal(reason, err)

@@ -3162,6 +3162,10 @@ re-read runs at a time.
   (`outcome` `applied` or `refused`; `added` and `removed`, each `[{platform, scope}]`; `config`, the
   file's SHA-256; and a fixed `reason` where refused). An applied re-read's entry is durable before
   the swap: an append that fails refuses the re-read. A refused one's is appended best effort.
+- **The entry's bound.** The entry is an entry of at most 4096 bytes, so a re-read adds about 8 platforms at most where each name is 256 bytes (the longest a re-read entry's `platform` holds) and each scope key 128 bytes (the longest scope identifier), and about 50 at a typical name and scope key of about 20 bytes each; the removed platforms share the same room. A re-read whose entry
+  would be larger is refused with the reason `the entry would pass 4096 bytes: add or remove fewer
+  platforms per re-read`, and nothing changes. A start has no such bound: load many platforms at
+  once by naming them all in the file the gateway starts from, and re-read in smaller steps after.
 - **What it says.** stderr names each outcome (`reread: applied: ...` or `reread: refused: ...;
   nothing was changed`). `/posture` adds the line `configuration`: the SHA-256 of the configuration
   in force, a digest of its platforms member, the platform count, and the last re-read's outcome,
