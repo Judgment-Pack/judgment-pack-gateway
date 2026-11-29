@@ -124,7 +124,10 @@ request carries `Signed-off-by:` naming its own author; a commit an app made is 
 
 1. Open a pull request that adds `docs/releases/<tag>.md`: what changed since the last release, what
    an operator must do, and what the release does not establish. It is reviewed like any other
-   change, and it is the text the release page will carry.
+   change, and it is the text the release page will carry. While the notes are written, between
+   releases, they are headed `# <tag> (draft)`; the release-prep pull request removes "(draft)",
+   so that the first line is `# <tag>` exactly, and the draft's own remarks with it. The release
+   refuses notes headed any other way (`The release has notes a person wrote`).
 2. Validate locally, from a clean checkout of the branch:
 
    ```bash

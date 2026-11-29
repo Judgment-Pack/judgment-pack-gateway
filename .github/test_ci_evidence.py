@@ -17,6 +17,8 @@ describes, so that the three cannot drift apart unnoticed until a release refuse
   vendored scripts name;
 - the matrix legs each event runs, and the Windows leg's shards: each top-level test of the core
   in exactly one (.github/go_test_shard.py, held here too);
+- release.yml's admission refuses notes whose first line is not `# <tag>` exactly, a draft's
+  `# <tag> (draft)` included;
 - the check lanes: every check of dev.json in exactly one (.github/check_lanes.py, held here too),
   and the check job, which fails unless both lanes succeeded and records every check's result from
   their summaries.
@@ -851,6 +853,39 @@ class ConfigurationTest(unittest.TestCase):
         gate_at = [index for index, text in enumerate(order) if 'release_evidence.py verify' in text][0]
         for action in ours:
             self.assertLess(order.index(action), gate_at)
+
+
+class ReleaseNotesHeadingTest(unittest.TestCase):
+    """The release admits notes whose first line is `# <tag>` exactly, and refuses a draft's
+    heading: the admission step of release.yml, run by bash on notes written here."""
+
+    TAG = 'v9.8.7'
+
+    def admit(self, notes):
+        step, = [step for step in load_yaml(read(RELEASE))['jobs']['admit']['steps']
+                 if step.get('name') == 'The release has notes a person wrote']
+        self.assertEqual(step.get('shell'), 'bash')
+        with tempfile.TemporaryDirectory() as directory:
+            os.makedirs(os.path.join(directory, 'docs', 'releases'))
+            if notes is not None:
+                with open(os.path.join(directory, 'docs', 'releases', self.TAG + '.md'), 'wb') as handle:
+                    handle.write(notes)
+            result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', step['run']], cwd=directory,
+                                    env={'PATH': os.environ.get('PATH', ''), 'RELEASE_TAG': self.TAG},
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        return result.returncode
+
+    def test_admits_the_tag_as_the_heading(self):
+        for notes in (b'# v9.8.7\n\nWhat ships.\n', b'# v9.8.7'):
+            with self.subTest(notes=notes):
+                self.assertEqual(self.admit(notes), 0)
+
+    def test_refuses_a_draft_heading_or_another(self):
+        for notes in (b'# v9.8.7 (draft)\n\nThis draft states what ships in v9.8.7.\n',
+                      b'# v9.8.7 \n', b'# v9.8.7\r\n', b'#  v9.8.7\n', b'# v9.8.6\n', b'## v9.8.7\n',
+                      b'\n# v9.8.7\n', b'v9.8.7\n', b'', None):
+            with self.subTest(notes=notes):
+                self.assertNotEqual(self.admit(notes), 0)
 
 
 class CheckLanesTest(unittest.TestCase):
