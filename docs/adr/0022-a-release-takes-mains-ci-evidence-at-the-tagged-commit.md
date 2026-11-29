@@ -57,7 +57,12 @@ write to the repository, and is never read.
    the run. `ci.yml` is not called.
 3. **A refusal stops the release.** Nothing re-runs or dispatches CI by itself; the fresh route
    (re-run all jobs of `main`'s run at the commit, then the release's failed jobs) is a
-   maintainer's, once.
+   maintainer's, once. (Amended: a re-run of the run's failed jobs is evidence too. Its newest
+   attempt is read, every job's latest run must have succeeded, and a job that attempt did not run
+   again is taken from the attempt of the same run, at the same commit, that it last ran in. The
+   48 hours run from the oldest attempt any evidence is taken from. This is a change of this
+   repository's to the kit's gate, held by its digest in `.github/test_ci_evidence.py` until the
+   kit takes it.)
 4. **The native legs run the release's toolchain.** Each leg of the `go` matrix sets up the Go
    `release.yml` names, exactly, instead of the newest `1.26` patch its image caches, so that its
    evidence can be held to a pin; the legs' names, which branch protection requires, are unchanged.

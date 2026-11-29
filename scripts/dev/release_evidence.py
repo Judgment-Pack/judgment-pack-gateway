@@ -497,12 +497,53 @@ def check_jobs(jobs, run, workflow, branch):
         job = by_name[spec['name']]
         need(job['conclusion'] != 'skipped', 'job-skipped', spec['name'])
         need(job['conclusion'] == 'success', 'job-result', '%s: %s' % (spec['name'], job['conclusion']))
-        need(job['labels'] == spec['labels'] and
-             (job['runner_group_id'], job['runner_group_name']) == HOSTED, 'job-runner', spec['name'])
+        # The runner group is held where the job ran (execution, below): a job a re-run of failed
+        # jobs did not run again is listed in the newer attempt without one.
+        need(job['labels'] == spec['labels'], 'job-runner', spec['name'])
     for name in workflow.get('skipped_jobs', []):
         need(by_name[name]['conclusion'] == 'skipped', 'job-not-skipped',
              '%s: %s' % (name, by_name[name]['conclusion']))
     return by_name
+
+
+def execution(api, run, workflow, branch, key, job_key, job, artifacts, earlier):
+    """The attempt of the run in which a job last ran, and that attempt's record of the job.
+
+    A local change of this repository, to be upstreamed to the development kit. A re-run of failed
+    jobs is a new attempt that runs the failed jobs and their dependents only. Its job listing holds
+    every job: one it did not run again under a new id, the new attempt's number and no runner
+    group, with the times, steps and runner of the attempt it last ran in, which keeps its evidence.
+    So a job's evidence is the newest attempt's artifact of it, or, when that attempt has none, the
+    artifact of the newest earlier attempt that has one: taken only when that attempt is this run's,
+    at its commit and completed, and its own listing records the job as run and succeeded there, with
+    the very times and runner the newest attempt reports for it, so that it ran in no attempt since.
+    Anything else refuses. `earlier` caches each earlier attempt read: its record and its jobs."""
+    newest = run['run_attempt']
+    names = {artifact['name'] for artifact in artifacts}
+    attempt = next((number for number in range(newest, 0, -1)
+                    if 'ci-evidence-%s-%s-%d' % (key, job_key, number) in names), newest)
+    if attempt == newest:
+        return attempt, job
+    if attempt not in earlier:
+        record = api.get('actions/runs/%d/attempts/%d' % (run['id'], attempt))
+        need((record['id'], record['run_attempt'], record['head_sha'], record['status']) ==
+             (run['id'], attempt, run['head_sha'], 'completed'), 'attempt-identity',
+             'run %d attempt %d' % (run['id'], attempt))
+        listed = api.pages('actions/runs/%d/attempts/%d/jobs' % (run['id'], attempt), 'jobs')
+        need(len({row['name'] for row in listed}) == len(listed), 'job-coverage',
+             'a job name is repeated in attempt %d' % attempt)
+        earlier[attempt] = (record, {row['name']: row for row in listed})
+    ran = earlier[attempt][1].get(job['name'])
+    need(ran is not None, 'job-coverage', '%s is not in attempt %d' % (job['name'], attempt))
+    need(ran['run_id'] == run['id'] and ran['run_attempt'] == attempt and
+         ran['head_sha'] == run['head_sha'] and ran['head_branch'] == branch and
+         ran['workflow_name'] == workflow['name'] and ran['labels'] == job['labels'], 'job-identity',
+         '%s in attempt %d' % (job['name'], attempt))
+    need(ran['status'] == 'completed' and ran['conclusion'] == 'success', 'job-result',
+         '%s in attempt %d: %s' % (job['name'], attempt, ran['conclusion']))
+    need(all(ran[field] == job[field] for field in ('started_at', 'completed_at', 'runner_id', 'runner_name')),
+         'job-execution', '%s: attempt %d did not carry the run of attempt %d' % (job['name'], newest, attempt))
+    return attempt, ran
 
 
 def nesting_within(data, limit):
@@ -615,13 +656,16 @@ def verify_workflow(api, config, source, key, now, here, trail):
     by_name = check_jobs(jobs, run, workflow, branch)
     artifacts = api.pages('actions/runs/%d/artifacts' % run['id'], 'artifacts')
     trail['jobs'] = {}
+    earlier = {}
     for job_key, spec in workflow['jobs'].items():
         job = by_name[spec['name']]
-        name = 'ci-evidence-%s-%s-%d' % (key, job_key, run['run_attempt'])
+        attempt, ran = execution(api, run, workflow, branch, key, job_key, job, artifacts, earlier)
+        name = 'ci-evidence-%s-%s-%d' % (key, job_key, attempt)
         matching = [artifact for artifact in artifacts if artifact['name'] == name]
         need(len(matching) == 1, 'artifact-coverage', '%d artifacts named %s' % (len(matching), name))
-        payload = read_artifact(api, matching[0], run, job)
-        expected = evidence(source, key, workflow, job_key, run['id'], run['run_attempt'], run['event'],
+        need((ran['runner_group_id'], ran['runner_group_name']) == HOSTED, 'job-runner', spec['name'])
+        payload = read_artifact(api, matching[0], run, ran)
+        expected = evidence(source, key, workflow, job_key, run['id'], attempt, run['event'],
                             branch, payload.get('runtime'), payload.get('coverage'))
         for field in ('schema', 'repository', 'repository_id', 'source', 'workflow', 'workflow_path',
                       'workflow_name', 'job', 'run_id', 'attempt', 'event', 'ref'):
@@ -639,13 +683,24 @@ def verify_workflow(api, config, source, key, now, here, trail):
         validate_coverage(spec, payload.get('coverage'))
         need(payload == expected, 'evidence-identity', job_key + ': unexpected members')
         trail['jobs'][job_key] = {
-            'name': spec['name'], 'job_id': job['id'], 'result': job['conclusion'],
+            'name': spec['name'], 'job_id': job['id'], 'attempt': attempt, 'ran_job_id': ran['id'],
+            'result': job['conclusion'],
             'labels': job['labels'], 'started_at': job['started_at'],
             'completed_at': job['completed_at'],
             'artifact': {'id': matching[0]['id'], 'name': name, 'digest': matching[0]['digest']},
             'runtime': payload['runtime'], 'coverage': payload['coverage']}
     trail['skipped_jobs'] = {name: by_name[name]['conclusion']
                              for name in workflow.get('skipped_jobs', [])}
+    # The age is the oldest evidence's: the start of the earliest attempt any of it was taken from.
+    # Each job's own start bounds it too, whatever an attempt's record says of the attempt's start.
+    oldest = min([run['run_started_at']] + [record['run_started_at'] for record, _ in earlier.values()] +
+                 [value['started_at'] for value in trail['jobs'].values()], key=timestamp)
+    age = (now - timestamp(oldest)).total_seconds()
+    need(0 <= age <= config['max_age_hours'] * 3600, 'run-age',
+         'run %d: evidence of an attempt started %.1f hours ago; the limit is %d' % (
+             run['id'], age / 3600, config['max_age_hours']))
+    trail['age_hours'] = round(age / 3600, 2)
+    trail['evidence_attempts'] = sorted({value['attempt'] for value in trail['jobs'].values()})
 
     # The attempt read is still the run's latest, and the run still the newest applicable one.
     fields = ('id', 'run_attempt', 'status', 'conclusion', 'run_started_at', 'updated_at')
