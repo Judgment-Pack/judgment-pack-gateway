@@ -3325,6 +3325,8 @@ func (g *gatewayService) routes() http.Handler {
 		if g.store != nil && g.store.signing != nil {
 			in.signing = signingPostureOf(g.store.signing.key())
 		}
+		// the drop made at this process's start, before any request
+		in.rootDrop = startRootDrop
 		report := hostPosture(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(report.canonical())

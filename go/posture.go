@@ -137,6 +137,11 @@ type postureInput struct {
 	sharedLimits *sharedState
 	// refusalJournal adds the fixed refusal-journal line; nil adds none
 	refusalJournal *refusalJournalConfig
+	// rootDrop is the drop made at this start (ADR-0065), which adds the
+	// signer-root-drop line; nil adds none. engineUser is the
+	// configuration's member, read to hold the two reads together.
+	rootDrop   *rootDropped
+	engineUser string
 	// unauthenticated is the serving instance's count of unauthenticated
 	// refusals, given to every caller; nil, as gateway posture has, leaves
 	// it out.
@@ -363,7 +368,7 @@ func hostPosture(in postureInput) postureReport {
 		seedPosture(in),
 		programConfinementPosture(programs),
 		listenerPosture(in),
-	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(readOnlyCredentialsLines(in.sources), signingKeyLines(in.signing)...), append(requestLimitsLines(in), refusalJournalLines(in)...)...)...)...),
+	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(readOnlyCredentialsLines(in.sources), signingKeyLines(in.signing)...), append(append(requestLimitsLines(in), refusalJournalLines(in)...), rootDropLines(in.rootDrop)...)...)...)...),
 		readOnly: readOnlySourcePostures(in.sources)}
 	if in.limits != nil {
 		report.limits = limitsPosture(in)
@@ -579,11 +584,23 @@ func cmdPosture(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, postureUsage)
 			return 2
 		}
-		var err error
+		// a root process drops to engineUser as serve --config does, so the
+		// report is of the signer that serve would run (ADR-0065)
+		host := osEngineHost()
+		dropped, engineUser, err := rootDropAtStart(args[1], host.euid, host.account)
+		if err != nil {
+			fmt.Fprintln(stderr, "posture:", err)
+			return 1
+		}
 		if in, err = postureOfConfig(args[1], osEngineHost().account); err != nil {
 			fmt.Fprintln(stderr, "posture:", err)
 			return 1
 		}
+		if err := sameEngineUser(engineUser, in.engineUser); err != nil {
+			fmt.Fprintln(stderr, "posture:", err)
+			return 1
+		}
+		in.rootDrop = dropped
 	case strings.HasPrefix(args[0], "--"):
 		fmt.Fprintln(stderr, postureUsage)
 		return 2
@@ -618,6 +635,7 @@ func postureOfConfig(path string, account func(string) (int, string, error)) (po
 	}
 	in := postureInput{configured: true, seed: cfg.seed, sources: deriveSources(cfg, bindings),
 		listener: listenerReach{loopback: listenIsLoopback(cfg.listen), authenticated: cfg.identity != nil}}
+	in.engineUser = cfg.engineUser
 	in.limits = cfg.limits
 	in.refusalJournal = cfg.refusalJournal
 	in.callerScopes = "no-identity"
