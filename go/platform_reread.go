@@ -69,12 +69,13 @@ const (
 	reasonRecord     = "the added scope identifiers could not be recorded"
 	reasonEntryBound = "the entry would pass 4096 bytes: add or remove fewer platforms per re-read"
 	reasonUserHeld   = "an added platform's user is one a removed platform's calls may still run as"
+	reasonScopeHeld  = "an added scope's teardown has not ended"
 )
 
 // rereadReasons are the reasons a body may give.
 var rereadReasons = map[string]bool{reasonUnread: true, reasonOneChange: true, reasonChanged: true, reasonOutside: true,
 	reasonChecks: true, reasonSetup: true, reasonJournal: true, reasonRecord: true, reasonEntryBound: true,
-	reasonUserHeld: true}
+	reasonUserHeld: true, reasonScopeHeld: true}
 
 // signingMembers are the members a key rotation reads (ADR-0050, ADR-0053).
 var signingMembers = []string{"signingKeyVersion", "signingPublicKey", "signingKeyAlgorithm"}
@@ -200,9 +201,30 @@ type platformReread struct {
 	pending   map[*rereadTeardown]bool
 }
 
-// rereadTeardown is what one removal's teardown holds until it ends.
+// rereadTeardown is what one removal's teardown holds until it ends: its
+// platforms, and the scope keys it tears down.
 type rereadTeardown struct {
 	platforms []platformConfig
+	keys      map[string]bool
+}
+
+// heldScopes refuses an added platform whose scope key is one a teardown
+// that has not ended tears down (ADR-0064 §6): the scope's limiter scope,
+// shared count and refusal journal are still the removed ones, and an add
+// would set up a second of each beside them. A later re-read, once the
+// teardown has ended, adds it.
+func (r *platformReread) heldScopes(d rereadDiff) *rereadRefusal {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	for _, p := range d.added {
+		for t := range r.pending {
+			if t.keys[limitScopeKey(p.scope)] {
+				return &rereadRefusal{reason: reasonScopeHeld, added: d.added, removed: d.removed,
+					detail: fmt.Sprintf("platform %s: its scope was removed by a re-read whose teardown has not ended; add it in a re-read once that teardown has ended", p.name)}
+			}
+		}
+	}
+	return nil
 }
 
 // heldUsers refuses an added platform whose user, or whose grant.user,
@@ -923,6 +945,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if out := r.heldUsers(d); out != nil {
 		return out
 	}
+	if out := r.heldScopes(d); out != nil {
+		return out
+	}
 	derived, err := r.start(&cfg, bindings)
 	if err != nil {
 		return refusal(reasonChecks, err)
@@ -1134,7 +1159,10 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	// the teardown, once every request admitted before the swap has ended;
 	// until it ends, a removed platform's user is held from an added one
-	held := &rereadTeardown{platforms: d.removed}
+	held := &rereadTeardown{platforms: d.removed, keys: map[string]bool{}}
+	for _, key := range goneKeys {
+		held.keys[key] = true
+	}
 	r.pendingMu.Lock()
 	if r.pending == nil {
 		r.pending = map[*rereadTeardown]bool{}

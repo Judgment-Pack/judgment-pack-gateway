@@ -163,6 +163,11 @@ shared scopes and refusal scopes are dropped and never served.
   is one a removed platform's calls may still run as`, and nothing changes. That holds for a
   platform removed by the same re-read as for one removed earlier whose teardown has not ended.
   Once it has, or at a restart, the user may be another platform's.
+- Until the teardown has ended, the scopes it tears down are held too: a re-read that adds a
+  platform of one of them is refused with the reason `an added scope's teardown has not ended`,
+  and nothing changes, so a scope never has a second limiter scope, shared count or refusal
+  journal beside the ones its teardown has not yet closed. Once it has, the scope may be added
+  again.
 - Sessions of a removed scope stay in the store. A further call into one is answered as for a
   source never configured. No record is removed, and the scope-id records stay. Removing a
   scope's records stays `gateway remove-scope` with the gateway stopped (ADR-0034).

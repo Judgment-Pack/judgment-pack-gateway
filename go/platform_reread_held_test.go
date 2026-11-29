@@ -117,3 +117,45 @@ func TestARemovalHoldsItsPlatformsUsersAndGrantUsers(t *testing.T) {
 		}
 	}
 }
+
+// An added platform of a scope an earlier re-read removed, while a call to
+// it still runs, is refused, and nothing changes: the scope's limiter scope
+// and refusal journal are still the removed ones. Once the teardown has
+// ended the same file applies, and the scope has one refusal journal.
+func TestAPlatformRereadRefusesAScopeWhoseTeardownIsPending(t *testing.T) {
+	f := newRereadFixture(t)
+	f.entries["epsilon"] = platformJSONFor(t, "epsilon", "postgres@"+digestOf(rereadBinding), "engine-epsilon", `,"scope":"`+callerScopeB+`"`, "history")
+	f.users["engine-epsilon"] = 2100
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	j := rereadJournals(t, h)
+	journalOf := func() *refusalScope {
+		j.orderMu.Lock()
+		defer j.orderMu.Unlock()
+		return j.scopes[callerScopeB]
+	}
+	held, release := h.holdCall(t, "s-held")
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	removed := journalOf()
+	if removed == nil {
+		t.Fatal("the removed scope's refusal journal left the walk while a call to it ran")
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "epsilon"))
+	rereadHeldRefused(t, h, h.reread(), "platform epsilon: its scope was removed by a re-read whose teardown has not ended", reasonScopeHeld, "alpha/history")
+	if h.g.limiter.scopeOf(callerScopeB) != nil || journalOf() != removed {
+		t.Fatal("the refused re-read set the scope up again")
+	}
+	release()
+	if code := <-held; code != http.StatusOK {
+		t.Fatalf("the call in flight: %d", code)
+	}
+	h.r.teardowns.Wait()
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 1 platforms added (epsilon), 0 removed") {
+		t.Fatalf("stderr once the teardown ended: %q", said)
+	}
+	if s := h.g.limiter.scopeOf(callerScopeB); s == nil || s.journal == nil || s.journal == removed || journalOf() != s.journal {
+		t.Fatal("the scope added again has not one refusal journal of its own")
+	}
+}
