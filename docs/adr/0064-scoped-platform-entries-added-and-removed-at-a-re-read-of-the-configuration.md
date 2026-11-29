@@ -156,6 +156,10 @@ shared scopes and refusal scopes are dropped and never served.
   limiter scope, the shared count's refill of it, the refusal journal's scope (its queue written,
   its tally written, then closed), and every cached token of the removed sources. A platform added
   again later starts with no token.
+- "Every request admitted before the swap" is every one, under whichever earlier set it was
+  admitted: each set's flights are chained to the set it replaced, and a set's flights end only
+  once its own requests and every earlier set's have ended, so a call admitted two or more swaps
+  earlier is waited for too.
 - A scope that another platform still names is not torn down.
 - Until the teardown has ended, a removed platform's user and its `grant.user` are held as the
   start holds a platform's: a re-read that adds a platform whose user is one of them, or whose
