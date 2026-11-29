@@ -404,8 +404,16 @@ records itself as the session's holder when it admits the call, before the sourc
 
 - **Route a session to its instance.** A router, or the caller, sends every call of a session --
   its acquisitions and its seal -- to the instance that answered its first call. The session is a
-  member of the request's body, not a header. Another instance answers such a call `409`, before
-  the source runs, with one fixed sentence that names no instance:
+  member of the request's body, and from v0.42.0 also named in headers a router reads
+  ([ADR-0066](adr/0066-a-session-and-its-holding-instance-named-in-headers.md); SPEC.md §6,
+  "Session headers"): every answer that opens or continues a session names its id in
+  `Gateway-Session`, a request may repeat it there, and one whose header names another session
+  than its body is refused `400`. Another instance answers such a call `409`, before
+  the source runs, with one fixed sentence that names no instance, and with the holding
+  instance's row of `gateway.start_lease` (`instance-` and 32 hexadecimal digits, drawn at its
+  start; no host, and no credential) in `Gateway-Instance`, so a router can send the call again to
+  that instance; a caller that does not reach the session's scope is answered as before, with no
+  such header. The sentence is:
   `session <id> is held by another gateway instance serving this database: a session is served by
   the instance that admitted its first call, so send its calls and its seal to that instance, or
   acquire into a new session`. It is not forwarded.

@@ -61,6 +61,10 @@ func (k *pgKind) claimsSeries() bool {
 	return k.instance.several && k.fence != ""
 }
 
+// instanceName is this instance's holder in the start lease, the one
+// claimSeries records (ADR-0066, the answers' Gateway-Instance).
+func (k *pgKind) instanceName() string { return k.fence }
+
 // pgSeriesHolding is a row of pgSeriesHolder.
 type pgSeriesHolding struct {
 	holder   string // "" for none
@@ -99,21 +103,24 @@ func pgReadSeriesHolding(tx pgTx, row, name string) (*pgSeriesHolding, error) {
 // neither. It runs in one write transaction, fenced on this instance's row,
 // that looks at the call's own scope first and then, where that scope holds
 // no series of the name, at every other (ownScopeFirst): a session's name is
-// one across scopes.
-func (k *pgKind) claimSeries(name, scope string) (seriesClaim, error) {
+// one across scopes. Where another live instance holds the series it answers
+// that instance's holder too (the 409's Gateway-Instance, session_headers.go),
+// read in the call's own scope alone: a series of another scope answers
+// seriesOfOtherScope and no holder.
+func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 	if !validStoreName(name) {
-		return 0, pgRefused("claim-series", "not a series' name")
+		return 0, "", pgRefused("claim-series", "not a series' name")
 	}
 	own := k.ofNoScope()
 	if scope != "" {
 		var err error
 		if own, err = k.inScope(scope); err != nil {
-			return 0, pgRefused("claim-series", "not a scope identifier")
+			return 0, "", pgRefused("claim-series", "not a scope identifier")
 		}
 	}
 	me := k.fence
 	// undecided until a scope answers: a path that answers nothing refuses
-	claim := seriesUndecided
+	claim, holder := seriesUndecided, ""
 	err := k.ownScopeFirst(pgWriteCommitted, own, func(tx pgTx, row string) (bool, error) {
 		if row != own.row {
 			// a series of another scope is never this call's
@@ -148,7 +155,7 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, error) {
 			claim = seriesHeldHere
 			return true, nil
 		case h.live:
-			claim = seriesHeldElsewhere
+			claim, holder = seriesHeldElsewhere, h.holder
 			return true, nil
 		case h.receipts:
 			claim = seriesLeftOpen
@@ -174,7 +181,7 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, error) {
 				// its holder's row is live again (a renewal that committed
 				// between the read and the settle): never taken up from a
 				// live holder
-				claim = seriesHeldElsewhere
+				claim, holder = seriesHeldElsewhere, again.holder
 				return true, nil
 			}
 		}
@@ -186,30 +193,49 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, error) {
 		return true, nil
 	})
 	if pgCode(err) == pgUniqueViolation {
-		// another instance took the series up at the same turn, and holds it
-		return seriesHeldElsewhere, nil
+		// another instance took the series up at the same turn, and holds
+		// it: the 409 is answered whatever the read of its holder finds
+		return seriesHeldElsewhere, k.takenUpBy(own, name), nil
 	}
 	if err != nil {
-		return 0, pgFailure("claim-series", true, err)
+		return 0, "", pgFailure("claim-series", true, err)
 	}
 	if claim == seriesUndecided {
 		// the name is taken, and neither the call's scope nor any scope
 		// recorded holds its series: nothing was written, and the call is
 		// refused as one whose session could not be read, never admitted
-		return 0, storeFailure(faultUnreadable, "claim-series", errors.New("store: the session's name is taken and no scope recorded holds its series"))
+		return 0, "", storeFailure(faultUnreadable, "claim-series", errors.New("store: the session's name is taken and no scope recorded holds its series"))
 	}
-	return claim, nil
+	return claim, holder, nil
+}
+
+// takenUpBy is the live instance other than this one that holds the series
+// name of the scope own, after a take-up that met another instance's at the
+// same turn; "" where the read fails or finds none, and the 409 then names
+// no instance. It reads own's scope alone and changes nothing.
+func (k *pgKind) takenUpBy(own *pgKind, name string) string {
+	holder := ""
+	_ = own.transact(pgReadSnapshot, func(tx pgTx) error {
+		h, err := pgReadSeriesHolding(tx, own.row, name)
+		if err == nil && h != nil && h.live && h.holder != k.fence {
+			holder = h.holder
+		}
+		return err
+	})
+	return holder
 }
 
 // seriesHolding reads, of a session this instance does not hold, who holds
 // it and whether it holds a receipt, in every scope (a seal names none); it
-// changes nothing.
-func (k *pgKind) seriesHolding(name string) (seriesClaim, error) {
+// changes nothing. Where another live instance holds it, that instance's
+// holder is answered too: /seal asks only once the caller's reach holds the
+// session's scope (sealUnderLock, storedScope).
+func (k *pgKind) seriesHolding(name string) (seriesClaim, string, error) {
 	if !validListedSeries(name) {
-		return 0, pgRefused("list-entries", "not a series' name")
+		return 0, "", pgRefused("list-entries", "not a series' name")
 	}
 	me := k.fence
-	claim := seriesNone
+	claim, holder := seriesNone, ""
 	err := k.ownScopeFirst(pgReadSnapshot, k.ofNoScope(), func(tx pgTx, row string) (bool, error) {
 		h, err := pgReadSeriesHolding(tx, row, name)
 		if err != nil || h == nil {
@@ -217,7 +243,7 @@ func (k *pgKind) seriesHolding(name string) (seriesClaim, error) {
 		}
 		switch {
 		case h.live && h.holder != me:
-			claim = seriesHeldElsewhere
+			claim, holder = seriesHeldElsewhere, h.holder
 		case h.receipts:
 			claim = seriesLeftOpen
 		default:
@@ -226,7 +252,7 @@ func (k *pgKind) seriesHolding(name string) (seriesClaim, error) {
 		return true, nil
 	})
 	if err != nil {
-		return 0, pgFailure("list-entries", false, err)
+		return 0, "", pgFailure("list-entries", false, err)
 	}
-	return claim, nil
+	return claim, holder, nil
 }
