@@ -824,6 +824,13 @@ func serveUntilStopped(service *gatewayService, cfg engineConfig, delegation *de
 	// a loss keep reports, or a rotation at SIGHUP whose append failed,
 	// stops the gateway (exit 1); room for both, so neither send waits
 	lost := make(chan error, 2)
+	// from platformRereadVersion, SIGHUP and the watcher of the file's
+	// digest read the configuration again for its platforms as for its key
+	// (platform_reread.go); before installRotationOnHangup, which hands
+	// SIGHUP to it, and before the handler is built
+	if service.reread == nil {
+		service.installReread(newPlatformReread(cfg))
+	}
 	installRotationOnHangup(service.ctx, service, said0(s.said), func(err error) {
 		select {
 		case lost <- err:

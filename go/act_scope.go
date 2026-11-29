@@ -24,7 +24,7 @@ import (
 const reachRefusalScopedAct = "scope identifier: this caller's token reaches no write source"
 
 // scopedWrite is whether some write source is fixed to a scope identifier.
-func (g *gatewayService) scopedWrite() bool { return scopedWriteIn(g.sources) }
+func (g *gatewayService) scopedWrite() bool { return scopedWriteIn(g.sourcesNow()) }
 
 // scopedWriteIn is whether some write source of sources is fixed to a scope
 // identifier.
@@ -49,7 +49,7 @@ func (g *gatewayService) writeReachRefusal(who *caller) string {
 		}
 		return reachRefusalAct
 	}
-	for name, spec := range g.sources {
+	for name, spec := range g.sourcesNow() {
 		if strings.HasSuffix(name, "/write") && reach.holds(spec.scope) {
 			return ""
 		}
@@ -337,7 +337,7 @@ func (g *gatewayService) actionNamespaceIn(who *caller, key, scope string) strin
 // /verify looks for a scoped action's record (ADR-0054), and nowhere else.
 func (g *gatewayService) scopeDecisionRecords() map[string][]string {
 	dirs := map[string][]string{}
-	for _, spec := range g.sources {
+	for _, spec := range g.sourcesNow() {
 		if spec.scope != "" && spec.decisionRecords != "" && !contains(dirs[spec.scope], spec.decisionRecords) {
 			dirs[spec.scope] = append(dirs[spec.scope], spec.decisionRecords)
 		}

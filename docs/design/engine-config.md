@@ -413,8 +413,10 @@ verification requires their retained evidence (SPEC.md §9).
   since a verifier fetches its anchors there and holds no token. A witness's submission carries
   one verified the same way but under `witness.audience`, which the engine's own endpoints refuse
   in turn; its two reads stay open, as `/registry` does. A receipt then carries
-  `caller: {issuer, subject, tokenDigest}` (SPEC.md §1.2a). The key file is read once, when
-  the engine starts; a key not in it is a key the engine does not know. From version 27,
+  `caller: {issuer, subject, tokenDigest}` (SPEC.md §1.2a). The key file is read when the
+  engine starts, and from version 53 again at each re-read of the configuration ("The caller
+  identity key file at a re-read", below); a key not in the key set in force is a key the engine
+  does not know. From version 27,
   `identity.callerScopes` grants each subject the scope identifiers its token may name; a
   caller is held to them at every version ("Caller scope identifiers (engine version 27)",
   below).
@@ -590,7 +592,10 @@ engine refuses to start under a configuration the isolation claim of
   `"accepted"` for it: make the directory and what is in it writable by its owner alone (`chmod
   -R go-w`);
 - the seed file's own checks, as for any `serve`: a regular file, owned by the signer, readable
-  by nobody else.
+  by nobody else;
+- from version 53, the caller identity key file `identity.keys` names: its way held as the
+  seed's, and the file owned by root or the signer, writable by its owner alone (`chmod go-w`),
+  since a re-read reads it again (ADR-0064's amendment, F).
 
 What these checks establish, and no more: every adapter runs as a user that is neither root nor
 the signer nor another platform's; as the owners and modes stood when the engine started, no
@@ -3178,6 +3183,108 @@ ADR-0054 adds, from engine version 43 (`actScopeVersion` in `go/engine.go`):
 Below that version `scope` and `decisionRecords` are refused by name, and `dryRun` and `approvals`
 as members `/act` does not read, as before.
 
+## Platform entries added and removed at a re-read (ADR-0064; engine version 53)
+
+Version 53 (`platformRereadVersion` in `go/platform_reread.go`) adds no member. From it, `serve`
+reads its configuration file again, at the same path and under the same checks as at start, at
+`SIGHUP` and whenever a watcher, which reads the file's SHA-256 every 5 seconds, sees it change. One
+re-read runs at a time.
+
+- **What may change.** A platform whose name is new in the file is added; one whose name is gone is
+  removed. A platform that stays must keep its canonical bytes, its binding pin and the user id its
+  user resolves to. Outside `platforms` only these may differ, and only for a scope that is added
+  (an added platform names it and none in force does) or removed (only removed platforms name it):
+  its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
+  removed), and its place in a delegation host's `scopeIds`. Any other difference refuses the whole
+  re-read, naming the first changed entry and member and repeating no value. A platform of no scope
+  is the scope key `unscoped`.
+- **One change per re-read.** The signing key alone changed is the rotation of ADR-0050, with its
+  refusals on the PostgreSQL kind and beside a witness. The signing key and the platforms changed
+  together are refused (`one change per re-read`).
+- **An add** passes the start's checks for the added sources (their users resolved, user switching,
+  the sandbox measured as each new source's user, a gcp-asset source's read-only check) and is
+  built off to the side: its limiter scope, under `limits.shared` its rate row and first batch,
+  its refusal journal. Then the operator journal entry is appended, then on PostgreSQL the scope
+  identifier is recorded, then the new set is swapped in at once. A failure before the swap leaves
+  what is served as it was; it may leave a rate row or a refusal journal's key, neither a record.
+  Only a crash between the scope identifier's record and the swap leaves a record of a scope not
+  served.
+- **A removal.** From the swap, a call to a removed platform's tools is answered exactly as for a
+  source never configured. Calls admitted before it complete within their own deadline; then the
+  scope's limiter scope, its shared refill, its refusal journal (flushed and closed) and every
+  token-cache entry of its sources are torn down, unless another platform still names the scope.
+  Sessions and records stay; `gateway remove-scope` stays the stopped-gateway step (ADR-0034).
+- **The record.** Each re-read appends an operator journal entry of the body `platform-reread`
+  (`outcome` `applied` or `refused`; `added` and `removed`, each `[{platform, scope}]`; `config`, the
+  file's SHA-256; and a fixed `reason` where refused). An applied re-read's entry is durable before
+  the swap: an append that fails refuses the re-read. A refused one's is appended best effort.
+- **The entry's bound.** The entry is an entry of at most 4096 bytes, so a re-read adds about 8 platforms at most where each name is 256 bytes (the longest a re-read entry's `platform` holds) and each scope key 128 bytes (the longest scope identifier), and about 50 at a typical name and scope key of about 20 bytes each; the removed platforms share the same room. A re-read whose entry
+  would be larger is refused with the reason `the entry would pass 4096 bytes: add or remove fewer
+  platforms per re-read`, and nothing changes. A start has no such bound: load many platforms at
+  once by naming them all in the file the gateway starts from, and re-read in smaller steps after.
+- **The name's bound.** From engine version 53 a platform name is at most 256 bytes, the most a
+  re-read entry holds; a longer one is refused when the file is read, at start as at a re-read.
+- **What it says.** stderr names each outcome (`reread: applied: ...` or `reread: refused: ...;
+  nothing was changed`). `/posture` adds the line `configuration`: the SHA-256 of the configuration
+  in force, a digest of its platforms member, the platform count, and the last re-read's outcome,
+  time and reason; a caller whose token does not reach every source is told the line is not given
+  to it. `/healthz` is unchanged.
+- **The watcher.** A digest whose re-read was refused is not tried again until the file's digest
+  changes again. A file read part way written does not load and is refused; nothing is applied in
+  part. Write the file whole, ideally by renaming a finished copy over it.
+- **Not re-read.** A running `gateway mcp` reads its configuration at start alone: restart it to
+  serve a change.
+- **Several instances on PostgreSQL** each re-read their own file with no coordination; roll every
+  change to every instance (docs/postgresql-store.md, "Several instances on one database").
+
+Below version 53 a `SIGHUP` is the rotation alone, byte for byte as before, and there is no watcher.
+
+### The caller identity key file at a re-read (ADR-0064's amendment; engine version 53)
+
+From version 53, where `identity` is configured, each re-read reads the key file `identity.keys`
+names beside the configuration file, whatever the trigger, and the watcher reads its SHA-256 beside
+the configuration file's every 5 seconds. The gateway still fetches no key over the network: an
+operator job fetches the issuer's key set and writes the file, whole, ideally by renaming a finished
+copy over it.
+
+- **What may change.** The file at the path `identity.keys` names, which itself stays as it is (the
+  `identity` member may differ only in the `callerScopes` grants above). A key id new in the file is
+  added, one gone is removed, and one whose key or algorithm changed is both removed and added.
+- **The checks.** The file is read as at start, no more and no less: a regular file, at most 1 MiB,
+  a JSON Web Key Set whose every key has the form the start reads (`identity`, above), each key id
+  once, and at least one key. A file that cannot be read or does not load, a half-written one among
+  them, refuses the re-read whatever else changed, and the keys in force stay.
+- **Who may write it.** From version 53 the start and each re-read hold the key file to the rule the
+  seed's way is held to: every directory on its way root's or the signer's and written by its owner
+  alone or sticky, every link on it root's or the signer's, and the file owned by root or the
+  signer with no group or other write (`chmod go-w`). The start refuses a file that fails it; a
+  re-read is refused (`the caller identity key file, or the way to it, could be written by a user
+  other than root and the signer`), journaled where the file reads, and the keys in force stay.
+  Below 53 the file is held to no owner or mode, as before.
+- **One change per re-read.** A key file changed beside the signing key, the platforms or any other
+  member of the configuration file is refused (`one change per re-read`): change one, re-read, then
+  the other. A key file changed alone runs on the filesystem kind, on PostgreSQL and beside a
+  witness.
+- **The swap.** The new key set replaces the old in one step. Each token is verified against one
+  set, the old or the new, never a mix; a call verified before the swap completes with the caller
+  it proved, and a removed key's tokens are refused from the swap on.
+- **The record.** The operator journal entry of the body `identity-keys-reread` (`outcome`;
+  `added` and `removed`, the key ids in byte order; `keyFile`, the file's SHA-256; and a fixed
+  `reason` where refused) is durable before the swap: an append that fails refuses the re-read. It
+  holds no key. Its 4096 bytes hold about 79 key ids in all at 43 bytes each and about 190 at 16; a
+  re-read past it is refused (`the entry would pass 4096 bytes: add or remove fewer keys per
+  re-read`) and nothing changes. A file that could not be read has no digest and no entry.
+- **What it says.** stderr says `reread: applied: caller identity keys: <a> added, <r> removed; the
+  key file in force has SHA-256 <digest> and holds <n> keys`, or the refusal. `/posture`'s
+  `configuration` line adds the key file in force's SHA-256 and key count, withheld as the rest of
+  the line from a caller whose token does not reach every source.
+- **Not re-read.** A running `gateway mcp` reads the key file at its start alone, as its
+  configuration: restart it to verify against a changed key set. From 53 its start holds the file
+  to the same rule, as its own user: root's or the MCP front's own, so a key file both read is
+  root's.
+
+Below version 53 the key file is read once, at start, as before.
+
 ## A signer started as root drops to the engine user (ADR-0065; engine version 53)
 
 `engineUser`, from version `53`, names the user a signer started as root runs as. It is for hosts
@@ -3373,7 +3480,9 @@ configuration may carry a top-level `limits` member. Below that version it is re
     and a second line names the live instances once the first batches are leased. The
     `request-limits` posture line gives the bounds in place of `counted by this instance alone`.
 - Without the member nothing is counted, and every answer, start line and posture report is as
-  before, byte for byte. The limits are read at start; a `SIGHUP` does not change them.
+  before, byte for byte. The limits are read at start; below engine version 53 a `SIGHUP` does not
+  change them, and from 53 a re-read changes only the `scopes` entries of a scope it adds or
+  removes ("Platform entries added and removed at a re-read", below).
 
 ## The refusal journal (ADR-0059; engine version 48)
 

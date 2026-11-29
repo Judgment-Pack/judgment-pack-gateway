@@ -221,8 +221,12 @@ import (
 // a client POSTs the MCP server's messages to, for which /acquire also
 // accepts a delegated call's DPoP proof (ADR-0069). An earlier version
 // refuses the member by name, and a configuration without it accepts a
-// proof for /acquire's own URL alone, as before. One key,
-// delegatedScopeRuleVersion, lists 53 below.
+// proof for /acquire's own URL alone, as before. Version 53
+// (platformRereadVersion; platform_reread.go) also adds no member: serve
+// re-reads its configuration at SIGHUP and when a watcher sees the file
+// change, adding and removing platform entries, and re-reads the caller
+// identity key file (ADR-0064). An earlier version has SIGHUP as the
+// rotation alone. One key, delegatedScopeRuleVersion, lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -256,6 +260,10 @@ const maxEngineConfigBytes = 1 << 20
 
 type engineConfig struct {
 	configPath string // internal path for approval-bound adapter snapshot arguments
+	// document is the file's bytes as read, which a platform re-read
+	// (platformRereadVersion, platform_reread.go) holds the file read
+	// again to; nil where the configuration was not read from a file
+	document []byte
 	// retention is the retention member (retentionVersion, retain.go); nil
 	// when the configuration carries none, and nothing is removed by age.
 	retention *retentionConfig
@@ -453,6 +461,10 @@ type identitySpec struct {
 	issuer   string
 	audience string
 	keys     string // an absolute path to a JSON Web Key Set
+	// keysNamed is keys as the configuration names it, where the start
+	// held the file's way and keys became the path it resolved to
+	// (version 53): what a re-read walks again (holdKeyFile)
+	keysNamed string
 	// callers is callerScopes (version 27); its zero value, the member
 	// absent, is checked with every subject "unscoped".
 	callers callerScopes
@@ -846,6 +858,12 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 	for _, name := range names {
 		if err := validPlatformName(name); err != nil {
 			return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
+		}
+		// From platformRereadVersion a name is at most the 256 bytes a
+		// platform-reread entry admits (ADR-0064 §8), so a start never
+		// serves a platform whose re-read gateway verify would reject.
+		if versionAtLeast(version, platformRereadVersion) && len(name) > platformNameBound {
+			return engineConfig{}, fmt.Errorf("engine configuration: a platform name is at most %d bytes from engineVersion %s; one is %d", platformNameBound, platformRereadVersion, len(name))
 		}
 		raw, _ := platforms.get(name)
 		p, err := requireObject(raw, "platform "+name)
@@ -1385,6 +1403,11 @@ func requireAbsolutePath(obj *vObject, name string) (string, error) {
 	}
 	return cleanAbsolutePath(name, s)
 }
+
+// platformNameBound is the longest platform name, in bytes, from
+// platformRereadVersion: the bound of a name in a platform-reread entry
+// (rereadPlatformForm).
+const platformNameBound = 256
 
 // validPlatformName is why a platform name cannot be one, or nil: it is a
 // source name's first segment, an environment value and a word an operator
@@ -2422,6 +2445,17 @@ func engineRefusals(cfg *engineConfig, host engineHost) ([]string, error) {
 		}
 		cfg.storage.file = resolved
 	}
+	// The caller identity key file, from version 53, where a re-read reads
+	// it again (ADR-0064's amendment, F): its way is held as the seed's is,
+	// the file itself owned by root or the signer and written by its owner
+	// alone, and the path the start reads is the resolved one.
+	if versionAtLeast(cfg.version, platformRereadVersion) && cfg.identity != nil {
+		resolved, err := holdKeyFile(cfg.identity.keys, host)
+		if err != nil {
+			return nil, fmt.Errorf("identity.keys: %v", err)
+		}
+		cfg.identity.keysNamed, cfg.identity.keys = cfg.identity.keys, resolved
+	}
 	// The decision-record directory, whose records a write is held to: a
 	// record found there stands for one the runtime wrote only as far as
 	// nobody else could have written it there.
@@ -3098,7 +3132,14 @@ func loadIdentity(spec *identitySpec) (*identityConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity.keys: %v", err)
 	}
-	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers}, nil
+	// the file as the configuration names it and the digest of the bytes
+	// read: what an identity key re-read holds the key file to
+	// (identity_reread.go)
+	named := spec.keys
+	if spec.keysNamed != "" {
+		named = spec.keysNamed
+	}
+	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers, keysPath: named, keysDigest: rereadDigest(data)}, nil
 }
 
 // loadEngineConfig reads and resolves a configuration file: the file, every
@@ -3109,11 +3150,18 @@ func loadEngineConfig(path string, account func(name string) (int, string, error
 	if err != nil {
 		return engineConfig{}, nil, fmt.Errorf("engine configuration: %v", err)
 	}
+	return loadEngineConfigBytes(path, data, account)
+}
+
+// loadEngineConfigBytes is loadEngineConfig of the bytes data read from
+// path: the bytes a platform re-read digests are the bytes it parses.
+func loadEngineConfigBytes(path string, data []byte, account func(name string) (int, string, error)) (engineConfig, map[string]binding, error) {
 	cfg, err := parseEngineConfig(data)
 	if err != nil {
 		return engineConfig{}, nil, err
 	}
 	cfg.configPath, _ = filepath.Abs(path)
+	cfg.document = data
 	bindings, err := resolveEngineConfig(&cfg, account)
 	if err != nil {
 		return engineConfig{}, nil, err
