@@ -93,7 +93,11 @@ func (cfg Config) remoteRefusal() error {
 	if err := mcphttp.EndpointProblem(cfg.URL); err != nil {
 		return fmt.Errorf("--url: %v", err)
 	}
+	if err := cfg.identityRefusal(); err != nil {
+		return err
+	}
 	switch {
+	case cfg.IdentityAudience != "":
 	case cfg.Credentials != "" && cfg.Bearer == "":
 		return errors.New("a credentials file is given but --bearer names no member of it to send; a credentials file with no use is a mistake")
 	case cfg.Bearer != "" && cfg.Credentials == "":
@@ -207,7 +211,7 @@ func openRemote(cfg Config) (*server, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	token, secrets, err := bearerOf(cfg)
+	token, secrets, err := remoteBearer(cfg)
 	if err != nil {
 		return nil, nil, err
 	}

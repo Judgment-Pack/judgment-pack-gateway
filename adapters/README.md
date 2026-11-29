@@ -839,6 +839,14 @@ gateway serve ./store gateway.seed gateway:acme ./registry.jsonl --receipt-versi
   `https://www.googleapis.com/auth/` and a name ending `.readonly`, none refused by name.
   A signed JWT of other claims is not sent. Every failure before the token request exits 3, a 429 or 503 is a throttled answer, exit 7, and no diagnostic quotes an answer, the
   subject, the scopes or SA. The credentials file holds `sealKey`; no key is read.
+- `--identity-token-audience AUDIENCE` is a whole token step of its own, with no other token step
+  flag beside it, and it takes the place of `--bearer` and `--credential-header`
+  ([ADR-0067](../docs/adr/0067-an-upstream-bearer-is-an-identity-token-from-the-metadata-server.md)).
+  The identity token the metadata server issues for the audience, asked as below, is itself
+  the bearer. `--token-only` answers it sealed under `sealKey`, the credentials file's only member,
+  with `expiresIn` read from its `exp` and never more than 3600. `adapter-mcp` takes the same flag
+  with `--url`, in place of `--bearer` and never beside it, and the same `--token-only`. A
+  metadata failure exits 3 and a seal it cannot open exits 6.
 - `--federated-token-metadata-audience AUDIENCE`, in place of `--assertion-key` and
   `--federated-token-file`, has the token step ask the Google Cloud metadata server
   (`Metadata-Flavor: Google`, `/computeMetadata/v1`) of the compute it runs on for the

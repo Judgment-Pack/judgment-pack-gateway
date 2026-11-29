@@ -2134,6 +2134,35 @@ service-account key is held anywhere the gateway runs
   `{alnumId}` is refused at start. A gateway older than this one refuses a version-33 file by its
   version.
 
+## An upstream bearer from the metadata server (engine version 53)
+
+[ADR-0067](../adr/0067-an-upstream-bearer-is-an-identity-token-from-the-metadata-server.md).
+From `"engineVersion": "53"`, a live operation's token step may be an identity token the
+platform's metadata server issues for one audience, sent as the upstream bearer:
+
+```json
+"credentials": {"live": {"file": "/etc/gateway/records-live.json",
+  "tokenStep": {"identityToken": {"kind": "metadata", "audience": "https://records.example"}}}}
+```
+
+- `identityToken` is the whole step: no `endpoint`, `clientId`, assertion, thumbprint or
+  `requestScope` beside it. `kind` is `"metadata"` alone. `audience` is 1 to 256 ASCII letters,
+  digits and `. _ ~ : / @ -`, as `federatedToken`'s is. No member names an address. Under an
+  earlier version the member is refused by name.
+- It is taken by an http live operation that sends its credential as `bearer`, and by a remote mcp
+  live operation (`server.url`). The adapter is given `--identity-token-audience=AUDIENCE` in place
+  of the binding's `--bearer`. A server the adapter runs sends no bearer and is refused.
+- The live credentials file holds `sealKey` alone, a string of at least 32 bytes. Any other member
+  is refused, so nothing in the file supplies a bearer beside the token.
+- The adapter, as the platform's user, asks the metadata server at its fixed address for the token
+  (no proxy, no redirect, a 64 KiB header and a 16 KiB body). It answers the token sealed under
+  `sealKey`. The signer holds the sealed token until 60 seconds before its lifetime ends, where the
+  lifetime is the token's `exp`, read and never longer than one hour. Each call is handed the sealed
+  token in `ADAPTER_HTTP_SEALED_TOKEN`, which a platform's `environment` may not set. A check asks
+  the metadata server itself.
+- The token is in no log, diagnostic, receipt or `/posture` line, and the signer never holds it in
+  the clear. A configuration without the member loads as before.
+
 ## A platform that keeps no payload (engine version 22)
 
 Version 22 adds a platform's optional `artifact` member

@@ -196,7 +196,10 @@ import (
 // before. Version 53 (mixedCaseIDVersion; http_request_target.go) also has
 // {alnumId} admit upper-case letters, case preserved, and adapter-http is
 // told so (ADR-0045, Amendment A2); under an earlier version it is
-// lowercase alone. One key, delegatedScopeRuleVersion, lists 53 below.
+// lowercase alone. Version 53 (identityTokenVersion) also admits
+// credentials.live.tokenStep's identityToken, an upstream bearer the
+// metadata server issues (ADR-0067). One key, delegatedScopeRuleVersion,
+// lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -1927,6 +1930,9 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				scope: p.scope, notRetained: p.notRetained, gcpAsset: newGCPAssetSource(op, p.tokenSource, p.artifactRetained)}
 		} else if b.live != nil {
 			argv := mcpServerArgv(adapter("adapter-mcp"), *b.live, p.credentials["live"], cfg.runtime, p.endpoint, p.name+"/"+b.live.name, append(ownerFileArguments(cfg, p, b.live), approvedArguments(cfg, p, b.live)...)...)
+			// An identity token step's flag in place of the binding's
+			// --bearer (ADR-0067, tokenStepMatch).
+			argv = identityBearerArgv(argv, *b.live, p.tokenStep)
 			// Each as one word, flag=value: a value of "--" as its own word
 			// would be the delimiter the adapter splits its line at.
 			var check []string
@@ -1942,7 +1948,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if len(b.live.command) > 0 {
 				argv = append(append(argv, "--"), b.live.command...)
 			}
-			sources[p.name+"/live"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", binding: p.binding, tools: b.live.tools, check: check, endpoint: b.live.url, descriptorProvenance: platformProvenance(p, b, "live"), approval: approvalOf(p, b.live), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.live), grant: grant, scope: p.scope, notRetained: p.notRetained}
+			sources[p.name+"/live"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", binding: p.binding, tools: b.live.tools, check: check, endpoint: b.live.url, descriptorProvenance: platformProvenance(p, b, "live"), approval: approvalOf(p, b.live), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.live), grant: grant, scope: p.scope, notRetained: p.notRetained, tokenStep: p.tokenStep != nil}
 		}
 		// The write operation, for a platform that allows writes: the
 		// executor is adapter-mcp on the binding's write server with the
