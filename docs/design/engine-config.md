@@ -3127,6 +3127,56 @@ ADR-0054 adds, from engine version 43 (`actScopeVersion` in `go/engine.go`):
 Below that version `scope` and `decisionRecords` are refused by name, and `dryRun` and `approvals`
 as members `/act` does not read, as before.
 
+## Platform entries added and removed at a re-read (ADR-0064; engine version 53)
+
+Version 53 (`platformRereadVersion` in `go/platform_reread.go`) adds no member. From it, `serve`
+reads its configuration file again, at the same path and under the same checks as at start, at
+`SIGHUP` and whenever a watcher, which reads the file's SHA-256 every 5 seconds, sees it change. One
+re-read runs at a time.
+
+- **What may change.** A platform whose name is new in the file is added; one whose name is gone is
+  removed. A platform that stays must keep its canonical bytes, its binding pin and the user id its
+  user resolves to. Outside `platforms` only these may differ, and only for a scope that is added
+  (an added platform names it and none in force does) or removed (only removed platforms name it):
+  its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
+  removed), and its place in a delegation host's `scopeIds`. Any other difference refuses the whole
+  re-read, naming the first changed entry and member and repeating no value. A platform of no scope
+  is the scope key `unscoped`.
+- **One change per re-read.** The signing key alone changed is the rotation of ADR-0050, with its
+  refusals on the PostgreSQL kind and beside a witness. The signing key and the platforms changed
+  together are refused (`one change per re-read`).
+- **An add** passes the start's checks for the added sources (their users resolved, user switching,
+  the sandbox measured as each new source's user, a gcp-asset source's read-only check) and is
+  built off to the side: its limiter scope, under `limits.shared` its rate row and first batch,
+  its refusal journal. Then the operator journal entry is appended, then on PostgreSQL the scope
+  identifier is recorded, then the new set is swapped in at once. A failure before the swap leaves
+  what is served as it was; it may leave a rate row or a refusal journal's key, neither a record.
+  Only a crash between the scope identifier's record and the swap leaves a record of a scope not
+  served.
+- **A removal.** From the swap, a call to a removed platform's tools is answered exactly as for a
+  source never configured. Calls admitted before it complete within their own deadline; then the
+  scope's limiter scope, its shared refill, its refusal journal (flushed and closed) and every
+  token-cache entry of its sources are torn down, unless another platform still names the scope.
+  Sessions and records stay; `gateway remove-scope` stays the stopped-gateway step (ADR-0034).
+- **The record.** Each re-read appends an operator journal entry of the body `platform-reread`
+  (`outcome` `applied` or `refused`; `added` and `removed`, each `[{platform, scope}]`; `config`, the
+  file's SHA-256; and a fixed `reason` where refused). An applied re-read's entry is durable before
+  the swap: an append that fails refuses the re-read. A refused one's is appended best effort.
+- **What it says.** stderr names each outcome (`reread: applied: ...` or `reread: refused: ...;
+  nothing was changed`). `/posture` adds the line `configuration`: the SHA-256 of the configuration
+  in force, a digest of its platforms member, the platform count, and the last re-read's outcome,
+  time and reason; a caller whose token does not reach every source is told the line is not given
+  to it. `/healthz` is unchanged.
+- **The watcher.** A digest whose re-read was refused is not tried again until the file's digest
+  changes again. A file read part way written does not load and is refused; nothing is applied in
+  part. Write the file whole, ideally by renaming a finished copy over it.
+- **Not re-read.** A running `gateway mcp` reads its configuration at start alone: restart it to
+  serve a change.
+- **Several instances on PostgreSQL** each re-read their own file with no coordination; roll every
+  change to every instance (docs/postgresql-store.md, "Several instances on one database").
+
+Below version 53 a `SIGHUP` is the rotation alone, byte for byte as before, and there is no watcher.
+
 ## Resolved approval citations (ADR-0063; engine version 52)
 
 Version 52 (`approvalRecordsVersion` in `go/approval_records.go`) adds `approvalRecords`, at the top
@@ -3274,7 +3324,9 @@ configuration may carry a top-level `limits` member. Below that version it is re
     and a second line names the live instances once the first batches are leased. The
     `request-limits` posture line gives the bounds in place of `counted by this instance alone`.
 - Without the member nothing is counted, and every answer, start line and posture report is as
-  before, byte for byte. The limits are read at start; a `SIGHUP` does not change them.
+  before, byte for byte. The limits are read at start; below engine version 53 a `SIGHUP` does not
+  change them, and from 53 a re-read changes only the `scopes` entries of a scope it adds or
+  removes ("Platform entries added and removed at a re-read", below).
 
 ## The refusal journal (ADR-0059; engine version 48)
 

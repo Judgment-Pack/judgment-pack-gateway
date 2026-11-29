@@ -119,10 +119,14 @@ The whole new set is built off to the side, in this order:
    `deriveSources`, `callReferenceRefusal`, `holdToolVersions`, `holdAdapterSources` and the
    preflight of the paths.
 3. `requireUserSwitching` and the sandbox measured as each new source's user
-   (`measureSandboxAtStart`, engine version 23), for the added sources alone.
+   (`measureSandboxAtStart`, engine version 23), for the added sources alone; and, as built, each
+   added gcp-asset source's read-only check, as the start runs it (`gcpAssetStart`), its token
+   dropped again where the re-read is refused after it.
 4. In-memory setup for each added scope: its limiter scope; under `limits.shared` its row of
    `gateway.limit_rates` made and its first batch leased, where a lease that fails counts the scope
-   alone, as at start, and is no refusal; and its refusal journal's scope, its key read or made.
+   alone, as at start, and is no refusal; and its refusal journal's scope, its key read or made
+   (as built: on the filesystem kind, a `remove-scope` run cut off for that scope is completed
+   first, as the start completes it for each scope it journals).
 5. The operator journal's entry (section 8), appended durably.
 6. The scope-id record of each added scope (the rows of `gateway.scope_identifiers`, on
    PostgreSQL), the store write that a start makes for a scope. Each added scope's view is opened

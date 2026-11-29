@@ -500,6 +500,20 @@ records itself as the session's holder when it admits the call, before the sourc
   lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change: the start
   lease does not compare them between instances, so stop every instance, change the
   configuration, and start them.
+- **Platforms added and removed at a re-read** (engine version 53; ADR-0064). Each instance reads
+  its own configuration file again, at `SIGHUP` and when the file's SHA-256 changes, with no
+  coordination between instances. Roll every change to every instance: change each instance's
+  file, or signal each one. While the instances disagree, a scope is served only by the instances
+  that name it; elsewhere a call to its tools is answered as for a source never configured. Under
+  `limits.shared`, N stays the live lease count, so while only some instances name a scope its
+  in-flight and per-caller limits under-admit by the share of the instances that do not: at most
+  ceil(limit/N) per instance that names it. The rate is unaffected. This under-admission is
+  accepted. The start does not compare platform sets, so an instance started from the new file is
+  admitted beside instances on the old one. An added scope's identifier is recorded in
+  `gateway.scope_identifiers` and its rate row made in `gateway.limit_rates` as at a start; a
+  removal deletes no row, and `gateway remove-scope` stays the stopped-gateway step. The re-read's
+  operator journal entry is inserted as seal-open's is, by the run-time login in a write
+  transaction of its own fenced on the start lease.
 
 The filesystem kind stays one instance per store and registry.
 
