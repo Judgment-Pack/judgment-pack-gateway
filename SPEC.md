@@ -2139,7 +2139,7 @@ signature verifies as an admission's, and no admission's verifies as another kin
 
 **Where it is kept.** The filesystem kind writes it to `<root>/key-admissions.jsonl`, one statement per
 line, durably and before the first receipt the admitted key signs. The PostgreSQL kind writes it as
-the document `key-admission/<admittedKeyId>` of no scope. It is made once, so no two instances admit
+the document `key-admission.<admittedKeyId>` of no scope. It is made once, so no two instances admit
 one key id. A gateway whose `receiptSink` is named delivers it, under `deliveryVersion` `"3"`, as the
 envelope of kind `"key-admission"` whose member `admission` is the statement. The sink acknowledges it
 before the first receipt it admits is signed. `GET /publickey/admission/{keyId}` answers the line

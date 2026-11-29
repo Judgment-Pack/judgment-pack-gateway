@@ -1,0 +1,28 @@
+{
+  "name": "v3-admission-es256-admits-the-receipt",
+  "note": "Two receipts signed by a short-lived P-256 key that the pinned P-256 key admits for one hour, by an admission carrying alg ES256 (SPEC.md §3g; ADR-0068); each servedAt is in the window, and the seal is the pinned key's. Both are ok.",
+  "authority": "gateway:corpus",
+  "files": {
+    "artifacts/67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196": "{\"n\":0,\"session\":\"s2\"}",
+    "key-admissions.jsonl": "{\"admissionVersion\":\"1\",\"admittedKey\":\"034f085822c9d4f4253ad5a305d0597b9fbd482479f91b143d2409dbf6f8c532d3\",\"admittedKeyId\":\"cf22ba393eb498444d405c034cd6bf43\",\"alg\":\"ES256\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"keyId\":\"dbdb99c64b3d511f72c88fb6c054da73\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T01:00:00Z\",\"notBefore\":\"2026-09-12T00:00:00Z\",\"signature\":\"023ec19b6fb9f6cbfa3a1ddac2a53117c5be0b54df44b9cd27a4883b8d01a9844e93b1f4d450e3170379ae1e2b12d0c3622e5cda24f85c435b76eecd62d1a55c\",\"windowBound\":3600}\n",
+    "receipts/s2/0.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"alg\":\"ES256\",\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":0,\"caller\":null,\"keyId\":\"cf22ba393eb498444d405c034cd6bf43\",\"kind\":\"acquisition\",\"prevSignature\":null,\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"7aa4789066c06f50d90079abdd291eb088430ce2f5a29c4d8279607fa5e5479672c35f68714da4b630517b2de2f2ba17adf09b236757e68d65e101edb17be965\",\"source\":\"corpus\"}\n",
+    "receipts/s2/1.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"alg\":\"ES256\",\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":1,\"caller\":null,\"keyId\":\"cf22ba393eb498444d405c034cd6bf43\",\"kind\":\"acquisition\",\"prevSignature\":\"7aa4789066c06f50d90079abdd291eb088430ce2f5a29c4d8279607fa5e5479672c35f68714da4b630517b2de2f2ba17adf09b236757e68d65e101edb17be965\",\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:30:00Z\",\"sessionId\":\"s2\",\"signature\":\"02e51ad9cbe8d55d5556ddc180fd9305bc12e0c0931347b8124ae0d0465a341f1a4f0afdc918487afd3af89cb49f1b294021be3eb0c6a7292aa60406addac198\",\"source\":\"corpus\"}\n"
+  },
+  "registry": "{\"alg\":\"ES256\",\"finalCount\":2,\"keyId\":\"dbdb99c64b3d511f72c88fb6c054da73\",\"sealedAt\":\"2026-09-12T02:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"ec0154d6a631f8806764999cbba89de1ca9fb09a9c6bfb2e79f4ae1d8ddaaeb22f21f3e795f69a1323b2554131607405edb8cb0fcac41d2171e3be470697a2de\"}\n",
+  "publicKeyAlg": "ES256",
+  "expected": {
+    "ok": true,
+    "findings": [
+      {
+        "callIndex": 0,
+        "sessionId": "s2",
+        "status": "ok"
+      },
+      {
+        "callIndex": 1,
+        "sessionId": "s2",
+        "status": "ok"
+      }
+    ]
+  }
+}

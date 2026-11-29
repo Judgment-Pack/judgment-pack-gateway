@@ -109,7 +109,7 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
 
 - **Store.** The filesystem kind appends the line to `<root>/key-admissions.jsonl`, and syncs the
   file and the directory, before the first receipt the key signs. The PostgreSQL kind keeps it as
-  the document `key-admission/<admittedKeyId>` of no scope, made once.
+  the document `key-admission.<admittedKeyId>` of no scope, made once.
 - **Key ids.** An admitted key id already in the store is never admitted again. On the PostgreSQL
   kind the document is made only where none is there, so two instances cannot take one key id.
   On a collision the instance draws a new key.

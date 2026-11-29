@@ -241,7 +241,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 268 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 271 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -365,6 +365,12 @@ short-lived key that the pinned key admits in `key-admissions.jsonl`. `admits-th
 `window-over-its-bound` and `bound-over-the-ceiling` each break one load condition, so no admission
 loads and every receipt is `key-mismatch`. `served-before-the-window` and `served-at-the-window-end`
 each put one receipt's `servedAt` outside the window, and that receipt alone is `key-mismatch`.
+
+Three, `v3-admission-es256-*`, are the same under ECDSA P-256 (ADR-0053): they give
+`"publicKeyAlg": "ES256"` and pin `TEST-P256-PUBLIC-KEY`, which admits a short-lived P-256 key by
+an admission carrying `alg: "ES256"`, and the seal is the pinned key's. `admits-the-receipt` is `ok`;
+`forged`, signed by another P-256 key, admits nothing; `served-at-the-window-end` refuses its second
+receipt alone.
 
 Two, `v3-call-ref-valid` and `v3-call-ref-absent`, are a call reference's (`SPEC.md` §1.2a,
 `callRef`; ADR-0060), made from `v3-scope-valid`'s session without its scope by a signer that, like

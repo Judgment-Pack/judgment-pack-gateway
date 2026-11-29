@@ -51,7 +51,7 @@ const (
 	// admissionRoute is the open path that answers one admission.
 	admissionRoute = "/publickey/admission/"
 	// pgAdmissionDocument prefixes an admission's document of no scope.
-	pgAdmissionDocument = "key-admission/"
+	pgAdmissionDocument = "key-admission."
 	// sinkKindKeyAdmission is the "3" envelope's kind for an admission.
 	sinkKindKeyAdmission = "key-admission"
 )
