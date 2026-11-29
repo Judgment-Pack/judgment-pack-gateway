@@ -1,0 +1,247 @@
+---
+status: accepted
+date: 2026-11-29
+deciders: maintainer
+---
+
+# Scoped platform entries are added and removed at a re-read of the configuration file, on SIGHUP or when the file's digest changes, and each re-read is an operator-journal entry
+
+> **Summary.**
+>
+> - **The gate:** engine configuration version `53` (`platformRereadVersion`). Below 53, SIGHUP is
+>   the key rotation of ADR-0050, byte for byte, and nothing watches the file.
+> - **Triggers:** SIGHUP, and a watcher that reads the configuration file's SHA-256 every 5 seconds.
+>   Both run one serialized re-read of the path given at start, under the start's own checks.
+> - **What may change:** a platform entry is added (a new name) or removed (a name gone). An entry
+>   that stays and differs in any way refuses the whole re-read, naming the entry and the member.
+>   Outside `platforms`, only `limits.scopes[<scope>]`, `identity.callerScopes` grants of a scope
+>   and a delegation host's `scopeIds` may differ, and only for an added or a removed scope.
+> - **An add** is built whole off to the side, journaled, recorded, and swapped in under one lock.
+>   A failure before the swap leaves the running set exactly as it was.
+> - **A removal** answers a call to the platform's tools exactly as for a source never configured.
+>   Calls in flight complete; the scope's limiter, shared refill, refusal journal and every cached
+>   token of its sources are torn down once they have. No record is removed.
+> - **The operator journal** gains the body `platform-reread`, appended durably before the swap.
+>   An append that fails refuses the re-read. `gateway verify` and verify-ts read the new body.
+> - **`/posture`** adds a `configuration` line. `/healthz` is unchanged byte for byte.
+> - **Several PostgreSQL instances** each re-read their own file. Nothing coordinates them, and
+>   while they disagree the shared limits under-admit by the disagreeing share. That is accepted.
+
+## Context
+
+Gateway #633 asks for platform entries to be added when a scope is connected and removed when it is
+retired, with no restart and with no effect on the sessions, limits, journals or keys of other
+scopes. A scope is one or more platform entries: each names its `scope` (ADR-0026) and its
+`credentials.live.tokenStep` (ADR-0043, ADR-0045). The engine configuration is read once at
+start. SIGHUP reads it again only for `signingKeyVersion` (`go/rotate_serving.go`), and that
+rotation is refused on PostgreSQL and beside a witness.
+
+The maintainer decided the issue's questions on 2026-11-29 (D1 to D13 of the build brief): extend
+the re-read, and add a second trigger, a watcher of the file's digest, which needs no new network
+surface and works with a mount that updates a file in place.
+
+## Decision
+
+### 1. The gate (D1)
+
+- `platformRereadVersion = "53"` is a new engine configuration version. It follows
+  `approvalRecordsVersion` (52) and adds no member.
+- Below 53, SIGHUP runs `rotateOnHangup` as it did, byte for byte, and no watcher runs. That covers
+  every stderr line and every answer.
+- From 53, SIGHUP and the watcher each call the one re-read (section 9).
+
+### 2. The file read again
+
+- The re-read reads the path given to `serve --config` at start, and no other. It passes the
+  start's reading of the file (`loadEngineConfig`: the bound, the parse, every member's own checks,
+  each platform's user looked up and its binding loaded at its pin), then `engineStart` and the
+  start's other checks named in section 5.
+- A file that does not parse, a half-written one among them, refuses the re-read. Nothing is
+  applied in part.
+- `gateway mcp` is its own process and reads the configuration only at its start (D11). A running
+  `gateway mcp` sees no re-read. Its `tools/list` keeps a removed platform's tools until it is
+  restarted, and a call to one reaches the signer, which answers it as for a source never
+  configured (section 6). A platform added is not listed by a running `gateway mcp` until its
+  restart.
+
+### 3. One change kind per re-read (D10)
+
+The re-read compares the file with the configuration in force:
+
+- **Key changed:** `signingKeyVersion`, `signingPublicKey` or `signingKeyAlgorithm` differs.
+- **Platforms changed:** the `platforms` member differs.
+
+Then:
+
+- Both changed: the re-read is refused, `one change per re-read`.
+- The key alone: the re-read is the rotation of ADR-0050, which keeps its refusals on the
+  PostgreSQL kind (`errRotationOnKind`) and beside a witness (`errRotationBesideWitness`), its
+  `rotate:` lines and its stop on an append that may be written. A rotation applied moves the
+  configuration in force's three key members to the file's; nothing else of the file is taken.
+- Otherwise the re-read is a platform re-read (sections 4 to 8). It runs on the filesystem kind,
+  on PostgreSQL and beside a witness.
+
+### 4. The diff (D2, D3)
+
+The configuration in force is the file as parsed at start, with each platform re-read applied to
+it. The re-read is held to it platform by platform, by name.
+
+- **Added:** a name the file has and the configuration in force does not.
+- **Removed:** a name the configuration in force has and the file does not.
+- **Unchanged:** a name in both whose entry has equal canonical bytes, the same binding pin, and
+  the same resolved user id.
+- **Changed:** anything else. The whole re-read is refused. stderr names the first changed entry
+  in name order, and its first differing member in name order (or `user id` where the user's name
+  resolved to another id). It repeats no value.
+
+Outside `platforms`, a member may differ only as follows, and only for an added scope (one an
+added platform names and no platform in force names) or a removed scope (one only removed
+platforms name):
+
+- `limits.scopes[<scope>]`: present, absent or different.
+- `identity.callerScopes`: a subject's grant of that scope added or taken away. A subject added
+  or removed, or an entry changed in any other way, is another difference.
+- `delegation.hosts[i].scopeIds`: that scope added or taken away. A host whose list differs in any
+  other way, or is added or removed, is another difference.
+
+Any other difference refuses the re-read, naming the member (for example `limits.default`,
+`identity.callerScopes`, or `delegation`). Platform names, scope identifiers and the scope keys of
+`limits` are compared as the start reads them. A platform of no scope is the scope key `unscoped`,
+as in `limits` (ADR-0057).
+
+### 5. An add (D4)
+
+The whole new set is built off to the side, in this order:
+
+1. The file read and resolved (section 2): each user's id and home, each binding.
+2. `engineStart` over the file: `scopedLiveReads`, `currentBindingOwners`, `engineRefusals`
+   (descriptor statements and the decision-record and approval-record directories among them),
+   `deriveSources`, `callReferenceRefusal`, `holdToolVersions`, `holdAdapterSources` and the
+   preflight of the paths.
+3. `requireUserSwitching` and the sandbox measured as each new source's user
+   (`measureSandboxAtStart`, engine version 23), for the added sources alone.
+4. In-memory setup for each added scope: its limiter scope; under `limits.shared` its row of
+   `gateway.limit_rates` made and its first batch leased, where a lease that fails counts the scope
+   alone, as at start, and is no refusal; and its refusal journal's scope, its key read or made.
+5. The operator journal's entry (section 8), appended durably.
+6. The scope-id record of each added scope (the rows of `gateway.scope_identifiers`, on
+   PostgreSQL), the store write that a start makes for a scope. Each added scope's view is opened
+   and held to the key before the record, so nothing that can fail runs after it.
+7. One swap under the service's lock: the sources, the store's scope views, the limiter's scopes,
+   the refusal journals' scopes, the caller scopes and the delegation hosts' scope ids, and the
+   configuration in force.
+
+The sources of unchanged platforms are the ones in force: they are not rebuilt. A failure at any
+step before the swap leaves the running set exactly as it was; the candidate's limiter scopes,
+shared scopes and refusal scopes are dropped and never served.
+
+### 6. A removal (D5)
+
+- From the swap, a call to a removed platform's tools is answered exactly as for a source never
+  configured: the same status and the same bytes as a gateway started without the entry. That
+  covers a caller that does not reach every source, which is answered as for a scope it does not
+  reach (ADR-0037), and nothing in the answer says the source was served.
+- A call admitted before the swap completes within its own deadline, under the set it was admitted
+  under.
+- Once every request admitted before the swap has ended, the removed scopes are torn down: the
+  limiter scope, the shared count's refill of it, the refusal journal's scope (its queue written,
+  its tally written, then closed), and every cached token of the removed sources. A platform added
+  again later starts with no token.
+- A scope that another platform still names is not torn down.
+- Sessions of a removed scope stay in the store. A further call into one is answered as for a
+  source never configured. No record is removed, and the scope-id records stay. Removing a
+  scope's records stays `gateway remove-scope` with the gateway stopped (ADR-0034).
+
+### 7. A refused re-read (D6)
+
+A refused re-read changes nothing in force, in memory or in the store's records. What a candidate's
+setup may leave behind is only what a start naming the added scope makes before it serves: the
+scope's row of `gateway.limit_rates`, with its first batch leased, and its refusal journal's key
+with no entry. Neither is a record, and a later add of the scope reads both. A scope-id record can
+be left with no swap only by a crash between the record and the swap: the record names a scope
+identifier, as any start's does, and holds no session.
+
+### 8. The operator journal (D8)
+
+- The body `platform-reread` (ADR-0056 §4) has `kind`, `registryFrom` and `removalFrom`, as every
+  operator body, and:
+  - `outcome`: `"applied"` or `"refused"`;
+  - `added` and `removed`: arrays of `{"platform": <name>, "scope": <scope key>}`, in platform-name
+    byte order, each name once;
+  - `config`: the SHA-256 of the file read, 64 lowercase hexadecimal characters;
+  - `reason`: one of a fixed set of sentences, present exactly where `outcome` is `"refused"`.
+- The entry of an applied re-read is appended and made durable before the swap, through the
+  configured signer. An append that fails refuses the re-read, changes nothing, and is said on
+  stderr. A refused re-read's entry is appended best effort. A re-read that adds and removes
+  nothing is recorded as applied with both arrays empty.
+- **The filesystem kind:** the existing append (`beginOperatorJournal`, `appendEntry`).
+- **PostgreSQL:** the seal-open path. The run-time login inserts the entry in a write transaction
+  of its own, fenced on the start lease, through `pgOperatorJournalCall.insert`, reading the
+  registry, the removal records and the journal's end in that transaction. A transaction that
+  loses the journal's next ordinal to another instance is tried again, at most twice more.
+- An entry is bounded at 4096 bytes (ADR-0056). A re-read whose entry would be larger is refused:
+  add or remove fewer platforms per re-read.
+- `engineVersion` 53 is past `operatorJournalVersion` (45), so every platform re-read writes an
+  entry.
+- `gateway verify` and verify-ts read the body: its members, each of its form, and its order. It
+  names no record range, so it adds no finding. A corpus vector carries it.
+
+### 9. The watcher and serialization (D13)
+
+- From 53, the gateway reads the configuration file's SHA-256 every 5 seconds. When it differs
+  from the digest last seen, the re-read runs, under sections 3 to 8 exactly.
+- A digest whose re-read was refused is not tried again until the file's digest changes again.
+  A digest that cannot be read (the file is gone a moment, or cannot be opened) is no change.
+- SIGHUP and the watcher run one re-read at a time: a second trigger waits for the first to end.
+  A SIGHUP re-reads whatever the digest.
+- The interval is a variable a test sets.
+
+### 10. `/posture`, `/healthz` and stderr (D9)
+
+- From 53, `/posture` adds the line `configuration`. Its state is `not-applicable`, as it judges
+  no protection. Its reason gives the SHA-256 of the configuration in force, a digest of the
+  platform set (the SHA-256 of the canonical `platforms` member in force), the count of platforms,
+  and the last re-read's outcome, time and reason, or that none ran. A caller that does not reach
+  every source (ADR-0037, ADR-0041) reads a line that says it is not given to such a caller, since
+  the count and the digests are of other scopes too.
+- `/healthz` is unchanged, byte for byte.
+- stderr names each re-read's outcome: `reread: applied: added <n>, removed <m> platforms` or
+  `reread: refused: <why>; nothing was changed`.
+
+### 11. Several PostgreSQL instances (D7)
+
+- Each instance re-reads its own file. Nothing coordinates them, and `admitBeside` does not
+  compare the platform sets, as before.
+- While the instances disagree, a scope is served only by the instances that name it.
+- Under `limits.shared`, N stays the live lease count. An instance that does not serve a scope
+  still counts toward N, so the in-flight and per-caller caps of that scope, ceil(limit/N) on each
+  instance serving it, admit less in all than the limit, by the share of the instances that do not
+  serve it. The rate is unaffected: it is leased from the scope's row by the instances that serve
+  it. This under-admission is accepted.
+- Roll every change to every instance (signal each, or let each one's watcher see its file).
+
+## Consequences
+
+- A scope can be connected and retired without a restart, and the other scopes' sessions, limits,
+  journals and keys are not touched.
+- A change to an entry that stays is still a restart: the re-read refuses it by name.
+- The operator journal holds one entry for each re-read.
+- `gateway mcp` must be restarted to list added tools, or to stop listing removed ones (section 2).
+
+## What is not established
+
+- The watcher reads a digest. It does not see a change that leaves the digest equal, and a file
+  rewritten in place between two reads is re-read as it then is.
+- A refused re-read's journal entry is best effort; a refusal whose entry could not be appended is
+  on stderr alone.
+
+## Tests
+
+`go/platform_reread_test.go` and `go/platform_reread_pg_test.go` hold: an add served, said on
+`/posture` and journaled; a removal answering as a source never configured, a call in flight
+completing, the token cache dropped and the records kept; a changed entry refused with nothing
+changed and the refusal journaled; the members of section 4 allowed and another member refused;
+a rotation and a platform change in one re-read refused; version 52's SIGHUP as before and no
+watcher; an add under `limits.shared` and two instances disagreeing; an append that fails
+refusing with nothing changed; and the watcher applying a change, not retrying a refused digest
+until it changes, and refusing a partial write.
