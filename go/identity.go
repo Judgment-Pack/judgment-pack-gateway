@@ -33,6 +33,41 @@ type identityConfig struct {
 	// reread is the callerScopes a platform re-read swapped in
 	// (platform_reread.go); nil until one does, and callers is read
 	reread *atomic.Pointer[callerScopes]
+	// keysPath is the key file keys was read from and keysDigest the
+	// SHA-256 of the bytes read (loadIdentity); both "" for an identity not
+	// read from a file, whose keys no re-read reads again
+	keysPath, keysDigest string
+	// keysNow is the key set an identity key re-read swapped in
+	// (identity_reread.go, ADR-0064's amendment); nil below
+	// platformRereadVersion and until a re-read swaps, and keys is read
+	keysNow *atomic.Pointer[keySet]
+}
+
+// keySet is a key set in force: the keys by key id, and the SHA-256 of the
+// key file they were read from.
+type keySet struct {
+	keys   map[string]publicKey
+	digest string
+}
+
+// keySet is the key set in force: an identity key re-read's, or the
+// start's. Each read is one key set, whole: a re-read swaps it in one step.
+func (id *identityConfig) keySet() keySet {
+	if id.keysNow != nil {
+		if k := id.keysNow.Load(); k != nil {
+			return *k
+		}
+	}
+	return keySet{keys: id.keys, digest: id.keysDigest}
+}
+
+// pinned is the identity with the key set in force read once: every
+// verification made of it, however many, is held to that one key set,
+// whatever a re-read swaps in meanwhile (ADR-0064's amendment).
+func (id *identityConfig) pinned() identityConfig {
+	c := *id
+	c.keys, c.keysNow = id.keySet().keys, nil
+	return c
 }
 
 // callerSet is the caller scopes in force: a platform re-read's, or the
@@ -365,7 +400,9 @@ func verifyTokenFor(token string, id identityConfig, audience string, now time.T
 	if kid == "" {
 		return caller{}, errors.New("token names no key id")
 	}
-	key, ok := id.keys[kid]
+	// the key set read once: a pinned identity's (engineToken), or the one
+	// in force
+	key, ok := id.keySet().keys[kid]
 	if !ok {
 		return caller{}, fmt.Errorf("token is signed by key %q, which is not in the key file", requestText(kid))
 	}

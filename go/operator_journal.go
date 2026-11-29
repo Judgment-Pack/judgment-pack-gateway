@@ -149,6 +149,10 @@ var operatorBodies = map[string]map[string]bool{
 	// a platform re-read (ADR-0064 §8): its outcome, the platforms it added
 	// and removed, the file's digest, and on a refusal its reason
 	platformRereadKind: {"outcome": true, "added": true, "removed": true, "config": true, "reason": false},
+	// an identity key re-read (ADR-0064's amendment): its outcome, the key
+	// ids it added and removed, the key file's digest, and on a refusal its
+	// reason
+	identityKeysRereadKind: {"outcome": true, "added": true, "removed": true, "keyFile": true, "reason": false},
 }
 
 // rereadPlatforms is whether v is a re-read body's added or removed: an
@@ -332,24 +336,32 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			var n int64
 			n, holds = recordCount(body, name)
 			holds = holds && n > 0
-		case "refusalJournalDigest", "config":
+		case "refusalJournalDigest", "config", "keyFile":
 			_, holds = hexMember(body, name, 64)
 		case "outcome":
 			outcome, _ := memberString(body, name)
 			holds = outcome == rereadApplied || outcome == rereadRefused
 		case "added", "removed":
 			v, _ := body.get(name)
-			holds = rereadPlatforms(v)
+			if kind == identityKeysRereadKind {
+				holds = rereadKeyIDs(v)
+			} else {
+				holds = rereadPlatforms(v)
+			}
 		case "reason":
 			reason, _ := memberString(body, name)
-			holds = rereadReasons[reason]
+			if kind == identityKeysRereadKind {
+				holds = identityRereadReasons[reason]
+			} else {
+				holds = rereadReasons[reason]
+			}
 		}
 		if !holds {
 			return false
 		}
 	}
 	// a re-read gives its reason exactly where it was refused (ADR-0064 §8)
-	if kind == platformRereadKind {
+	if kind == platformRereadKind || kind == identityKeysRereadKind {
 		outcome, _ := memberString(body, "outcome")
 		if _, withReason := body.get("reason"); withReason != (outcome == rereadRefused) {
 			return false

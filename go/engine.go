@@ -3042,7 +3042,9 @@ func loadIdentity(spec *identitySpec) (*identityConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity.keys: %v", err)
 	}
-	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers}, nil
+	// the file and the digest of the bytes read: what an identity key
+	// re-read holds the key file to (identity_reread.go)
+	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers, keysPath: spec.keys, keysDigest: rereadDigest(data)}, nil
 }
 
 // loadEngineConfig reads and resolves a configuration file: the file, every

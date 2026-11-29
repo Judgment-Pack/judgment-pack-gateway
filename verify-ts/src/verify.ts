@@ -1963,7 +1963,41 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // a platform re-read (ADR-0064 section 8): its outcome, the platforms it
   // added and removed, the file's digest, and on a refusal its reason
   ["platform-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["config", true], ["reason", false]])],
+  // an identity key re-read (ADR-0064's amendment): its outcome, the key ids
+  // it added and removed, the key file's digest, and on a refusal its reason
+  ["identity-keys-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["keyFile", true], ["reason", false]])],
 ]);
+
+// The fixed sentences a refused identity key re-read gives as its reason, as
+// the gateway writes them (go/identity_reread.go).
+const identityRereadReasons: ReadonlySet<string> = new Set([
+  "the caller identity key file could not be read or does not load",
+  "one change per re-read",
+  "the operator journal entry could not be appended",
+  "the entry would pass 4096 bytes: add or remove fewer keys per re-read",
+]);
+
+// rereadKeyIDs is whether v is an identity-keys-reread body's added or
+// removed: an array of key ids, each a string of at least one byte, in byte
+// order with no id twice. An id may be in both arrays, where its key was
+// replaced.
+function rereadKeyIDs(v: Value): boolean {
+  if (v.type !== "array") {
+    return false;
+  }
+  let previous: Buffer | undefined;
+  for (const item of v.items) {
+    if (item.type !== "string" || item.value === "") {
+      return false;
+    }
+    const id = Buffer.from(item.value, "utf8");
+    if (previous !== undefined && Buffer.compare(previous, id) >= 0) {
+      return false;
+    }
+    previous = id;
+  }
+  return true;
+}
 
 // The fixed sentences a refused platform re-read gives as its reason, as
 // the gateway writes them (go/platform_reread.go).
@@ -2300,6 +2334,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
       }
       case "refusalJournalDigest":
       case "config":
+      case "keyFile":
         holds = hexOf(m, 64) !== undefined;
         break;
       case "outcome":
@@ -2307,10 +2342,10 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
         break;
       case "added":
       case "removed":
-        holds = rereadPlatforms(m);
+        holds = kind === "identity-keys-reread" ? rereadKeyIDs(m) : rereadPlatforms(m);
         break;
       case "reason":
-        holds = m.type === "string" && rereadReasons.has(m.value);
+        holds = m.type === "string" && (kind === "identity-keys-reread" ? identityRereadReasons : rereadReasons).has(m.value);
         break;
     }
     if (!holds) {
@@ -2318,7 +2353,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
     }
   }
   // a re-read gives its reason exactly where it was refused (ADR-0064 section 8)
-  if (kind === "platform-reread") {
+  if (kind === "platform-reread" || kind === "identity-keys-reread") {
     const outcome = member(body, "outcome");
     const refused = outcome !== undefined && outcome.type === "string" && outcome.value === "refused";
     if ((member(body, "reason") !== undefined) !== refused) {

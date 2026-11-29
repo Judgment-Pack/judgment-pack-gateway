@@ -163,11 +163,13 @@ type configInForce struct {
 	platforms map[string]platformConfig
 }
 
-// rereadView is what /posture reads: the configuration in force and the
-// last re-read.
+// rereadView is what /posture reads: the configuration in force, the key
+// set in force where a key file is read, and the last re-read.
 type rereadView struct {
 	digest, platformsDigest string
 	platforms               int
+	keysDigest              string
+	keys                    int
 	outcome, at, reason     string
 }
 
@@ -189,6 +191,15 @@ type platformReread struct {
 	// seen is the digest the last re-read read, applied or refused: the
 	// watcher runs again only once the file's digest is another
 	seen string
+
+	// keysPath is the caller identity key file the start read
+	// (identity.keys), "" where the gateway read none; keysDigest and
+	// keysCount are the key set in force's file digest and key count, and
+	// seenKeys the key file's digest the last re-read read (ADR-0064's
+	// amendment)
+	keysPath             string
+	keysDigest, seenKeys string
+	keysCount            int
 
 	view      atomic.Pointer[rereadView]
 	flights   atomic.Pointer[rereadFlights]
@@ -322,6 +333,7 @@ func (r *platformReread) setView(last rereadView) {
 		n = len(obj.names)
 	}
 	last.digest, last.platformsDigest, last.platforms = r.inForce.digest, rereadDigest(canon(platforms)), n
+	last.keysDigest, last.keys = r.keysDigest, r.keysCount
 	r.view.Store(&last)
 }
 
@@ -335,6 +347,13 @@ func (g *gatewayService) installReread(r *platformReread) {
 	g.reread = r
 	if g.identity != nil {
 		g.identity.reread = new(atomic.Pointer[callerScopes])
+		// the key file the start read is read again at each re-read, and
+		// its key set swapped through keysNow (identity_reread.go)
+		if g.identity.keysPath != "" {
+			g.identity.keysNow = new(atomic.Pointer[keySet])
+			r.keysPath, r.keysDigest, r.seenKeys, r.keysCount = g.identity.keysPath, g.identity.keysDigest, g.identity.keysDigest, len(g.identity.keys)
+			r.setView(*r.view.Load())
+		}
 	}
 	if g.delegation != nil {
 		for _, h := range g.delegation.hosts {
@@ -390,10 +409,11 @@ func (r *platformReread) install(ctx context.Context, g *gatewayService, said io
 	go r.watch(ctx, g, said, stop)
 }
 
-// watch reads the file's digest every rereadWatchInterval, and runs the
-// re-read where it is not the digest the last re-read read: a digest whose
-// re-read was refused is not tried again until the file changes again. A
-// file that cannot be read is no change.
+// watch reads the file's digest every rereadWatchInterval, and the key
+// file's beside it where one is read, and runs the re-read where either is
+// not the digest the last re-read read of it: a digest whose re-read was
+// refused is not tried again until its file changes again. A file that
+// cannot be read is no change.
 func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.Writer, stop func(error)) {
 	ticker := time.NewTicker(rereadWatchInterval)
 	defer ticker.Stop()
@@ -407,8 +427,14 @@ func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.W
 		if err != nil {
 			continue
 		}
+		keys := ""
+		if r.keysPath != "" {
+			if k := readKeyFile(r.keysPath); k.err == nil {
+				keys = k.digest
+			}
+		}
 		r.mu.Lock()
-		same := rereadDigest(data) == r.seen
+		same := rereadDigest(data) == r.seen && (keys == "" || keys == r.seenKeys)
 		r.mu.Unlock()
 		if !same && r.run(g, said, stop) {
 			return
@@ -417,11 +443,14 @@ func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.W
 }
 
 // rereadRefusal is a re-read refused: its fixed reason and what stderr adds.
+// keys marks an identity key re-read's, whose digest is the key file's and
+// whose entry is an identity-keys-reread body with no key id.
 type rereadRefusal struct {
 	reason, detail   string
 	added, removed   []platformConfig
 	digest           string
 	journalAttempted bool
+	keys             bool
 }
 
 func (e *rereadRefusal) Error() string {
@@ -444,6 +473,16 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	}
 	digest := rereadDigest(data)
 	r.seen = digest
+	// the key file, beside it, read whatever the trigger (ADR-0064's
+	// amendment); its digest is seen as the configuration file's is
+	var keyFile *keyFileRead
+	if r.keysPath != "" {
+		k := readKeyFile(r.keysPath)
+		if k.err == nil {
+			r.seenKeys = k.digest
+		}
+		keyFile = &k
+	}
 	cfg, bindings, err := loadEngineConfigBytes(r.path, data, r.account)
 	if err != nil {
 		r.refused(g, said, &rereadRefusal{reason: reasonUnread, detail: err.Error(), digest: digest})
@@ -454,6 +493,22 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	keyChanged := false
 	for _, name := range signingMembers {
 		keyChanged = keyChanged || memberDiffers(r.inForce.doc, doc, name)
+	}
+	// the caller identity key file: a change of its own kind, alone
+	identityChanged, refusal := r.identityChange(keyFile)
+	switch {
+	case refusal != nil:
+		r.refused(g, said, refusal)
+		return false
+	case identityChanged && (keyChanged || configurationChanged(r.inForce.doc, doc)):
+		r.refused(g, said, &rereadRefusal{keys: true, reason: reasonOneChange, digest: keyFile.digest,
+			detail: "the caller identity key file changed beside the configuration file; change one, re-read, then the other"})
+		return false
+	case identityChanged:
+		if refusal := r.applyKeys(g, *keyFile, said); refusal != nil {
+			r.refused(g, said, refusal)
+		}
+		return false
 	}
 	switch platformsChanged := memberDiffers(r.inForce.doc, doc, "platforms"); {
 	case keyChanged && platformsChanged:
@@ -536,6 +591,9 @@ func (r *platformReread) refused(g *gatewayService, said io.Writer, refusal *rer
 	at := r.stamp()
 	if refusal.digest != "" && !refusal.journalAttempted {
 		body := rereadBody(rereadRefused, refusal.added, refusal.removed, refusal.digest, refusal.reason)
+		if refusal.keys {
+			body = identityRereadBody(rereadRefused, nil, nil, refusal.digest, refusal.reason)
+		}
 		if err := g.appendRereadEntry(body); err != nil {
 			fmt.Fprintf(said, "reread: the refused re-read's operator journal entry was not appended: %v\n", err)
 		}
@@ -1224,6 +1282,11 @@ func (r *platformReread) postureLines(everySource bool) []postureLine {
 		last = fmt.Sprintf("the last re-read, at %s, was applied", v.at)
 	case rereadRefused:
 		last = fmt.Sprintf("the last re-read, at %s, was refused: %s; nothing was changed", v.at, v.reason)
+	}
+	if v.keysDigest != "" {
+		return []postureLine{{protectionConfiguration, postureNotApplicable,
+			fmt.Sprintf("the configuration in force has SHA-256 %s; its platforms member has SHA-256 %s and names %d platforms; the caller identity key file in force has SHA-256 %s and holds %d keys; both files are read again at SIGHUP and when either file's digest changes (ADR-0064); %s",
+				v.digest, v.platformsDigest, v.platforms, v.keysDigest, v.keys, last)}}
 	}
 	return []postureLine{{protectionConfiguration, postureNotApplicable,
 		fmt.Sprintf("the configuration in force has SHA-256 %s; its platforms member has SHA-256 %s and names %d platforms; it is read again at SIGHUP and when the file's digest changes (ADR-0064); %s",

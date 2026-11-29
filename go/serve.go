@@ -3390,7 +3390,11 @@ var errWitnessTokenHere = errors.New("a token for the witness is refused here")
 // audience check first; it is verified again under the witness's audience,
 // so that a submitter is told its token opens the witness and nothing else.
 func engineToken(id *identityConfig, witness *witnessSpec, token string, now time.Time) (*caller, error) {
-	who, err := verifyToken(token, *id, now)
+	// the key set read once, for both verifications: an identity key
+	// re-read swapping between them never makes one token verify against
+	// two sets (ADR-0064's amendment)
+	pin := id.pinned()
+	who, err := verifyToken(token, pin, now)
 	if witness == nil {
 		if err != nil {
 			return nil, err
@@ -3404,12 +3408,19 @@ func engineToken(id *identityConfig, witness *witnessSpec, token string, now tim
 		return &who, nil
 	}
 	if errors.Is(err, errNotEngineAudience) {
-		if _, forWitness := verifyTokenFor(token, *id, witness.audience, now); forWitness == nil {
+		if betweenVerifications != nil {
+			betweenVerifications()
+		}
+		if _, forWitness := verifyTokenFor(token, pin, witness.audience, now); forWitness == nil {
 			return nil, errWitnessTokenHere
 		}
 	}
 	return nil, err
 }
+
+// betweenVerifications, where a test sets it, runs between engineToken's
+// two verifications of one token.
+var betweenVerifications func()
 
 // engineCaller is engineToken on a request's Authorization header.
 func engineCaller(id *identityConfig, witness *witnessSpec, authorization string, now time.Time) (*caller, error) {
@@ -3440,7 +3451,7 @@ func bearerCallerFor(id *identityConfig, audience, authorization string, now tim
 	if token == "" {
 		return nil, errNoBearerToken
 	}
-	who, err := verifyTokenFor(token, *id, audience, now)
+	who, err := verifyTokenFor(token, id.pinned(), audience, now)
 	if err != nil {
 		return nil, err
 	}
