@@ -188,7 +188,12 @@ import (
 // resolved there before anything is sent, and the receipt says so
 // (ADR-0063). An earlier version refuses the member by name, and a
 // configuration without it reads every citation as a claim, as before.
-const engineVersion = approvalRecordsVersion
+// Version 53 (mcpPublicURLVersion; mcp_delegation.go) adds mcp.publicURL,
+// the URL a client POSTs the MCP server's messages to, for which /acquire
+// also accepts a delegated call's DPoP proof (ADR-0069). An earlier version
+// refuses the member by name, and a configuration without it accepts a
+// proof for /acquire's own URL alone, as before.
+const engineVersion = mcpPublicURLVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -199,7 +204,7 @@ const engineVersion = approvalRecordsVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, mcpPublicURLVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -313,12 +318,16 @@ type mcpConfig struct {
 	// reaches (ADR-0037), and each acquisition names its platform's scope
 	// identifier; false when not given.
 	scopeFromCaller bool
+	// publicURL is the URL a client POSTs this server's messages to
+	// (engineVersion 53, ADR-0069): /acquire accepts a delegated call's
+	// proof made for it as well as for its own URL; "" when not given.
+	publicURL string
 }
 
 var mcpMembers = map[string]bool{
 	"listen": true, "resource": false, "origins": false,
 	"sessions": false, "idleSeconds": false, "concurrency": false, "callsPerMinute": false,
-	"scope": false, "scopeFrom": false,
+	"scope": false, "scopeFrom": false, "publicURL": false,
 }
 
 // mcpBounds are the four bounds' defaults and ranges, in the note's order.
@@ -1245,6 +1254,19 @@ func parseMCPConfig(v value, version string) (*mcpConfig, error) {
 			return nil, fmt.Errorf("mcp.resource: %v", err)
 		}
 		m.resource = s
+	}
+	if _, present := obj.get("publicURL"); present {
+		if !versionAtLeast(version, mcpPublicURLVersion) {
+			return nil, fmt.Errorf("mcp.publicURL is a version-%s member; engineVersion %s has no mcp.publicURL", mcpPublicURLVersion, version)
+		}
+		s, err := requireString(obj, "publicURL")
+		if err != nil {
+			return nil, errors.New("mcp.publicURL must be a string")
+		}
+		if err := validPublicURL(s); err != nil {
+			return nil, fmt.Errorf("mcp.publicURL: %v", err)
+		}
+		m.publicURL = s
 	}
 	if originsValue, present := obj.get("origins"); present {
 		arr, ok := originsValue.(vArray)

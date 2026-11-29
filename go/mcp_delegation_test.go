@@ -324,3 +324,90 @@ func TestMCPFrontBearerDelegatedCallWithItsChain(t *testing.T) {
 		t.Fatalf("a chain not its own: %d %v", code, body)
 	}
 }
+
+// --- a proof made for the MCP server's URL (mcp.publicURL) ---------------
+
+// mcp.publicURL is a version-53 member, refused by name below it, and held
+// to an absolute https URL, or an http URL of a loopback host, with a path
+// and no user information, query or fragment.
+func TestMCPPublicURLIsAVersion53Member(t *testing.T) {
+	at := func(version, url string) (engineConfig, error) {
+		text := strings.Replace(engineJSON(t, t.TempDir(), `,"mcp":{"listen":"127.0.0.1:8788","publicURL":"`+url+`"}`, ``), `"engineVersion":"1"`, `"engineVersion":"`+version+`"`, 1)
+		return parseEngineConfig([]byte(text))
+	}
+	if _, err := at("52", "https://engine.example/mcp"); err == nil || !strings.Contains(err.Error(), "mcp.publicURL is a version-53 member; engineVersion 52 has no mcp.publicURL") {
+		t.Fatalf("below 53: %v", err)
+	}
+	for _, good := range []string{"https://engine.example/mcp", "https://lb.example:8443/engine/mcp", "http://127.0.0.1:8788/mcp", "http://[::1]:8788/mcp", "http://localhost:8788/mcp"} {
+		cfg, err := at(mcpPublicURLVersion, good)
+		if err != nil || cfg.mcp.publicURL != good {
+			t.Fatalf("%s at 53: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"http://engine.example/mcp", "https://engine.example", "https://engine.example/mcp?x=1", "https://engine.example/mcp#f", "https://user@engine.example/mcp", "ftp://engine.example/mcp", "/mcp", "https:///mcp"} {
+		if _, err := at(mcpPublicURLVersion, bad); err == nil || !strings.Contains(err.Error(), "mcp.publicURL:") {
+			t.Fatalf("%s: %v", bad, err)
+		}
+	}
+}
+
+// A proof a standard DPoP client makes, for the MCP server's URL, passes
+// through the server where the configuration names that URL; sent directly
+// to /acquire it passes once, and is refused when replayed through either
+// path, since the one jti memory holds both; any other URL, and the
+// server's URL at /act, are refused.
+func TestMCPFrontURLProofIsSingleUseAcrossBothPaths(t *testing.T) {
+	h := newDelegationHarness(t, false)
+	root := statement(t, nil)
+	cred := h.credential(t, root)
+	f := delegationFront(t, h)
+	frontURL := f.front.URL + mcpEndpoint
+	h.d.frontURL = frontURL
+	sid := f.open(t)
+	forFront := func() string { return h.proof(t, "/mcp", cred, nil, map[string]any{"htu": frontURL}) }
+	through := func(id int, proof string) (bool, map[string]any) {
+		_, _, body := f.call(t, http.MethodPost, sid, ticketsCall(id, "u1"), map[string]string{"Delegation-Authorization": "DPoP " + cred, "DPoP": proof})
+		result := resultOf(t, body)
+		return result["isError"] != true, result
+	}
+	direct := func(path, body, proof string) int {
+		status, _ := h.post(t, path, body, map[string]string{"Authorization": "DPoP " + cred, "DPoP": proof})
+		return status
+	}
+
+	first := forFront()
+	if ok, result := through(1, first); !ok {
+		t.Fatalf("a proof for the server's URL, through it: %v", result)
+	}
+	if status := direct("/acquire", h.acquireBody("u1", "query"), first); status != http.StatusUnauthorized {
+		t.Fatalf("that proof again, directly: %d", status)
+	}
+	second := forFront()
+	if status := direct("/acquire", h.acquireBody("u1", "query"), second); status != http.StatusOK {
+		t.Fatalf("a proof for the server's URL, directly, once: %d", status)
+	}
+	if status := direct("/acquire", h.acquireBody("u1", "query"), second); status != http.StatusUnauthorized {
+		t.Fatalf("that proof replayed directly: %d", status)
+	}
+	if ok, result := through(2, second); ok || result["structuredContent"].(map[string]any)["status"] != float64(http.StatusUnauthorized) {
+		t.Fatalf("that proof replayed through the server: %v", result)
+	}
+
+	started := h.g.started.Load()
+	for name, htu := range map[string]string{"another URL": "https://other.example/mcp", "the server's URL with another path": f.front.URL + "/other"} {
+		if ok, result := through(3, h.proof(t, "/mcp", cred, nil, map[string]any{"htu": htu})); ok {
+			t.Fatalf("%s: %v", name, result)
+		}
+	}
+	if status := direct("/act", h.actBody("u-act", delegationKey(7), ""), forFront()); status != http.StatusUnauthorized {
+		t.Fatalf("the server's URL at /act: %d", status)
+	}
+	if h.g.started.Load() != started {
+		t.Fatal("a refused proof started a source")
+	}
+	// with no server URL configured, a proof naming none is refused too
+	h.d.frontURL = ""
+	if status := direct("/acquire", h.acquireBody("u1", "query"), h.proof(t, "/acquire", cred, nil, map[string]any{"htu": ""})); status != http.StatusUnauthorized {
+		t.Fatalf("an empty htu with no server URL: %d", status)
+	}
+}

@@ -370,13 +370,18 @@ reads `_meta` for the receipt session alone (ADR-0038). Each request carries one
 proof goes with one `/acquire`. The stdio transport carries no delegation: its one caller is
 fixed at start, and it has no per-request header.
 
-**The proof names the request this server makes.** The server never makes, changes or re-signs
-a proof, so the run makes it for the `/acquire` request the server sends: `htm` `POST`, and
-`htu` the signer's `/acquire` URL as this server reaches it, `http://` and the configuration's
-`listen` and `/acquire` — for `"listen": "127.0.0.1:8443"`, `http://127.0.0.1:8443/acquire` —
-with `ath` the credential's digest, as §11.4 has it. A proof made for this server's own URL, or
-any other, is refused by `/acquire`'s step 0 (`credential-mismatch`) and starts nothing. The
-operator gives the run that URL with the credential; the server does not announce it.
+**The proof names this server's URL.** A standard DPoP client makes its proof for the URL it
+sends the request to: `htm` `POST`, and `htu` this server's URL as the client reaches it, with
+`ath` the credential's digest, as §11.4 has it. The operator writes that URL as `mcp.publicURL`
+(engine version 53; docs/design/engine-config.md), exactly as clients write it, behind any load
+balancer. The server never makes, changes or re-signs a proof. It relays the proof, and
+`/acquire`, and not `/act`, accepts a proof whose `htu` is exactly that URL beside one for its
+own URL, with every other claim held as before. One memory of `jti`s serves both URLs, so a
+proof is spent once, whether it reaches `/acquire` through this server or directly. A proof for
+any other URL is refused by `/acquire`'s step 0 (`credential-mismatch`) and starts nothing.
+Without `mcp.publicURL`, the run has to make its proof for the `/acquire` request this server
+sends: `http://` followed by the configuration's `listen` and `/acquire`, which the operator
+gives the run.
 
 **What the server does with them.** Only a live tool's `tools/call` reads them. The server holds
 each to its form and bound — the credential under one of the two schemes and naming a delegation

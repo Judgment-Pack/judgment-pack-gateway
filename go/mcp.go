@@ -1251,7 +1251,8 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpR
 	switch {
 	case relay != nil:
 		// the caller's own values, byte for byte: the credential is what
-		// /acquire authenticates, and the proof names this request
+		// /acquire authenticates, and the proof names this server's
+		// URL (mcp.publicURL) or this request
 		req.Header.Set("Authorization", relay.authorization)
 		if relay.proof != "" {
 			req.Header.Set("DPoP", relay.proof)

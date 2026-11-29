@@ -1,5 +1,5 @@
 ---
-status: proposed (gateway #639; the relay decided by the maintainer on the issue, 2026-11-29; the headers, the proof's binding and the bounds chosen here)
+status: proposed (gateway #639; the relay and the proof naming the front's URL decided on the issue, 2026-11-29; the headers, the bounds and the member's form chosen here)
 date: 2026-11-29
 deciders: maintainer
 ---
@@ -14,12 +14,15 @@ deciders: maintainer
 > - The front holds each to form and size, then forwards them to that call's one `/acquire`,
 >   byte for byte: the credential as `Authorization`, the proof as `DPoP`, the chain as the
 >   body's `delegation` member. The bearer is not sent on that forward.
-> - The run makes the proof for the `/acquire` request the front makes: `htm` `POST` and `htu`
->   `http://<listen>/acquire`. The front never makes, changes or re-signs a proof, and a proof
->   for any other URL is refused by `/acquire`.
+> - A standard DPoP client makes the proof for the front's URL, which the operator writes as
+>   `mcp.publicURL` (engine version 53). `/acquire`, and not `/act`, accepts a proof whose `htu`
+>   is exactly that URL, beside one for its own URL. Every other claim and the one `jti` memory
+>   are unchanged, so a proof is spent once, through the front or directly.
+> - The front never makes, changes or re-signs a proof, and a proof for any other URL is
+>   refused by `/acquire`.
 > - Every check stays `/acquire`'s. Nothing is kept or reused. `/acquire`'s refusal, its `401`
 >   included, is the call's error result.
-> - No engine configuration version, no new configuration member, no receipt change. stdio
+> - One configuration member, `mcp.publicURL`, at engine version 53. No receipt change. stdio
 >   carries no delegation.
 
 ## Context and problem statement
@@ -36,9 +39,11 @@ dropping, changing or reusing a delegation.
 
 ## Decision drivers
 
-- `/acquire` stays the one place a delegation is checked, in its order, with every check
-  unchanged. The DPoP binding in particular is not widened to accept a URL other than the
-  request's own.
+- `/acquire` stays the one place a delegation is checked, in its order. The DPoP binding is
+  widened by one URL alone, the operator's, and every other check is unchanged.
+- A standard DPoP client sets `htu` to the URL it sends the request to. That is the front's URL,
+  and the signer's `/acquire` URL may be unreachable or unknown to the client behind a load
+  balancer.
 - The front makes, changes and re-signs no proof and invents no delegation. A value from one
   request reaches no other call, transport session or caller.
 - A call without the values is the call it was before, byte for byte.
@@ -52,13 +57,13 @@ dropping, changing or reusing a delegation.
 - **Where the values travel:** (a) HTTP headers on the streamable HTTP transport; (b) the
   `tools/call` `_meta`, on both transports.
 - **What the proof names:** (c) the `/acquire` request the front makes; (d) the front's own MCP
-  request, with `/acquire` taught to accept it; (e) a proof the front makes or rewrites.
+  URL, configured, with `/acquire` taught to accept it; (e) a proof the front makes or rewrites.
 - **Who checks:** (f) `/acquire` alone, the front holding form and size; (g) the front
   pre-checking the proof or the chain.
 
 ## Decision outcome
 
-Chosen: (a), (c) and (f).
+Chosen: (a), (d) and (f), with (c) kept for a configuration without the member.
 
 1. **Headers on the streamable HTTP transport (a).** A credential and its proof are HTTP
    authentication. SPEC.md §11.4 presents them as `Authorization` and `DPoP`. The protocol's
@@ -86,16 +91,36 @@ Chosen: (a), (c) and (f).
    reads the headers. `initialize`, `tools/list` and the seal tool are made under the bearer as
    before, and `/seal` reads no credential.
 
-3. **The proof names `/acquire` (c).** The run makes the proof for the request the front sends:
-   `htm` `POST`, and `htu` `http://` followed by the configuration's `listen` and `/acquire`.
-   The front sends that request to that address, and `/acquire` reads its `Host` and path as
-   for any other request. `/acquire`'s step 0 refuses a proof made for the front's own URL, or
-   any other (`credential-mismatch`), and nothing starts. Option (d) would widen `/acquire`'s
-   binding to a URL it did not receive. That would make a proof for the front good at the
-   signer whoever sent it, and the binding is what stops a proof being used somewhere else.
-   Option (e) would make the front a signer of proofs. The client must therefore know the
-   signer's `/acquire` URL as the front reaches it. The operator gives it with the credential.
-   The front does not announce it.
+3. **The proof names the front's URL (d).** A standard DPoP client makes its proof for the URL
+   it sends the request to: `htm` `POST`, and `htu` the front's URL. The operator writes that URL
+   as `mcp.publicURL`, from engine version 53, exactly as clients write it behind any load
+   balancer or proxy that terminates TLS. It is an absolute `https` URL, or an `http` URL of a
+   loopback host, with a path and no user information, query or fragment, spelled as it parses.
+   The signer reads it from the same file. `/acquire` accepts a proof whose `htu` is exactly that
+   URL, beside one for its own URL as before. `/act` does not, since the front forwards to
+   `/acquire` alone. Every other claim is held as before: `htm` the request's method, `iat`
+   within the window, `ath` the credential's digest, the key's thumbprint the credential's, and
+   the signature.
+
+   Accepting a second URL is safe only because of two things together:
+   - **One `jti` memory serves both URLs.** A proof is spent once, whichever path reaches
+     `/acquire` first, and a proof seen through the front cannot be spent again directly, nor the
+     reverse. So capturing a proof at the front gains nothing that capturing it on its way to
+     `/acquire` did not.
+   - **Every other binding is unchanged.** The proof still names this credential, this key, this
+     method and this minute.
+
+   The second URL is the operator's, the one the same resource is reached at, never one a request
+   names. A proof for any other URL, the front's URL at `/act`, or an empty `htu` is refused at
+   step 0 (`credential-mismatch`), and nothing starts.
+
+   Without the member, `/acquire` accepts its own URL alone (c). A client of the front must then
+   make its proof for `http://` followed by the signer's `listen` and `/acquire`, which the
+   operator gives it. Option (e) would make the front a signer of proofs.
+
+   **What an operator configures:** `mcp.publicURL`, the URL clients send MCP messages to; the
+   `delegation` member, as before; and a bearer of the identity for each delegated run, which the
+   front admits it under.
 
 4. **`/acquire` checks everything (f).** The front verifies neither the credential nor the
    proof nor the chain, and reads no delegation state. A proof is single-use, so the front
@@ -123,11 +148,12 @@ Chosen: (a), (c) and (f).
    for a bearer that is good. A `401` on a call without a delegation is the transport's, as
    before.
 
-7. **No version.** No configuration member is added, and the configuration's `delegation`
-   member (engine version 15) is already the operator's opt-in to delegated calls. The headers
-   are read only when sent. A release before this one ignores them, and its call runs under the
-   bearer. A gate would not change that, since an earlier release does not read the gate
-   either. No receipt, verifier or corpus change.
+7. **One version.** `mcp.publicURL` is engine version 53's member, refused by name below it. The
+   relay itself needs no member: the configuration's `delegation` member (engine version 15) is
+   already the operator's opt-in to delegated calls, and the headers are read only when sent. A
+   release before this one ignores them, and its call runs under the bearer. A gate would not
+   change that, since an earlier release does not read the gate either. No receipt, verifier or
+   corpus change. SPEC.md §11.4 names the second URL.
 
 ### Consequences
 
@@ -135,8 +161,11 @@ Chosen: (a), (c) and (f).
   delegation, receipted as over HTTP, with every check where it was.
 - Good, because the front stays a client of the signer that holds no key, no credential and no
   state of a delegation.
-- Bad, because the client must know the signer's `/acquire` URL as the front reaches it, an
-  address inside the resource, to make its proof.
+- Good, because a standard DPoP client works unchanged where `mcp.publicURL` is configured.
+- Bad, because `/acquire` accepts a second `htu`. The single-use `jti` and the unchanged
+  bindings are what keep that safe, and a change to either reopens this record.
+- Bad, because without `mcp.publicURL` the client must know the signer's `/acquire` URL as the
+  front reaches it.
 - Bad, because a client pointed at a release before this one has its call run under the bearer,
   undelegated. It should check the receipt's `delegation` member, as a client already binds a
   receipt to what it meant to ask.

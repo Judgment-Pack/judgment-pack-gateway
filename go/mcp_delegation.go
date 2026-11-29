@@ -4,8 +4,9 @@ package main
 // "Delegated calls"): on the streamable HTTP transport a caller may present,
 // beside the bearer the front admits it under, the delegation credential it
 // would present to /acquire itself, the DPoP proof of that credential's key
-// for the /acquire request the front makes, and the chain it believes it acts
-// under. The front holds the three to form and size alone, relays them to the
+// for the front's URL (mcp.publicURL) or the /acquire request the front
+// makes, and the chain it believes it acts under. The front holds the three
+// to form and size alone, relays them to the
 // one /acquire of the one call they came with, and decides nothing about
 // them: the credential, the proof, the chain, the admission read and the
 // scope binding are /acquire's to check (SPEC.md §11.4, §11.5). Nothing is
@@ -16,17 +17,51 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 )
+
+// mcpPublicURLVersion is the engine configuration version from which mcp
+// names publicURL (ADR-0069): the URL a client POSTs this server's messages
+// to, which a standard DPoP client names as its proof's htu, and which
+// /acquire then accepts beside its own URL. An earlier version refuses the
+// member by name.
+const mcpPublicURLVersion = "53"
+
+// validPublicURL is what mcp.publicURL must be: an absolute https URL, or an
+// http URL of a loopback host, with a path and no user information, query
+// or fragment, spelled as it parses, since a proof's htu is compared with
+// it byte for byte.
+func validPublicURL(s string) error {
+	bad := fmt.Errorf("%q is not an absolute https URL, or an http URL of a loopback host, with a path and no user information, query or fragment", s)
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(s, "?#") || u.String() != s {
+		return bad
+	}
+	switch {
+	case strings.HasPrefix(s, "https://"):
+	case strings.HasPrefix(s, "http://"):
+		host := u.Hostname()
+		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return bad
+		}
+	default:
+		return bad
+	}
+	return nil
+}
 
 const (
 	// mcpDelegationAuthorization carries the Authorization value the caller
 	// would send to /acquire under a delegation: "DPoP <credential>" or, for a
 	// credential bound with no key, "Bearer <credential>" (SPEC.md §11.4).
 	mcpDelegationAuthorization = "Delegation-Authorization"
-	// mcpDPoP is RFC 9449's header, carrying the proof for the /acquire
-	// request the front makes.
+	// mcpDPoP is RFC 9449's header, carrying the proof for the front's URL
+	// (mcp.publicURL) or for the /acquire request the front makes, which
+	// /acquire accepts alike (delegation_credential.go, verifyProof).
 	mcpDPoP = "DPoP"
 	// mcpDelegationChain carries the chain the caller believes it acts
 	// under, the /acquire body's delegation member, as unpadded base64url of

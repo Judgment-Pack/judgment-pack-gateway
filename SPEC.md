@@ -4769,7 +4769,11 @@ string of 1 to 256 bytes, not seen before while a proof of its `iat` could still
 method), `htu`, `iat` (within 60 seconds of the gateway's time either way) and `ath` (the unpadded
 base64url SHA-256 of the credential). `htu` is `"http://"` or `"https://"`, the request's `Host`,
 and the request's path, with no query and no fragment: the gateway serves plain HTTP, and may be
-reached through a proxy that terminates TLS, so either scheme is read. A request may also carry the chain it believes it acts under as the body member
+reached through a proxy that terminates TLS, so either scheme is read. Where the configuration
+names `mcp.publicURL` (engine version 53), `/acquire`, and not `/act`, also accepts a proof whose
+`htu` is exactly that URL, the one a client sends the MCP server's messages to, since the MCP server
+relays a delegated call's proof unchanged; every other claim, and the one memory of `jti`s, are
+the same for both URLs. A request may also carry the chain it believes it acts under as the body member
 `delegation`; the gateway never admits on it, and refuses the call when its `canon` bytes are not
 the bound chain's.
 

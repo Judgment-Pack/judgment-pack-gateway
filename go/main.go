@@ -647,6 +647,10 @@ func cmdServeEngine(args []string) int {
 		fmt.Fprintln(os.Stderr, "start:", err)
 		return 1
 	}
+	if delegation != nil && cfg.mcp != nil {
+		// the MCP server's URL, for a delegated call's proof (ADR-0069)
+		delegation.frontURL = cfg.mcp.publicURL
+	}
 	// signingKeyVersion (ADR-0050): the key service's public key read once,
 	// and checked, before anything is made; the registry's walk is held to
 	// end at it below, as at the seed's
