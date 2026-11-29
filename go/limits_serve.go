@@ -43,7 +43,9 @@ func (g *gatewayService) limitedHandler(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if limitExempt[r.URL.Path] || strings.HasPrefix(r.URL.Path, admissionRoute) {
+		// the admission route is exempt as /publickey is, and only where a
+		// ring serves it: without one it is a 404 like any unknown path
+		if limitExempt[r.URL.Path] || (strings.HasPrefix(r.URL.Path, admissionRoute) && g.store != nil && g.store.receiptKeys != nil) {
 			next.ServeHTTP(w, r)
 			return
 		}

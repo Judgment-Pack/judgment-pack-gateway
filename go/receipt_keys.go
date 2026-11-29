@@ -12,6 +12,7 @@ package main
 // key-service key (signerHolder).
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -22,9 +23,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +65,7 @@ var (
 	errNoAdmittedKey = errors.New("no admitted receipt key covers the receipt's servedAt, and none could be admitted; nothing was signed")
 	// errAdmissionNotAcknowledged is an admission the sink did not
 	// acknowledge: it admits nothing, and the key is zeroed.
+	errAdmissionBackingOff      = errors.New("the last key admission failed; the next is tried after a pause")
 	errAdmissionNotAcknowledged = errors.New("the receipt sink did not acknowledge the key admission; nothing was signed")
 )
 
@@ -104,6 +108,11 @@ func (e *ephemeralEd25519) sign(m []byte) ([]byte, error) {
 	}
 	return ed25519.Sign(e.private, m), nil
 }
+
+// zero drops the key, overwriting the bytes the gateway holds first. Go
+// gives no guarantee that no other copy is left in memory, so what is held
+// is that a dropped key is not kept, not that every copy of it is erased
+// (ADR-0068 §5).
 func (e *ephemeralEd25519) zero() { clear(e.private); e.private = nil }
 
 type ephemeralP256 struct{ private *ecdsa.PrivateKey }
@@ -128,11 +137,13 @@ func (e *ephemeralP256) sign(m []byte) ([]byte, error) {
 	return rs, nil
 }
 
-// zero overwrites the scalar the gateway holds; the library's own copy of
-// it is beyond reach, so this is the gateway's part only.
+// zero drops the key, overwriting the scalar's words the gateway holds
+// first (big.Int.Bits shares them). The standard library's own form of the
+// key, and any copy the runtime made, are beyond reach: as for Ed25519, a
+// dropped key is not kept, which is not that every copy is erased.
 func (e *ephemeralP256) zero() {
 	if e.private != nil && e.private.D != nil {
-		e.private.D.SetInt64(0)
+		clear(e.private.D.Bits())
 	}
 	e.private = nil
 }
@@ -160,6 +171,7 @@ type admittedKey struct {
 	notBefore time.Time
 	notAfter  time.Time
 	line      []byte
+	record    *vObject
 }
 
 // receiptKeyRing is the instance's admitted keys: at most two, the newest
@@ -175,8 +187,25 @@ type receiptKeyRing struct {
 	write func(line []byte, admittedKeyID string) error
 	// deliver has the sink acknowledge it; nil where there is no sink
 	deliver func(record *vObject) error
-	keys    []*admittedKey
+	// lookup is the admission line the store holds for an admitted key id,
+	// which GET /publickey/admission/{keyId} answers; nil answers none
+	lookup func(admittedKeyID string) ([]byte, bool)
+	keys   []*admittedKey
+	// pending is a key whose admission the store holds and the sink has not
+	// acknowledged. It signs nothing; the next try delivers its admission
+	// again rather than draw, sign for and write another
+	pending *admittedKey
+	// renewing is set while one caller admits the next key outside mu, the
+	// current key signing the other receipts meanwhile; failures and
+	// nextTry space the tries after a failure
+	renewing bool
+	failures int
+	nextTry  time.Time
+	closed   bool
 }
+
+// admissionBackoffCeiling is the longest pause between two tries.
+const admissionBackoffCeiling = 30 * time.Second
 
 func newReceiptKeyRing(window time.Duration, admitting *signerHolder, write func([]byte, string) error, deliver func(*vObject) error) (*receiptKeyRing, error) {
 	instance := make([]byte, 16)
@@ -189,36 +218,56 @@ func newReceiptKeyRing(window time.Duration, admitting *signerHolder, write func
 	}, nil
 }
 
-// start admits the first key: a start that cannot is refused.
+// start admits the first key: a start that cannot is refused, and a key
+// whose admission was written but not acknowledged is dropped.
 func (r *receiptKeyRing) start() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.admit(r.now())
+	if err := r.renew(r.now(), false); err != nil {
+		r.dropPending()
+		return err
+	}
+	return nil
 }
 
 // keyFor is the key that signs a receipt served at: the newest admitted key
 // whose window covers it. A ring whose newest key has a quarter of its
-// window or less left admits the next first; where that fails, a key that
-// still covers the receipt signs it, and otherwise nothing does.
+// window or less left admits the next first, outside mu while a key still
+// covers the receipt, and no sooner than nextTry after a failure; where
+// that fails, a key that still covers the receipt signs it, and otherwise
+// nothing does.
 func (r *receiptKeyRing) keyFor(at time.Time) (*signingKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	r.retire(now)
 	var admitErr error
-	if n := len(r.keys); n == 0 || r.keys[n-1].notAfter.Sub(now) <= r.window/4 {
-		admitErr = r.admit(now)
-	}
-	for i := len(r.keys) - 1; i >= 0; i-- {
-		k := r.keys[i]
-		if !at.Before(k.notBefore) && at.Before(k.notAfter) && now.Before(k.notAfter) {
-			return k.key, nil
+	if n := len(r.keys); (n == 0 || r.keys[n-1].notAfter.Sub(now) <= r.window/4) && !r.renewing {
+		if now.Before(r.nextTry) {
+			admitErr = errAdmissionBackingOff
+		} else {
+			admitErr = r.renew(now, r.covering(at, now) != nil)
 		}
+	}
+	if k := r.covering(at, now); k != nil {
+		return k.key, nil
 	}
 	if admitErr != nil {
 		return nil, signingFailure{fmt.Errorf("%w: %v", errNoAdmittedKey, admitErr)}
 	}
 	return nil, signingFailure{errNoAdmittedKey}
+}
+
+// covering is the newest key whose window covers at and has not ended at
+// now; nil where none does.
+func (r *receiptKeyRing) covering(at, now time.Time) *admittedKey {
+	for i := len(r.keys) - 1; i >= 0; i-- {
+		k := r.keys[i]
+		if !at.Before(k.notBefore) && at.Before(k.notAfter) && now.Before(k.notAfter) {
+			return k
+		}
+	}
+	return nil
 }
 
 // current is the newest key's window, for the posture; false with none.
@@ -232,7 +281,8 @@ func (r *receiptKeyRing) current() (time.Time, time.Time, bool) {
 	return k.notBefore, k.notAfter, true
 }
 
-// retire zeroes and drops every key whose window has ended at now.
+// retire drops every key whose window has ended at now, the pending one
+// among them.
 func (r *receiptKeyRing) retire(now time.Time) {
 	kept := r.keys[:0]
 	for _, k := range r.keys {
@@ -243,29 +293,95 @@ func (r *receiptKeyRing) retire(now time.Time) {
 		k.held.zero()
 	}
 	r.keys = kept
+	if r.pending != nil && !now.Before(r.pending.notAfter) {
+		r.dropPending()
+	}
 }
 
-// close zeroes every key: the gateway is stopping.
+func (r *receiptKeyRing) dropPending() {
+	if r.pending != nil {
+		r.pending.held.zero()
+		r.pending = nil
+	}
+}
+
+// close drops every key: the gateway is stopping, and nothing more is
+// admitted.
 func (r *receiptKeyRing) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	for _, k := range r.keys {
 		k.held.zero()
 	}
 	r.keys = nil
+	r.dropPending()
 }
 
-// admit draws a key, has the key-service key sign its admission, keeps the
-// admission in the store and has the sink acknowledge it, and only then
-// holds the key. Anything that fails zeroes it.
-func (r *receiptKeyRing) admit(now time.Time) error {
+// backoff is the pause after the failures so far: a second, doubled with
+// each failure, up to admissionBackoffCeiling and a sixteenth of the window.
+func (r *receiptKeyRing) backoff() time.Duration {
+	return min(time.Second<<min(max(r.failures-1, 0), 5), admissionBackoffCeiling, r.window/16)
+}
+
+// renew admits the next key, the caller holding mu: the pending key's
+// admission delivered again, or a new key's (admission). With unlocked, mu
+// is given up across the key service, the store and the sink. Only a key
+// the store holds and the sink has acknowledged joins the ring; a failure
+// spaces the next try.
+func (r *receiptKeyRing) renew(now time.Time, unlocked bool) error {
+	p := r.pending
+	r.pending = nil
+	if unlocked {
+		r.renewing = true
+		r.mu.Unlock()
+	}
+	var err error
+	if p == nil {
+		p, err = r.admission(now)
+	}
+	if err == nil && r.deliver != nil {
+		err = r.deliver(p.record)
+	}
+	if unlocked {
+		r.mu.Lock()
+		r.renewing = false
+	}
+	if err != nil {
+		if p != nil {
+			r.pending = p
+			if r.closed {
+				r.dropPending()
+			}
+		}
+		r.failures++
+		r.nextTry = now.Add(r.backoff())
+		return err
+	}
+	r.failures, r.nextTry = 0, time.Time{}
+	if r.closed {
+		p.held.zero()
+		return errNoAdmittedKey
+	}
+	r.keys = append(r.keys, p)
+	for len(r.keys) > 2 {
+		r.keys[0].held.zero()
+		r.keys = r.keys[1:]
+	}
+	return nil
+}
+
+// admission draws a key, has the key-service key sign its admission and
+// keeps the admission in the store; anything that fails drops the key. It
+// reads nothing of the ring that changes, so it runs outside mu.
+func (r *receiptKeyRing) admission(now time.Time) (*admittedKey, error) {
 	admitting := r.admitting.key()
 	notBefore := now.UTC().Truncate(time.Second).Add(-admissionLeeway)
 	notAfter := notBefore.Add(r.window)
 	for draw := 0; draw < admissionDraws; draw++ {
 		held, err := drawEphemeral(admitting.alg)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		key := newSigningKey(held)
 		record := newObject()
@@ -282,7 +398,7 @@ func (r *receiptKeyRing) admit(now time.Time) error {
 		signature, err := admitting.signVerified(recordSigningInput(admissionContext, record))
 		if err != nil {
 			held.zero()
-			return err
+			return nil, err
 		}
 		record.set("signature", vString(hex.EncodeToString(signature)))
 		line := canon(record)
@@ -291,55 +407,93 @@ func (r *receiptKeyRing) admit(now time.Time) error {
 			if errors.Is(err, errAdmittedKeyIDHeld) {
 				continue
 			}
-			return err
+			return nil, err
 		}
-		if r.deliver != nil {
-			if err := r.deliver(record); err != nil {
-				held.zero()
-				return err
-			}
-		}
-		r.keys = append(r.keys, &admittedKey{key: key, held: held, notBefore: notBefore, notAfter: notAfter, line: line})
-		for len(r.keys) > 2 {
-			r.keys[0].held.zero()
-			r.keys = r.keys[1:]
-		}
-		return nil
+		return &admittedKey{key: key, held: held, notBefore: notBefore, notAfter: notAfter, line: line, record: record}, nil
 	}
-	return errAdmittedKeyIDHeld
+	return nil, errAdmittedKeyIDHeld
 }
 
-// fsAdmissionWriter appends an admission to the store's key-admissions.jsonl
-// and syncs the file and its directory; a key id the file holds already is
-// errAdmittedKeyIDHeld. One process writes the file, under the store's lock.
-func fsAdmissionWriter(storeRoot string) func([]byte, string) error {
-	path := filepath.Join(storeRoot, admissionsFile)
-	return func(line []byte, admittedKeyID string) error {
-		if held, err := os.ReadFile(path); err == nil {
-			if strings.Contains(string(held), `"admittedKeyId":"`+admittedKeyID+`"`) {
-				return errAdmittedKeyIDHeld
-			}
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-		if err != nil {
-			return err
-		}
-		if _, err := f.Write(append(append([]byte(nil), line...), '\n')); err != nil {
-			f.Close()
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			f.Close()
-			return err
-		}
-		if err := f.Close(); err != nil {
-			return err
-		}
-		syncDir(storeRoot)
-		return nil
+// fsAdmissionIndex is the filesystem kind's key-admissions.jsonl by admitted
+// key id: read once when the ring starts and kept as the ring writes, since
+// one process writes the file, under the store's lock. The route reads it,
+// never the file.
+type fsAdmissionIndex struct {
+	mu   sync.RWMutex
+	root string
+	byID map[string][]byte
+}
+
+// openFsAdmissionIndex reads storeRoot's admissions: the first line naming
+// each admitted key id is the one the route answers.
+func openFsAdmissionIndex(storeRoot string) (*fsAdmissionIndex, error) {
+	x := &fsAdmissionIndex{root: storeRoot, byID: map[string][]byte{}}
+	data, err := os.ReadFile(filepath.Join(storeRoot, admissionsFile))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		v, err := parseJSON(line)
+		if err != nil {
+			continue
+		}
+		obj, ok := v.(*vObject)
+		if !ok {
+			continue
+		}
+		id, ok := obj.get("admittedKeyId")
+		if s, isString := id.(vString); ok && isString {
+			if _, held := x.byID[string(s)]; !held {
+				x.byID[string(s)] = bytes.Clone(line)
+			}
+		}
+	}
+	return x, nil
+}
+
+// fsAdmissionWriter is a fresh index's writer of storeRoot's admissions.
+func fsAdmissionWriter(storeRoot string) func([]byte, string) error {
+	x, err := openFsAdmissionIndex(storeRoot)
+	if err != nil {
+		return func([]byte, string) error { return err }
+	}
+	return x.write
+}
+
+// write appends an admission to key-admissions.jsonl and syncs the file and
+// its directory; a key id the index holds already is errAdmittedKeyIDHeld.
+func (x *fsAdmissionIndex) write(line []byte, admittedKeyID string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if _, held := x.byID[admittedKeyID]; held {
+		return errAdmittedKeyIDHeld
+	}
+	f, err := os.OpenFile(filepath.Join(x.root, admissionsFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(append([]byte(nil), line...), '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	syncDir(x.root)
+	x.byID[admittedKeyID] = bytes.Clone(line)
+	return nil
+}
+
+// line is the admission the index holds for admittedKeyID.
+func (x *fsAdmissionIndex) line(admittedKeyID string) ([]byte, bool) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	line, ok := x.byID[admittedKeyID]
+	return line, ok
 }
 
 // pgAdmissionWriter keeps an admission as its document of no scope, made
@@ -378,22 +532,13 @@ func pgAdmissions(docs documentSpace) admissionLoader {
 }
 
 // admissionLine is the admission of admittedKeyID the service's store
-// holds, its line without the line feed; false where it holds none.
+// holds: from the ring's index of the filesystem kind's file, kept as it is
+// written, or the PostgreSQL kind's one document; none without a ring.
 func (g *gatewayService) admissionLine(admittedKeyID string) ([]byte, bool) {
-	if kind, onKind := g.kind.(*pgKind); onKind {
-		data, _, err := kind.ofNoScope().documents().getDocument(pgAdmissionDocument + admittedKeyID)
-		return data, err == nil
-	}
-	data, err := os.ReadFile(filepath.Join(g.storeRoot, admissionsFile))
-	if err != nil {
+	if g.store == nil || g.store.receiptKeys == nil || g.store.receiptKeys.lookup == nil {
 		return nil, false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, `"admittedKeyId":"`+admittedKeyID+`"`) {
-			return []byte(line), true
-		}
-	}
-	return nil, false
+	return g.store.receiptKeys.lookup(admittedKeyID)
 }
 
 // serveAdmission answers GET /publickey/admission/{keyId}, with no token.
@@ -424,9 +569,21 @@ func (g *gatewayService) startReceiptKeys(window int) error {
 	if window == 0 || g.store == nil {
 		return nil
 	}
-	write := fsAdmissionWriter(g.storeRoot)
+	var write func([]byte, string) error
+	var lookup func(string) ([]byte, bool)
 	if kind, onKind := g.kind.(*pgKind); onKind {
-		write = pgAdmissionWriter(kind.ofNoScope().documents())
+		docs := kind.ofNoScope().documents()
+		write = pgAdmissionWriter(docs)
+		lookup = func(admittedKeyID string) ([]byte, bool) {
+			data, _, err := docs.getDocument(pgAdmissionDocument + admittedKeyID)
+			return data, err == nil
+		}
+	} else {
+		index, err := openFsAdmissionIndex(g.storeRoot)
+		if err != nil {
+			return fmt.Errorf("receiptKeyWindow: %s: %w", admissionsFile, err)
+		}
+		write, lookup = index.write, index.line
 	}
 	var deliver func(*vObject) error
 	if g.forwarder != nil {
@@ -445,11 +602,24 @@ func (g *gatewayService) startReceiptKeys(window int) error {
 	if err != nil {
 		return err
 	}
+	ring.lookup = lookup
 	if err := ring.start(); err != nil {
 		return fmt.Errorf("receiptKeyWindow: the first key admission failed, and nothing is signed without one: %w", err)
 	}
+	// one ring for the instance: the store of no scope and every scope's
+	// view sign through it, as they sign through the one key-service key
 	g.store.receiptKeys = ring
+	for _, st := range g.scoped {
+		st.receiptKeys = ring
+	}
 	return nil
+}
+
+// closeReceiptKeys drops every key the ring holds: the gateway is stopping.
+func (g *gatewayService) closeReceiptKeys() {
+	if g.store != nil && g.store.receiptKeys != nil {
+		g.store.receiptKeys.close()
+	}
 }
 
 // answerJSON writes body as the answer's JSON, with code.
@@ -459,35 +629,33 @@ func answerJSON(w http.ResponseWriter, code int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// exportAdmissions is the store's key admissions, one per line, as an
-// export carries them: the filesystem kind's file, or the PostgreSQL
-// kind's documents; none is nil.
-func exportAdmissions(kind storeKind, storeRoot string) ([]byte, error) {
-	if k, onKind := kind.(*pgKind); onKind {
-		docs := k.ofNoScope().documents()
-		names, err := docs.listDocuments()
-		if err != nil {
-			return nil, err
+// exportAdmissions is the store's key admissions at the cut, one per line,
+// as an export carries them: the documents the kind keeps at the cut (the
+// PostgreSQL kind's), or the key-admissions.jsonl of the store directory
+// named beside it, as the removal records are read; a kind that keeps some
+// beside a directory whose file holds some is refused, as the export could
+// take neither for the other. None is nil.
+func exportAdmissions(cut *storeCut, storeRoot string) ([]byte, error) {
+	var kept []byte
+	for _, name := range slices.Sorted(maps.Keys(cut.documents)) {
+		if strings.HasPrefix(name, pgAdmissionDocument) {
+			kept = append(append(kept, cut.documents[name]...), '\n')
 		}
-		var lines []byte
-		for _, name := range names {
-			if !strings.HasPrefix(name, pgAdmissionDocument) {
-				continue
-			}
-			data, _, err := docs.getDocument(name)
-			if err != nil {
-				return nil, err
-			}
-			lines = append(append(lines, data...), '\n')
-		}
-		return lines, nil
 	}
 	if storeRoot == "" {
-		return nil, nil
+		return kept, nil
 	}
-	data, err := os.ReadFile(filepath.Join(storeRoot, admissionsFile))
-	if os.IsNotExist(err) {
-		return nil, nil
+	file, err := os.ReadFile(filepath.Join(storeRoot, admissionsFile))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
-	return data, err
+	switch {
+	case len(kept) > 0 && len(file) > 0:
+		return nil, errors.New("the kind keeps key admissions, and the store directory named beside it holds key-admissions.jsonl; the export takes neither for the other")
+	case len(kept) > 0:
+		return kept, nil
+	case len(file) > 0:
+		return file, nil
+	}
+	return nil, nil
 }

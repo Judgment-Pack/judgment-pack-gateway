@@ -115,10 +115,14 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
   On a collision the instance draws a new key.
 - **Sink.** Where `receiptSink` is named, the admission is delivered as a deliveryVersion `"3"`
   envelope of kind `"key-admission"` carrying `admission`. The sink must acknowledge it before the
-  first receipt it admits is signed. An admission the sink does not acknowledge admits nothing: the
-  key is zeroed, and the call that needed it is refused.
+  first receipt it admits is signed. An admission the sink does not acknowledge admits nothing: its
+  key signs nothing, and the call that needed it is refused where no other key covers it. The key is
+  kept aside, and the next try delivers the same admission again rather than draw, sign for and
+  write another. It is dropped once its window ends, and at a failed start.
 - **`GET /publickey/admission/{keyId}`** answers the admission line that admits `keyId`, with no
-  token. A consumer that checks one receipt at a time (ADR-0052) fetches it beside the key history.
+  token. The filesystem kind answers from an index of the file, read once at the start and kept as
+  the instance writes, never from the file per request. The PostgreSQL kind reads the one document.
+  The route is exempt from the request limits, as `/publickey` is, only where the mode is on. A consumer that checks one receipt at a time (ADR-0052) fetches it beside the key history.
   `404` means the store holds no admission for that key id.
 
 ### 5. Renewal, fail closed, retirement
@@ -132,11 +136,17 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
 - **Fail closed.** Where no admitted key covers a receipt's `servedAt`, the store tries one new
   admission. If that fails (the key service, the store write or the sink), nothing is signed and
   `/acquire` is refused with the signer's fixed sentence. An instance whose window ends without a
-  new admission stops signing.
-- **Retirement.** The private key never touches disk. It is zeroed when it is retired: once its
-  `notAfter` passes, when its admission was not written or acknowledged, and when a third key is
-  admitted. For a P-256 key, zeroing reaches the scalar the gateway holds, not copies inside the
-  standard library.
+  new admission stops signing. After a failure the next try waits: one second, doubled with each
+  failure, up to 30 seconds and a sixteenth of the window. Meanwhile a receipt the current key
+  covers is still signed by it, and one it does not cover is refused. While the current key covers
+  receipts, the next is admitted by one call without holding the ring's lock, so the other receipts
+  are not held up by the key service, the store or the sink.
+- **Retirement.** The private key never touches disk. It is dropped when it is retired: once its
+  `notAfter` passes, when its admission cannot be written, when a third key is admitted, and when
+  the gateway stops. Dropping overwrites the bytes the gateway holds where Go lets it: the Ed25519
+  key, and the words of the P-256 scalar. Go gives no guarantee that no other copy remains in
+  memory: the standard library's own form of a P-256 key, or a copy the runtime made. So what this
+  record claims is that a retired key is dropped and not kept, not that every copy of it is erased.
 
 ### 6. Seals, `sealOpenAtStart` and the other statements
 
@@ -147,7 +157,7 @@ process's receipts through that process's admissions in the store. They seal the
 key-service key, as every seal is sealed. A dry-run receipt (§1.2c) is still signed by the
 key-service key. `/publickey` still answers the key-service key, never a short-lived one. An export
 (`gateway export`) carries the admissions as `store/key-admissions.jsonl`, so an exported store
-verifies as the store does.
+verifies as the store does. An export by scope (`--scope`) also attributes receipts through them.
 
 ### 7. ADR-0050 and ADR-0053: what is held
 
@@ -161,7 +171,8 @@ overlap, at most two such keys.
 ADR-0035 decision 8 says that every instance on one database signs with one key under one
 authority. With `receiptKeyWindow` that key is the key-service key. The start still compares that
 key's id with the live instances' rows. Each instance admits short-lived keys of its own, each
-named by its `instance` and its `admittedKeyId`. Receipts that several instances mint into one
+named by its `instance` and its `admittedKeyId`. One instance has one ring: the store of no scope
+and every scope's view sign through it, as they sign through the one key-service key. Receipts that several instances mint into one
 session are under several admitted keys, and the chain rule (section 3) places all of them at the
 key-service key's place.
 

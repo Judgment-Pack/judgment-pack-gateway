@@ -542,7 +542,7 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 	}
 	// the key admissions, whole (SPEC.md §3g; ADR-0068 §4): a receipt an
 	// admitted key signs verifies through its admission
-	admissions, err := exportAdmissions(in.kind, in.storeRoot)
+	admissions, err := exportAdmissions(cut, in.storeRoot)
 	if err != nil {
 		return nil, err
 	}

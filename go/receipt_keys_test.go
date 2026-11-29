@@ -298,28 +298,52 @@ func TestReceiptKeyWindowIsAVersion53MemberOfItsBounds(t *testing.T) {
 	}
 }
 
-// GET /publickey/admission/{keyId} answers the admission's line, and 404
-// for a key id the store holds none of or not of its form.
+// GET /publickey/admission/{keyId} answers the admission's line from the
+// ring's index, which holds an earlier process's admissions as well, and
+// 404 for a key id the store holds none of or not of its form.
 func TestTheAdmissionRouteAnswersTheLine(t *testing.T) {
 	root := t.TempDir()
-	clock := &admissionClock{at: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
-	ring, _ := testRing(t, root, clock, time.Hour)
-	if err := ring.start(); err != nil {
+	earlier, err := newStore(root, testSeed, "gateway:test")
+	if err != nil {
 		t.Fatal(err)
 	}
-	g := &gatewayService{storeRoot: root}
+	before := &gatewayService{store: earlier, storeRoot: root}
+	if err := before.startReceiptKeys(3600); err != nil {
+		t.Fatal(err)
+	}
+	first := before.store.receiptKeys.keys[0]
+	before.closeReceiptKeys()
+	st, err := newStore(root, testSeed, "gateway:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gatewayService{store: st, storeRoot: root}
+	if err := g.startReceiptKeys(3600); err != nil {
+		t.Fatal(err)
+	}
 	ask := func(keyID string) (int, string) {
 		rec := httptest.NewRecorder()
 		g.serveAdmission(rec, httptest.NewRequest(http.MethodGet, admissionRoute+keyID, nil))
 		return rec.Code, rec.Body.String()
 	}
-	if code, body := ask(ring.keys[0].key.keyID); code != http.StatusOK || body != string(ring.keys[0].line) {
-		t.Fatalf("the admission's line: %d %s", code, body)
+	for _, k := range []*admittedKey{first, g.store.receiptKeys.keys[0]} {
+		if code, body := ask(k.key.keyID); code != http.StatusOK || body != string(k.line) {
+			t.Fatalf("the admission's line: %d %s", code, body)
+		}
 	}
 	for _, keyID := range []string{strings.Repeat("0", 32), "ABC", ""} {
 		if code, _ := ask(keyID); code != http.StatusNotFound {
 			t.Fatalf("%q: %d, want 404", keyID, code)
 		}
+	}
+	if first.held.(*ephemeralEd25519).private != nil {
+		t.Fatal("a stopped gateway's key is kept")
+	}
+	none := &gatewayService{storeRoot: root}
+	rec := httptest.NewRecorder()
+	none.serveAdmission(rec, httptest.NewRequest(http.MethodGet, admissionRoute+first.key.keyID, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("a gateway without the ring answers no admission: %d", rec.Code)
 	}
 }
 

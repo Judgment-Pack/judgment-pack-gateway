@@ -788,6 +788,8 @@ func serveUntilStopped(service *gatewayService, cfg engineConfig, delegation *de
 	} else {
 		service.bindLifetime(s.stopped)
 	}
+	// the receipt keys are dropped once nothing more is served (ADR-0068 §5)
+	defer service.closeReceiptKeys()
 	defer service.cancel()
 	// the signer's admission gate, for the rotation contract: SIGUSR1
 	// closes it, SIGUSR2 reopens it
