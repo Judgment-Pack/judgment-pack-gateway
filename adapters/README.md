@@ -775,6 +775,11 @@ gateway serve ./store gateway.seed gateway:acme ./registry.jsonl --receipt-versi
   and every other segment as written; two placeholders, one within a segment, or any other
   brace are refused, and `--check-path` is a fixed path. `--methods`
   names the methods, `GET` and `POST`, and is `POST` alone by default.
+- `--alnum-id-case mixed`, which the engine gives from engine version 53 to a source whose
+  `--paths` carry `{alnumId}`, has that segment admit ASCII letters of either case and digits, 1
+  to 64, sent as written ([ADR-0045](../docs/adr/0045-a-delegated-subject-token-signed-by-the-credentials-api.md),
+  Amendment A2); without it `{alnumId}` is lowercase letters and digits alone. No other value is
+  taken.
 - `--credentials` is a JSON object of strings, a file the adapter's identity can read and the
   signer's cannot ([SECURITY.md](../SECURITY.md)); it is at most 1 MiB and held to exact member
   names with a duplicate refused, so every value in it is one the redactor knows. Exactly one
@@ -828,9 +833,11 @@ gateway serve ./store gateway.seed gateway:acme ./registry.jsonl --receipt-versi
   the claims `iss` SA, `sub` S, `scope` SCOPES, `aud` the token endpoint, `iat` and `exp` five
   minutes apart, then `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with the signed JWT
   as `assertion`. Both addresses are built in; no flag or environment variable names another. SA
-  is `NAME@PROJECT.iam.gserviceaccount.com`; SCOPES are the Admin SDK's read-only scopes alone,
-  each once. A signed JWT of other claims is not sent. Every failure before the token request
-  exits 3, a 429 or 503 is a throttled answer, exit 7, and no diagnostic quotes an answer, the
+  is `NAME@PROJECT.iam.gserviceaccount.com`; SCOPES are the Admin SDK's five read-only scopes
+  alone, each once, or, with `--token-scope-rule readonly`, which the engine gives from engine
+  version 53, scopes of ADR-0045's read-only rule (Amendment A1): each
+  `https://www.googleapis.com/auth/` and a name ending `.readonly`, none refused by name.
+  A signed JWT of other claims is not sent. Every failure before the token request exits 3, a 429 or 503 is a throttled answer, exit 7, and no diagnostic quotes an answer, the
   subject, the scopes or SA. The credentials file holds `sealKey`; no key is read.
 - `--federated-token-metadata-audience AUDIENCE`, in place of `--assertion-key` and
   `--federated-token-file`, has the token step ask the Google Cloud metadata server

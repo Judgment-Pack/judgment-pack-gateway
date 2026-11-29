@@ -73,6 +73,10 @@ type TokenStep struct {
 	X5TS256            string
 	Algorithm          string
 	Scope              string
+	// ScopeRule, with ServiceAccount, is "readonly" where Scope is held to
+	// the read-only rule (delegated.go; ADR-0045, Amendment A1) in place of
+	// the five Admin SDK scopes; "" holds it to those five.
+	ScopeRule string
 }
 
 // TokenFailure is a token step that did not produce, or could not use, an
@@ -203,6 +207,8 @@ func holdTokenStep(t *TokenStep) (*url.URL, error) {
 		return nil, errors.New("--assertion-alg is the algorithm of an assertion this adapter signs, with --assertion-key")
 	case t.Algorithm != "" && t.Algorithm != "RS256" && t.Algorithm != "PS256":
 		return nil, errors.New("--assertion-alg is RS256 or PS256")
+	case t.ScopeRule != "" && t.ServiceAccount == "":
+		return nil, errors.New("--token-scope-rule is for a step signed by the credentials API, beside --signed-by-service-account")
 	case t.ServiceAccount != "":
 		if err := holdDelegated(t); err != nil {
 			return nil, err

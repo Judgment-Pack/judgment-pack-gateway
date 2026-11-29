@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -333,7 +334,9 @@ func printableASCII(s string) bool {
 // and how -- or, with a token step, the step that obtains the token sent as
 // the bearer -- and the fixed headers. The adapter's own bounds -- a 1 MiB
 // envelope, a 20 second request -- lie inside the engine's on every source.
-func httpSourceArgv(adapter string, op httpOperation, credentials string, token *tokenStepConfig) []string {
+// With mixedCaseIDs (mixedCaseIDVersion) a binding whose paths carry
+// {alnumId} adds --alnum-id-case=mixed, last.
+func httpSourceArgv(adapter string, op httpOperation, credentials string, token *tokenStepConfig, mixedCaseIDs bool) []string {
 	argv := []string{adapter, "--endpoint=" + op.endpoint, httpPathsWord(op.paths), "--methods=" + strings.Join(op.methods, ","), "--credentials=" + credentials}
 	if token != nil {
 		// The token the step obtains is the bearer, in place of the member
@@ -347,7 +350,11 @@ func httpSourceArgv(adapter string, op httpOperation, credentials string, token 
 	for _, h := range op.headers {
 		argv = append(argv, "--header="+h)
 	}
-	return append(argv, op.errorCodes.argv()...)
+	argv = append(argv, op.errorCodes.argv()...)
+	if mixedCaseIDs && slices.ContainsFunc(op.paths, func(path string) bool { return strings.Contains(path, httpAlnumIDPlaceholder) }) {
+		argv = append(argv, "--alnum-id-case=mixed")
+	}
+	return argv
 }
 
 // httpPathsWord is the word of adapter-http's command line that carries

@@ -120,6 +120,21 @@ func isAlnumID(s string) bool {
 	return true
 }
 
+// isMixedCaseAlnumID is whether s is 1 to 64 ASCII letters of either case
+// and digits and nothing else: {alnumId} under --alnum-id-case=mixed
+// (ADR-0045, Amendment A2).
+func isMixedCaseAlnumID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !('0' <= s[i] && s[i] <= '9' || 'a' <= s[i] && s[i] <= 'z' || 'A' <= s[i] && s[i] <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
 // placeholderOf is the placeholder a configured path carries, nil when
 // none.
 func placeholderOf(path string) *placeholder {
@@ -168,19 +183,25 @@ func configuredPathProblem(path string) error {
 // pathAdmitted is whether a request's path, one pathProblem holds, is one
 // of the configured paths: equal to a fixed one, or to a template in every
 // segment but the {id} one, which is a GUID.
-func pathAdmitted(paths []string, path string) bool {
+func pathAdmitted(paths []string, path string, mixedCaseIDs bool) bool {
 	for _, configured := range paths {
-		if templateMatches(configured, path) {
+		if templateMatches(configured, path, mixedCaseIDs) {
 			return true
 		}
 	}
 	return false
 }
 
-func templateMatches(template, path string) bool {
+// templateMatches is whether path is template's; with mixedCaseIDs
+// {alnumId}'s segment admits upper-case letters too.
+func templateMatches(template, path string, mixedCaseIDs bool) bool {
 	p := placeholderOf(template)
 	if p == nil {
 		return template == path
+	}
+	admits := p.admits
+	if mixedCaseIDs && p.name == "{alnumId}" {
+		admits = isMixedCaseAlnumID
 	}
 	want, got := strings.Split(template, "/"), strings.Split(path, "/")
 	if len(want) != len(got) {
@@ -188,7 +209,7 @@ func templateMatches(template, path string) bool {
 	}
 	for i := range want {
 		if want[i] == p.name {
-			if !p.admits(got[i]) {
+			if !admits(got[i]) {
 				return false
 			}
 		} else if want[i] != got[i] {
@@ -224,7 +245,7 @@ func linkFormProblem(link string) error {
 // byte; its query, when it has one, is sent byte for byte too, and is held
 // to the characters RFC 3986 gives a query. Nothing is decoded, resolved
 // or normalized but the scheme's and the host's case and the default port.
-func linkTarget(base *url.URL, paths []string, link string) (path, rawQuery string, err error) {
+func linkTarget(base *url.URL, paths []string, link string, mixedCaseIDs bool) (path, rawQuery string, err error) {
 	if err := linkFormProblem(link); err != nil {
 		return "", "", err
 	}
@@ -271,7 +292,7 @@ func linkTarget(base *url.URL, paths []string, link string) (path, rawQuery stri
 	if pathProblem(path) != nil {
 		return "", "", errLinkPathForm
 	}
-	if !pathAdmitted(paths, path) {
+	if !pathAdmitted(paths, path, mixedCaseIDs) {
 		return "", "", errLinkPath
 	}
 	return path, query, nil

@@ -144,9 +144,10 @@ Option 4 adds an exchange the platform's compute does not need: it already has a
    33 a binding path may carry, in place of `{id}`, one of two placeholders of their own, each a
    whole segment, at most one placeholder in a path of any kind:
    - `{numericId}`: 1 to 32 ASCII digits and nothing else.
-   - `{alnumId}`: 1 to 64 lowercase ASCII letters and digits and nothing else.
-   Neither admits a character that changes what a path names, an uppercase letter, or the empty
-   segment. They are two names rather than one wider form so a path that takes a number takes
+   - `{alnumId}`: 1 to 64 lowercase ASCII letters and digits and nothing else; from engine
+     version 53, ASCII letters of either case, case preserved (Amendment A2).
+   Neither admits a character that changes what a path names, an uppercase letter (before
+   version 53, for `{alnumId}`), or the empty segment. They are two names rather than one wider form so a path that takes a number takes
    only a number. A binding with either under an earlier engine version is refused by name, as a
    template is under version 30. The engine and the adapter hold a request to them alike, against
    the one table ADR-0040 decided (`testdata/http-requests/cases.json`).
@@ -199,3 +200,76 @@ Option 4 adds an exchange the platform's compute does not need: it already has a
 - Extends [ADR-0027](0027-an-http-source-obtains-its-token-by-a-client-assertion.md),
   [ADR-0040](0040-path-templates-and-links-on-an-http-source.md) and
   [ADR-0043](0043-a-federated-token-from-the-platforms-metadata-server.md); supersedes nothing.
+
+## Amendment A1: a delegated step's scopes under a read-only rule (gateway #640, engine version 53)
+
+The maintainer decided (2026-11-29) that a `signedBy` step names its scopes in the configuration
+and the gateway holds them to a rule, in place of decision 3's five. Under the list every new
+read-only API needed a gateway release, and the list followed whichever deployment asked last. The
+authority over what the service account may do already sits with the domain's administrator, who
+grants it scopes; the gateway's part is a second guarantee that it only ever asks for read-only
+access.
+
+1. **The grammar.** From engine version 53, `requestScope` beside `signedBy` is 1 to 1024 bytes:
+   one or more scopes separated by single spaces, each at most once. Each scope is
+   `https://www.googleapis.com/auth/` followed by a name of dot-separated labels, each of
+   lowercase ASCII letters, digits and hyphens and starting with a letter, the last label
+   `readonly` and at least one before it. The prefix is compared byte for byte, so another host,
+   another scheme, a port, a user, upper case, or `auth/` under another path is refused. The name
+   holds no `/`, so `.readonly` in a middle path segment and a trailing slash are refused, and no
+   `*`, `%`, `?`, `#`, upper-case letter or empty label: there are no wildcards and nothing is
+   decoded. `.readonly` in a middle label (`drive.readonly.write`) is refused, since the last
+   label is not `readonly`. The bound is the one every other step's `requestScope` has.
+2. **The refusal list.** A fixed list in code refuses a name whatever it ends in, with every name
+   under it by a dot. Its one entry is `admin.directory.user.security`, for decision 3's reason,
+   so a read-only scope of the tokens resource, were one to appear, is refused too, as this ADR's
+   revisit condition asks. The refusal is a sentence of its own, checked before the form. No
+   configuration adds to the list or takes from it.
+3. **Exceptions.** A scope that is read-only but not named `.readonly` is not admitted. If one is
+   needed, it is a named exception in the gateway's code, reviewed, never configuration.
+4. **The binding digest.** The scopes take no part in the binding digest: they are the platform's
+   configuration, as the subject and the service account are, not the binding's. The token is
+   bound to them already: the seal's binding (decision 5) carries the scope asked for, so a token
+   sealed under one set is not opened under another.
+5. **Posture.** `/posture` and `gateway posture` add a `delegated-token-scopes` line, `enforced`,
+   where some source's step was held to the rule: each such source and the scopes it asks for, as
+   configured, judged over the sources the caller reaches. It names no subject and no service
+   account. Decision 12 stands for a configuration of an earlier version.
+6. **adapter-http.** The engine hands such a step `--token-scope-rule=readonly` beside
+   `--token-scope`. With it the adapter holds the scopes to the same rule and list, and without
+   it to the five, so at each version the adapter refuses what the engine refuses. The flag is
+   refused beside a step of another form and with another value.
+   `testdata/delegated-scopes/cases.json` is the table both are tested against.
+7. **Earlier versions.** Under version 52 or earlier `requestScope` is decision 3's five, each
+   once, refused by the same sentence, and the step's command line, its source and the posture
+   are those of before.
+8. **The tests.** The table holds the suffix rule, the refusal list, lookalike prefixes (another
+   host by a suffix or a prefix, the bare domain, `http`, a user, a port, `auth/` under another
+   path), `.readonly` in a middle label and in a middle segment, a trailing slash, upper case,
+   duplicates, the empty value and malformed spacing; the bound is held at 1024 and 1025 bytes on
+   both sides.
+
+Consequence: bad, because a deployment may now ask for any read-only scope its delegation was
+granted, a mailbox's or a drive's among them; what the service account reads is then bounded by
+the administrator's grant and the rule, not by a list this repository reviewed scope by scope.
+
+## Amendment A2: `{alnumId}` admits upper-case letters (gateway #641, engine version 53)
+
+The tower decided (2026-11-29) that `{alnumId}` admits `A-Z` as well. A Workspace customer
+identifier such as `C0…` could not fill a path, and `my_customer` names only the caller's own
+customer.
+
+1. **The form.** From engine version 53 `{alnumId}` is 1 to 64 ASCII letters of either case and
+   digits, and nothing else; the segment is sent as the request wrote it, case preserved. A
+   segment of letters and digits changes what a path names in no case: no `/`, `.`, `%`, `@`,
+   `-`, `_`, non-ASCII letter or empty segment is admitted, and the 64-character bound stands.
+   `{numericId}` and `{id}` are unchanged.
+2. **Earlier versions.** Under version 52 or earlier `{alnumId}` is lowercase alone, as decision
+   9 decided, and a request with an upper-case letter in it is refused, by the engine and by the
+   adapter.
+3. **adapter-http.** The engine hands a source whose binding's paths carry `{alnumId}`
+   `--alnum-id-case=mixed`, last on its command line, from version 53, and holds a token step's
+   request to the same form before a token is obtained. The adapter takes `mixed` alone; without
+   the flag `{alnumId}` is lowercase alone. The request table
+   (`testdata/http-requests/cases.json`) holds the cases of the rule `alnum-id-mixed-case`, read
+   under `alnumIdCase: "mixed"` by both, beside the lowercase cases read without it.

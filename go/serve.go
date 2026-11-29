@@ -179,6 +179,10 @@ type sourceSpec struct {
 	// sends (engineVersion 21, token_step.go): an acquisition is then handed
 	// the source's sealed token, held in tokens.
 	tokenStep bool
+	// tokenScopes are the scopes a signedBy token step asks for, as
+	// configured, where they were held to the read-only rule
+	// (delegatedScopeRuleVersion), which /posture shows; "" otherwise.
+	tokenScopes string
 	// notRetained is whether the source keeps no payload (engineVersion 22,
 	// SPEC.md §1.3a): its result is returned and digested, nothing is
 	// written under artifacts/, and its version 3 receipt carries artifact
@@ -194,6 +198,9 @@ type sourceSpec struct {
 	// (token_step.go, http_request_target.go).
 	requestEndpoint              string
 	requestPaths, requestMethods []string
+	// requestMixedCaseIDs is whether {alnumId} admits upper-case letters
+	// in a request held before a token is obtained (mixedCaseIDVersion).
+	requestMixedCaseIDs bool
 	// errorCodes is, for a source of an http binding that declares them
 	// (ADR-0047, source_access_refused.go), the error codes its reports
 	// are held to; nil for every other source, whose access refusals are

@@ -188,7 +188,16 @@ import (
 // resolved there before anything is sent, and the receipt says so
 // (ADR-0063). An earlier version refuses the member by name, and a
 // configuration without it reads every citation as a claim, as before.
-const engineVersion = approvalRecordsVersion
+// Version 53 (delegatedScopeRuleVersion; token_step.go) holds a signedBy
+// token step's requestScope to a rule in place of five fixed scopes: each
+// scope under https://www.googleapis.com/auth/, its name ending .readonly,
+// none refused by name, and /posture shows them (ADR-0045, Amendment A1).
+// An earlier version keeps the five scopes, and its sources are derived as
+// before. Version 53 (mixedCaseIDVersion; http_request_target.go) also has
+// {alnumId} admit upper-case letters, case preserved, and adapter-http is
+// told so (ADR-0045, Amendment A2); under an earlier version it is
+// lowercase alone. One key, delegatedScopeRuleVersion, lists 53 below.
+const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -199,7 +208,7 @@ const engineVersion = approvalRecordsVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -1895,12 +1904,16 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if b.live.http.checkPath != "" {
 				check = []string{"--check-path=" + b.live.http.checkPath}
 			}
-			spec := sourceSpec{argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
+			spec := sourceSpec{argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
 				errorCodes: b.live.http.errorCodes}
+			if p.tokenStep != nil && p.tokenStep.scopesByRule {
+				spec.tokenScopes = p.tokenStep.requestScope
+			}
 			if spec.tokenStep {
 				spec.requestEndpoint = b.live.http.endpoint
 				spec.requestPaths = append([]string(nil), b.live.http.paths...)
 				spec.requestMethods = append([]string(nil), b.live.http.methods...)
+				spec.requestMixedCaseIDs = versionAtLeast(cfg.version, mixedCaseIDVersion)
 			}
 			sources[p.name+"/live"] = spec
 		} else if b.live != nil && b.live.gcpAsset != nil {

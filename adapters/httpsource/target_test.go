@@ -25,6 +25,10 @@ type requestCase struct {
 	PadLinkTo int             `json:"padLinkTo"`
 	Path      *string         `json:"path"`
 	RawQuery  *string         `json:"rawQuery"`
+	// AlnumIDCase, "mixed", holds the case as engine version 53 does,
+	// adapter-http given --alnum-id-case=mixed (ADR-0045, Amendment A2);
+	// absent, as an earlier version does.
+	AlnumIDCase string `json:"alnumIdCase"`
 }
 
 type requestTable struct {
@@ -88,9 +92,17 @@ func readRequestTable(t *testing.T) requestTable {
 // under is the case read under the table's endpoint, paths and methods
 // unless it gives its own; its request, its link extended to padLinkTo;
 // and, accepted, the query sent extended by the same.
+func (c requestCase) mixedCaseIDs(t *testing.T) bool {
+	t.Helper()
+	if c.AlnumIDCase != "" && c.AlnumIDCase != "mixed" {
+		t.Fatalf("alnumIdCase %q", c.AlnumIDCase)
+	}
+	return c.AlnumIDCase == "mixed"
+}
+
 func (c requestCase) under(t *testing.T, table requestTable) (cfg Config, request []byte, rawQuery string) {
 	t.Helper()
-	cfg = Config{Endpoint: table.Endpoint, Paths: table.Paths, Methods: table.Methods, MaxOutput: 1 << 20}
+	cfg = Config{Endpoint: table.Endpoint, Paths: table.Paths, Methods: table.Methods, MaxOutput: 1 << 20, MixedCaseIDs: c.mixedCaseIDs(t)}
 	if c.Endpoint != "" {
 		cfg.Endpoint = c.Endpoint
 	}

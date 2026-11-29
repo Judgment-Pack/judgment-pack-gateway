@@ -62,6 +62,10 @@ const (
 	// answered at start. A gateway signing with the seed reports no such
 	// line.
 	protectionSigningKey = "signing-key-custody"
+	// The line a configuration whose signedBy token steps ask for scopes
+	// under the read-only rule adds (ADR-0045, Amendment A1): each such
+	// source and the scopes it asks for. One with none reports no such line.
+	protectionDelegatedScopes = "delegated-token-scopes"
 )
 
 // envPostureProbe and the two probe arguments together select the probe
@@ -363,7 +367,7 @@ func hostPosture(in postureInput) postureReport {
 		seedPosture(in),
 		programConfinementPosture(programs),
 		listenerPosture(in),
-	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(readOnlyCredentialsLines(in.sources), signingKeyLines(in.signing)...), append(requestLimitsLines(in), refusalJournalLines(in)...)...)...)...),
+	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(append(readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources)...), signingKeyLines(in.signing)...), append(requestLimitsLines(in), refusalJournalLines(in)...)...)...)...),
 		readOnly: readOnlySourcePostures(in.sources)}
 	if in.limits != nil {
 		report.limits = limitsPosture(in)

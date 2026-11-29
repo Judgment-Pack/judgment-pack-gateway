@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,10 @@ type tokenStepConfig struct {
 	// assertion's subject (ADR-0045); set together, and with no clientId,
 	// no other credential and no thumbprint beside them.
 	serviceAccount, subject string
+	// scopesByRule is whether a signedBy step's requestScope was held to the
+	// read-only rule (delegatedScopeRuleVersion) rather than to
+	// delegatedScopes; adapter-http is told so, and holds it alike.
+	scopesByRule bool
 	// federatedTokenDir is not written: it is the directory federatedTokenFile
 	// is named in, as engineRefusals resolved it, which the adapter finds
 	// the file again under at each token request.
@@ -67,6 +72,12 @@ const metadataTokenVersion = "32"
 // metadata token (32, ADR-0043). engine.go lists it in engineVersions.
 const delegatedTokenVersion = "33"
 
+// delegatedScopeRuleVersion is the engine configuration version from which
+// a signedBy step's requestScope is held to the read-only rule
+// (delegatedScopeRuleProblem; ADR-0045, Amendment A1) in place of the five
+// scopes of delegatedScopes: 53. engine.go lists it in engineVersions.
+const delegatedScopeRuleVersion = "53"
+
 // assertionAlgorithmVersion is the engine configuration version that admits
 // tokenStep.assertionAlgorithm (ADR-0027, amendment #513): 34, the version
 // after the delegated subject (33, ADR-0045).
@@ -90,6 +101,10 @@ var assertionAlgorithms = map[string]bool{"RS256": true, "PS256": true}
 // signedByCredentialsAPI is signedBy's one kind: the service account
 // credentials API, at the address adapter-http has built in.
 const signedByCredentialsAPI = "credentials-api"
+
+// tokenScopeRuleReadOnly is --token-scope-rule's one value: adapter-http
+// holds --token-scope to the read-only rule in place of the five scopes.
+const tokenScopeRuleReadOnly = "readonly"
 
 var (
 	// serviceAccountForm is a service account's address under a project's
@@ -115,6 +130,93 @@ var delegatedScopes = map[string]bool{
 	"https://www.googleapis.com/auth/admin.directory.group.member.readonly":   true,
 	"https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly": true,
 	"https://www.googleapis.com/auth/admin.reports.audit.readonly":            true,
+}
+
+// The read-only rule a signedBy step's requestScope is held to from
+// delegatedScopeRuleVersion (ADR-0045, Amendment A1): 1 to
+// maxDelegatedScopeBytes bytes of scopes separated by single spaces, each at
+// most once, each delegatedScopePrefix followed by a name of
+// delegatedScopeName's form that refusedDelegatedScopes does not name. A
+// scope that is read-only but not of that form is admitted only by a named
+// exception here, reviewed, never by configuration.
+const (
+	delegatedScopePrefix   = "https://www.googleapis.com/auth/"
+	maxDelegatedScopeBytes = 1024
+)
+
+// delegatedScopeName is a scope's name under delegatedScopePrefix that the
+// rule admits: dot-separated labels of lowercase ASCII letters, digits and
+// hyphens, each starting with a letter, the last of them readonly and at
+// least one before it. It holds no slash, no wildcard, no upper case and no
+// empty label.
+var delegatedScopeName = regexp.MustCompile(`^([a-z][a-z0-9-]*\.)+readonly$`)
+
+// refusedDelegatedScopes are the scope names under delegatedScopePrefix the
+// rule refuses whatever they end in, each with every name under it by a dot:
+// admin.directory.user.security, the Directory API's tokens resource's scope,
+// which also deletes a user's tokens and application-specific passwords and
+// signs a user out, and any read-only scope of it there may be.
+var refusedDelegatedScopes = []string{"admin.directory.user.security"}
+
+const (
+	errDelegatedScopeList    = "requestScope is one or more of the Admin SDK's read-only scopes ADR-0045 lists, each once, separated by single spaces"
+	errDelegatedScopeRule    = "requestScope is 1 to 1024 bytes of scopes separated by single spaces, each once, each https://www.googleapis.com/auth/ and a name of dot-separated labels of lowercase letters, digits and hyphens whose last is readonly (ADR-0045, Amendment A1)"
+	errDelegatedScopeRefused = "requestScope names a scope ADR-0045 refuses by name, whatever it ends in (Amendment A1)"
+)
+
+// delegatedScopeRefused is whether a scope's name under delegatedScopePrefix
+// is one refusedDelegatedScopes names, or under one of them by a dot.
+func delegatedScopeRefused(name string) bool {
+	for _, refused := range refusedDelegatedScopes {
+		if name == refused || strings.HasPrefix(name, refused+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// delegatedScopeRuleProblem is why a signedBy step's requestScope is not
+// admitted by the read-only rule, the refusal by name before the form, or
+// "" where it is. It repeats no value.
+func delegatedScopeRuleProblem(scope string) string {
+	if scope == "" || len(scope) > maxDelegatedScopeBytes {
+		return errDelegatedScopeRule
+	}
+	seen := map[string]bool{}
+	for _, s := range strings.Split(scope, " ") {
+		name, under := strings.CutPrefix(s, delegatedScopePrefix)
+		switch {
+		case under && delegatedScopeRefused(name):
+			return errDelegatedScopeRefused
+		case !under || !delegatedScopeName.MatchString(name) || seen[s]:
+			return errDelegatedScopeRule
+		}
+		seen[s] = true
+	}
+	return ""
+}
+
+// delegatedScopesLines is the line a configuration whose signedBy steps ask
+// for scopes under the read-only rule adds (ADR-0045, Amendment A1): each
+// such source and the scopes it asks for, as configured. One with none,
+// every configuration of an earlier version among them, reports no such
+// line.
+func delegatedScopesLines(sources map[string]sourceSpec) []postureLine {
+	var names []string
+	for name, spec := range sources {
+		if spec.tokenScopes != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	asks := make([]string, len(names))
+	for i, name := range names {
+		asks[i] = fmt.Sprintf("%q asks for %s", name, sources[name].tokenScopes)
+	}
+	return []postureLine{{protectionDelegatedScopes, postureEnforced, "each token step signed by the credentials API asks for read-only scopes alone, under " + delegatedScopePrefix + " and named .readonly, none of them refused by name: " + strings.Join(asks, "; ")}}
 }
 
 // delegatedTokenStepMembers are a signedBy step's members, every one
@@ -168,7 +270,7 @@ func parseTokenStep(v value, name, op, version string) (*tokenStepConfig, error)
 		if !versionAtLeast(version, delegatedTokenVersion) {
 			return nil, fmt.Errorf("%s.signedBy is a version-%s member; engineVersion %s has no signedBy", where, delegatedTokenVersion, version)
 		}
-		return parseDelegatedTokenStep(obj, where, "platform "+name+" credentials."+op+".tokenStep")
+		return parseDelegatedTokenStep(obj, where, "platform "+name+" credentials."+op+".tokenStep", version)
 	}
 	if err := exactlyMembers(obj, tokenStepMembers, "platform "+name+" credentials."+op+".tokenStep"); err != nil {
 		return nil, err
@@ -281,9 +383,11 @@ func parseFederatedToken(v value, where string) (string, error) {
 // signedBy, an object of exactly kind, "credentials-api" alone, and
 // serviceAccount, in serviceAccountForm; subject, in subjectForm; and
 // requestScope, one or more of delegatedScopes, each once, separated by
-// single spaces. No other credential, no clientId and no thumbprint stands
-// beside it. A refusal names the member and repeats no value.
-func parseDelegatedTokenStep(obj *vObject, where, what string) (*tokenStepConfig, error) {
+// single spaces, or from delegatedScopeRuleVersion scopes of the read-only
+// rule (delegatedScopeRuleProblem). No other credential, no clientId and no
+// thumbprint stands beside it. A refusal names the member and repeats no
+// value.
+func parseDelegatedTokenStep(obj *vObject, where, what, version string) (*tokenStepConfig, error) {
 	for _, other := range []string{"privateKey", "federatedTokenFile", "federatedToken"} {
 		if _, present := obj.get(other); present {
 			return nil, fmt.Errorf("%s: exactly one of privateKey, federatedTokenFile, federatedToken and signedBy is the assertion's credential", where)
@@ -322,13 +426,24 @@ func parseDelegatedTokenStep(obj *vObject, where, what string) (*tokenStepConfig
 		return nil, fmt.Errorf("%s: subject is an address of at most 254 bytes: 1 to 64 letters, digits and . _ + -, an @, and a domain of dot-separated labels of letters, digits and hyphens", where)
 	}
 	scope, ok := memberString(obj, "requestScope")
-	seen := map[string]bool{}
-	for _, token := range strings.Split(scope, " ") {
-		ok = ok && delegatedScopes[token] && !seen[token]
-		seen[token] = true
-	}
-	if !ok {
-		return nil, fmt.Errorf("%s: requestScope is one or more of the Admin SDK's read-only scopes ADR-0045 lists, each once, separated by single spaces", where)
+	if versionAtLeast(version, delegatedScopeRuleVersion) {
+		problem := errDelegatedScopeRule
+		if ok {
+			problem = delegatedScopeRuleProblem(scope)
+		}
+		if problem != "" {
+			return nil, fmt.Errorf("%s: %s", where, problem)
+		}
+		t.scopesByRule = true
+	} else {
+		seen := map[string]bool{}
+		for _, token := range strings.Split(scope, " ") {
+			ok = ok && delegatedScopes[token] && !seen[token]
+			seen[token] = true
+		}
+		if !ok {
+			return nil, fmt.Errorf("%s: %s", where, errDelegatedScopeList)
+		}
 	}
 	t.requestScope = scope
 	return t, nil
@@ -357,7 +472,11 @@ func tokenStepMatch(p platformConfig, b binding) error {
 // token is the bearer.
 func tokenStepArgv(t *tokenStepConfig) []string {
 	if t.serviceAccount != "" {
-		return []string{"--token-endpoint=" + t.endpoint, "--signed-by-service-account=" + t.serviceAccount, "--token-subject=" + t.subject, "--token-scope=" + t.requestScope}
+		argv := []string{"--token-endpoint=" + t.endpoint, "--signed-by-service-account=" + t.serviceAccount, "--token-subject=" + t.subject, "--token-scope=" + t.requestScope}
+		if t.scopesByRule {
+			argv = append(argv, "--token-scope-rule="+tokenScopeRuleReadOnly)
+		}
+		return argv
 	}
 	argv := []string{"--token-endpoint=" + t.endpoint, "--client-id=" + t.clientID}
 	if t.privateKey != "" {
@@ -696,12 +815,12 @@ func tokenStepAdmits(source string, spec sourceSpec, stdin []byte) error {
 	case hasLink:
 		link, ok := memberString(request, "link")
 		_, hasQuery := request.get("query")
-		if !ok || hasQuery || !httpLinkAdmitted(spec.requestEndpoint, spec.requestPaths, link) {
+		if !ok || hasQuery || !httpLinkAdmitted(spec.requestEndpoint, spec.requestPaths, link, spec.requestMixedCaseIDs) {
 			return refused
 		}
 	default:
 		path, ok := memberString(request, "path")
-		if !ok || !httpPathAdmitted(spec.requestPaths, path) || !httpQueryObject(request) {
+		if !ok || !httpPathAdmitted(spec.requestPaths, path, spec.requestMixedCaseIDs) || !httpQueryObject(request) {
 			return refused
 		}
 	}

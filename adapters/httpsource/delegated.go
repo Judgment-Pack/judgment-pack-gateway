@@ -71,10 +71,62 @@ var delegatedScopes = map[string]bool{
 	"https://www.googleapis.com/auth/admin.reports.audit.readonly":            true,
 }
 
+// The read-only rule --token-scope-rule=readonly holds --token-scope to, as
+// the engine holds requestScope from engine version 53 (ADR-0045, Amendment
+// A1): 1 to maxRuleScopeBytes bytes of scopes separated by single spaces,
+// each once, each ruleScopePrefix and a name of ruleScopeName's form that
+// refusedRuleScopes does not name.
+const (
+	scopeRuleReadOnly = "readonly"
+	ruleScopePrefix   = "https://www.googleapis.com/auth/"
+	maxRuleScopeBytes = 1024
+)
+
+// ruleScopeName is dot-separated labels of lowercase ASCII letters, digits
+// and hyphens, each starting with a letter, the last readonly and at least
+// one before it: no slash, no wildcard, no upper case, no empty label.
+var ruleScopeName = regexp.MustCompile(`^([a-z][a-z0-9-]*\.)+readonly$`)
+
+// refusedRuleScopes are names the rule refuses whatever they end in, each
+// with every name under it by a dot: admin.directory.user.security, which
+// also deletes a user's tokens and signs a user out.
+var refusedRuleScopes = []string{"admin.directory.user.security"}
+
+func ruleScopeRefused(name string) bool {
+	for _, refused := range refusedRuleScopes {
+		if name == refused || strings.HasPrefix(name, refused+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// holdRuleScopes holds --token-scope to the read-only rule, the refusal by
+// name before the form. A refusal repeats no value.
+func holdRuleScopes(scope string) error {
+	form := errors.New("--token-scope is 1 to 1024 bytes of scopes separated by single spaces, each once, each https://www.googleapis.com/auth/ and a name of dot-separated labels of lowercase letters, digits and hyphens whose last is readonly (ADR-0045, Amendment A1)")
+	if scope == "" || len(scope) > maxRuleScopeBytes {
+		return form
+	}
+	seen := map[string]bool{}
+	for _, s := range strings.Split(scope, " ") {
+		name, under := strings.CutPrefix(s, ruleScopePrefix)
+		switch {
+		case under && ruleScopeRefused(name):
+			return errors.New("--token-scope names a scope ADR-0045 refuses by name, whatever it ends in (Amendment A1)")
+		case !under || !ruleScopeName.MatchString(name) || seen[s]:
+			return form
+		}
+		seen[s] = true
+	}
+	return nil
+}
+
 // holdDelegated holds a step of this form to its rules: no client
 // identifier, the service account and the subject of their forms, and a
-// scope of one or more of delegatedScopes, each once. A refusal repeats no
-// value.
+// scope of one or more of delegatedScopes, each once, or, with
+// --token-scope-rule=readonly, of the read-only rule (holdRuleScopes). A
+// refusal repeats no value.
 func holdDelegated(t *TokenStep) error {
 	switch {
 	case t.ClientID != "":
@@ -83,6 +135,13 @@ func holdDelegated(t *TokenStep) error {
 		return errors.New("--signed-by-service-account is NAME@PROJECT.iam.gserviceaccount.com, NAME and PROJECT each 6 to 30 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen")
 	case len(t.Subject) > 254 || !subjectForm.MatchString(t.Subject):
 		return errors.New("--token-subject is an address of at most 254 bytes: 1 to 64 letters, digits and . _ + -, an @, and a domain of dot-separated labels of letters, digits and hyphens")
+	}
+	switch t.ScopeRule {
+	case scopeRuleReadOnly:
+		return holdRuleScopes(t.Scope)
+	case "":
+	default:
+		return errors.New("--token-scope-rule is readonly")
 	}
 	seen := map[string]bool{}
 	for _, scope := range strings.Split(t.Scope, " ") {
