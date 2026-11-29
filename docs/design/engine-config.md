@@ -3228,7 +3228,9 @@ copy over it.
   `configuration` line adds the key file in force's SHA-256 and key count, withheld as the rest of
   the line from a caller whose token does not reach every source.
 - **Not re-read.** A running `gateway mcp` reads the key file at its start alone, as its
-  configuration: restart it to verify against a changed key set.
+  configuration: restart it to verify against a changed key set. From 53 its start holds the file
+  to the same rule, as its own user: root's or the MCP front's own, so a key file both read is
+  root's.
 
 Below version 53 the key file is read once, at start, as before.
 

@@ -122,3 +122,45 @@ func TestAnIdentityKeyRereadHoldsTheFileToTheTrustedFileRule(t *testing.T) {
 		t.Fatal("the key held again was not admitted")
 	}
 }
+
+// gateway mcp holds the key file it reads at its start to the same rule
+// from version 53, as its own user: root's or its own, written by its
+// owner alone; another user's (the signer's among them), a file its group
+// or every user may write, or one under a directory its group may write is
+// refused, and below 53 nothing is held (ADR-0064's amendment, F).
+func TestTheMCPFrontHoldsTheIdentityKeyFileToTheTrustedFileRuleFrom53(t *testing.T) {
+	root := string(filepath.Separator)
+	dir := filepath.Join(root, "etc", "engine")
+	keys := filepath.Join(dir, "issuer-keys.json")
+	const front = 1003
+	for _, tc := range []struct {
+		name    string
+		file    fileOwnership
+		dir     fileOwnership
+		refused string
+	}{
+		{"its own", fileOwnership{uid: front, mode: 0o644}, fileOwnership{uid: 0, mode: 0o755, dir: true}, ""},
+		{"root's", fileOwnership{uid: 0, mode: 0o444}, fileOwnership{uid: 0, mode: 0o755, dir: true}, ""},
+		{"group-writable", fileOwnership{uid: 0, mode: 0o664}, fileOwnership{uid: 0, mode: 0o755, dir: true}, "is writable beyond its owner (mode 0664)"},
+		{"world-writable", fileOwnership{uid: 0, mode: 0o646}, fileOwnership{uid: 0, mode: 0o755, dir: true}, "is writable beyond its owner (mode 0646)"},
+		{"the signer's", fileOwnership{uid: 1000, mode: 0o644}, fileOwnership{uid: 0, mode: 0o755, dir: true}, "is owned by uid 1000, neither root nor uid 1003"},
+		{"under a directory its group may write", fileOwnership{uid: 0, mode: 0o644}, fileOwnership{uid: 0, mode: 0o775, dir: true}, dir + " is writable beyond its owner (mode 0775) without the sticky bit"},
+	} {
+		for _, version := range []string{"52", platformRereadVersion} {
+			fs := ownership{root: {uid: 0, mode: 0o755, dir: true}, filepath.Join(root, "etc"): {uid: 0, mode: 0o755, dir: true}, dir: tc.dir, keys: tc.file}
+			host := engineHost{euid: front, fileOwner: fs.owner, readLink: readLinkStub}
+			cfg := &engineConfig{version: version, identity: &identitySpec{issuer: "https://issuer.example", audience: "gateway:acme", keys: keys}}
+			err := mcpHoldKeyFile(cfg, host)
+			want := tc.refused
+			if version == "52" {
+				want = ""
+			}
+			switch {
+			case want == "" && err != nil:
+				t.Fatalf("%s at %s: %v", tc.name, version, err)
+			case want != "" && (err == nil || !strings.HasPrefix(err.Error(), "identity.keys: ") || !strings.Contains(err.Error(), want)):
+				t.Fatalf("%s at %s: %v, want %q", tc.name, version, err, want)
+			}
+		}
+	}
+}

@@ -138,6 +138,14 @@ fetches the issuer's key set and writes the file.
   can be read for its digest, the keys in force unchanged. The start reads the path its way
   resolved to; each re-read walks the path named again. Below 53 the file is held to no owner and
   no mode, as before.
+- `gateway mcp` holds the key file it reads at its start to the same rule from 53
+  (`mcpHoldKeyFile`), as its own user: the file root's or the MCP front's own user's. It holds no
+  seed, so nothing else is held there. A key file serve and `gateway mcp` both read, each as its
+  own user, passes both only as root's.
+- The rule is held by a walk of the path (`trustedFile` and an lstat of the file), and the read
+  then opens the path the walk resolved to: two steps, not one descriptor. That is accepted:
+  every directory on the way is root's or the signer's, so only they could put another file there
+  between the two.
 - The gate is engine version 53, `platformRereadVersion`; no version is added. Below 53 the key
   file is read once, at start, as before.
 
