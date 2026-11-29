@@ -122,7 +122,10 @@ func wantKeysBody(t *testing.T, body *vObject, outcome, added, removed, digest, 
 	if reason != "" {
 		wantReason = `"` + reason + `"`
 	}
-	if body == nil || rereadMember(body, "kind") != `"identity-keys-reread"` || rereadMember(body, "outcome") != `"`+outcome+`"` ||
+	if body == nil {
+		t.Fatal("the journal holds no entry")
+	}
+	if rereadMember(body, "kind") != `"identity-keys-reread"` || rereadMember(body, "outcome") != `"`+outcome+`"` ||
 		rereadMember(body, "added") != added || rereadMember(body, "removed") != removed ||
 		rereadMember(body, "keyFile") != `"`+digest+`"` || rereadMember(body, "reason") != wantReason {
 		t.Fatalf("the journal's entry: %s", canon(body))
@@ -212,15 +215,22 @@ func TestAnIdentityKeyRereadRefusesAFileTheStartRefuses(t *testing.T) {
 		body, _ := h.lastBody()
 		wantKeysBody(t, body, rereadRefused, `[]`, `[]`, rereadDigest(bad), reasonKeysUnread)
 	}
+	// a file past the start's bound, of keys that would load, and a file
+	// gone: neither is read, so neither has a digest or an entry
 	_, n := h.lastBody()
+	over := append(both[:len(both)-1:len(both)-1], []byte(strings.Repeat(" ", maxKeySetBytes)+"}")...)
+	h.writeKeys(f, over)
+	if said := h.reread(); !strings.Contains(said, "reread: refused: "+reasonKeysUnread+": identity.keys: ") || !strings.Contains(said, "is larger than") {
+		t.Fatalf("stderr: %q", said)
+	}
 	if err := os.Remove(f.keysFile); err != nil {
 		t.Fatal(err)
 	}
 	if said := h.reread(); !strings.Contains(said, "reread: refused: "+reasonKeysUnread) {
 		t.Fatalf("stderr: %q", said)
 	}
-	if _, after := h.lastBody(); after != n || h.admits("k-old") != http.StatusOK {
-		t.Fatalf("a file gone: %d entries, then %d", n, after)
+	if _, after := h.lastBody(); after != n || h.admits("k-old") != http.StatusOK || h.admits("k-new") != http.StatusUnauthorized {
+		t.Fatalf("a file past the bound or gone: %d entries, then %d", n, after)
 	}
 	_, posture := h.raw(http.MethodGet, "/posture", "", "all")
 	if !strings.Contains(posture, "key file in force has SHA-256 "+rereadDigest(start)) || !strings.Contains(posture, "was refused: "+reasonKeysUnread) {
