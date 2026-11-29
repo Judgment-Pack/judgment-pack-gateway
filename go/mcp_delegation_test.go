@@ -344,10 +344,28 @@ func TestMCPPublicURLIsAVersion53Member(t *testing.T) {
 			t.Fatalf("%s at 53: %v", good, err)
 		}
 	}
-	for _, bad := range []string{"http://engine.example/mcp", "https://engine.example", "https://engine.example/mcp?x=1", "https://engine.example/mcp#f", "https://user@engine.example/mcp", "ftp://engine.example/mcp", "/mcp", "https:///mcp"} {
+	for _, bad := range []string{"http://engine.example/mcp", "https://engine.example", "https://engine.example/mcp?x=1", "https://engine.example/mcp#f", "https://user@engine.example/mcp", "ftp://engine.example/mcp", "/mcp", "https:///mcp",
+		"https://Engine.example/mcp", "https://engine.example:443/mcp", "http://127.0.0.1:80/mcp", "http://LOCALHOST:8788/mcp"} {
 		if _, err := at(mcpPublicURLVersion, bad); err == nil || !strings.Contains(err.Error(), "mcp.publicURL:") {
 			t.Fatalf("%s: %v", bad, err)
 		}
+	}
+}
+
+// The start hands the delegation service the configuration's mcp.publicURL,
+// and leaves it empty for a configuration with no delegation or no mcp
+// section.
+func TestTheStartWiresMCPPublicURLIntoTheDelegationService(t *testing.T) {
+	d := &delegationService{}
+	wireFrontURL(d, &mcpConfig{publicURL: "https://engine.example/mcp"})
+	if d.frontURL != "https://engine.example/mcp" {
+		t.Fatalf("frontURL %q", d.frontURL)
+	}
+	d = &delegationService{}
+	wireFrontURL(d, nil)
+	wireFrontURL(nil, &mcpConfig{publicURL: "https://engine.example/mcp"})
+	if d.frontURL != "" {
+		t.Fatalf("frontURL %q without an mcp section", d.frontURL)
 	}
 }
 

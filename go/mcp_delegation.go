@@ -31,19 +31,36 @@ import (
 // member by name.
 const mcpPublicURLVersion = "53"
 
+// wireFrontURL hands the delegation service the MCP server's URL, mcp.publicURL,
+// for a delegated call's proof (ADR-0069); the start calls it once, after the
+// delegation service is loaded.
+func wireFrontURL(d *delegationService, m *mcpConfig) {
+	if d != nil && m != nil {
+		d.frontURL = m.publicURL
+	}
+}
+
 // validPublicURL is what mcp.publicURL must be: an absolute https URL, or an
 // http URL of a loopback host, with a path and no user information, query
 // or fragment, spelled as it parses, since a proof's htu is compared with
-// it byte for byte.
+// it byte for byte: the host in lower case, and no port that is the
+// scheme's default (:443 for https, :80 for http), which a client leaves
+// out of the htu it signs.
 func validPublicURL(s string) error {
 	bad := fmt.Errorf("%q is not an absolute https URL, or an http URL of a loopback host, with a path and no user information, query or fragment", s)
 	u, err := url.Parse(s)
-	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(s, "?#") || u.String() != s {
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(s, "?#") || u.String() != s || u.Host != strings.ToLower(u.Host) {
 		return bad
 	}
 	switch {
 	case strings.HasPrefix(s, "https://"):
+		if u.Port() == "443" {
+			return bad
+		}
 	case strings.HasPrefix(s, "http://"):
+		if u.Port() == "80" {
+			return bad
+		}
 		host := u.Hostname()
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			return bad

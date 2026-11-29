@@ -95,7 +95,7 @@ Chosen: (a), (d) and (f), with (c) kept for a configuration without the member.
    it sends the request to: `htm` `POST`, and `htu` the front's URL. The operator writes that URL
    as `mcp.publicURL`, from engine version 53, exactly as clients write it behind any load
    balancer or proxy that terminates TLS. It is an absolute `https` URL, or an `http` URL of a
-   loopback host, with a path and no user information, query or fragment, spelled as it parses.
+   loopback host, with a path and no user information, query or fragment, spelled as it parses: the host in lower case, and no port that is the scheme's default (`:443` for `https`, `:80` for `http`), since a client leaves it out of the `htu` it signs.
    The signer reads it from the same file. `/acquire` accepts a proof whose `htu` is exactly that
    URL, beside one for its own URL as before. `/act` does not, since the front forwards to
    `/acquire` alone. Every other claim is held as before: `htm` the request's method, `iat`
