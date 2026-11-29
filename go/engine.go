@@ -198,8 +198,13 @@ import (
 // told so (ADR-0045, Amendment A2); under an earlier version it is
 // lowercase alone. Version 53 (identityTokenVersion) also admits
 // credentials.live.tokenStep's identityToken, an upstream bearer the
-// metadata server issues (ADR-0067). One key, delegatedScopeRuleVersion,
-// lists 53 below.
+// metadata server issues (ADR-0067). Version 53 (dropRootVersion;
+// root_drop.go) also adds engineUser: a signer started as root switches to
+// that user on every thread before anything else, keeping CAP_SETUID,
+// CAP_SETGID and CAP_KILL alone, its securebits locked, and is then held to
+// the non-root checks (ADR-0065). An earlier version refuses the member by
+// name, and it is refused beside rootSigner. One key,
+// delegatedScopeRuleVersion, lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -302,6 +307,9 @@ type engineConfig struct {
 	// kind keeps them at store and registry, as before the member. With it,
 	// store and registry are "".
 	storage *storageSpec
+	// engineUser is the user a signer started as root drops to
+	// (dropRootVersion, ADR-0065; root_drop.go); "" where none is named.
+	engineUser string
 }
 
 // mcpConfig is the `mcp` member (docs/design/mcp-server.md): where the MCP
@@ -546,7 +554,7 @@ var engineMembers = map[string]bool{
 	"mcp": false, "witness": false, "witnessedBy": false, "sandbox": false, "delegation": false,
 	"sealOpenAtStart": false, "signingKeyVersion": false, "signingPublicKey": false, "signingKeyAlgorithm": false, "acceptOtherHostsOverPlainHTTP": false, "measureSandboxAtStart": false,
 	"receiptSink": false, "retention": false, "keyHistoryVersion": false, "limits": false, "refusalJournal": false,
-	"approvalRecords": false,
+	"approvalRecords": false, "engineUser": false,
 }
 
 var platformMembers = map[string]bool{
@@ -774,6 +782,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		} else {
 			cfg.hostRuntime = true
 		}
+	}
+	if cfg.engineUser, err = parseEngineUser(obj, version, cfg.rootSigner); err != nil {
+		return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
 	}
 	listen, err := requireString(obj, "listen")
 	if err != nil {

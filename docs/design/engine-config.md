@@ -494,7 +494,9 @@ engine refuses to start under a configuration the isolation claim of
   startup that the separation between signer and adapters rests on the host, not on the
   configuration. The way to avoid it: run the signer as a user of its own holding
   `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` **as file capabilities on the gateway binary**,
-  which is what lets it switch adapters to their users;
+  which is what lets it switch adapters to their users; or, where the host strips file
+  capabilities, start it as root with `engineUser` (engine version 53, "A signer started as root
+  drops to the engine user", below), and it drops to that user before anything else;
 - a non-root signer holding **`CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`** in its effective
   or permitted set (a permitted capability is raised without any privilege gained), which read
   past every permission; or holding any **ambient** capability, which would survive the switch
@@ -3168,6 +3170,37 @@ ADR-0054 adds, from engine version 43 (`actScopeVersion` in `go/engine.go`):
 
 Below that version `scope` and `decisionRecords` are refused by name, and `dryRun` and `approvals`
 as members `/act` does not read, as before.
+
+## A signer started as root drops to the engine user (ADR-0065; engine version 53)
+
+`engineUser`, from version `53`, names the user a signer started as root runs as. It is for hosts
+that strip file capabilities from images, where the non-root layout cannot hold its three
+capabilities. A version below `53` refuses it by name. It is refused beside `rootSigner` (with it
+there is no root signer to accept, so `rootSigner` is not needed), and when it names `root`. At
+the start of `serve --config`, before anything but the configuration is read and before any
+goroutine of the gateway's runs, a signer started as root does this on every thread: keeps its
+capabilities across the switch; drops every capability but `CAP_SETUID`, `CAP_SETGID` and
+`CAP_KILL` from its bounding set; switches its groups, gid and uid to the user's; sets its
+effective and permitted sets to the three and empties its inheritable and ambient sets; and locks
+its securebits (noroot, no-setuid-fixup and keep-caps off, each locked). It then reads
+`/proc/self/status` and every thread's status back, and refuses to start unless each says the
+user's uid and gid four times, exactly the user's groups, the three in the effective, permitted
+and bounding sets, and nothing inheritable or ambient. The non-root checks above then run on it
+unchanged.
+
+The user must not have uid `0`, group `0` or group `0` among its groups, and must not be the MCP
+server's. A platform's user is refused after the drop as the signer's own. Started as another user
+than root, the signer must already be the engine user, and nothing is switched. The configuration
+is the one file read as root. It is read again after the drop, as the engine user, and the start
+goes on from that reading, which must name the same `engineUser`, so the configuration file and
+the directories on the way to it must be readable by the engine user. Root needs `CAP_SETPCAP`
+besides the three for the drop. The gateway is built without cgo, which the drop requires.
+
+The start says it in one line, `start: engineUser: dropped root to <user> (uid …, gid …, groups …)
+on all <n> threads …`. `/posture` and `gateway posture --config`, which drops as serve does when
+run as root, add `signer-root-drop` `enforced`, naming no account. This restores the start-time
+claim of the non-root layout, no more: a signer holding `CAP_SETUID` can still switch to any user,
+uid 0 included, which regains no capability but owns root's files.
 
 ## Resolved approval citations (ADR-0063; engine version 52)
 

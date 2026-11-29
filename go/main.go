@@ -580,8 +580,26 @@ func cmdServeEngine(args []string) int {
 		return 2
 	}
 	host := osEngineHost()
+	// engineUser (ADR-0065): a signer started as root drops to it first,
+	// on every thread, before any goroutine of the gateway's runs and
+	// before anything but the configuration is read; everything from here
+	// on, the configuration again included, is read as that user and held
+	// to the non-root checks.
+	dropped, engineUser, err := rootDropAtStart(args[0], host.euid, host.account)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "start:", err)
+		return 1
+	}
+	if dropped != nil {
+		host = osEngineHost()
+		startRootDrop = dropped
+	}
 	cfg, bindings, err := loadEngineConfig(args[0], host.account)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "start:", err)
+		return 1
+	}
+	if err := sameEngineUser(engineUser, cfg.engineUser); err != nil {
 		fmt.Fprintln(os.Stderr, "start:", err)
 		return 1
 	}
@@ -624,6 +642,9 @@ func cmdServeEngine(args []string) int {
 	}
 	for _, statement := range statements {
 		fmt.Fprintln(os.Stderr, "start:", statement)
+	}
+	if dropped != nil {
+		fmt.Fprintln(os.Stderr, "start:", dropped.startLine())
 	}
 	if sandboxLine != "" {
 		fmt.Fprintln(os.Stderr, "start:", sandboxLine)
