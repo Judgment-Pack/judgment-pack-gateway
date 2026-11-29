@@ -412,6 +412,10 @@ type identitySpec struct {
 	issuer   string
 	audience string
 	keys     string // an absolute path to a JSON Web Key Set
+	// keysNamed is keys as the configuration names it, where the start
+	// held the file's way and keys became the path it resolved to
+	// (version 53): what a re-read walks again (holdKeyFile)
+	keysNamed string
 	// callers is callerScopes (version 27); its zero value, the member
 	// absent, is checked with every subject "unscoped".
 	callers callerScopes
@@ -2366,6 +2370,17 @@ func engineRefusals(cfg *engineConfig, host engineHost) ([]string, error) {
 		}
 		cfg.storage.file = resolved
 	}
+	// The caller identity key file, from version 53, where a re-read reads
+	// it again (ADR-0064's amendment, F): its way is held as the seed's is,
+	// the file itself owned by root or the signer and written by its owner
+	// alone, and the path the start reads is the resolved one.
+	if versionAtLeast(cfg.version, platformRereadVersion) && cfg.identity != nil {
+		resolved, err := holdKeyFile(cfg.identity.keys, host)
+		if err != nil {
+			return nil, fmt.Errorf("identity.keys: %v", err)
+		}
+		cfg.identity.keysNamed, cfg.identity.keys = cfg.identity.keys, resolved
+	}
 	// The decision-record directory, whose records a write is held to: a
 	// record found there stands for one the runtime wrote only as far as
 	// nobody else could have written it there.
@@ -3042,9 +3057,14 @@ func loadIdentity(spec *identitySpec) (*identityConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity.keys: %v", err)
 	}
-	// the file and the digest of the bytes read: what an identity key
-	// re-read holds the key file to (identity_reread.go)
-	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers, keysPath: spec.keys, keysDigest: rereadDigest(data)}, nil
+	// the file as the configuration names it and the digest of the bytes
+	// read: what an identity key re-read holds the key file to
+	// (identity_reread.go)
+	named := spec.keys
+	if spec.keysNamed != "" {
+		named = spec.keysNamed
+	}
+	return &identityConfig{issuer: spec.issuer, audience: spec.audience, keys: keys, callers: spec.callers, keysPath: named, keysDigest: rereadDigest(data)}, nil
 }
 
 // loadEngineConfig reads and resolves a configuration file: the file, every

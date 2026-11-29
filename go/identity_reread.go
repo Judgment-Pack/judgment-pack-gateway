@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 )
 
@@ -25,19 +26,22 @@ const identityKeysRereadKind = "identity-keys-reread"
 // beside the platform re-read's reasonOneChange and reasonJournal.
 const (
 	reasonKeysUnread     = "the caller identity key file could not be read or does not load"
+	reasonKeysUntrusted  = "the caller identity key file, or the way to it, could be written by a user other than root and the signer"
 	reasonKeysEntryBound = "the entry would pass 4096 bytes: add or remove fewer keys per re-read"
 )
 
 // identityRereadReasons are the reasons an identity-keys-reread body may
 // give.
-var identityRereadReasons = map[string]bool{reasonKeysUnread: true, reasonOneChange: true, reasonJournal: true, reasonKeysEntryBound: true}
+var identityRereadReasons = map[string]bool{reasonKeysUnread: true, reasonKeysUntrusted: true, reasonOneChange: true, reasonJournal: true, reasonKeysEntryBound: true}
 
 // keyFileRead is the key file as one re-read read it: its bytes and their
-// SHA-256, or why it could not be read.
+// SHA-256, or why it could not be read; untrusted is why holdKeyFile
+// refused it, its bytes then read for their digest alone.
 type keyFileRead struct {
-	data   []byte
-	digest string
-	err    error
+	data      []byte
+	digest    string
+	err       error
+	untrusted error
 }
 
 // readKeyFile reads the key file as the start reads it (loadIdentity): a
@@ -48,6 +52,47 @@ func readKeyFile(path string) keyFileRead {
 		return keyFileRead{err: err}
 	}
 	return keyFileRead{data: data, digest: rereadDigest(data)}
+}
+
+// holdKeyFile holds the caller identity key file to the trusted-file rule,
+// at start and at each re-read from version 53 (ADR-0064's amendment, F):
+// its way as the seed's is held (trustedFile: each directory root's or the
+// signer's and written by its owner alone or sticky, each link root's or
+// the signer's), and the file the way arrives at owned by root or the
+// signer and written by its owner alone, so no other user can put a key
+// in it. It returns the path the way resolved to. A file not there is left
+// to the read, which refuses it as one that cannot be read.
+func holdKeyFile(path string, host engineHost) (string, error) {
+	resolved, err := trustedFile(path, host.euid, linkOwners{other: host.euid}, host)
+	if err != nil {
+		return "", err
+	}
+	owner, err := host.fileOwner(resolved)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return resolved, nil
+	case err != nil:
+		return "", fmt.Errorf("%s: %v", resolved, err)
+	case owner.uid != 0 && owner.uid != host.euid:
+		return "", fmt.Errorf("%s is owned by uid %d, neither root nor uid %d, so its owner could put a key in it", resolved, owner.uid, host.euid)
+	case owner.mode&0o022 != 0:
+		return "", fmt.Errorf("%s is writable beyond its owner (mode %04o), so another user could put a key in it; run: chmod go-w %s", resolved, owner.mode, resolved)
+	}
+	return resolved, nil
+}
+
+// readHeldKeyFile is the key file as a re-read reads it: held first, as
+// the start held it, then the file the way resolved to read. A file the
+// rule refuses is read for its digest alone, so the refusal's entry names
+// the bytes it refused; nothing in it is loaded.
+func (r *platformReread) readHeldKeyFile() keyFileRead {
+	resolved, err := holdKeyFile(r.keysPath, r.keysHost)
+	if err != nil {
+		k := readKeyFile(r.keysPath)
+		k.data, k.untrusted = nil, err
+		return k
+	}
+	return readKeyFile(resolved)
 }
 
 // keySetDiff is the key ids of next not in old (added) and of old not in
@@ -129,6 +174,9 @@ func (r *platformReread) identityChange(k *keyFileRead) (changed bool, refusal *
 	switch {
 	case k == nil:
 		return false, nil
+	case k.untrusted != nil:
+		// journaled where the file could be read for its digest
+		return false, &rereadRefusal{keys: true, reason: reasonKeysUntrusted, detail: fmt.Sprintf("identity.keys: %v", k.untrusted), digest: k.digest}
 	case k.err != nil:
 		// no digest: the refusal is said and on /posture, and not journaled
 		return false, &rereadRefusal{keys: true, reason: reasonKeysUnread, detail: fmt.Sprintf("identity.keys: %v", k.err)}

@@ -192,12 +192,14 @@ type platformReread struct {
 	// watcher runs again only once the file's digest is another
 	seen string
 
-	// keysPath is the caller identity key file the start read
-	// (identity.keys), "" where the gateway read none; keysDigest and
-	// keysCount are the key set in force's file digest and key count, and
-	// seenKeys the key file's digest the last re-read read (ADR-0064's
-	// amendment)
+	// keysPath is the caller identity key file the start read, as
+	// identity.keys names it, "" where the gateway read none; keysHost is
+	// what each re-read holds its way and the file to (holdKeyFile);
+	// keysDigest and keysCount are the key set in force's file digest and
+	// key count, and seenKeys the key file's digest the last re-read read
+	// (ADR-0064's amendment)
 	keysPath             string
+	keysHost             engineHost
 	keysDigest, seenKeys string
 	keysCount            int
 
@@ -292,7 +294,7 @@ func newPlatformReread(cfg engineConfig) *platformReread {
 		return nil
 	}
 	host := osEngineHost()
-	r := &platformReread{path: cfg.configPath, account: host.account, stamp: nowStamp, ctx: context.Background(),
+	r := &platformReread{path: cfg.configPath, account: host.account, keysHost: host, stamp: nowStamp, ctx: context.Background(),
 		start: func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
 			_, sources, err := engineStart(c, b, host)
 			return sources, err
@@ -477,7 +479,7 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	// amendment); its digest is seen as the configuration file's is
 	var keyFile *keyFileRead
 	if r.keysPath != "" {
-		k := readKeyFile(r.keysPath)
+		k := r.readHeldKeyFile()
 		if k.err == nil {
 			r.seenKeys = k.digest
 		}

@@ -449,15 +449,16 @@ func TestTheIdentityKeysRereadBodyLoads(t *testing.T) {
 		body *vObject
 		want bool
 	}{
-		"applied":           {identityRereadBody(rereadApplied, []string{"a", "b"}, []string{"b", "c"}, digest, ""), true},
-		"refused":           {identityRereadBody(rereadRefused, nil, nil, digest, reasonOneChange), true},
-		"out of order":      {identityRereadBody(rereadApplied, []string{"b", "a"}, nil, digest, ""), false},
-		"twice":             {identityRereadBody(rereadApplied, []string{"a", "a"}, nil, digest, ""), false},
-		"empty id":          {identityRereadBody(rereadApplied, []string{""}, nil, digest, ""), false},
-		"reason applied":    {identityRereadBody(rereadApplied, nil, nil, digest, reasonOneChange), false},
-		"no reason":         {identityRereadBody(rereadRefused, nil, nil, digest, ""), false},
-		"platform's reason": {identityRereadBody(rereadRefused, nil, nil, digest, reasonChanged), false},
-		"short digest":      {identityRereadBody(rereadApplied, nil, nil, digest[:63], ""), false},
+		"applied":            {identityRereadBody(rereadApplied, []string{"a", "b"}, []string{"b", "c"}, digest, ""), true},
+		"refused":            {identityRereadBody(rereadRefused, nil, nil, digest, reasonOneChange), true},
+		"refused, untrusted": {identityRereadBody(rereadRefused, nil, nil, digest, reasonKeysUntrusted), true},
+		"out of order":       {identityRereadBody(rereadApplied, []string{"b", "a"}, nil, digest, ""), false},
+		"twice":              {identityRereadBody(rereadApplied, []string{"a", "a"}, nil, digest, ""), false},
+		"empty id":           {identityRereadBody(rereadApplied, []string{""}, nil, digest, ""), false},
+		"reason applied":     {identityRereadBody(rereadApplied, nil, nil, digest, reasonOneChange), false},
+		"no reason":          {identityRereadBody(rereadRefused, nil, nil, digest, ""), false},
+		"platform's reason":  {identityRereadBody(rereadRefused, nil, nil, digest, reasonChanged), false},
+		"short digest":       {identityRereadBody(rereadApplied, nil, nil, digest[:63], ""), false},
 	} {
 		if got := loads(c.body); got != c.want {
 			t.Errorf("%s: loads %v, want %v", name, got, c.want)

@@ -587,7 +587,10 @@ engine refuses to start under a configuration the isolation claim of
   `"accepted"` for it: make the directory and what is in it writable by its owner alone (`chmod
   -R go-w`);
 - the seed file's own checks, as for any `serve`: a regular file, owned by the signer, readable
-  by nobody else.
+  by nobody else;
+- from version 53, the caller identity key file `identity.keys` names: its way held as the
+  seed's, and the file owned by root or the signer, writable by its owner alone (`chmod go-w`),
+  since a re-read reads it again (ADR-0064's amendment, F).
 
 What these checks establish, and no more: every adapter runs as a user that is neither root nor
 the signer nor another platform's; as the owners and modes stood when the engine started, no
@@ -3198,9 +3201,15 @@ copy over it.
   added, one gone is removed, and one whose key or algorithm changed is both removed and added.
 - **The checks.** The file is read as at start, no more and no less: a regular file, at most 1 MiB,
   a JSON Web Key Set whose every key has the form the start reads (`identity`, above), each key id
-  once, and at least one key. The start holds the file to no owner or mode, and neither does the
-  re-read. A file that cannot be read or does not load, a half-written one among them, refuses the
-  re-read whatever else changed, and the keys in force stay.
+  once, and at least one key. A file that cannot be read or does not load, a half-written one among
+  them, refuses the re-read whatever else changed, and the keys in force stay.
+- **Who may write it.** From version 53 the start and each re-read hold the key file to the rule the
+  seed's way is held to: every directory on its way root's or the signer's and written by its owner
+  alone or sticky, every link on it root's or the signer's, and the file owned by root or the
+  signer with no group or other write (`chmod go-w`). The start refuses a file that fails it; a
+  re-read is refused (`the caller identity key file, or the way to it, could be written by a user
+  other than root and the signer`), journaled where the file reads, and the keys in force stay.
+  Below 53 the file is held to no owner or mode, as before.
 - **One change per re-read.** A key file changed beside the signing key, the platforms or any other
   member of the configuration file is refused (`one change per re-read`): change one, re-read, then
   the other. A key file changed alone runs on the filesystem kind, on PostgreSQL and beside a

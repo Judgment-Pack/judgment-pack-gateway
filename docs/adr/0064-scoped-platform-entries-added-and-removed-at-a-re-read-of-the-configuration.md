@@ -52,8 +52,7 @@ fetches the issuer's key set and writes the file.
   the parser of everything the gateway signs, with every key's form (a key id; RSA of 2048 bits
   or more, P-256 or Ed25519; a `use`, `key_ops` and `alg` that allow verifying), each key id once,
   and a set of no key refused. Its path was held to an absolute, clean path when the configuration
-  was read. The start holds the key file to no owner and no mode, and the re-read holds it to none
-  either.
+  was read. From 53 the start and each re-read also hold it to the trusted-file rule (F).
 - A key file that cannot be read, or does not load, refuses the re-read whatever else changed,
   since the re-read cannot tell whether it changed. The keys in force stay. A file read half
   written is one that does not load.
@@ -95,8 +94,9 @@ fetches the issuer's key set and writes the file.
     each once in its array; an id may be in both, where its key was replaced;
   - `keyFile`: the SHA-256 of the key file read, 64 lowercase hexadecimal characters;
   - `reason`: present exactly where `outcome` is `"refused"`, and one of
-    `the caller identity key file could not be read or does not load`, `one change per re-read`,
-    `the operator journal entry could not be appended` and
+    `the caller identity key file could not be read or does not load`,
+    `the caller identity key file, or the way to it, could be written by a user other than root and
+    the signer`, `one change per re-read`, `the operator journal entry could not be appended` and
     `the entry would pass 4096 bytes: add or remove fewer keys per re-read`.
 - It holds no key: no modulus, exponent, coordinate or public key.
 - The entry of an applied re-read is appended durably before the swap, by section 8's path on
@@ -130,6 +130,14 @@ fetches the issuer's key set and writes the file.
 - No key is fetched over the network.
 - `gateway mcp` reads the key file at its start alone, as it reads the configuration (section 2,
   D11): a running `gateway mcp` verifies against the keys its start read until it is restarted.
+- From 53 the start and each re-read hold the key file to the trusted-file rule the seed's way is
+  held to (`holdKeyFile`, by `trustedFile`): every directory on its way root's or the signer's and
+  written by its owner alone or sticky, every link on it root's or the signer's, and the file it
+  arrives at owned by root or the signer, with no group or other write. The start refuses a file
+  that fails it, and a re-read is refused with the second reason of D, journaled where the file
+  can be read for its digest, the keys in force unchanged. The start reads the path its way
+  resolved to; each re-read walks the path named again. Below 53 the file is held to no owner and
+  no mode, as before.
 - The gate is engine version 53, `platformRereadVersion`; no version is added. Below 53 the key
   file is read once, at start, as before.
 
@@ -383,9 +391,10 @@ appended best effort as every refused re-read's entry is (section 8).
   rewritten in place between two reads is re-read as it then is.
 - A refused re-read's journal entry is best effort; a refusal whose entry could not be appended is
   on stderr alone.
-- The key file is held at a re-read to what the start holds it to, which is no owner and no mode
-  (the amendment, A). An operator job that writes it should write the whole file and rename it into
-  place; a file read half written is refused, and read again once it changes.
+- The key file is held at a re-read to what the start holds it to (the amendment, A and F): the
+  trusted-file rule says who could have written it, not that what they wrote is right. An operator
+  job that writes it should write the whole file and rename it into place; a file read half written
+  is refused, and read again once it changes.
 
 ## Tests
 
@@ -410,3 +419,7 @@ refused digest; a call in flight across a removal completing, verifications acro
 under `-race`) and `engineToken`'s two verifications held to one set; version 52 reading the file
 at start alone; the body as gateway verify reads it; and on PostgreSQL the entry inserted, and an
 insert that loses its ordinal thrice refusing with the keys unchanged.
+`go/identity_keys_trusted_test.go` holds F's trusted-file rule: a key file its group or every user
+may write, another user's, and one under a directory its group may write refused at start at 53
+and started at 52; and a group-writable, a world-writable and another user's key file refused at a
+re-read, journaled, with the keys in force unchanged, the same bytes applying once held.

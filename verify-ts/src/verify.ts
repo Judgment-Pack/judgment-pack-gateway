@@ -1972,6 +1972,7 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
 // the gateway writes them (go/identity_reread.go).
 const identityRereadReasons: ReadonlySet<string> = new Set([
   "the caller identity key file could not be read or does not load",
+  "the caller identity key file, or the way to it, could be written by a user other than root and the signer",
   "one change per re-read",
   "the operator journal entry could not be appended",
   "the entry would pass 4096 bytes: add or remove fewer keys per re-read",
