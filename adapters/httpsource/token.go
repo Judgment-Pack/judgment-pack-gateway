@@ -73,6 +73,10 @@ type TokenStep struct {
 	X5TS256            string
 	Algorithm          string
 	Scope              string
+	// IdentityAudience is an identity token step's audience (ADR-0067): the
+	// token asked of the metadata server for it is itself the bearer, and
+	// every other member is empty (identity.go).
+	IdentityAudience string
 }
 
 // TokenFailure is a token step that did not produce, or could not use, an
@@ -163,6 +167,9 @@ var (
 // credential is read: the endpoint https or loopback http, as the source's
 // endpoint is held, and exactly one kind of assertion.
 func holdTokenStep(t *TokenStep) (*url.URL, error) {
+	if t.IdentityAudience != "" {
+		return nil, holdIdentityStep(t)
+	}
 	endpoint, err := endpointOf(t.Endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("--token-endpoint: %v", err)
@@ -252,7 +259,10 @@ type tokenSigner struct {
 	// delegated is a step whose assertion the credentials API signs
 	// (delegated.go).
 	delegated bool
-	material  []byte
+	// identity is an identity token step's audience (identity.go): the
+	// token asked for it is the bearer, and no token request is made.
+	identity string
+	material []byte
 }
 
 // readTokenCredential reads the step's credential: the PKCS#8 key under
@@ -265,6 +275,9 @@ type tokenSigner struct {
 // reads no token here -- it is asked for when one is requested -- and its
 // seal's material is the credentials member sealKey, of at least 32 bytes.
 func readTokenCredential(t *TokenStep, members map[string]string) (*tokenSigner, error) {
+	if t.IdentityAudience != "" {
+		return identityCredential(t, members)
+	}
 	if t.ServiceAccount != "" {
 		// No key is read: the credentials API signs. The seal's material is
 		// sealKey, as a metadata step's is.
@@ -572,6 +585,9 @@ func sealAAD(cfg Config) []byte {
 	if t.Algorithm != "" {
 		words = append(words, "assertion-alg", t.Algorithm)
 	}
+	if t.IdentityAudience != "" {
+		words = append(words, "identity-token", t.IdentityAudience)
+	}
 	out, _ := json.Marshal(words)
 	return out
 }
@@ -662,6 +678,14 @@ func tokenFor(ctx context.Context, cfg Config, signer *tokenSigner, secrets *[]s
 // obtain makes the assertion -- for a metadata step, asks the metadata
 // server for it -- and the token request.
 func obtain(ctx context.Context, cfg Config, signer *tokenSigner, secrets *[]string) (obtainedToken, error) {
+	if signer.identity != "" {
+		obtained, err := identityObtained(ctx, signer.identity, time.Now())
+		if err != nil {
+			return obtainedToken{}, err
+		}
+		*secrets = append(*secrets, obtained.value)
+		return obtained, nil
+	}
 	var assertion string
 	var err error
 	if signer.delegated {

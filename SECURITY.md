@@ -342,6 +342,12 @@ the compute's own identity, not a file the platform's user holds, so every proce
 can ask for an identity token and the separation by the platform's user above does not hold for
 that credential; its access token is sealed under the credentials file's `sealKey` instead,
 which the adapter checks at the source's first acquisition, not the engine at load.
+A token step whose identity token is itself the upstream bearer (`identityToken`, engine
+configuration version 53; gateway #645;
+[ADR-0067](docs/adr/0067-an-upstream-bearer-is-an-identity-token-from-the-metadata-server.md)),
+for an http source or a remote mcp server, presents the compute's identity as well, so the same
+holds: every process on that compute can ask for a token of any audience. The live credentials
+file holds `sealKey` alone, so no member of it supplies a bearer beside the token.
 A token step whose assertion the service account credentials API signs (`signedBy`, engine
 configuration version 33; gateway #503;
 [ADR-0045](docs/adr/0045-a-delegated-subject-token-signed-by-the-credentials-api.md)) holds no
