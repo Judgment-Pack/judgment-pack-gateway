@@ -425,6 +425,12 @@ type gatewayService struct {
 	// tokens are the sealed tokens of the sources with a token step
 	// (token_step.go), in memory only.
 	tokens tokenCache
+	// served is the set a platform re-read swapped in (platform_reread.go):
+	// the sources, the scopes' stores and the limits in force; nil until
+	// one applied, and sources, scoped and limits are read. reread is the
+	// re-read itself, nil below platformRereadVersion.
+	served atomic.Pointer[servedSet]
+	reread *platformReread
 }
 
 // startHook runs between making the store and opening the registry; a test
@@ -646,7 +652,11 @@ func (g *gatewayService) storeFor(scope string) (*store, error) {
 		}
 		return g.store, nil
 	}
-	st, opened := g.scoped[scope]
+	scoped := g.scoped
+	if s := g.served.Load(); s != nil {
+		scoped = s.scoped
+	}
+	st, opened := scoped[scope]
 	if !opened {
 		// the views are opened at the start for every source's scope
 		return nil, errors.New("the store holds no view of the source's scope identifier")
@@ -1250,7 +1260,7 @@ func (g *gatewayService) reachesEverySource(reach scopeReach) bool {
 	if reach.every {
 		return true
 	}
-	for _, spec := range g.sources {
+	for _, spec := range g.sourcesNow() {
 		if !reach.holds(spec.scope) {
 			return false
 		}
@@ -1321,7 +1331,7 @@ func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
-	spec, known := g.sources[source]
+	spec, known := g.sourcesNow()[source]
 	if !known || strings.HasSuffix(source, "/write") {
 		// A write source is the executor's alone (executor.md): a read
 		// that writes is not a read, and /acquire names no such source.
@@ -2578,7 +2588,10 @@ func (g *gatewayService) publicKeyDocument() map[string]any {
 // handler is the gateway's routes under its request limits (ADR-0057;
 // limits_serve.go): the routes alone where none are configured.
 func (g *gatewayService) handler() http.Handler {
-	return g.limitedHandler(g.routes())
+	// from platformRereadVersion every request is counted against the set
+	// it was admitted under, so a removal's teardown waits for it
+	// (platform_reread.go); below it, as before
+	return g.reread.heldHandler(g.limitedHandler(g.routes()))
 }
 
 func (g *gatewayService) routes() http.Handler {
@@ -2775,11 +2788,15 @@ func (g *gatewayService) routes() http.Handler {
 	// identifier (ADR-0026): /acquire reads a scope member only then, and a
 	// gateway fixing none reads it as any member it does not know, as it did
 	// before the member existed.
-	scoped := false
-	for _, spec := range g.sources {
-		if spec.scope != "" {
-			scoped = true
+	// read at each request: a platform re-read may add or remove the
+	// platforms fixed to one (platform_reread.go)
+	scopedNow := func() bool {
+		for _, spec := range g.sourcesNow() {
+			if spec.scope != "" {
+				return true
+			}
 		}
+		return false
 	}
 	// presented holds a chain the caller sends beside its credential to the
 	// bound chain, byte for byte (step 0); a chain sent with anything but a
@@ -2823,7 +2840,7 @@ func (g *gatewayService) routes() http.Handler {
 		limitBodyTo(w, r, g.maxRequest)
 		noteRefusal(w, "body")
 		allowed := members(acquireRequestMembers, "delegation")
-		if scoped {
+		if scopedNow() {
 			allowed = withMember(allowed, "scope")
 		}
 		body, err := requestMembers(r.Body, allowed)
@@ -2867,7 +2884,7 @@ func (g *gatewayService) routes() http.Handler {
 		// hold, and before it and everything after it: a request whose
 		// scope is not established is charged to no scope, and is refused
 		// by that check as before
-		if spec, known := g.sources[source]; !one && known && !strings.HasSuffix(source, "/write") &&
+		if spec, known := g.sourcesNow()[source]; !one && known && !strings.HasSuffix(source, "/write") &&
 			requireSession(session) == nil && acquisitionHeld(spec, scope, g.reachOf(who)) {
 			if err := chargeRequest(r, who, limitScopeKey(spec.scope)); err != nil {
 				writeLimitFailure(w, err, "")
@@ -3123,7 +3140,7 @@ func (g *gatewayService) routes() http.Handler {
 		// configuration fixes some source to a scope identifier (ADR-0041)
 		noteRefusal(w, "body")
 		allowed := sealRequestMembers
-		if scoped {
+		if scopedNow() {
 			allowed = withMember(allowed, "scope")
 		}
 		body, err := requestMembers(r.Body, allowed)
@@ -3208,7 +3225,7 @@ func (g *gatewayService) routes() http.Handler {
 		// removed from the configuration, once its verdict is made, and a
 		// verdict covering one is refused with the same answer.
 		reach := g.reachOf(who)
-		if !reach.every && (scoped || !reach.none) {
+		if !reach.every && (scopedNow() || !reach.none) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": reachRefusalVerify})
 			return
 		}
@@ -3299,7 +3316,7 @@ func (g *gatewayService) routes() http.Handler {
 		if !ok {
 			return
 		}
-		in := postureInput{configured: true, seed: g.seedPath, sources: g.sources, public: true,
+		in := postureInput{configured: true, seed: g.seedPath, sources: g.sourcesNow(), public: true,
 			listener:     listenerReach{loopback: boundToLoopback(g.listening), authenticated: g.identity != nil},
 			callerScopes: callerScopesMode(g.identity)}
 		// With caller scopes checked, the report is of the sources the
@@ -3312,9 +3329,9 @@ func (g *gatewayService) routes() http.Handler {
 		if g.delegation != nil {
 			in.delegation = &delegationPosture{bearerReadOnly: g.delegation.bearerReadOnly, readVersions: g.delegation.readVersions(), scopeBinding: g.delegation.bindsSomeScope()}
 		}
-		if g.limits != nil {
+		if limits := g.limitsNow(); limits != nil {
 			// the count is of no scope, and every caller reads it
-			in.limits = g.limits
+			in.limits = limits
 			in.sharedLimits = g.limiter.sharedState()
 			in.refusalJournal = g.refusalConfig
 			n := g.limiter.unauthenticatedRefusals()
@@ -3325,6 +3342,9 @@ func (g *gatewayService) routes() http.Handler {
 		if g.store != nil && g.store.signing != nil {
 			in.signing = signingPostureOf(g.store.signing.key())
 		}
+		// from platformRereadVersion, the configuration in force and the
+		// last re-read (platform_reread.go)
+		in.configuration = g.reread.postureLines(in.reach == nil)
 		report := hostPosture(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(report.canonical())

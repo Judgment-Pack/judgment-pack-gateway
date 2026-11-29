@@ -149,7 +149,7 @@ func (g *gatewayService) oneScopeOf(who *caller) (string, bool) {
 // reachedScopeKeys are the scope keys of every source a reach takes.
 func (g *gatewayService) reachedScopeKeys(reach scopeReach) []string {
 	var keys []string
-	for key := range limitScopeKeys(reachedSources(g.sources, reach)) {
+	for key := range limitScopeKeys(reachedSources(g.sourcesNow(), reach)) {
 		keys = append(keys, key)
 	}
 	return keys

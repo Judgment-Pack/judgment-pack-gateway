@@ -47,6 +47,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -143,7 +144,10 @@ type sharedCount struct {
 	bound, probeEvery time.Duration
 	// due holds each scope whose batch is to be refilled, once: a scope is
 	// sent only while its pending flag is down, so it never fills
-	due    chan *sharedScope
+	due chan *sharedScope
+	// scopes are the limited scopes; a platform re-read adds and removes
+	// them under mu (platform_reread.go), and every walk reads them under it
+	mu     sync.Mutex
 	scopes []*sharedScope
 
 	// the run, from shareOn to stopShared
@@ -180,6 +184,10 @@ type sharedScope struct {
 	// again, in nanoseconds: the Retry-After of a refusal
 	wait atomic.Int64
 
+	// gone is up once a platform re-read removed the scope: the refill
+	// leases it no more (platform_reread.go)
+	gone atomic.Bool
+
 	// the values split by the live instances (E1 to E3)
 	most       atomic.Int64
 	callerMost atomic.Int64
@@ -198,28 +206,83 @@ func newSharedCount(l *requestLimiter, entries map[string]limitEntry) *sharedCou
 		if s == nil {
 			continue
 		}
-		scope := ""
-		if key != unscopedMarker {
-			scope = key
-		}
-		sh := &sharedScope{count: c, s: s, row: pgRowScope(scope), scope: e.scope, perCaller: e.perCaller}
-		if g := gcraOf(e.scope); g != nil {
-			sh.batch = sharedBatchOf(e.scope)
-			sh.interval = (g.interval + int64(time.Microsecond) - 1) / int64(time.Microsecond)
-			sh.room = int64(e.scope.burst) * sh.interval
-		}
-		s.shared = sh
-		c.scopes = append(c.scopes, sh)
+		c.scopes = append(c.scopes, c.newScope(key, e, s))
 	}
-	c.due = make(chan *sharedScope, len(c.scopes)+1)
+	// room for the scopes a platform re-read adds (platform_reread.go); a
+	// hand-off that finds it full is made again by the next request
+	c.due = make(chan *sharedScope, len(c.scopes)+1+sharedRereadRoom)
 	return c
+}
+
+// sharedRereadRoom is the hand-offs the refill's channel holds beyond the
+// start's scopes.
+const sharedRereadRoom = 64
+
+// newScope is the shared part of s, the limited scope of key and entry e.
+func (c *sharedCount) newScope(key string, e limitEntry, s *scopeLimiter) *sharedScope {
+	scope := ""
+	if key != unscopedMarker {
+		scope = key
+	}
+	sh := &sharedScope{count: c, s: s, row: pgRowScope(scope), scope: e.scope, perCaller: e.perCaller}
+	if g := gcraOf(e.scope); g != nil {
+		sh.batch = sharedBatchOf(e.scope)
+		sh.interval = (g.interval + int64(time.Microsecond) - 1) / int64(time.Microsecond)
+		sh.room = int64(e.scope.burst) * sh.interval
+	}
+	s.shared = sh
+	return sh
+}
+
+// scopesNow is the limited scopes as they stand.
+func (c *sharedCount) scopesNow() []*sharedScope {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.scopes)
+}
+
+// prepareScope is a scope a platform re-read adds, made ready before the swap: its values split by the
+// live instances, its row made and its first batch leased as the start
+// leases each scope's: a lease that fails leaves the instance counting
+// alone, as at the start, and is no refusal (platform_reread.go).
+func (c *sharedCount) prepareScope(sh *sharedScope) {
+	live := int(max(1, c.live.Load()))
+	split := splitValues(sh.scope, live)
+	sh.most.Store(int64(split.inFlight))
+	sh.alone.Store(gcraOf(split))
+	if sh.perCaller != nil {
+		callers := splitValues(*sh.perCaller, live)
+		sh.callerMost.Store(int64(callers.inFlight))
+		sh.callerRate.Store(gcraOf(callers))
+	}
+	if sh.batch == 0 || c.rates == nil {
+		return
+	}
+	if err := c.rates.makeRow(sh.row); err != nil {
+		c.unreachable(err)
+		return
+	}
+	sh.pending.Store(true)
+	c.lease(sh)
+}
+
+// swapScopes adds added to the walks of the refill and takes removed out,
+// in one step; a scope taken out is leased no more.
+func (c *sharedCount) swapScopes(added, removed []*sharedScope) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, sh := range removed {
+		sh.gone.Store(true)
+		c.scopes = slices.DeleteFunc(c.scopes, func(x *sharedScope) bool { return x == sh })
+	}
+	c.scopes = append(c.scopes, added...)
 }
 
 // setLive splits every scope's values by live instances.
 func (c *sharedCount) setLive(live int) {
 	live = max(1, live)
 	c.live.Store(int64(live))
-	for _, sh := range c.scopes {
+	for _, sh := range c.scopesNow() {
 		split := splitValues(sh.scope, live)
 		sh.most.Store(int64(split.inFlight))
 		sh.alone.Store(gcraOf(split))
@@ -345,7 +408,7 @@ func (l *requestLimiter) shareOn(rates sharedRates, live int) string {
 func (c *sharedCount) leaseAll(rows bool) {
 	began := sharedSince()
 	rated, leased := 0, 0
-	for _, sh := range c.scopes {
+	for _, sh := range c.scopesNow() {
 		if sh.batch == 0 {
 			continue
 		}
@@ -464,6 +527,11 @@ func (c *sharedCount) fallback(why string, slow bool) {
 // refill tops the scope's batch up to b, by one lease, where it is at half
 // or less.
 func (c *sharedCount) refill(sh *sharedScope) {
+	if sh.gone.Load() {
+		sh.asked.Store(0)
+		sh.pending.Store(false)
+		return
+	}
 	if !sh.low() {
 		sh.asked.Store(0)
 		c.settle(sh)

@@ -141,6 +141,9 @@ type postureInput struct {
 	// refusals, given to every caller; nil, as gateway posture has, leaves
 	// it out.
 	unauthenticated *int64
+	// configuration is the configuration line a serving gateway of
+	// platformRereadVersion or later adds (platform_reread.go); nil adds none
+	configuration []postureLine
 }
 
 // signingPosture is what posture reads of a key service's signer: the key
@@ -363,7 +366,7 @@ func hostPosture(in postureInput) postureReport {
 		seedPosture(in),
 		programConfinementPosture(programs),
 		listenerPosture(in),
-	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(readOnlyCredentialsLines(in.sources), signingKeyLines(in.signing)...), append(requestLimitsLines(in), refusalJournalLines(in)...)...)...)...),
+	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(readOnlyCredentialsLines(in.sources), signingKeyLines(in.signing)...), append(append(requestLimitsLines(in), refusalJournalLines(in)...), in.configuration...)...)...)...),
 		readOnly: readOnlySourcePostures(in.sources)}
 	if in.limits != nil {
 		report.limits = limitsPosture(in)

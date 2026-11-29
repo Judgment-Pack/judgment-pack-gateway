@@ -188,7 +188,7 @@ import (
 // resolved there before anything is sent, and the receipt says so
 // (ADR-0063). An earlier version refuses the member by name, and a
 // configuration without it reads every citation as a claim, as before.
-const engineVersion = approvalRecordsVersion
+const engineVersion = platformRereadVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -199,7 +199,7 @@ const engineVersion = approvalRecordsVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, platformRereadVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -221,6 +221,10 @@ const maxEngineConfigBytes = 1 << 20
 
 type engineConfig struct {
 	configPath string // internal path for approval-bound adapter snapshot arguments
+	// document is the file's bytes as read, which a platform re-read
+	// (platformRereadVersion, platform_reread.go) holds the file read
+	// again to; nil where the configuration was not read from a file
+	document []byte
 	// retention is the retention member (retentionVersion, retain.go); nil
 	// when the configuration carries none, and nothing is removed by age.
 	retention *retentionConfig
@@ -3038,11 +3042,18 @@ func loadEngineConfig(path string, account func(name string) (int, string, error
 	if err != nil {
 		return engineConfig{}, nil, fmt.Errorf("engine configuration: %v", err)
 	}
+	return loadEngineConfigBytes(path, data, account)
+}
+
+// loadEngineConfigBytes is loadEngineConfig of the bytes data read from
+// path: the bytes a platform re-read digests are the bytes it parses.
+func loadEngineConfigBytes(path string, data []byte, account func(name string) (int, string, error)) (engineConfig, map[string]binding, error) {
 	cfg, err := parseEngineConfig(data)
 	if err != nil {
 		return engineConfig{}, nil, err
 	}
 	cfg.configPath, _ = filepath.Abs(path)
+	cfg.document = data
 	bindings, err := resolveEngineConfig(&cfg, account)
 	if err != nil {
 		return engineConfig{}, nil, err

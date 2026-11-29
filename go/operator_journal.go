@@ -142,6 +142,49 @@ var operatorBodies = map[string]map[string]bool{
 	// --unscoped (gateway #611): the journal of the sources of no scope,
 	// named by both members, which are required here
 	refusalJournalResetKind: {"by": true, "refusalJournalBytes": true, "refusalJournalDigest": true},
+	// a platform re-read (ADR-0064 §8): its outcome, the platforms it added
+	// and removed, the file's digest, and on a refusal its reason
+	platformRereadKind: {"outcome": true, "added": true, "removed": true, "config": true, "reason": false},
+}
+
+// rereadPlatforms is whether v is a re-read body's added or removed: an
+// array of exactly {platform, scope} objects, each platform a name of the
+// form the journal reads (rereadPlatformForm) and each scope a scope
+// identifier, in platform byte order with no name twice.
+func rereadPlatforms(v value) bool {
+	items, isArray := v.(vArray)
+	if !isArray {
+		return false
+	}
+	previous := ""
+	for i, item := range items {
+		obj, isObject := item.(*vObject)
+		if !isObject || !exactMembers(obj, map[string]bool{"platform": true, "scope": true}) || !scopeMember(obj, "scope") {
+			return false
+		}
+		name, ok := memberString(obj, "platform")
+		if !ok || !rereadPlatformForm(name) || i > 0 && name <= previous {
+			return false
+		}
+		previous = name
+	}
+	return true
+}
+
+// rereadPlatformForm is the form a platform name has in a re-read body, as
+// gateway verify and verify-ts both read it: 1 to 256 bytes, no "/", "="
+// or character below U+0020 or U+007F, and no leading or trailing space.
+// The engine's own check of a name (validPlatformName) is narrower.
+func rereadPlatformForm(name string) bool {
+	if len(name) == 0 || len(name) > 256 || strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '=' {
+			return false
+		}
+	}
+	return true
 }
 
 func hexMember(obj *vObject, name string, n int) (string, bool) {
@@ -285,10 +328,26 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			var n int64
 			n, holds = recordCount(body, name)
 			holds = holds && n > 0
-		case "refusalJournalDigest":
+		case "refusalJournalDigest", "config":
 			_, holds = hexMember(body, name, 64)
+		case "outcome":
+			outcome, _ := memberString(body, name)
+			holds = outcome == rereadApplied || outcome == rereadRefused
+		case "added", "removed":
+			v, _ := body.get(name)
+			holds = rereadPlatforms(v)
+		case "reason":
+			reason, _ := memberString(body, name)
+			holds = rereadReasons[reason]
 		}
 		if !holds {
+			return false
+		}
+	}
+	// a re-read gives its reason exactly where it was refused (ADR-0064 §8)
+	if kind == platformRereadKind {
+		outcome, _ := memberString(body, "outcome")
+		if _, withReason := body.get("reason"); withReason != (outcome == rereadRefused) {
 			return false
 		}
 	}

@@ -1960,7 +1960,70 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // --unscoped (gateway #611): the journal of the sources of no scope, named
   // by both members, which are required here
   ["refusal-journal-reset", new Map([["by", true], ["refusalJournalBytes", true], ["refusalJournalDigest", true]])],
+  // a platform re-read (ADR-0064 section 8): its outcome, the platforms it
+  // added and removed, the file's digest, and on a refusal its reason
+  ["platform-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["config", true], ["reason", false]])],
 ]);
+
+// The fixed sentences a refused platform re-read gives as its reason, as
+// the gateway writes them (go/platform_reread.go).
+const rereadReasons: ReadonlySet<string> = new Set([
+  "the configuration file could not be read or does not load",
+  "one change per re-read",
+  "a platform entry that stays changed",
+  "a member outside platforms changed",
+  "the added platforms did not pass the start's checks",
+  "an added scope could not be set up",
+  "the operator journal entry could not be appended",
+  "the added scope identifiers could not be recorded",
+  "the operator journal entry would be past its bound",
+]);
+
+// rereadPlatformForm is the form a platform name has in a re-read body, as
+// gateway verify reads it: 1 to 256 bytes, no "/", "=" or character below
+// U+0020 or U+007F, and no leading or trailing space.
+function rereadPlatformForm(name: string): boolean {
+  const bytes = Buffer.byteLength(name, "utf8");
+  if (bytes === 0 || bytes > 256 || name.startsWith(" ") || name.endsWith(" ")) {
+    return false;
+  }
+  for (const ch of name) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (c < 0x20 || c === 0x7f || ch === "/" || ch === "=") {
+      return false;
+    }
+  }
+  return true;
+}
+
+// rereadPlatforms is whether v is a re-read body's added or removed: an
+// array of exactly {platform, scope} objects in platform byte order, no
+// name twice.
+function rereadPlatforms(v: Value): boolean {
+  if (v.type !== "array") {
+    return false;
+  }
+  let previous: Buffer | undefined;
+  for (const item of v.items) {
+    if (item.type !== "object" || item.members.length !== 2 || !item.members.every((m) => m.name === "platform" || m.name === "scope")) {
+      return false;
+    }
+    const platform = member(item, "platform");
+    const scope = member(item, "scope");
+    if (platform === undefined || scope === undefined || platform.type !== "string" || scope.type !== "string") {
+      return false;
+    }
+    if (!rereadPlatformForm(platform.value) || !isScopeIdentifier(scope.value)) {
+      return false;
+    }
+    const name = Buffer.from(platform.value, "utf8");
+    if (previous !== undefined && Buffer.compare(previous, name) >= 0) {
+      return false;
+    }
+    previous = name;
+  }
+  return true;
+}
 
 interface JournalEntry {
   readonly ordinal: number;
@@ -2234,10 +2297,29 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
         break;
       }
       case "refusalJournalDigest":
+      case "config":
         holds = hexOf(m, 64) !== undefined;
+        break;
+      case "outcome":
+        holds = m.type === "string" && (m.value === "applied" || m.value === "refused");
+        break;
+      case "added":
+      case "removed":
+        holds = rereadPlatforms(m);
+        break;
+      case "reason":
+        holds = m.type === "string" && rereadReasons.has(m.value);
         break;
     }
     if (!holds) {
+      return null;
+    }
+  }
+  // a re-read gives its reason exactly where it was refused (ADR-0064 section 8)
+  if (kind === "platform-reread") {
+    const outcome = member(body, "outcome");
+    const refused = outcome !== undefined && outcome.type === "string" && outcome.value === "refused";
+    if ((member(body, "reason") !== undefined) !== refused) {
       return null;
     }
   }

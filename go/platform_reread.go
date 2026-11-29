@@ -1,0 +1,1086 @@
+package main
+
+// A platform re-read (docs/adr/0064-scoped-platform-entries-added-and-removed-at-a-re-read-of-the-configuration.md):
+// from engine version 53, SIGHUP and a watcher of the configuration file's
+// digest read the file the gateway started from again, one re-read at a
+// time. A platform entry new in the file is added, one gone is removed, and
+// any other difference refuses the whole re-read, changing nothing. An add
+// is built whole off to the side, journaled, recorded and swapped in under
+// the service's lock; a removal answers a call to its tools as for a source
+// never configured, and is torn down once the calls admitted before it end.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"os/signal"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// platformRereadVersion is the engine configuration version from which a
+// re-read adds and removes platform entries (ADR-0064). It adds no member.
+// engine.go lists it in engineVersions.
+const platformRereadVersion = "53"
+
+// rereadWatchInterval is how often the watcher reads the configuration
+// file's digest (ADR-0064 §9); a test shortens it.
+var rereadWatchInterval = 5 * time.Second
+
+// rereadAppendCut, where a test sets it, fails the operator journal's append
+// of a re-read's entry before anything is written.
+var rereadAppendCut func() error
+
+// platformRereadKind is the operator journal's body of a re-read (ADR-0064 §8).
+const platformRereadKind = "platform-reread"
+
+// The re-read's outcomes, and the fixed sentences a refused one gives as
+// its reason in the journal and on /posture (ADR-0064 §8). What stderr adds
+// names an entry and a member, and never a value.
+const (
+	rereadApplied = "applied"
+	rereadRefused = "refused"
+
+	reasonUnread     = "the configuration file could not be read or does not load"
+	reasonOneChange  = "one change per re-read"
+	reasonChanged    = "a platform entry that stays changed"
+	reasonOutside    = "a member outside platforms changed"
+	reasonChecks     = "the added platforms did not pass the start's checks"
+	reasonSetup      = "an added scope could not be set up"
+	reasonJournal    = "the operator journal entry could not be appended"
+	reasonRecord     = "the added scope identifiers could not be recorded"
+	reasonEntryBound = "the operator journal entry would be past its bound"
+)
+
+// rereadReasons are the reasons a body may give.
+var rereadReasons = map[string]bool{reasonUnread: true, reasonOneChange: true, reasonChanged: true, reasonOutside: true,
+	reasonChecks: true, reasonSetup: true, reasonJournal: true, reasonRecord: true, reasonEntryBound: true}
+
+// signingMembers are the members a key rotation reads (ADR-0050, ADR-0053).
+var signingMembers = []string{"signingKeyVersion", "signingPublicKey", "signingKeyAlgorithm"}
+
+// servedSet is what a platform re-read swapped in: the sources, the stores
+// of the scopes' views and the limits in force.
+type servedSet struct {
+	sources map[string]sourceSpec
+	scoped  map[string]*store
+	limits  *limitsConfig
+}
+
+// sourcesNow is the sources in force: a re-read's, or the start's.
+func (g *gatewayService) sourcesNow() map[string]sourceSpec {
+	if s := g.served.Load(); s != nil {
+		return s.sources
+	}
+	return g.sources
+}
+
+// limitsNow is the limits in force: a re-read's, or the start's.
+func (g *gatewayService) limitsNow() *limitsConfig {
+	if s := g.served.Load(); s != nil {
+		return s.limits
+	}
+	return g.limits
+}
+
+// rereadFlights counts the requests admitted under one set: a removal's
+// teardown waits for those of the set it replaced.
+type rereadFlights struct {
+	n       atomic.Int64
+	retired atomic.Bool
+	done    chan struct{}
+	once    sync.Once
+}
+
+func newRereadFlights() *rereadFlights { return &rereadFlights{done: make(chan struct{})} }
+
+func (f *rereadFlights) leave() {
+	if f.n.Add(-1) == 0 && f.retired.Load() {
+		f.once.Do(func() { close(f.done) })
+	}
+}
+
+// retire marks the set replaced: done closes once its last request ends.
+func (f *rereadFlights) retire() {
+	f.retired.Store(true)
+	if f.n.Load() == 0 {
+		f.once.Do(func() { close(f.done) })
+	}
+}
+
+// configInForce is the configuration a re-read is held to: the file as
+// parsed at start, with each re-read applied to it.
+type configInForce struct {
+	doc       *vObject
+	digest    string
+	platforms map[string]platformConfig
+}
+
+// rereadView is what /posture reads: the configuration in force and the
+// last re-read.
+type rereadView struct {
+	digest, platformsDigest string
+	platforms               int
+	outcome, at, reason     string
+}
+
+// platformReread is the re-read of one gateway's configuration file.
+type platformReread struct {
+	path string
+	// account looks up a platform's user; start is engineStart's checks of
+	// the file read again, answering every source it derives; check is the
+	// start's checks of the added sources run as their users. Each is a
+	// test seam.
+	account func(name string) (int, string, error)
+	start   func(cfg *engineConfig, bindings map[string]binding) (map[string]sourceSpec, error)
+	check   func(cfg engineConfig, added map[string]sourceSpec) error
+	stamp   func() string
+
+	// mu holds one re-read at a time, SIGHUP's and the watcher's
+	mu      sync.Mutex
+	inForce configInForce
+	// seen is the digest the last re-read read, applied or refused: the
+	// watcher runs again only once the file's digest is another
+	seen string
+
+	view      atomic.Pointer[rereadView]
+	flights   atomic.Pointer[rereadFlights]
+	teardowns sync.WaitGroup
+	ctx       context.Context
+}
+
+// newPlatformReread is the re-read of the configuration cfg was loaded from,
+// nil below platformRereadVersion and for a configuration not read from a
+// file: SIGHUP is then the rotation alone, as before.
+func newPlatformReread(cfg engineConfig) *platformReread {
+	if !versionAtLeast(cfg.version, platformRereadVersion) || cfg.document == nil || cfg.configPath == "" {
+		return nil
+	}
+	v, err := parseJSON(cfg.document)
+	doc, isObject := v.(*vObject)
+	if err != nil || !isObject {
+		return nil
+	}
+	host := osEngineHost()
+	r := &platformReread{path: cfg.configPath, account: host.account, stamp: nowStamp, ctx: context.Background(),
+		start: func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
+			_, sources, err := engineStart(c, b, host)
+			return sources, err
+		},
+		check: func(c engineConfig, added map[string]sourceSpec) error {
+			if err := requireUserSwitching(added); err != nil {
+				return err
+			}
+			_, err := sandboxAtStart(c, added)
+			return err
+		},
+	}
+	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms)}
+	r.seen = r.inForce.digest
+	r.flights.Store(newRereadFlights())
+	r.setView(rereadView{})
+	return r
+}
+
+func rereadDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func platformsByName(platforms []platformConfig) map[string]platformConfig {
+	out := make(map[string]platformConfig, len(platforms))
+	for _, p := range platforms {
+		out[p.name] = p
+	}
+	return out
+}
+
+// setView is /posture's view of the configuration in force with last.
+func (r *platformReread) setView(last rereadView) {
+	platforms, _ := r.inForce.doc.get("platforms")
+	n := 0
+	if obj, ok := platforms.(*vObject); ok {
+		n = len(obj.names)
+	}
+	last.digest, last.platformsDigest, last.platforms = r.inForce.digest, rereadDigest(canon(platforms)), n
+	r.view.Store(&last)
+}
+
+// installReread makes r the gateway's re-read, and gives its identity's
+// callerScopes and each issuing host's scopeIds the cells a re-read swaps;
+// nothing where r is nil.
+func (g *gatewayService) installReread(r *platformReread) {
+	if r == nil {
+		return
+	}
+	g.reread = r
+	if g.identity != nil {
+		g.identity.reread = new(atomic.Pointer[callerScopes])
+	}
+	if g.delegation != nil {
+		for _, h := range g.delegation.hosts {
+			h.reread = new(atomic.Pointer[map[string]bool])
+		}
+	}
+}
+
+// heldHandler counts each request against the set it is admitted under;
+// next itself below platformRereadVersion.
+func (r *platformReread) heldHandler(next http.Handler) http.Handler {
+	if r == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		f := r.flights.Load()
+		f.n.Add(1)
+		defer f.leave()
+		next.ServeHTTP(w, req)
+	})
+}
+
+// install runs the re-read at each SIGHUP and at each change of the file's
+// digest the watcher reads, until ctx ends; a rotation whose append failed
+// stops the gateway through stop, as answerHangup does.
+func (r *platformReread) install(ctx context.Context, g *gatewayService, said io.Writer, stop func(error)) {
+	r.ctx = ctx
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+	go func() {
+		defer signal.Stop(hangups)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hangups:
+				if r.run(g, said, stop) {
+					return
+				}
+			}
+		}
+	}()
+	go r.watch(ctx, g, said, stop)
+}
+
+// watch reads the file's digest every rereadWatchInterval, and runs the
+// re-read where it is not the digest the last re-read read: a digest whose
+// re-read was refused is not tried again until the file changes again. A
+// file that cannot be read is no change.
+func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.Writer, stop func(error)) {
+	ticker := time.NewTicker(rereadWatchInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		data, err := readBounded(r.path, maxEngineConfigBytes)
+		if err != nil {
+			continue
+		}
+		r.mu.Lock()
+		same := rereadDigest(data) == r.seen
+		r.mu.Unlock()
+		if !same && r.run(g, said, stop) {
+			return
+		}
+	}
+}
+
+// rereadRefusal is a re-read refused: its fixed reason and what stderr adds.
+type rereadRefusal struct {
+	reason, detail   string
+	added, removed   []platformConfig
+	digest           string
+	journalAttempted bool
+}
+
+func (e *rereadRefusal) Error() string {
+	if e.detail == "" {
+		return e.reason
+	}
+	return e.reason + ": " + e.detail
+}
+
+// run is one re-read, SIGHUP's or the watcher's; it answers whether the
+// gateway stops (a rotation whose append failed).
+func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	said = said0(said)
+	data, err := readBounded(r.path, maxEngineConfigBytes)
+	if err != nil {
+		r.refused(g, said, &rereadRefusal{reason: reasonUnread, detail: fmt.Sprintf("engine configuration: %v", err)})
+		return false
+	}
+	digest := rereadDigest(data)
+	r.seen = digest
+	cfg, bindings, err := loadEngineConfigBytes(r.path, data, r.account)
+	if err != nil {
+		r.refused(g, said, &rereadRefusal{reason: reasonUnread, detail: err.Error(), digest: digest})
+		return false
+	}
+	v, _ := parseJSON(data)
+	doc := v.(*vObject)
+	keyChanged := false
+	for _, name := range signingMembers {
+		keyChanged = keyChanged || memberDiffers(r.inForce.doc, doc, name)
+	}
+	switch platformsChanged := memberDiffers(r.inForce.doc, doc, "platforms"); {
+	case keyChanged && platformsChanged:
+		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and the platforms both changed", digest: digest})
+		return false
+	case keyChanged:
+		return r.rotate(g, cfg, doc, said, stop)
+	}
+	diff, refusal := diffConfigurations(r.inForce, doc, cfg)
+	if refusal != nil {
+		refusal.digest = digest
+		r.refused(g, said, refusal)
+		return false
+	}
+	if refusal := r.apply(g, cfg, bindings, doc, digest, diff, said); refusal != nil {
+		refusal.digest = digest
+		r.refused(g, said, refusal)
+		return false
+	}
+	fmt.Fprintf(said, "reread: applied: %d platforms added%s, %d removed%s; the configuration in force has SHA-256 %s\n",
+		len(diff.added), platformNamesOf(diff.added), len(diff.removed), platformNamesOf(diff.removed), digest)
+	return false
+}
+
+func platformNamesOf(platforms []platformConfig) string {
+	if len(platforms) == 0 {
+		return ""
+	}
+	names := make([]string, len(platforms))
+	for i, p := range platforms {
+		names[i] = p.name
+	}
+	return " (" + strings.Join(names, ", ") + ")"
+}
+
+// rotate is a re-read where the signing key alone changed: the rotation of
+// ADR-0050, with its refusals on the PostgreSQL kind and beside a witness
+// and its rotate: lines. A rotation applied moves the configuration in
+// force's key members to the file's.
+func (r *platformReread) rotate(g *gatewayService, cfg engineConfig, doc *vObject, said io.Writer, stop func(error)) bool {
+	rotated := false
+	stopped := g.answerRotation(func() (string, error) {
+		switch {
+		case g.kind != nil:
+			return "", errRotationOnKind
+		case g.witness != nil:
+			return "", errRotationBesideWitness
+		case g.registry == nil:
+			return "", errors.New("this gateway was not started from a configuration it can read again; nothing was changed")
+		}
+		line, err := g.rotateToConfigured(cfg, nowStamp)
+		rotated = err == nil
+		return line, err
+	}, said, stop)
+	if rotated {
+		next := newObject()
+		for _, name := range r.inForce.doc.names {
+			v, _ := r.inForce.doc.get(name)
+			next.set(name, v)
+		}
+		for _, name := range signingMembers {
+			if v, present := doc.get(name); present {
+				next.set(name, v)
+			} else if _, held := next.byName[name]; held {
+				delete(next.byName, name)
+				next.names = slices.DeleteFunc(next.names, func(n string) bool { return n == name })
+			}
+		}
+		r.inForce.doc = next
+		r.inForce.digest = rereadDigest(canon(next))
+		r.setView(*r.view.Load())
+	}
+	return stopped
+}
+
+// refused records a refused re-read: stderr, /posture, and the journal's
+// entry, best effort, where the file was read.
+func (r *platformReread) refused(g *gatewayService, said io.Writer, refusal *rereadRefusal) {
+	fmt.Fprintf(said, "reread: refused: %v; nothing was changed\n", refusal)
+	at := r.stamp()
+	if refusal.digest != "" && !refusal.journalAttempted {
+		body := rereadBody(rereadRefused, refusal.added, refusal.removed, refusal.digest, refusal.reason)
+		if err := g.appendRereadEntry(body); err != nil {
+			fmt.Fprintf(said, "reread: the refused re-read's operator journal entry was not appended: %v\n", err)
+		}
+	}
+	view := *r.view.Load()
+	view.outcome, view.at, view.reason = rereadRefused, at, refusal.reason
+	r.view.Store(&view)
+}
+
+// memberDiffers is whether the member name of a and b differs in canonical
+// bytes, present in one and not the other among the differences.
+func memberDiffers(a, b *vObject, name string) bool {
+	av, aok := a.get(name)
+	bv, bok := b.get(name)
+	if aok != bok {
+		return true
+	}
+	return aok && string(canon(av)) != string(canon(bv))
+}
+
+// rereadDiff is the file read again against the configuration in force.
+type rereadDiff struct {
+	added, removed []platformConfig // in name order
+	// changing are the scope keys of the added scopes (an added platform
+	// names it and no platform in force does) and of the removed ones (only
+	// removed platforms name it)
+	changing map[string]bool
+}
+
+// diffConfigurations holds the file read again, doc parsed and cfg loaded,
+// to the configuration in force (ADR-0064 §4): platform by platform by
+// name, then every member outside platforms.
+func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rereadDiff, *rereadRefusal) {
+	oldPlatforms, _ := in.doc.get("platforms")
+	newPlatforms, _ := doc.get("platforms")
+	oldObj, _ := oldPlatforms.(*vObject)
+	newObj, _ := newPlatforms.(*vObject)
+	next := platformsByName(cfg.platforms)
+	var d rereadDiff
+	names := map[string]bool{}
+	for _, name := range oldObj.names {
+		names[name] = true
+	}
+	for _, name := range newObj.names {
+		names[name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		old, inForce := in.platforms[name]
+		now, inFile := next[name]
+		switch {
+		case !inForce:
+			d.added = append(d.added, now)
+		case !inFile:
+			d.removed = append(d.removed, old)
+		default:
+			ov, _ := oldObj.get(name)
+			nv, _ := newObj.get(name)
+			if member := firstDifferingMember(ov, nv); member != "" {
+				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in member %s; an entry that stays is changed by a restart", name, member)}
+			}
+			if old.binding != now.binding {
+				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in member binding", name)}
+			}
+			if old.uid != now.uid {
+				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s: its user resolves to another user id", name)}
+			}
+		}
+	}
+	inForceScopes, nextScopes := map[string]bool{}, map[string]bool{}
+	for _, p := range in.platforms {
+		inForceScopes[limitScopeKey(p.scope)] = true
+	}
+	for _, p := range cfg.platforms {
+		nextScopes[limitScopeKey(p.scope)] = true
+	}
+	d.changing = map[string]bool{}
+	for _, p := range d.added {
+		if key := limitScopeKey(p.scope); !inForceScopes[key] {
+			d.changing[key] = true
+		}
+	}
+	for _, p := range d.removed {
+		if key := limitScopeKey(p.scope); !nextScopes[key] {
+			d.changing[key] = true
+		}
+	}
+	members := map[string]bool{}
+	for _, name := range in.doc.names {
+		members[name] = true
+	}
+	for _, name := range doc.names {
+		members[name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		if name == "platforms" {
+			continue
+		}
+		ov, _ := in.doc.get(name)
+		nv, _ := doc.get(name)
+		if member := outsideDifference(name, ov, nv, d.changing); member != "" {
+			return d, &rereadRefusal{reason: reasonOutside, detail: fmt.Sprintf("member %s changed; outside platforms only limits.scopes, identity.callerScopes grants and delegation scopeIds of an added or removed scope may change", member)}
+		}
+	}
+	return d, nil
+}
+
+// firstDifferingMember is the first member, in name order, whose canonical
+// bytes differ between two platform entries; "" where none does.
+func firstDifferingMember(a, b value) string {
+	ao, _ := a.(*vObject)
+	bo, _ := b.(*vObject)
+	if ao == nil || bo == nil {
+		if string(canon(a)) != string(canon(b)) {
+			return "(the entry)"
+		}
+		return ""
+	}
+	names := map[string]bool{}
+	for _, n := range ao.names {
+		names[n] = true
+	}
+	for _, n := range bo.names {
+		names[n] = true
+	}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		if memberDiffers(ao, bo, n) {
+			return n
+		}
+	}
+	return ""
+}
+
+// outsideDifference is the member a top-level member name differs in, ""
+// where it does not, once the differences the re-read allows for the
+// changing scope keys are taken away (ADR-0064 §4).
+func outsideDifference(name string, a, b value, changing map[string]bool) string {
+	switch name {
+	case "limits":
+		a, b = limitsWithout(a, changing), limitsWithout(b, changing)
+		if ao, bo := asObject(a), asObject(b); ao != nil && bo != nil {
+			if m := firstDifferingMember(ao, bo); m != "" {
+				return "limits." + m
+			}
+			return ""
+		}
+	case "identity":
+		ao, bo := asObject(a), asObject(b)
+		if ao != nil && bo != nil {
+			if m := firstDifferingMember(without(ao, "callerScopes"), without(bo, "callerScopes")); m != "" {
+				return "identity." + m
+			}
+			ac, _ := ao.get("callerScopes")
+			bc, _ := bo.get("callerScopes")
+			if !callerScopesAlike(ac, bc, changing) {
+				return "identity.callerScopes"
+			}
+			return ""
+		}
+	case "delegation":
+		a, b = delegationWithout(a, changing), delegationWithout(b, changing)
+	}
+	if (a == nil) != (b == nil) || a != nil && string(canon(a)) != string(canon(b)) {
+		return name
+	}
+	return ""
+}
+
+// without is obj without its member name.
+func without(obj *vObject, name string) *vObject {
+	out := newObject()
+	for _, n := range obj.names {
+		if n != name {
+			v, _ := obj.get(n)
+			out.set(n, v)
+		}
+	}
+	return out
+}
+
+func asObject(v value) *vObject {
+	o, _ := v.(*vObject)
+	return o
+}
+
+// limitsWithout is a limits member without the scopes entries of the keys
+// changing; a scopes member that is then empty is taken away.
+func limitsWithout(v value, changing map[string]bool) value {
+	obj := asObject(v)
+	if obj == nil {
+		return v
+	}
+	out := newObject()
+	for _, name := range obj.names {
+		m, _ := obj.get(name)
+		if name == "scopes" {
+			if scopes := asObject(m); scopes != nil {
+				kept := newObject()
+				for _, key := range scopes.names {
+					if !changing[key] {
+						e, _ := scopes.get(key)
+						kept.set(key, e)
+					}
+				}
+				if len(kept.names) == 0 {
+					continue
+				}
+				m = kept
+			}
+		}
+		out.set(name, m)
+	}
+	return out
+}
+
+// callerScopesAlike is whether two callerScopes members are one but for
+// the grants of the scope keys changing (ADR-0064 §4): the same subjects,
+// each entry the same once those grants are taken from its array. A
+// subject added or removed, or an entry changed in any other way, is
+// another difference.
+func callerScopesAlike(a, b value, changing map[string]bool) bool {
+	ao, bo := asObject(a), asObject(b)
+	if ao == nil || bo == nil {
+		if (a == nil) != (b == nil) {
+			return false
+		}
+		return a == nil || string(canon(a)) == string(canon(b))
+	}
+	if len(ao.names) != len(bo.names) {
+		return false
+	}
+	entry := func(v value) string {
+		grants, isArray := v.(vArray)
+		if !isArray {
+			return string(canon(v))
+		}
+		var kept []string
+		for _, g := range grants {
+			if s, _ := g.(vString); !changing[string(s)] {
+				kept = append(kept, string(canon(g)))
+			}
+		}
+		sort.Strings(kept)
+		return "[" + strings.Join(kept, ",") + "]"
+	}
+	for _, subject := range ao.names {
+		av, _ := ao.get(subject)
+		bv, present := bo.get(subject)
+		if !present || entry(av) != entry(bv) {
+			return false
+		}
+	}
+	return true
+}
+
+// delegationWithout is a delegation member whose hosts' scopeIds are
+// without the scope keys changing; a scopeIds that is then empty is taken
+// away, as a host naming none binds none.
+func delegationWithout(v value, changing map[string]bool) value {
+	obj := asObject(v)
+	if obj == nil {
+		return v
+	}
+	out := newObject()
+	for _, name := range obj.names {
+		m, _ := obj.get(name)
+		if hosts, isArray := m.(vArray); name == "hosts" && isArray {
+			var kept vArray
+			for _, h := range hosts {
+				ho := asObject(h)
+				if ho == nil {
+					kept = append(kept, h)
+					continue
+				}
+				host := newObject()
+				for _, hn := range ho.names {
+					hv, _ := ho.get(hn)
+					if ids, isIDs := hv.(vArray); hn == "scopeIds" && isIDs {
+						var left vArray
+						for _, id := range ids {
+							if s, _ := id.(vString); !changing[string(s)] {
+								left = append(left, id)
+							}
+						}
+						if len(left) == 0 {
+							continue
+						}
+						hv = left
+					}
+					host.set(hn, hv)
+				}
+				kept = append(kept, host)
+			}
+			m = kept
+		}
+		out.set(name, m)
+	}
+	return out
+}
+
+// rereadBody is the operator journal's body of a re-read (ADR-0064 §8),
+// before its lengths.
+func rereadBody(outcome string, added, removed []platformConfig, digest, reason string) *vObject {
+	list := func(platforms []platformConfig) vArray {
+		out := vArray{}
+		for _, p := range platforms {
+			item := newObject()
+			item.set("platform", vString(p.name))
+			item.set("scope", vString(limitScopeKey(p.scope)))
+			out = append(out, item)
+		}
+		return out
+	}
+	body := newObject()
+	body.set("kind", vString(platformRereadKind))
+	body.set("outcome", vString(outcome))
+	body.set("added", list(added))
+	body.set("removed", list(removed))
+	body.set("config", vString(digest))
+	if reason != "" {
+		body.set("reason", vString(reason))
+	}
+	return body
+}
+
+// appendRereadEntry appends a re-read's entry to the operator journal,
+// durably, through the configured signer: on the filesystem kind by the
+// append every journaled command makes, and on PostgreSQL as seal-open's
+// entry is inserted, by the run-time login in a write transaction of its
+// own fenced on the start lease, the registry, the removal records and the
+// journal's end read in it. A transaction that loses the next ordinal to
+// another instance is tried again, at most twice more.
+func (g *gatewayService) appendRereadEntry(body *vObject) error {
+	if rereadAppendCut != nil {
+		if err := rereadAppendCut(); err != nil {
+			return err
+		}
+	}
+	key := g.store.signing.key()
+	if g.kind == nil {
+		registry, _, err := readRegistryBytes(g.regPath)
+		if err != nil {
+			return fmt.Errorf("registry: %w", err)
+		}
+		walk, err := engineWalk(registry, g.ownHeld())
+		if err != nil {
+			return fmt.Errorf("registry: %w", err)
+		}
+		j, err := beginOperatorJournal(g.storeRoot, g.regPath, platformRereadVersion, key, walk.keys, nowStamp)
+		if err != nil {
+			return err
+		}
+		line, err := j.entry(body)
+		if err != nil {
+			return err
+		}
+		return j.appendEntry(line)
+	}
+	kind, onKind := g.kind.(*pgKind)
+	if !onKind {
+		return errors.New("the store's kind keeps no operator journal")
+	}
+	var err error
+	for range 3 {
+		err = kind.ofNoScope().transact(pgWriteCommitted, func(tx pgTx) error {
+			registry, _, err := pgLog{k: kind, name: "registry"}.readTx(tx, 0)
+			if err != nil {
+				return err
+			}
+			walk, err := engineWalk(registry, key.held())
+			if err != nil {
+				return err
+			}
+			removal, _, err := pgRemovalFile(tx)
+			if err != nil {
+				return err
+			}
+			j, err := beginPgOperatorJournal(tx, platformRereadVersion, key, walk.keys, registry, removal, nowStamp)
+			if err != nil {
+				return err
+			}
+			return j.insert(tx, body)
+		})
+		if err == nil || pgCode(err) != pgUniqueViolation {
+			break
+		}
+	}
+	if err != nil {
+		return pgFailure("journal", true, err)
+	}
+	return nil
+}
+
+// apply is a platform re-read that passed the diff (ADR-0064 §5, §6): the
+// new set built off to the side and set up, the journal's entry, the
+// scope-id record, then one swap under the service's lock. Anything that
+// fails before the swap leaves the running set as it was, and what was set
+// up for the candidate is never served.
+func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map[string]binding, doc *vObject, digest string, d rereadDiff, said io.Writer) *rereadRefusal {
+	refusal := func(reason string, err error) *rereadRefusal {
+		return &rereadRefusal{reason: reason, detail: err.Error(), added: d.added, removed: d.removed}
+	}
+	derived, err := r.start(&cfg, bindings)
+	if err != nil {
+		return refusal(reasonChecks, err)
+	}
+	current := g.sourcesNow()
+	added, removedSources := map[string]sourceSpec{}, map[string]bool{}
+	next := maps.Clone(current)
+	for _, p := range d.removed {
+		for name := range current {
+			if strings.HasPrefix(name, p.name+"/") {
+				delete(next, name)
+				removedSources[name] = true
+			}
+		}
+	}
+	for _, p := range d.added {
+		for name, spec := range derived {
+			if strings.HasPrefix(name, p.name+"/") {
+				added[name], next[name] = spec, spec
+			}
+		}
+	}
+	if err := holdSourceForms(added); err != nil {
+		return refusal(reasonChecks, err)
+	}
+	if err := r.check(cfg, added); err != nil {
+		return refusal(reasonChecks, err)
+	}
+	// each added gcp-asset source's read-only check, as at the start; a
+	// token it obtained is dropped where the re-read is refused after it
+	addedNames := map[string]bool{}
+	for name := range added {
+		addedNames[name] = true
+	}
+	if err := g.gcpAssetCheck(added, said, "reread:"); err != nil {
+		g.tokens.dropSources(addedNames)
+		return refusal(reasonChecks, err)
+	}
+	inForceKeys, nextKeys := limitScopeKeys(current), limitScopeKeys(next)
+	var newKeys, goneKeys []string
+	for _, key := range slices.Sorted(maps.Keys(nextKeys)) {
+		if !inForceKeys[key] {
+			newKeys = append(newKeys, key)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(inForceKeys)) {
+		if !nextKeys[key] {
+			goneKeys = append(goneKeys, key)
+		}
+	}
+	// the in-memory setup of each added scope: its limiter scope, under
+	// limits.shared its row and first batch, and its refusal journal
+	c := &rereadCandidate{limiters: map[string]*scopeLimiter{}}
+	discard := func() {
+		for _, sh := range c.shared {
+			sh.gone.Store(true)
+		}
+		g.tokens.dropSources(addedNames)
+	}
+	for _, key := range newKeys {
+		if g.limiter == nil || cfg.limits == nil {
+			break
+		}
+		entry, limited := cfg.limits.entries(map[string]bool{key: true})[key]
+		if !limited {
+			continue
+		}
+		s, err := newScopeLimiter(entry)
+		if err != nil {
+			discard()
+			return refusal(reasonSetup, err)
+		}
+		c.limiters[key] = s
+		if g.limiter.shared != nil {
+			sh := g.limiter.shared.newScope(key, entry, s)
+			g.limiter.shared.prepareScope(sh)
+			c.shared = append(c.shared, sh)
+		}
+		if g.refusals != nil {
+			// a remove-scope run cut off for this scope is completed first,
+			// as the start completes it for each scope it journals, so the
+			// journal is not made again under the old key
+			if g.kind == nil {
+				keys, err := g.provenanceKeys()
+				if err != nil {
+					discard()
+					return refusal(reasonSetup, fmt.Errorf("refusal journal: the registry's keys could not be read: %v", err))
+				}
+				var out removalOutcome
+				if err := completeClaimedRefusalRemoval(g.storeRoot, key, keys, &out); err != nil {
+					discard()
+					return refusal(reasonSetup, fmt.Errorf("refusal journal: journal %s: %v", refusalJournalName(key), err))
+				}
+			}
+			rs, err := g.refusals.newScope(key, g.refusals.clock())
+			if err != nil {
+				discard()
+				return refusal(reasonSetup, err)
+			}
+			s.journal = rs
+			c.refusals = append(c.refusals, rs)
+		}
+	}
+	// each added scope's view opened and held to the key before its record
+	scoped := g.scoped
+	if s := g.served.Load(); s != nil {
+		scoped = s.scoped
+	}
+	var record []string
+	if g.keeper != nil {
+		scoped = maps.Clone(scoped)
+		kind, _ := g.kind.(*pgKind)
+		for _, key := range newKeys {
+			if key == unscopedMarker {
+				continue
+			}
+			record = append(record, key)
+			if scoped[key] != nil {
+				continue
+			}
+			if kind == nil {
+				discard()
+				return refusal(reasonSetup, errors.New("the store's kind keeps no view of a scope identifier"))
+			}
+			view, err := kind.scopeView(key)
+			if err != nil {
+				discard()
+				return refusal(reasonSetup, err)
+			}
+			st := newStoreOnWith("", view.artifacts(), view.receipts(), g.store.seed, g.store.signing, g.authority)
+			if err := holdStoreUnderKey(st, g.registry); err != nil {
+				discard()
+				return refusal(reasonSetup, fmt.Errorf("scope %s: %w", key, err))
+			}
+			scoped[key] = st
+		}
+	}
+	// the journal's entry, durably, before anything is swapped
+	body := rereadBody(rereadApplied, d.added, d.removed, digest, "")
+	if err := g.appendRereadEntry(body); err != nil {
+		discard()
+		reason := reasonJournal
+		if strings.Contains(err.Error(), "past the bound") {
+			reason = reasonEntryBound
+		}
+		out := refusal(reason, err)
+		out.journalAttempted = true
+		return out
+	}
+	// the scope-id record, the store write a start makes for a scope
+	if len(record) > 0 {
+		if err := g.kind.(*pgKind).recordScopes(record); err != nil {
+			discard()
+			return refusal(reasonRecord, err)
+		}
+	}
+	// the removed scopes' parts, for the teardown
+	var gone rereadCandidate
+	for _, key := range goneKeys {
+		if g.limiter == nil {
+			break
+		}
+		if s := g.limiter.scopeOf(key); s != nil {
+			if s.shared != nil {
+				gone.shared = append(gone.shared, s.shared)
+			}
+			if s.journal != nil {
+				gone.refusals = append(gone.refusals, s.journal)
+			}
+		}
+	}
+	// the swap, under the service's lock; nothing after the record fails
+	set := &servedSet{sources: next, scoped: scoped, limits: g.limits}
+	if g.limits != nil {
+		set.limits = cfg.limits
+	}
+	g.mu.Lock()
+	if g.limiter != nil {
+		g.limiter.swapScopes(c.limiters, goneKeys)
+		if g.limiter.shared != nil {
+			g.limiter.shared.swapScopes(c.shared, nil)
+		}
+	}
+	if g.refusals != nil {
+		g.refusals.addScopes(c.refusals)
+	}
+	if g.identity != nil && cfg.identity != nil && g.identity.reread != nil {
+		callers := cfg.identity.callers
+		g.identity.reread.Store(&callers)
+	}
+	if g.delegation != nil && cfg.delegation != nil {
+		for _, spec := range cfg.delegation.hosts {
+			if h := g.delegation.hosts[spec.host]; h != nil && h.reread != nil {
+				ids := maps.Clone(spec.scopeIDs)
+				h.reread.Store(&ids)
+			}
+		}
+	}
+	replaced := r.flights.Swap(newRereadFlights())
+	g.served.Store(set)
+	g.mu.Unlock()
+	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
+	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
+	replaced.retire()
+	if len(removedSources) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {
+		return nil
+	}
+	// the teardown, once every request admitted before the swap has ended
+	r.teardowns.Add(1)
+	go func() {
+		defer r.teardowns.Done()
+		select {
+		case <-replaced.done:
+		case <-r.ctx.Done():
+			return
+		}
+		if g.limiter != nil && g.limiter.shared != nil {
+			g.limiter.shared.swapScopes(nil, gone.shared)
+		}
+		for _, rs := range gone.refusals {
+			select {
+			case <-g.refusals.retire(rs):
+			case <-time.After(refusalDrainWithin + time.Second):
+			case <-r.ctx.Done():
+			}
+		}
+		g.tokens.dropSources(removedSources)
+	}()
+	return nil
+}
+
+// rereadCandidate is what a re-read sets up for its added scopes, or holds
+// of its removed ones for their teardown.
+type rereadCandidate struct {
+	limiters map[string]*scopeLimiter
+	shared   []*sharedScope
+	refusals []*refusalScope
+}
+
+// protectionConfiguration is the posture line of the configuration in force
+// (ADR-0064 §10).
+const protectionConfiguration = "configuration"
+
+// postureLines is /posture's configuration line, given to a caller that
+// reaches every source; nil below platformRereadVersion.
+func (r *platformReread) postureLines(everySource bool) []postureLine {
+	if r == nil {
+		return nil
+	}
+	if !everySource {
+		return []postureLine{{protectionConfiguration, postureNotApplicable,
+			"the configuration in force is not given to a caller whose token does not reach every source, as it names the platforms of every scope"}}
+	}
+	v := r.view.Load()
+	last := "no re-read has run since the start"
+	switch v.outcome {
+	case rereadApplied:
+		last = fmt.Sprintf("the last re-read, at %s, was applied", v.at)
+	case rereadRefused:
+		last = fmt.Sprintf("the last re-read, at %s, was refused: %s; nothing was changed", v.at, v.reason)
+	}
+	return []postureLine{{protectionConfiguration, postureNotApplicable,
+		fmt.Sprintf("the configuration in force has SHA-256 %s; its platforms member has SHA-256 %s and names %d platforms; it is read again at SIGHUP and when the file's digest changes (ADR-0064); %s",
+			v.digest, v.platformsDigest, v.platforms, last)}}
+}

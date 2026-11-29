@@ -21,7 +21,7 @@ const refusalScopeIDMismatch = "scope-id-mismatch"
 // bindsScope is whether the host's configuration lets its delegations be
 // bound to id (scopeIds; open question 27). None by default.
 func (h *delegationHost) bindsScope(id string) bool {
-	return h != nil && h.scopeIDs[id]
+	return h != nil && h.scopeIDSet()[id]
 }
 
 // bindsSomeScope is whether some issuing host names scopeIds (posture).
@@ -37,7 +37,7 @@ func (s *delegationSpec) bindsSomeScope() bool {
 // bindsSomeScope is whether some issuing host names scopeIds (/posture).
 func (d *delegationService) bindsSomeScope() bool {
 	for _, h := range d.hosts {
-		if len(h.scopeIDs) > 0 {
+		if len(h.scopeIDSet()) > 0 {
 			return true
 		}
 	}
@@ -137,6 +137,6 @@ func (g *gatewayService) senderReaches(token *caller, s *delegatedSender, id str
 		return false
 	}
 	host := g.delegation.hosts[s.scope.host]
-	subject := g.identity.callers.entryFor(s.scope.sub.issuer, s.scope.sub.subject, g.identity.issuer)
+	subject := g.identity.callerSet().entryFor(s.scope.sub.issuer, s.scope.sub.subject, g.identity.issuer)
 	return host.bindsScope(id) && subject.grant(id) && g.reachOf(token).holds(id)
 }

@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,20 @@ type identityConfig struct {
 	// callers is identity.callerScopes (caller_scopes.go); its zero value
 	// is checked, every subject "unscoped".
 	callers callerScopes
+	// reread is the callerScopes a platform re-read swapped in
+	// (platform_reread.go); nil until one does, and callers is read
+	reread *atomic.Pointer[callerScopes]
+}
+
+// callerSet is the caller scopes in force: a platform re-read's, or the
+// start's.
+func (id *identityConfig) callerSet() callerScopes {
+	if id.reread != nil {
+		if c := id.reread.Load(); c != nil {
+			return *c
+		}
+	}
+	return id.callers
 }
 
 // publicKey is one verification key from the issuer's key set, with the

@@ -188,7 +188,7 @@ func reachOf(id *identityConfig, who *caller) (scopeReach, error) {
 	if who == nil {
 		return scopeReach{none: true}, nil
 	}
-	entry := id.callers.entryFor(who.issuer, who.subject, id.issuer)
+	entry := id.callerSet().entryFor(who.issuer, who.subject, id.issuer)
 	if who.delegated != nil {
 		// A chain bound to one scope identifier (spec RFC 0030 §2) reaches
 		// that identifier's sources alone, and only where the subject's own

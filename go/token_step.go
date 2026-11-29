@@ -548,6 +548,19 @@ func (c *tokenCache) drop(key tokenKey, sealed string) {
 	}
 }
 
+// dropSources drops every entry of the sources named, whatever scope it is
+// kept under: a platform removed by a re-read keeps no token, so one added
+// again starts with none (platform_reread.go).
+func (c *tokenCache) dropSources(sources map[string]bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.entries {
+		if sources[key.source] {
+			delete(c.entries, key)
+		}
+	}
+}
+
 // sourceExited is a source that ran and exited with a status other than
 // zero; its text is what runSource has always said of one.
 type sourceExited struct {
