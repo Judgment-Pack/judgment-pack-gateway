@@ -2272,6 +2272,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `connections` | integer, 1 to 64; 4 without it | outside the range, not an integer |
 | `operationSeconds` | integer, 1 to 600; 30 without it | outside the range, not an integer |
 | `startWaitSeconds` | integer, 1 to 3600, from version 25; without it the start does not wait (below) | outside the range, not an integer, at version 24 |
+| `connectorUser` | integer uid, 1 to 2147483646, from version 53: beside root, the owner the connection string's socket form is held to ([postgresql-store.md](../postgresql-store.md), "The socket form") | outside the range, not an integer, below version 53, beside a TCP host, a platform's user, a `grant.user` or the MCP server's user |
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at

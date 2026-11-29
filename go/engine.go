@@ -203,8 +203,16 @@ import (
 // that user on every thread before anything else, keeping CAP_SETUID,
 // CAP_SETGID and CAP_KILL alone, its securebits locked, and is then held to
 // the non-root checks (ADR-0065). An earlier version refuses the member by
-// name, and it is refused beside rootSigner. One key,
-// delegatedScopeRuleVersion, lists 53 below.
+// name, and it is refused beside rootSigner. Version 53
+// (storeSocketLoginVersion; pgsocket.go) also adds the socket form of the
+// PostgreSQL kind's connection string, host= a directory, in which a login
+// may give no password, and storage.connectorUser: the socket and its
+// directory are held at each connect to an owner that is root or that uid,
+// no platform's user nor the gateway's own, that no one else may write but
+// the gateway's own group with no platform user a member, with the
+// listening process's uid checked (ADR-0031, amended for #646). An earlier
+// version refuses both, and a TCP login without a password stays refused at
+// every version. One key, delegatedScopeRuleVersion, lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -3169,6 +3177,9 @@ func resolveEngineConfig(cfg *engineConfig, account func(name string) (int, stri
 		bindings[p.name] = b
 	}
 	if err := validateEngineSandbox(*cfg, bindings); err != nil {
+		return nil, err
+	}
+	if err := holdStoreSocketApart(cfg); err != nil {
 		return nil, err
 	}
 	return bindings, nil

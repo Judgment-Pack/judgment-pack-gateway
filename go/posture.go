@@ -66,6 +66,10 @@ const (
 	// under the read-only rule adds (ADR-0045, Amendment A1): each such
 	// source and the scopes it asks for. One with none reports no such line.
 	protectionDelegatedScopes = "delegated-token-scopes"
+	// The line a configuration whose storage names connectorUser adds
+	// (engineVersion 53, pgsocket.go): the store's socket is held to root or
+	// that uid at each connect. One that names none reports no such line.
+	protectionStoreConnector = "store-connector"
 )
 
 // envPostureProbe and the two probe arguments together select the probe
@@ -132,6 +136,12 @@ type postureInput struct {
 	// signing is the key service's key the gateway signs with, which adds
 	// its line; nil, the seed's key, adds none.
 	signing *signingPosture
+	// storeConnector is storage.connectorUser, which adds its line; 0 adds
+	// none.
+	storeConnector int
+	// storeGroup is the gateway's own group, the one the store's socket may
+	// give write to, named with storeConnector.
+	storeGroup int
 	// limits is the configuration's limits (ADR-0057), which adds the
 	// request-limits line and the limits member; nil adds neither.
 	limits *limitsConfig
@@ -372,7 +382,7 @@ func hostPosture(in postureInput) postureReport {
 		seedPosture(in),
 		programConfinementPosture(programs),
 		listenerPosture(in),
-	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(append(readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources)...), signingKeyLines(in.signing)...), append(append(requestLimitsLines(in), refusalJournalLines(in)...), rootDropLines(in.rootDrop)...)...)...)...),
+	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(append(readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources)...), signingKeyLines(in.signing)...), append(append(append(requestLimitsLines(in), refusalJournalLines(in)...), rootDropLines(in.rootDrop)...), storeConnectorLines(in)...)...)...)...),
 		readOnly: readOnlySourcePostures(in.sources)}
 	if in.limits != nil {
 		report.limits = limitsPosture(in)
@@ -642,6 +652,10 @@ func postureOfConfig(path string, account func(string) (int, string, error)) (po
 	in.engineUser = cfg.engineUser
 	in.limits = cfg.limits
 	in.refusalJournal = cfg.refusalJournal
+	if cfg.storage != nil {
+		in.storeConnector = cfg.storage.connectorUser
+		in.storeGroup = os.Getegid()
+	}
 	in.callerScopes = "no-identity"
 	if cfg.identity != nil {
 		in.callerScopes = callerScopesMode(&identityConfig{callers: cfg.identity.callers})
@@ -667,3 +681,25 @@ func seedNotNamed(in postureInput) (postureLine, bool) {
 // openSeed opens it, following a link, and without opening it, so a FIFO
 // at the path does not block the report.
 var seedStatPath = os.Stat
+
+// storeConnectorLines is the line storage.connectorUser adds: the uid,
+// beside root, that the store's Unix socket and the process listening on it
+// are held to at each connect (pgsocket.go). A public report names no
+// account, so it says "the connector user" without the uid.
+func storeConnectorLines(in postureInput) []postureLine {
+	if in.storeConnector == 0 {
+		return nil
+	}
+	if !pgSocketPeerChecked {
+		return []postureLine{{protectionStoreConnector, postureNotEnforced,
+			"this platform reports no uid of the process listening on a Unix socket, so the gateway refuses the socket form of the store's connection string here"}}
+	}
+	who, group := fmt.Sprintf("the connector user, uid %d", in.storeConnector), fmt.Sprintf("the gateway's own group, gid %d", in.storeGroup)
+	if in.public {
+		who, group = "the connector user", "the gateway's own group"
+	}
+	return []postureLine{{protectionStoreConnector, postureEnforced,
+		"the store's connection string in its socket form reaches the database only through a Unix socket owned by root or " + who +
+			", in a directory of the same owners, neither a symbolic link, writable by others or owned by a platform's user, the MCP server's or the gateway's own; the directory writable by no group, and the socket by " + group +
+			" alone, of which no platform's user, grant user or the MCP server's user is a member; and with the process listening on it running as the socket's owner, checked at each connect"}}
+}
