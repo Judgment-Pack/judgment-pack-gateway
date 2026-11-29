@@ -410,8 +410,10 @@ verification requires their retained evidence (SPEC.md §9).
   since a verifier fetches its anchors there and holds no token. A witness's submission carries
   one verified the same way but under `witness.audience`, which the engine's own endpoints refuse
   in turn; its two reads stay open, as `/registry` does. A receipt then carries
-  `caller: {issuer, subject, tokenDigest}` (SPEC.md §1.2a). The key file is read once, when
-  the engine starts; a key not in it is a key the engine does not know. From version 27,
+  `caller: {issuer, subject, tokenDigest}` (SPEC.md §1.2a). The key file is read when the
+  engine starts, and from version 53 again at each re-read of the configuration ("The caller
+  identity key file at a re-read", below); a key not in the key set in force is a key the engine
+  does not know. From version 27,
   `identity.callerScopes` grants each subject the scope identifiers its token may name; a
   caller is held to them at every version ("Caller scope identifiers (engine version 27)",
   below).
@@ -3182,6 +3184,44 @@ re-read runs at a time.
   change to every instance (docs/postgresql-store.md, "Several instances on one database").
 
 Below version 53 a `SIGHUP` is the rotation alone, byte for byte as before, and there is no watcher.
+
+### The caller identity key file at a re-read (ADR-0064's amendment; engine version 53)
+
+From version 53, where `identity` is configured, each re-read reads the key file `identity.keys`
+names beside the configuration file, whatever the trigger, and the watcher reads its SHA-256 beside
+the configuration file's every 5 seconds. The gateway still fetches no key over the network: an
+operator job fetches the issuer's key set and writes the file, whole, ideally by renaming a finished
+copy over it.
+
+- **What may change.** The file at the path `identity.keys` names, which itself stays as it is (the
+  `identity` member may differ only in the `callerScopes` grants above). A key id new in the file is
+  added, one gone is removed, and one whose key or algorithm changed is both removed and added.
+- **The checks.** The file is read as at start, no more and no less: a regular file, at most 1 MiB,
+  a JSON Web Key Set whose every key has the form the start reads (`identity`, above), each key id
+  once, and at least one key. The start holds the file to no owner or mode, and neither does the
+  re-read. A file that cannot be read or does not load, a half-written one among them, refuses the
+  re-read whatever else changed, and the keys in force stay.
+- **One change per re-read.** A key file changed beside the signing key, the platforms or any other
+  member of the configuration file is refused (`one change per re-read`): change one, re-read, then
+  the other. A key file changed alone runs on the filesystem kind, on PostgreSQL and beside a
+  witness.
+- **The swap.** The new key set replaces the old in one step. Each token is verified against one
+  set, the old or the new, never a mix; a call verified before the swap completes with the caller
+  it proved, and a removed key's tokens are refused from the swap on.
+- **The record.** The operator journal entry of the body `identity-keys-reread` (`outcome`;
+  `added` and `removed`, the key ids in byte order; `keyFile`, the file's SHA-256; and a fixed
+  `reason` where refused) is durable before the swap: an append that fails refuses the re-read. It
+  holds no key. Its 4096 bytes hold about 79 key ids in all at 43 bytes each and about 190 at 16; a
+  re-read past it is refused (`the entry would pass 4096 bytes: add or remove fewer keys per
+  re-read`) and nothing changes. A file that could not be read has no digest and no entry.
+- **What it says.** stderr says `reread: applied: caller identity keys: <a> added, <r> removed; the
+  key file in force has SHA-256 <digest> and holds <n> keys`, or the refusal. `/posture`'s
+  `configuration` line adds the key file in force's SHA-256 and key count, withheld as the rest of
+  the line from a caller whose token does not reach every source.
+- **Not re-read.** A running `gateway mcp` reads the key file at its start alone, as its
+  configuration: restart it to verify against a changed key set.
+
+Below version 53 the key file is read once, at start, as before.
 
 ## Resolved approval citations (ADR-0063; engine version 52)
 
