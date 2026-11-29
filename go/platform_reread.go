@@ -105,18 +105,22 @@ func (g *gatewayService) limitsNow() *limitsConfig {
 }
 
 // rereadFlights counts the requests admitted under one set: a removal's
-// teardown waits for those of the set it replaced. set is that set, nil
-// for the start's.
+// teardown waits for those of the set it replaced and, through prev, of
+// every set before it still open, so a request admitted two or more swaps
+// earlier is waited for too (gateway #652). set is that set, nil for the
+// start's; prev is the flights it replaced, nil for the start's.
 type rereadFlights struct {
 	n       atomic.Int64
 	retired atomic.Bool
-	done    chan struct{}
+	drained chan struct{} // closed once retired and its own last request ends
+	done    chan struct{} // closed once drained and prev is done
 	once    sync.Once
 	set     *servedSet
+	prev    *rereadFlights
 }
 
-func newRereadFlights(set *servedSet) *rereadFlights {
-	return &rereadFlights{done: make(chan struct{}), set: set}
+func newRereadFlights(set *servedSet, prev *rereadFlights) *rereadFlights {
+	return &rereadFlights{drained: make(chan struct{}), done: make(chan struct{}), set: set, prev: prev}
 }
 
 // admittedSetKey is the request context's key of the set a request was
@@ -143,16 +147,25 @@ func (g *gatewayService) admittedSources(req *http.Request) map[string]sourceSpe
 
 func (f *rereadFlights) leave() {
 	if f.n.Add(-1) == 0 && f.retired.Load() {
-		f.once.Do(func() { close(f.done) })
+		f.once.Do(func() { close(f.drained) })
 	}
 }
 
-// retire marks the set replaced: done closes once its last request ends.
+// retire marks the set replaced: done closes once its last request ends
+// and every set before it is done, each closed in swap order.
 func (f *rereadFlights) retire() {
 	f.retired.Store(true)
 	if f.n.Load() == 0 {
-		f.once.Do(func() { close(f.done) })
+		f.once.Do(func() { close(f.drained) })
 	}
+	go func() {
+		<-f.drained
+		if f.prev != nil {
+			<-f.prev.done
+			f.prev = nil
+		}
+		close(f.done)
+	}()
 }
 
 // configInForce is the configuration a re-read is held to: the file as
@@ -309,7 +322,7 @@ func newPlatformReread(cfg engineConfig) *platformReread {
 	}
 	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms)}
 	r.seen = r.inForce.digest
-	r.flights.Store(newRereadFlights(nil))
+	r.flights.Store(newRereadFlights(nil, nil))
 	r.setView(rereadView{})
 	return r
 }
@@ -1209,7 +1222,10 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	// the set first, then its flights: a request counted on the new
 	// flights is served the new set
 	g.served.Store(set)
-	replaced := r.flights.Swap(newRereadFlights(set))
+	// re-reads are serialized, so the flights loaded here are the ones
+	// the swap replaces
+	replaced := r.flights.Load()
+	r.flights.Store(newRereadFlights(set, replaced))
 	g.mu.Unlock()
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})

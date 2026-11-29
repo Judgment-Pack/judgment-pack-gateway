@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The users and scopes a removal holds until its teardown ends (ADR-0064
@@ -157,5 +158,53 @@ func TestAPlatformRereadRefusesAScopeWhoseTeardownIsPending(t *testing.T) {
 	}
 	if s := h.g.limiter.scopeOf(callerScopeB); s == nil || s.journal == nil || s.journal == removed || journalOf() != s.journal {
 		t.Fatal("the scope added again has not one refusal journal of its own")
+	}
+}
+
+// pendingTeardowns is the number of removals whose teardown has not ended.
+func (h *rereadRig) pendingTeardowns() int {
+	h.r.pendingMu.Lock()
+	defer h.r.pendingMu.Unlock()
+	return len(h.r.pending)
+}
+
+// A removal's teardown waits for a call admitted two swaps before it, not
+// only for those of the set its own swap replaced (gateway #652): a call
+// to beta admitted under the start's set still runs through two re-reads
+// that add a platform each and a third that removes beta, and beta's
+// teardown is pending until the call ends.
+func TestARemovalsTeardownWaitsForACallAdmittedSwapsEarlier(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), "", "alpha", "beta"))
+	held, release := h.holdCall(t, "s-earlier")
+	for _, step := range []struct {
+		platforms []string
+		said      string
+	}{
+		{[]string{"alpha", "beta", "gamma"}, "reread: applied: 1 platforms added (gamma), 0 removed"},
+		{[]string{"alpha", "beta", "gamma", "delta"}, "reread: applied: 1 platforms added (delta), 0 removed"},
+		{[]string{"alpha", "gamma", "delta"}, "reread: applied: 0 platforms added, 1 removed (beta)"},
+	} {
+		h.write(f.text(t, "53", rereadCallers(), "", step.platforms...))
+		if said := h.reread(); !strings.Contains(said, step.said) {
+			t.Fatalf("stderr: %q, want %q", said, step.said)
+		}
+	}
+	// the teardown would run at once were it waiting on the third swap's
+	// replaced set alone, which no call was admitted under
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if h.pendingTeardowns() == 0 {
+			t.Fatal("beta's teardown ended while a call admitted two swaps earlier still runs")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	release()
+	if code := <-held; code != http.StatusOK {
+		t.Fatalf("the call in flight: %d", code)
+	}
+	h.r.teardowns.Wait()
+	if n := h.pendingTeardowns(); n != 0 {
+		t.Fatalf("%d teardowns pending once the call ended", n)
 	}
 }
