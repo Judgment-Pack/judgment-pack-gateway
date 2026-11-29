@@ -212,7 +212,12 @@ import (
 // the gateway's own group with no platform user a member, with the
 // listening process's uid checked (ADR-0031, amended for #646). An earlier
 // version refuses both, and a TCP login without a password stays refused at
-// every version. One key, delegatedScopeRuleVersion, lists 53 below.
+// every version. Version 53 (receiptKeyWindowVersion; receipt_keys.go) also
+// adds receiptKeyWindow: each receipt is signed by a short-lived key the
+// key-service key admits for at most that many seconds (ADR-0068). An
+// earlier version refuses the member by name, and a configuration without
+// it signs every receipt with the configured signer, as before. One key,
+// delegatedScopeRuleVersion, lists 53 below.
 const engineVersion = delegatedScopeRuleVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -284,6 +289,9 @@ type engineConfig struct {
 	// approvalRecords is the gateway's approval-record directory
 	// (ADR-0063), "" where the configuration names none
 	approvalRecords string
+	// receiptKeyWindow is the window, in seconds, of a short-lived
+	// receipt key (ADR-0068); 0 where the configuration names none
+	receiptKeyWindow int
 	// witness makes the signer a checkpoint witness (ADR-0013); nil when the
 	// configuration has none.
 	witness *witnessSpec
@@ -562,7 +570,7 @@ var engineMembers = map[string]bool{
 	"mcp": false, "witness": false, "witnessedBy": false, "sandbox": false, "delegation": false,
 	"sealOpenAtStart": false, "signingKeyVersion": false, "signingPublicKey": false, "signingKeyAlgorithm": false, "acceptOtherHostsOverPlainHTTP": false, "measureSandboxAtStart": false,
 	"receiptSink": false, "retention": false, "keyHistoryVersion": false, "limits": false, "refusalJournal": false,
-	"approvalRecords": false, "engineUser": false,
+	"approvalRecords": false, "engineUser": false, "receiptKeyWindow": false,
 }
 
 var platformMembers = map[string]bool{
@@ -1111,6 +1119,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		return engineConfig{}, errSigningPublicKeyRequired
 	}
 	if err := decisionRecordsApart(cfg.decisionRecords, cfg.platforms, nestedAsSpelled); err != nil {
+		return engineConfig{}, err
+	}
+	if cfg.receiptKeyWindow, err = parseReceiptKeyWindow(obj, version, cfg.signingKeyVersion != "", cfg.receiptSink); err != nil {
 		return engineConfig{}, err
 	}
 	if err := approvalRecordsApart(cfg.approvalRecords, cfg.platforms, nestedAsSpelled); err != nil {
@@ -3044,7 +3055,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow}
 }
 
 // maxKeySetBytes bounds the issuer's key file.

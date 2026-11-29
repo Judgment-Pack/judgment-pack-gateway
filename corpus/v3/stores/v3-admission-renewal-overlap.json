@@ -1,0 +1,27 @@
+{
+  "name": "v3-admission-renewal-overlap",
+  "note": "Two admissions by the pinned key whose windows overlap, the next admitted 15 minutes before the first ends; the session's first receipt is under the first key and its second under the next, and both keys stand at the pinned key's place in the chain (§1.4, §3g). Both are ok.",
+  "authority": "gateway:corpus",
+  "files": {
+    "artifacts/67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196": "{\"n\":0,\"session\":\"s2\"}",
+    "key-admissions.jsonl": "{\"admissionVersion\":\"1\",\"admittedKey\":\"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c\",\"admittedKeyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"instance\":\"0123456789abcdef0123456789abcdef\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T01:00:00Z\",\"notBefore\":\"2026-09-12T00:00:00Z\",\"signature\":\"7913bd755ad2daf8d00a7a1962d24cc1b08457d76c61912a36cd82d018beb8b02dc562828b974f5112297c8034ba55dd93009873ddd2a15deac8c7ad8e6fc007\",\"windowBound\":3600}\n{\"admissionVersion\":\"1\",\"admittedKey\":\"1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca\",\"admittedKeyId\":\"5c29b78f10a35a49a6231d08ee840a04\",\"instance\":\"0123456789abcdef0123456789abcdef\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T01:45:00Z\",\"notBefore\":\"2026-09-12T00:45:00Z\",\"signature\":\"46299fa237ad73b4561e17f9b93db43ef00fb2d8b924235cc8b0d531bc4f80a93be107f77d44c8df1b2c408778e74b294adf61ebcf4a24945c07645956b16b08\",\"windowBound\":3600}\n",
+    "receipts/s2/0.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":0,\"caller\":null,\"keyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"kind\":\"acquisition\",\"prevSignature\":null,\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:50:00Z\",\"sessionId\":\"s2\",\"signature\":\"8055bd2483e932834fc0f4f18acb6a5927d5cb245b89cdaf28aefde7c3f5013ef32d7f021f92d4c84a1a6296c52005b7a9f8534653c8be5d1718ea5d2994240b\",\"source\":\"corpus\"}\n",
+    "receipts/s2/1.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":1,\"caller\":null,\"keyId\":\"5c29b78f10a35a49a6231d08ee840a04\",\"kind\":\"acquisition\",\"prevSignature\":\"8055bd2483e932834fc0f4f18acb6a5927d5cb245b89cdaf28aefde7c3f5013ef32d7f021f92d4c84a1a6296c52005b7a9f8534653c8be5d1718ea5d2994240b\",\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:55:00Z\",\"sessionId\":\"s2\",\"signature\":\"e5e3bf1de708d77dcdddc2112c62e53cb92fea59042f8aac114475109ae0305eb60139df32ff0e9279ea75d52e80c959a12de38d2de44a22e9de3bd561c13f00\",\"source\":\"corpus\"}\n"
+  },
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"sealedAt\":\"2026-09-12T02:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"8a79d8a89d0d7a87bc6ce40cb86c2a2bab94cd375f95143f0c846826410ac68c86a70cca6dc7a5087c8b6dfe3d15064e0918def05ee58f3c2a7f067085c1c000\"}\n",
+  "expected": {
+    "ok": true,
+    "findings": [
+      {
+        "callIndex": 0,
+        "sessionId": "s2",
+        "status": "ok"
+      },
+      {
+        "callIndex": 1,
+        "sessionId": "s2",
+        "status": "ok"
+      }
+    ]
+  }
+}

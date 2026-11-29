@@ -1336,6 +1336,9 @@ type artifactProbe func(digestHex string) (sum string, held, nothing bool)
 type storeProbe struct {
 	artifact   artifactProbe
 	provenance func(p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string
+	// admissions are the store's key admissions (SPEC.md §3g), nil where
+	// the store is read with none
+	admissions admissionLoader
 }
 
 // fsStoreProbe is the probe of a store directory, as the ladder reads one.
@@ -1353,6 +1356,7 @@ func fsStoreProbe(storeRoot string) storeProbe {
 		provenance: func(p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
 			return checkDescriptorProvenance(storeRoot, p, authority, source, endpoint, remote, keys)
 		},
+		admissions: fsAdmissions(storeRoot),
 	}
 }
 
@@ -1575,13 +1579,23 @@ func checkReceiptProbed(data []byte, probe storeProbe, sessionID, fileName, auth
 			break
 		}
 	}
+	var under heldKey
+	if r.keyPos >= 0 {
+		under = keys[r.keyPos].held()
+	} else if probe.admissions != nil {
+		// A key an admission that loads admits at the receipt's servedAt
+		// (SPEC.md §3g), standing at the place of the key that admitted it.
+		if a, ok := probe.admissions(keys).covering(r.keyID, r.servedAt); ok {
+			r.keyPos, under = a.admittingPos, a.admitted
+		}
+	}
 	if r.keyPos < 0 {
 		return r, "key-mismatch", nil
 	}
 	// The key the keyId names verifies a receipt of its own algorithm
 	// alone: alg names it (ADR-0053 §1), and a key of the other algorithm
 	// is the key failure, order 3, with no signature tried.
-	if keys[r.keyPos].alg != r.alg {
+	if under.alg != r.alg {
 		return r, "key-mismatch", nil
 	}
 	// Well-formed hex of the wrong length is NOT malformed: it is a signature
@@ -1590,7 +1604,7 @@ func checkReceiptProbed(data []byte, probe storeProbe, sessionID, fileName, auth
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return r, "signature-mismatch", nil
 	}
-	if !verifyByAlgorithm(r.alg, keys[r.keyPos].held(), r.signingInput(), sig) {
+	if !verifyByAlgorithm(r.alg, under, r.signingInput(), sig) {
 		return r, "signature-mismatch", nil
 	}
 	// Location binding: the receipt has to sit where it says it does, so a

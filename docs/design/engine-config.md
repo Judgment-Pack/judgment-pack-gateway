@@ -3231,6 +3231,23 @@ Below version 52 either member is refused by name (`approvalRecords is a version
 engineVersion <m> has no approvalRecords`). Without it, at any version, a citation is the
 requester's claim, and every answer and receipt is as before, byte for byte.
 
+## Receipts signed by a short-lived admitted key (ADR-0068; engine version 53)
+
+Version 53 (`receiptKeyWindowVersion` in `go/receipt_keys.go`) adds `receiptKeyWindow`, an integer
+number of seconds from 60 to 3600. Where it is given, the gateway signs each receipt with a key it
+draws in memory and that its key-service key admits for at most that many seconds (SPEC.md §3g). Seals
+and every other statement are still signed by the key-service key.
+
+- It needs `signingKeyVersion`. Without it, the configuration is refused (`receiptKeyWindow needs
+  signingKeyVersion: the key that admits a receipt key is a key service's`).
+- Where `receiptSink` is named, it needs `deliveryVersion` `"3"`, so that the admission is delivered
+  before the receipts it admits.
+- 3600 is the fixed bound. The member can lower it and never raise it.
+
+Below version 53 the member is refused by name (`receiptKeyWindow is a version-53 member;
+engineVersion <m> has no receiptKeyWindow`). Without it, at any version, every receipt is signed by
+the configured signer, byte for byte as before.
+
 ## A key history that marks each store continuation (engine version 42)
 
 Version 42 adds one member, `keyHistoryVersion` (ADR-0055). Its one value is `"2"`: `/publickey/history`

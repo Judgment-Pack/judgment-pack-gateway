@@ -285,6 +285,8 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 			provenance: func(descriptorProvenance, string, string, string, bool, []reachedKey) string {
 				return "descriptor-provenance-missing"
 			},
+			// an earlier process's receipt keys, by their admissions (ADR-0068 §6)
+			admissions: pgAdmissions(st.kind.ofNoScope().documents()),
 		},
 	}, "", nil
 }

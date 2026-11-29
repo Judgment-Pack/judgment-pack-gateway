@@ -1,0 +1,27 @@
+{
+  "name": "v3-admission-bound-over-the-ceiling",
+  "note": "An admission of two hours under a windowBound of 7200, over the fixed bound of 3600: it does not hold its form (§3g), and both receipts are key-mismatch.",
+  "authority": "gateway:corpus",
+  "files": {
+    "artifacts/67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196": "{\"n\":0,\"session\":\"s2\"}",
+    "key-admissions.jsonl": "{\"admissionVersion\":\"1\",\"admittedKey\":\"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c\",\"admittedKeyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"instance\":\"0123456789abcdef0123456789abcdef\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T02:00:00Z\",\"notBefore\":\"2026-09-12T00:00:00Z\",\"signature\":\"30c999ee56e27449bbfbde8dbe7d21de6e7b21211bcc30bcbb7eb1a9585420aaa001937c8c84720d6dc7bca8a8af73d3e5a9f89a5b820aa07a23d6fea2d83e0c\",\"windowBound\":7200}\n",
+    "receipts/s2/0.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":0,\"caller\":null,\"keyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"kind\":\"acquisition\",\"prevSignature\":null,\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"fe3569da052d83b8a94938a64e080aae3ee4c2fa7e896d66ac88d74a6170b5080e49164d0be0263d60a494eea21a90e9033723f91ff2b68118ceb3f89da19200\",\"source\":\"corpus\"}\n",
+    "receipts/s2/1.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":1,\"caller\":null,\"keyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"kind\":\"acquisition\",\"prevSignature\":\"fe3569da052d83b8a94938a64e080aae3ee4c2fa7e896d66ac88d74a6170b5080e49164d0be0263d60a494eea21a90e9033723f91ff2b68118ceb3f89da19200\",\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:30:00Z\",\"sessionId\":\"s2\",\"signature\":\"2c1881dd52cb9200addf667d0575d849453af5a95389a991e00940fcadbae62e389a24b32f33f48c73d3febdc5ff7ecbcf9ed0140b17cbda1698d0e1dc6ed30a\",\"source\":\"corpus\"}\n"
+  },
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"sealedAt\":\"2026-09-12T02:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"8a79d8a89d0d7a87bc6ce40cb86c2a2bab94cd375f95143f0c846826410ac68c86a70cca6dc7a5087c8b6dfe3d15064e0918def05ee58f3c2a7f067085c1c000\"}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "callIndex": 0,
+        "sessionId": "s2",
+        "status": "key-mismatch"
+      },
+      {
+        "callIndex": 1,
+        "sessionId": "s2",
+        "status": "key-mismatch"
+      }
+    ]
+  }
+}

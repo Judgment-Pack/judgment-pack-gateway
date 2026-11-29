@@ -3353,6 +3353,16 @@ func (g *gatewayService) routes() http.Handler {
 		_, _ = w.Write(doc)
 	})
 
+	// one key admission, with no token (SPEC.md §3g, §6; ADR-0068); a
+	// gateway that admits no receipt key answers as for no route
+	mux.HandleFunc(admissionRoute, func(w http.ResponseWriter, r *http.Request) {
+		if g.store == nil || g.store.receiptKeys == nil {
+			http.NotFound(w, r)
+			return
+		}
+		g.serveAdmission(w, r)
+	})
+
 	// /posture is gateway posture's report for this gateway as it runs
 	// (posture.go), in canonical JSON so a desk can compare two answers
 	// byte for byte, its reasons naming no path, no account and no address;
@@ -3390,6 +3400,12 @@ func (g *gatewayService) routes() http.Handler {
 		// have moved it to another key or algorithm.
 		if g.store != nil && g.store.signing != nil {
 			in.signing = signingPostureOf(g.store.signing.key())
+			if ring := g.store.receiptKeys; ring != nil && in.signing != nil {
+				in.signing.receiptWindow = int(ring.window / time.Second)
+				if from, to, ok := ring.current(); ok {
+					in.signing.notBefore, in.signing.notAfter = from.Format(admissionStampLayout), to.Format(admissionStampLayout)
+				}
+			}
 		}
 		// the drop made at this process's start, before any request
 		in.rootDrop = startRootDrop
@@ -3583,7 +3599,7 @@ func listenerServer(addr net.Addr, handler http.Handler) *http.Server {
 func boundOpenWrites(next http.Handler, within time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var deadline time.Time
-		if openRoutes[r.URL.Path] {
+		if openRoutes[r.URL.Path] || strings.HasPrefix(r.URL.Path, admissionRoute) {
 			deadline = time.Now().Add(within)
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(deadline)

@@ -59,10 +59,13 @@ type store struct {
 	private ed25519.PrivateKey
 	// signing is what signs the store's receipts, shared with the registry
 	// writer beside it (signer.go); publicKey and keyID are its key at start
-	signing   *signerHolder
-	publicKey ed25519.PublicKey
-	keyID     string
-	authority string
+	signing *signerHolder
+	// receiptKeys, where it is not nil, signs each receipt in signing's
+	// stead with a short-lived key signing has admitted (ADR-0068)
+	receiptKeys *receiptKeyRing
+	publicKey   ed25519.PublicKey
+	keyID       string
+	authority   string
 }
 
 // newStore opens the store at root, of the filesystem kind: its artifacts
@@ -167,6 +170,20 @@ func (s *store) stampInto(core *vObject, before func() error) (*vObject, string,
 	// rotation while the receipt is minted (registryWriter.rotateTo) leaves
 	// it wholly under the key it was begun under or wholly under the next.
 	key := s.signing.key()
+	if s.receiptKeys != nil {
+		// the admitted key whose window covers the receipt's servedAt
+		// (SPEC.md §3g): none, and nothing is signed
+		servedAt, _ := memberString(core, "servedAt")
+		at, ok := admissionStamp(servedAt)
+		if !ok {
+			return nil, "", false, signingFailure{errors.New("a receipt an admitted key signs names its servedAt as YYYY-MM-DDThh:mm:ssZ; nothing was signed")}
+		}
+		admitted, err := s.receiptKeys.keyFor(at)
+		if err != nil {
+			return nil, "", false, err
+		}
+		key = admitted
+	}
 	core.set("keyId", vString(key.keyID))
 	// a P-256 key names its algorithm, inside what it signs, and signs a
 	// version 3 receipt alone (ADR-0053 §1)
