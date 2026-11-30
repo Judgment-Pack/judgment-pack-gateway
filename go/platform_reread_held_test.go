@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -240,4 +241,35 @@ func TestARemovedScopesLimiterStaysUntilItsCallsEnd(t *testing.T) {
 	if h.g.limiter.scopeOf(callerScopeA) == nil {
 		t.Fatal("alpha's scope left the limiter")
 	}
+}
+
+// A removed scope's teardown holds its scope and its platform's user until
+// the scope's refusal journal has retired, however long the journal's
+// writer takes, not for a bounded wait: a writer that never settles it
+// (here stopped, as one stuck on its store would not) keeps the hold, and
+// an added platform of the scope is refused, past the time the refusal
+// journal's own drain allows.
+func TestARemovedScopesTeardownHoldsUntilItsRefusalJournalRetires(t *testing.T) {
+	f := newRereadFixture(t)
+	f.entries["epsilon"] = platformJSONFor(t, "epsilon", "postgres@"+digestOf(rereadBinding), "engine-epsilon", `,"scope":"`+callerScopeB+`"`, "history")
+	f.users["engine-epsilon"] = 2100
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	j := rereadJournals(t, h)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.r.ctx = ctx
+	t.Cleanup(func() {
+		cancel()
+		h.r.teardowns.Wait()
+	})
+	j.stop()
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	time.Sleep(refusalDrainWithin + 2*time.Second)
+	if n := h.pendingTeardowns(); n != 1 {
+		t.Fatalf("the teardown ended before its refusal journal retired: %d pending", n)
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "epsilon"))
+	rereadHeldRefused(t, h, h.reread(), "platform epsilon: its scope was removed by a re-read whose teardown has not ended", reasonScopeHeld, "alpha/history")
 }

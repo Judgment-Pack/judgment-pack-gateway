@@ -1347,11 +1347,15 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		if g.limiter != nil && g.limiter.shared != nil {
 			g.limiter.shared.swapScopes(nil, gone.shared)
 		}
+		// the hold stays until each removed scope's refusal journal has
+		// retired, however long its writer takes: a scope or user released
+		// while the journal still writes for it could be added again beside
+		// it. A gateway that stops ends the wait, and the hold with it.
 		for _, rs := range gone.refusals {
 			select {
 			case <-g.refusals.retire(rs):
-			case <-time.After(refusalDrainWithin + time.Second):
 			case <-r.ctx.Done():
+				return
 			}
 		}
 		g.tokens.dropSources(removedSources)

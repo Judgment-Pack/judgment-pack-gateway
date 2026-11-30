@@ -304,6 +304,11 @@ shared scopes and refusal scopes are dropped and never served.
   of that scope alone is charged to it at step 3a meanwhile, as before the removal: while the
   calls in flight fill its `inFlight`, such a caller is answered `429` where a gateway never
   configured with the scope would answer as for a source never configured.
+- The teardown, and with it the hold on the removed scopes and their platforms' users (section
+  5), ends only once each removed scope's refusal journal has retired, however long its writer
+  takes; a gateway that stops ends it. (As built after the v0.42.0 clean room: the wait was bounded
+  by the journal's drain, `refusalDrainWithin` and a second, and released the hold after it, so a
+  scope could be added again while its old journal still wrote.)
 - "Every request admitted before the swap" is every one, under whichever earlier set it was
   admitted: each set's flights are chained to the set it replaced, and a set's flights end only
   once its own requests and every earlier set's have ended, so a call admitted two or more swaps
