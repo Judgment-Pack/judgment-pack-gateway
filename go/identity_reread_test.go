@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -143,6 +144,9 @@ func wantKeysBody(t *testing.T, body *vObject, outcome, added, removed, digest, 
 // the key ids and the file's digest and no key, and /posture names the key
 // file in force to a caller reaching every source alone.
 func TestAnIdentityKeyRereadAddsAndRemovesKeys(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	h, f := keysRig(t, "53", old)
 	h.tokens[next.kid] = next.token(t, "caller-of-all", "gateway:acme", nil)
@@ -198,6 +202,9 @@ func TestAnIdentityKeyRereadAddsAndRemovesKeys(t *testing.T) {
 // force stay. A file read is journaled refused under its digest; a file
 // that could not be read has no digest and is said alone.
 func TestAnIdentityKeyRereadRefusesAFileTheStartRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	h, f := keysRig(t, "53", old)
 	h.tokens[next.kid] = next.token(t, "caller-of-all", "gateway:acme", nil)
@@ -248,6 +255,9 @@ func TestAnIdentityKeyRereadRefusesAFileTheStartRefuses(t *testing.T) {
 // signing key, refuses the re-read, one change per re-read, and nothing of
 // either is applied; the key file alone then applies.
 func TestAnIdentityKeyRereadBesideAnotherChangeRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	h, f := keysRig(t, "53", old)
 	h.tokens[next.kid] = next.token(t, "caller-of-all", "gateway:acme", nil)
@@ -279,6 +289,9 @@ func TestAnIdentityKeyRereadBesideAnotherChangeRefuses(t *testing.T) {
 // An append of the entry that fails refuses the re-read and the keys in
 // force stay; an entry past 4096 bytes refuses with its own reason.
 func TestAnIdentityKeyRereadWhoseAppendFailsChangesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	h, f := keysRig(t, "53", old)
 	h.tokens[next.kid] = next.token(t, "caller-of-all", "gateway:acme", nil)
@@ -308,6 +321,9 @@ func TestAnIdentityKeyRereadWhoseAppendFailsChangesNothing(t *testing.T) {
 // a change is applied, a refused digest is not tried again until the file
 // changes again, and a file gone a moment is no change.
 func TestTheWatcherRereadsAChangedKeyFileOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	saved := rereadWatchInterval
 	rereadWatchInterval = 10 * time.Millisecond
@@ -355,6 +371,9 @@ func TestTheWatcherRereadsAChangedKeyFileOnce(t *testing.T) {
 // engineToken's two verifications of one token read one set, whatever is
 // swapped between them.
 func TestAVerificationStraddlingAKeySwapIsHeldToOneSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	h, f := keysRig(t, "53", old, next)
 	alone := [][]byte{keyFileOf(t, f.keysIssuer, old), keyFileOf(t, f.keysIssuer, next)}

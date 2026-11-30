@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -77,6 +78,9 @@ func TestTheStartHoldsTheIdentityKeyFileToTheTrustedFileRuleFrom53(t *testing.T)
 // refusal is journaled against the bytes it refused, none of them loaded.
 // The same bytes held again apply.
 func TestAnIdentityKeyRereadHoldsTheFileToTheTrustedFileRule(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("from version 53 the key file is held to the trusted-file rule, whose checks need a Unix filesystem")
+	}
 	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
 	h, f := keysRig(t, platformRereadVersion, old)
 	h.tokens[next.kid] = next.token(t, "caller-of-all", "gateway:acme", nil)
