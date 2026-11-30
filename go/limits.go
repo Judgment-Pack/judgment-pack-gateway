@@ -326,7 +326,9 @@ type requestLimiter struct {
 	beforeHeld      atomic.Int64
 	unauthenticated atomic.Int64
 
-	// fixed when the limiter is made, and read with no lock
+	// made with the limiter; a platform re-read adds and removes scopes
+	// under mu (platform_reread.go), and a charge reads them under it
+	mu     sync.RWMutex
 	scopes map[string]*scopeLimiter
 
 	// shared is the count the instances of one database share
@@ -343,27 +345,58 @@ func newRequestLimiter(clock limitClock, beforeScope int, entries map[string]lim
 	}
 	l := &requestLimiter{clock: clock, beforeMost: int64(beforeScope), scopes: make(map[string]*scopeLimiter, len(entries))}
 	for key, e := range entries {
-		if e.scope == (limitValues{}) && e.perCaller == nil {
-			return nil, errLimitEmpty
-		}
-		if err := e.scope.check(nil); err != nil {
+		s, err := newScopeLimiter(e)
+		if err != nil {
 			return nil, err
-		}
-		s := &scopeLimiter{rate: gcraOf(e.scope), most: int64(e.scope.inFlight)}
-		if e.perCaller != nil {
-			if *e.perCaller == (limitValues{}) {
-				return nil, errLimitEmpty
-			}
-			if err := e.perCaller.check(&e.scope); err != nil {
-				return nil, err
-			}
-			s.callerRate = gcraOf(*e.perCaller)
-			s.callerMost = int64(e.perCaller.inFlight)
-			s.callers = make(map[limitCallerKey]*limitedCaller)
 		}
 		l.scopes[key] = s
 	}
 	return l, nil
+}
+
+// newScopeLimiter is one limited scope's part of the limiter, of its
+// effective entry.
+func newScopeLimiter(e limitEntry) (*scopeLimiter, error) {
+	if e.scope == (limitValues{}) && e.perCaller == nil {
+		return nil, errLimitEmpty
+	}
+	if err := e.scope.check(nil); err != nil {
+		return nil, err
+	}
+	s := &scopeLimiter{rate: gcraOf(e.scope), most: int64(e.scope.inFlight)}
+	if e.perCaller != nil {
+		if *e.perCaller == (limitValues{}) {
+			return nil, errLimitEmpty
+		}
+		if err := e.perCaller.check(&e.scope); err != nil {
+			return nil, err
+		}
+		s.callerRate = gcraOf(*e.perCaller)
+		s.callerMost = int64(e.perCaller.inFlight)
+		s.callers = make(map[limitCallerKey]*limitedCaller)
+	}
+	return s, nil
+}
+
+// scopeOf is the limited scope of key, nil where it is not limited.
+func (l *requestLimiter) scopeOf(key string) *scopeLimiter {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.scopes[key]
+}
+
+// swapScopes adds the scopes of added and takes those of removed out of
+// what a charge reads, in one step (platform_reread.go). A pass that holds
+// a scope taken out releases it as before.
+func (l *requestLimiter) swapScopes(added map[string]*scopeLimiter, removed []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, key := range removed {
+		delete(l.scopes, key)
+	}
+	for key, s := range added {
+		l.scopes[key] = s
+	}
 }
 
 // noteUnauthenticated counts a request answered 401, beside
@@ -462,7 +495,7 @@ func (p *limitPass) charge(caller *limitCallerKey, scopes ...string) error {
 	now := int64(p.l.clock())
 	holds := make([]scopeHold, 0, len(keys))
 	for _, key := range keys {
-		s := p.l.scopes[key]
+		s := p.l.scopeOf(key)
 		if s == nil {
 			continue
 		}

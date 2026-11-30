@@ -21,7 +21,7 @@ const refusalScopeIDMismatch = "scope-id-mismatch"
 // bindsScope is whether the host's configuration lets its delegations be
 // bound to id (scopeIds; open question 27). None by default.
 func (h *delegationHost) bindsScope(id string) bool {
-	return h != nil && h.scopeIDs[id]
+	return h != nil && h.scopeIDSet()[id]
 }
 
 // bindsSomeScope is whether some issuing host names scopeIds (posture).
@@ -37,7 +37,7 @@ func (s *delegationSpec) bindsSomeScope() bool {
 // bindsSomeScope is whether some issuing host names scopeIds (/posture).
 func (d *delegationService) bindsSomeScope() bool {
 	for _, h := range d.hosts {
-		if len(h.scopeIDs) > 0 {
+		if len(h.scopeIDSet()) > 0 {
 			return true
 		}
 	}
@@ -119,11 +119,11 @@ func (g *gatewayService) delegatedScopeRefused(who *caller, asked requestedScope
 // 8's one refusal, which is the answer to a scope identifier that exists
 // nowhere. Admitted, s names that identifier, and step 8 holds the request
 // to it (scopeIDMismatch). It reads nothing but the configuration.
-func (g *gatewayService) senderScopeHeld(raw json.RawMessage, token *caller, s *delegatedSender) error {
+func (g *gatewayService) senderScopeHeld(sources map[string]sourceSpec, raw json.RawMessage, token *caller, s *delegatedSender) error {
 	refused := actRefusal{"scope-identifier", scopeRefusal}
 	v, err := parseJSON(raw)
 	id, isString := v.(vString)
-	if err != nil || !isString || !g.scopedWrite() || !g.senderReaches(token, s, string(id)) {
+	if err != nil || !isString || !scopedWriteIn(sources) || !g.senderReaches(token, s, string(id)) {
 		return refused
 	}
 	s.scopeID = string(id)
@@ -137,6 +137,6 @@ func (g *gatewayService) senderReaches(token *caller, s *delegatedSender, id str
 		return false
 	}
 	host := g.delegation.hosts[s.scope.host]
-	subject := g.identity.callers.entryFor(s.scope.sub.issuer, s.scope.sub.subject, g.identity.issuer)
+	subject := g.identity.callerSet().entryFor(s.scope.sub.issuer, s.scope.sub.subject, g.identity.issuer)
 	return host.bindsScope(id) && subject.grant(id) && g.reachOf(token).holds(id)
 }

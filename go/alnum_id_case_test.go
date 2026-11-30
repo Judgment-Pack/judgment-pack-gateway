@@ -44,7 +44,7 @@ func TestAlnumIDAdmitsUpperCaseFromVersion53(t *testing.T) {
 	}
 	plain := catalogWith(t, map[string]string{"records": tokenBinding})
 	_, sources, err := load(t, atVersion(t, mixedCaseIDVersion, plain, adapters, tokenPlatformJSON(t, "records", "records@"+digestOf(tokenBinding), "engine-docs", `,"tokenStep":{`+members+`}`, ``)))
-	if err != nil || slices.Contains(sources["records/live"].argv, "--alnum-id-case=mixed") {
+	if err != nil || slices.Contains(sources["records/live"].argv, "--alnum-id-case=mixed") || sources["records/live"].requestMixedCaseIDs {
 		t.Fatalf("a binding without {alnumId} is handed no case flag: %v", err)
 	}
 }

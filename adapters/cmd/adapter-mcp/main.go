@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -39,6 +40,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	image := fs.String("image", "", "pinned server image, name[:tag]@sha256:<64 hex>; or give a local server command after --, or a remote server's --url")
 	url := fs.String("url", "", "a remote server reached over Streamable HTTP, used as written: https, or http at a loopback address written as one; no user, no query, no fragment")
 	bearer := fs.String("bearer", "", "with --url, the member of the --credentials file sent as Authorization: Bearer")
+	identityAudience := fs.String("identity-token-audience", "", "with --url, in place of --bearer: the audience of an identity token asked of the platform's metadata server at its fixed address, sent as Authorization: Bearer; the --credentials file holds sealKey alone (ADR-0067)")
+	tokenOnly := fs.Bool("token-only", false, "with --identity-token-audience: obtain the identity token and write it on stdout sealed under the credentials file's sealKey, instead of reading a request; a call is then handed it in "+mcp.SealedTokenVariable)
 	var headers headerList
 	fs.Var(&headers, "header", "with --url, NAME=VALUE sent on every request as written; may be given more than once; a credential's header and the protocol's are refused")
 	caFile := fs.String("ca-file", "", "with --url, a PEM file whose certificates are the only roots trusted for the server, instead of the system's")
@@ -81,10 +84,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *image == "" && *url == "" && len(positional) == 0 {
-		fmt.Fprintln(stderr, "usage: adapter-mcp (--image REF@sha256:HEX [-- SERVER ARGS...] | --url https://HOST/PATH [--bearer MEMBER] [--header NAME=VALUE]... [--ca-file PEM] | [options] -- CMD ARGS...) [--check] [--credentials FILE] [--runtime docker|podman] [--endpoint HOST] [--tools A,B] [--max-output BYTES] [--timeout D]")
+		fmt.Fprintln(stderr, "usage: adapter-mcp (--image REF@sha256:HEX [-- SERVER ARGS...] | --url https://HOST/PATH [--bearer MEMBER | --identity-token-audience AUDIENCE [--token-only]] [--header NAME=VALUE]... [--ca-file PEM] | [options] -- CMD ARGS...) [--check] [--credentials FILE] [--runtime docker|podman] [--endpoint HOST] [--tools A,B] [--max-output BYTES] [--timeout D]")
 		return 2
 	}
-	cfg := mcp.Config{Runtime: *runtime, Image: *image, URL: *url, Bearer: *bearer, Headers: headers, CAFile: *caFile, Credentials: *credentials, Endpoint: *endpoint, MaxOutput: *maxOutput}
+	cfg := mcp.Config{Runtime: *runtime, Image: *image, URL: *url, Bearer: *bearer, IdentityAudience: *identityAudience, Headers: headers, CAFile: *caFile, Credentials: *credentials, Endpoint: *endpoint, MaxOutput: *maxOutput}
 	cfg.Customer = *customer
 	cfg.SandboxPolicy, cfg.SandboxSource, cfg.SandboxWorkspace = *sandboxPolicy, *sandboxSource, *sandboxWorkspace
 	cfg.SandboxEnclosing = *sandboxEnclosing
@@ -137,10 +140,35 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
+	if *tokenOnly && (*check || *identityAudience == "") {
+		fmt.Fprintln(stderr, "adapter-mcp: --token-only is for --identity-token-audience, and a run apart from --check")
+		return 2
+	}
+	// A sealed token is for a call; a check and the token step alone ask
+	// the metadata server themselves.
+	if *identityAudience != "" && !*check && !*tokenOnly {
+		cfg.SealedToken = os.Getenv(mcp.SealedTokenVariable)
+	}
+	// An identity token step's failure exits with the token step's status,
+	// which the gateway tells "no credential" and "seal unusable" by.
+	failed := func(err error) int {
+		var identity *mcp.IdentityFailure
+		if errors.As(err, &identity) {
+			return identity.Status
+		}
+		return 1
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	var out []byte
-	if *check {
+	if *tokenOnly {
+		sealed, err := mcp.ObtainSealed(ctx, cfg)
+		if err != nil {
+			fmt.Fprintln(stderr, "adapter-mcp: token step:", err)
+			return failed(err)
+		}
+		out = sealed
+	} else if *check {
 		// No request is read: the check is the operator's, not an
 		// acquisition, and stdin is whatever they left attached.
 		report, err := mcp.Check(ctx, cfg)
@@ -166,7 +194,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		envelope, err := mcp.Acquire(ctx, cfg, req)
 		if err != nil {
 			fmt.Fprintln(stderr, "adapter-mcp:", err)
-			return 1
+			return failed(err)
 		}
 		out = envelope
 	}

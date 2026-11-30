@@ -540,6 +540,21 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 			return nil, err
 		}
 	}
+	// the key admissions (SPEC.md §3g; ADR-0068 §4): a receipt an admitted
+	// key signs verifies through its admission. A cut by scope keeps those
+	// its receipts name; the whole store, every one.
+	admissions, err := exportAdmissions(cut, in.storeRoot)
+	if err != nil {
+		return nil, err
+	}
+	if sel != nil {
+		admissions = admissionsOfCut(admissions, sel)
+	}
+	if len(admissions) > 0 {
+		if err := w.put("store/"+admissionsFile, admissions); err != nil {
+			return nil, err
+		}
+	}
 	// the operator journal, whole, in an export of the whole store alone: an
 	// export by scope carries none, since its entries name other scopes
 	// (ADR-0056 §1); a kind that keeps it itself gives its rows
@@ -937,6 +952,8 @@ func exportPathWritten(p string) bool {
 	case len(parts) == 3 && parts[0] == "store" && parts[1] == "artifacts":
 		return isLowerHexOfLen(parts[2], 64)
 	case len(parts) == 2 && parts[0] == "store" && parts[1] == removalsFile:
+		return true
+	case len(parts) == 2 && parts[0] == "store" && parts[1] == admissionsFile:
 		return true
 	case len(parts) == 3 && parts[0] == "store" && parts[1] == journalsDir:
 		// the journals this release writes, and no other: an export holding

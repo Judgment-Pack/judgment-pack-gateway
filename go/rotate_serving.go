@@ -165,6 +165,12 @@ var errRotationOnKind = errors.New("a rotation while serving is not made on the 
 // ends (rotateOnHangup), saying the outcome on said; a rotation whose append
 // failed stops the gateway through stop (answerHangup).
 func installRotationOnHangup(ctx context.Context, g *gatewayService, said io.Writer, stop func(error)) {
+	if g.reread != nil {
+		// platformRereadVersion: SIGHUP and the watcher run the re-read,
+		// which runs this rotation where the key alone changed
+		g.reread.install(ctx, g, said, stop)
+		return
+	}
 	hangups := make(chan os.Signal, 1)
 	signal.Notify(hangups, syscall.SIGHUP)
 	go func() {
@@ -187,11 +193,16 @@ func installRotationOnHangup(ctx context.Context, g *gatewayService, said io.Wri
 // with it, for the gateway does not serve on over a registry that may hold
 // part of a rotation it did not switch to. It answers whether it stopped.
 func (g *gatewayService) answerHangup(stamp func() string, said io.Writer, stop func(error)) bool {
+	return g.answerRotation(func() (string, error) { return g.rotateOnHangup(stamp) }, said, stop)
+}
+
+// answerRotation is answerHangup's saying of a rotation rotate runs.
+func (g *gatewayService) answerRotation(rotate func() (string, error), said io.Writer, stop func(error)) bool {
 	var fromAlg string
 	if g.registry != nil {
 		fromAlg = g.registry.signing.key().alg
 	}
-	line, err := g.rotateOnHangup(stamp)
+	line, err := rotate()
 	if err == nil {
 		fmt.Fprintln(said, "rotate:", line)
 		if fromAlg == algES256 && g.registry.signing.key().alg == algEd25519 {
@@ -231,6 +242,15 @@ func (g *gatewayService) rotateOnHangup(stamp func() string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the configuration could not be read again: %w; nothing was changed", err)
 	}
+	return g.rotateToConfigured(cfg, stamp)
+}
+
+// rotateToConfigured is rotateOnHangup once the configuration is read
+// again: the key version cfg names read and checked, and the gateway's key
+// rotated to it. A platform re-read (platform_reread.go) calls it with the
+// configuration it read, once the kind and the witness are held as
+// rotateOnHangup holds them.
+func (g *gatewayService) rotateToConfigured(cfg engineConfig, stamp func() string) (string, error) {
 	if cfg.signingKeyVersion == "" {
 		return "", errors.New("the configuration names no signingKeyVersion; a rotation while serving is to a key service's key version; nothing was changed")
 	}

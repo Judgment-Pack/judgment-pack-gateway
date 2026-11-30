@@ -55,7 +55,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	// its session is looked up and before anything of its key is read; under
 	// a delegation, held to its chain's scope binding there too (spec RFC
 	// 0030 §2), before the session, the platform and any admission read.
-	asked, err := g.actScope(keyMembers.scopeIdentifier, who)
+	sources := keyMembers.sources
+	if sources == nil {
+		sources = g.sourcesNow()
+	}
+	asked, err := g.actScope(sources, keyMembers.scopeIdentifier, who)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +96,12 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 		label, sessionID, labelMinted = sessionID, id, minted
 	}
+	// the header's session is the body's (ADR-0066): from labelsVersion, the
+	// id the label names in the namespace of none, before the session's state
+	// is read; a label minted here names an id no header can
+	if err := sessionHeaderHeld(keyMembers.sessionHeader, sessionID); err != nil {
+		return nil, actRefusal{"session", err.Error()}
+	}
 	if reason := g.sessionOpen(sessionID, asked.value); reason != "" {
 		return nil, actRefusal{"session", reason}
 	}
@@ -100,8 +110,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		return nil, actRefusal{"platform", err.Error()}
 	}
 	source := platform + "/write"
-	spec, known := g.sources[source]
-	if refusal := g.actPlatformScope(platform, spec, known, asked, who); refusal != nil {
+	spec, known := sources[source]
+	if refusal := g.actPlatformScope(sources, platform, spec, known, asked, who); refusal != nil {
 		return nil, refusal
 	}
 	tool, err := parseString("tool", toolRaw)
@@ -341,7 +351,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		// one key exclusive across processes and restarts on their own.
 		namespace := g.actionNamespaceIn(who, key, spec.scope)
 		defer g.actionLocks.lock(namespace)()
-		fingerprint, err := actionFingerprintWith(platform, tool, arguments, decisionV, citesV, approvals, spec, recovery, g.sources[platform+"/live"])
+		fingerprint, err := actionFingerprintWith(platform, tool, arguments, decisionV, citesV, approvals, spec, recovery, sources[platform+"/live"])
 		if err != nil {
 			return nil, actRefusal{"action-key", err.Error()}
 		}
@@ -505,7 +515,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 						return nil, actRefusal{"session", err.Error()}
 					}
 				}
-				return g.reconcileAction(sessionID, platform, spec.scope, arguments, who, key, recovery, prior.response, true)
+				return g.reconcileAction(sources, sessionID, platform, spec.scope, arguments, who, key, recovery, prior.response, true)
 			}
 			if !errors.Is(readErr, os.ErrNotExist) {
 				return nil, readErr
@@ -888,7 +898,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 	}
 	if claim != nil && uncertain {
-		return g.reconcileAction(sessionID, platform, spec.scope, arguments, who, key, recovery, out, !dispatched)
+		return g.reconcileAction(sources, sessionID, platform, spec.scope, arguments, who, key, recovery, out, !dispatched)
 	}
 	return out, nil
 }

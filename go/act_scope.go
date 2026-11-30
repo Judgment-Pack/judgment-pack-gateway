@@ -23,9 +23,6 @@ import (
 // none of the write sources. It names no scope identifier.
 const reachRefusalScopedAct = "scope identifier: this caller's token reaches no write source"
 
-// scopedWrite is whether some write source is fixed to a scope identifier.
-func (g *gatewayService) scopedWrite() bool { return scopedWriteIn(g.sources) }
-
 // scopedWriteIn is whether some write source of sources is fixed to a scope
 // identifier.
 func scopedWriteIn(sources map[string]sourceSpec) bool {
@@ -41,15 +38,18 @@ func scopedWriteIn(sources map[string]sourceSpec) bool {
 // step 2), or "". Where no write source is fixed to a scope identifier it is
 // the one it was (ADR-0037): a caller that does not reach the sources of
 // none. Otherwise it is a caller that reaches no write source.
-func (g *gatewayService) writeReachRefusal(who *caller) string {
+//
+// sources are those of the set the request was admitted under
+// (admittedSources), as for every step of /act after it.
+func (g *gatewayService) writeReachRefusal(sources map[string]sourceSpec, who *caller) string {
 	reach := g.reachOf(who)
-	if !g.scopedWrite() {
+	if !scopedWriteIn(sources) {
 		if reach.holds("") {
 			return ""
 		}
 		return reachRefusalAct
 	}
-	for name, spec := range g.sources {
+	for name, spec := range sources {
 		if strings.HasSuffix(name, "/write") && reach.holds(spec.scope) {
 			return ""
 		}
@@ -72,17 +72,17 @@ func (g *gatewayService) writeReachRefusal(who *caller) string {
 // binding as well (spec RFC 0030 §2, the request check, scope-id-mismatch;
 // actScopeHeld), with the same sentence: so a delegated /act names a scope
 // exactly where its chain is bound to that scope identifier.
-func (g *gatewayService) actScope(raw json.RawMessage, who *caller) (requestedScope, error) {
+func (g *gatewayService) actScope(sources map[string]sourceSpec, raw json.RawMessage, who *caller) (requestedScope, error) {
 	refused := actRefusal{"scope-identifier", scopeRefusal}
 	asked := requestedScope{}
 	if len(raw) == 0 {
-		if g.scopedWrite() && !g.reachOf(who).holds("") {
+		if scopedWriteIn(sources) && !g.reachOf(who).holds("") {
 			return requestedScope{}, refused
 		}
 	} else {
 		v, err := parseJSON(raw)
 		s, isString := v.(vString)
-		if err != nil || !isString || !g.scopedWrite() {
+		if err != nil || !isString || !scopedWriteIn(sources) {
 			return requestedScope{}, refused
 		}
 		asked = requestedScope{value: string(s), named: true}
@@ -117,9 +117,9 @@ func (g *gatewayService) actScopeHeld(who *caller, asked requestedScope) bool {
 // source, and a write source whose scope identifier is not the request's,
 // are answered with the scope step's sentence, so the caller learns neither
 // which platforms other scopes use nor which scope a platform is fixed to.
-func (g *gatewayService) actPlatformScope(platform string, spec sourceSpec, known bool, asked requestedScope, who *caller) error {
+func (g *gatewayService) actPlatformScope(sources map[string]sourceSpec, platform string, spec sourceSpec, known bool, asked requestedScope, who *caller) error {
 	noWrites := actRefusal{"platform", fmt.Sprintf("platform %s allows no writes: a write source is derived only for a platform whose configuration sets write: true and whose binding states a write operation", requestText(platform))}
-	if !g.scopedWrite() {
+	if !scopedWriteIn(sources) {
 		if !known {
 			return noWrites
 		}
@@ -130,7 +130,7 @@ func (g *gatewayService) actPlatformScope(platform string, spec sourceSpec, know
 	}
 	reach := g.reachOf(who)
 	if !known {
-		if !g.reachesEverySource(reach) {
+		if !reachesEverySource(sources, reach) {
 			return actRefusal{"scope-identifier", scopeRefusal}
 		}
 		return noWrites
@@ -337,7 +337,7 @@ func (g *gatewayService) actionNamespaceIn(who *caller, key, scope string) strin
 // /verify looks for a scoped action's record (ADR-0054), and nowhere else.
 func (g *gatewayService) scopeDecisionRecords() map[string][]string {
 	dirs := map[string][]string{}
-	for _, spec := range g.sources {
+	for _, spec := range g.sourcesNow() {
 		if spec.scope != "" && spec.decisionRecords != "" && !contains(dirs[spec.scope], spec.decisionRecords) {
 			dirs[spec.scope] = append(dirs[spec.scope], spec.decisionRecords)
 		}

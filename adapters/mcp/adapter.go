@@ -27,6 +27,7 @@ import (
 	"adapters/internal/canon"
 	"adapters/internal/redact"
 	"adapters/internal/sandbox"
+	"adapters/mcphttp"
 )
 
 // Config is the operator's configuration of one adapter invocation, from
@@ -68,6 +69,13 @@ type Config struct {
 	// "Authorization: Bearer"; a remote server that takes no credential is
 	// given neither it nor a credentials file.
 	Bearer string
+	// IdentityAudience is an identity token step's audience (ADR-0067), in
+	// place of Bearer: the bearer is the identity token the platform's
+	// metadata server issues for it (identity.go).
+	IdentityAudience string
+	// SealedToken is the identity token step's sealed token handed in, for
+	// a call; empty, the token is asked of the metadata server.
+	SealedToken string
 	// Headers are NAME=VALUE pairs sent to a remote server on every
 	// request as written: a read-only header the server honours, say,
 	// which is the server's promise and nothing this adapter claims.
@@ -309,6 +317,9 @@ func (cfg Config) Refusal() error {
 	if cfg.URL != "" {
 		return cfg.remoteRefusal()
 	}
+	if err := cfg.identityRefusal(); err != nil {
+		return err
+	}
 	if err := cfg.stdioRefusal(); err != nil {
 		return err
 	}
@@ -365,6 +376,10 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 	}
 	srv, secrets, err := start(ctx, cfg)
 	if err != nil {
+		var identity *IdentityFailure
+		if errors.As(err, &identity) {
+			return nil, identity
+		}
 		if secrets != nil {
 			return nil, errors.New(redact.Redact(err.Error(), secrets))
 		}
@@ -401,7 +416,13 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 		if stopErr != nil {
 			message = stopErr.Error() + "; the acquisition had also failed: " + message
 		}
-		return nil, errors.New(redact.Redact(message, secrets))
+		text := redact.Redact(message, secrets)
+		// A server's 401 to an identity token it was handed is the source
+		// refusing the token: the status the signer evicts a cached token by.
+		if cfg.IdentityAudience != "" && errors.Is(err, mcphttp.ErrUnauthorized) {
+			return nil, identityFailure(IdentityRejectedBySource, text)
+		}
+		return nil, errors.New(text)
 	}
 	rpc := srv.rpc
 	// The handshake: a version this client speaks, a server that offers
@@ -596,6 +617,10 @@ func Check(ctx context.Context, cfg Config) ([]byte, error) {
 	}
 	srv, secrets, err := start(ctx, cfg)
 	if err != nil {
+		var identity *IdentityFailure
+		if errors.As(err, &identity) {
+			return nil, identity
+		}
 		if secrets != nil {
 			return nil, errors.New(redact.Redact(err.Error(), secrets))
 		}

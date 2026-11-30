@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -42,7 +43,9 @@ func (g *gatewayService) limitedHandler(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if limitExempt[r.URL.Path] {
+		// the admission route is exempt as /publickey is, and only where a
+		// ring serves it: without one it is a 404 like any unknown path
+		if limitExempt[r.URL.Path] || (strings.HasPrefix(r.URL.Path, admissionRoute) && g.store != nil && g.store.receiptKeys != nil) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -149,7 +152,7 @@ func (g *gatewayService) oneScopeOf(who *caller) (string, bool) {
 // reachedScopeKeys are the scope keys of every source a reach takes.
 func (g *gatewayService) reachedScopeKeys(reach scopeReach) []string {
 	var keys []string
-	for key := range limitScopeKeys(reachedSources(g.sources, reach)) {
+	for key := range limitScopeKeys(reachedSources(g.sourcesNow(), reach)) {
 		keys = append(keys, key)
 	}
 	return keys

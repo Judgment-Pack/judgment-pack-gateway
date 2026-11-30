@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,15 +258,22 @@ type refusalStore interface {
 
 // refusalJournals is the gateway's journals and its one writer.
 type refusalJournals struct {
-	cfg    refusalJournalConfig
-	scopes map[string]*refusalScope
-	order  []*refusalScope
-	store  refusalStore
-	signer func() *signingKey
-	keys   func() ([]reachedKey, error)
-	clock  func() time.Time
-	stderr io.Writer
-	wake   chan struct{}
+	cfg refusalJournalConfig
+	// scopes and order are made with the journals; a platform re-read adds
+	// and retires scopes under orderMu (platform_reread.go), and the writer
+	// walks order as it stands
+	orderMu sync.Mutex
+	scopes  map[string]*refusalScope
+	order   []*refusalScope
+	// retiring are the scopes a re-read removed, each closed once the writer
+	// has written its queue and its tally and taken it out of order
+	retiring map[*refusalScope]chan struct{}
+	store    refusalStore
+	signer   func() *signingKey
+	keys     func() ([]reachedKey, error)
+	clock    func() time.Time
+	stderr   io.Writer
+	wake     chan struct{}
 
 	// beforeSign, where a test sets it, runs before each signing
 	beforeSign func()
@@ -297,35 +305,104 @@ func newRefusalJournals(cfg *refusalJournalConfig, keys map[string]bool, store r
 	}
 	now := j.clock()
 	for _, key := range sorted {
-		s := &refusalScope{key: key, name: refusalJournalName(key), queue: make(chan *vObject, refusalQueueBound), since: now}
-		if fs, ok := store.(interface {
-			redrawShortKey(name string) (bool, error)
-		}); ok {
-			redrawn, err := fs.redrawShortKey(s.name)
-			if err != nil {
-				return nil, fmt.Errorf("refusal journal: the key of journal %s could not be read or made: %v", s.name, err)
-			}
-			if redrawn {
-				fmt.Fprintf(stderr, "refusal journal: journal %s: its key file is not a whole key and no entry is beside it, as a draw ended part way leaves it; the key is drawn again\n", s.name)
-			}
-		}
-		secret, missing, err := store.key(s.name)
+		s, err := j.newScope(key, now)
 		if err != nil {
-			return nil, fmt.Errorf("refusal journal: the key of journal %s could not be read or made: %v", s.name, err)
-		}
-		if missing {
-			// a new key would leave the entries unopenable without a word
-			fmt.Fprintf(stderr, "refusal journal: journal %s holds entries and no key; its records are not written (write-failed)\n", s.name)
-		}
-		s.secret = secret
-		if fs, ok := store.(interface{ foundAtStart(name string) bool }); ok {
-			s.found = fs.foundAtStart(s.name)
+			return nil, err
 		}
 		j.scopes[key] = s
 		j.order = append(j.order, s)
 	}
 	j.lastMinute = now
 	return j, nil
+}
+
+// newScope is the journal of the scope key, its key read or made, as of now.
+func (j *refusalJournals) newScope(key string, now time.Time) (*refusalScope, error) {
+	store, stderr := j.store, j.stderr
+	s := &refusalScope{key: key, name: refusalJournalName(key), queue: make(chan *vObject, refusalQueueBound), since: now}
+	if fs, ok := store.(interface {
+		redrawShortKey(name string) (bool, error)
+	}); ok {
+		redrawn, err := fs.redrawShortKey(s.name)
+		if err != nil {
+			return nil, fmt.Errorf("refusal journal: the key of journal %s could not be read or made: %v", s.name, err)
+		}
+		if redrawn {
+			fmt.Fprintf(stderr, "refusal journal: journal %s: its key file is not a whole key and no entry is beside it, as a draw ended part way leaves it; the key is drawn again\n", s.name)
+		}
+	}
+	secret, missing, err := store.key(s.name)
+	if err != nil {
+		return nil, fmt.Errorf("refusal journal: the key of journal %s could not be read or made: %v", s.name, err)
+	}
+	if missing {
+		// a new key would leave the entries unopenable without a word
+		fmt.Fprintf(stderr, "refusal journal: journal %s holds entries and no key; its records are not written (write-failed)\n", s.name)
+	}
+	s.secret = secret
+	if fs, ok := store.(interface{ foundAtStart(name string) bool }); ok {
+		s.found = fs.foundAtStart(s.name)
+	}
+	return s, nil
+}
+
+// orderNow is the scopes the writer walks, as they stand.
+func (j *refusalJournals) orderNow() []*refusalScope {
+	j.orderMu.Lock()
+	defer j.orderMu.Unlock()
+	return slices.Clone(j.order)
+}
+
+// addScopes puts scopes a platform re-read added in the writer's walk.
+func (j *refusalJournals) addScopes(added []*refusalScope) {
+	j.orderMu.Lock()
+	defer j.orderMu.Unlock()
+	for _, s := range added {
+		j.scopes[s.key] = s
+		j.order = append(j.order, s)
+	}
+}
+
+// retire hands the writer a scope a platform re-read removed: once its queue
+// is written, its tally is written and it leaves the walk, and the channel
+// answered is closed. A writer that has stopped wrote both at its stop.
+func (j *refusalJournals) retire(s *refusalScope) <-chan struct{} {
+	j.orderMu.Lock()
+	defer j.orderMu.Unlock()
+	done := make(chan struct{})
+	if j.retiring == nil {
+		j.retiring = map[*refusalScope]chan struct{}{}
+	}
+	j.retiring[s] = done
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+	return done
+}
+
+// settleRetiring is the writer's step for the scopes retiring: each whose
+// queue is empty has its tally written, leaves the walk and is closed.
+func (j *refusalJournals) settleRetiring() {
+	j.orderMu.Lock()
+	var ready []*refusalScope
+	for s := range j.retiring {
+		if len(s.queue) == 0 {
+			ready = append(ready, s)
+		}
+	}
+	j.orderMu.Unlock()
+	for _, s := range ready {
+		j.writeTally(s, j.clock())
+		j.orderMu.Lock()
+		j.order = slices.DeleteFunc(j.order, func(x *refusalScope) bool { return x == s })
+		if j.scopes[s.key] == s {
+			delete(j.scopes, s.key)
+		}
+		close(j.retiring[s])
+		delete(j.retiring, s)
+		j.orderMu.Unlock()
+	}
 }
 
 func (s *refusalScope) drop(cause int) {
@@ -447,6 +524,7 @@ func (j *refusalJournals) run() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
+		j.settleRetiring()
 		if j.round() {
 			select {
 			case <-j.stopping:
@@ -472,7 +550,7 @@ func (j *refusalJournals) run() {
 // round takes one record from each queue that holds one, in turn.
 func (j *refusalJournals) round() bool {
 	took := false
-	for _, s := range j.order {
+	for _, s := range j.orderNow() {
 		select {
 		case body := <-s.queue:
 			took = true
@@ -488,7 +566,7 @@ func (j *refusalJournals) round() bool {
 func (j *refusalJournals) drain(deadline time.Time) {
 	for time.Now().Before(deadline) && j.round() {
 	}
-	for _, s := range j.order {
+	for _, s := range j.orderNow() {
 		for {
 			select {
 			case <-s.queue:
@@ -506,7 +584,7 @@ func (j *refusalJournals) drain(deadline time.Time) {
 // line of the records not written.
 func (j *refusalJournals) tick() {
 	now := j.clock()
-	for _, s := range j.order {
+	for _, s := range j.orderNow() {
 		if now.Sub(s.since) >= refusalTallyEvery {
 			j.writeTally(s, now)
 		}
@@ -519,7 +597,7 @@ func (j *refusalJournals) tick() {
 
 func (j *refusalJournals) minuteLine(atStop bool) {
 	var n, k int64
-	for _, s := range j.order {
+	for _, s := range j.orderNow() {
 		if m := s.minute.Swap(0); m > 0 {
 			n += m
 			k++

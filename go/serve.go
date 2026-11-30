@@ -199,7 +199,8 @@ type sourceSpec struct {
 	requestEndpoint              string
 	requestPaths, requestMethods []string
 	// requestMixedCaseIDs is whether {alnumId} admits upper-case letters
-	// in a request held before a token is obtained (mixedCaseIDVersion).
+	// in a request held before a token is obtained: set only where
+	// mixedCaseIDVersion applies and a path carries {alnumId}.
 	requestMixedCaseIDs bool
 	// errorCodes is, for a source of an http binding that declares them
 	// (ADR-0047, source_access_refused.go), the error codes its reports
@@ -432,6 +433,12 @@ type gatewayService struct {
 	// tokens are the sealed tokens of the sources with a token step
 	// (token_step.go), in memory only.
 	tokens tokenCache
+	// served is the set a platform re-read swapped in (platform_reread.go):
+	// the sources, the scopes' stores and the limits in force; nil until
+	// one applied, and sources, scoped and limits are read. reread is the
+	// re-read itself, nil below platformRereadVersion.
+	served atomic.Pointer[servedSet]
+	reread *platformReread
 }
 
 // startHook runs between making the store and opening the registry; a test
@@ -521,9 +528,11 @@ type seriesClaimer interface {
 	claimsSeries() bool
 	// claimSeries makes or takes up a session's series for this instance,
 	// of scope ("" for none), or answers why it does neither.
-	claimSeries(name, scope string) (seriesClaim, error)
+	claimSeries(name, scope string) (seriesClaim, string, error)
 	// seriesHolding answers who holds a session's series, changing nothing.
-	seriesHolding(name string) (seriesClaim, error)
+	seriesHolding(name string) (seriesClaim, string, error)
+	// instanceName is this instance's holder in the start lease.
+	instanceName() string
 }
 
 type scopeKeeper interface {
@@ -653,7 +662,11 @@ func (g *gatewayService) storeFor(scope string) (*store, error) {
 		}
 		return g.store, nil
 	}
-	st, opened := g.scoped[scope]
+	scoped := g.scoped
+	if s := g.served.Load(); s != nil {
+		scoped = s.scoped
+	}
+	st, opened := scoped[scope]
 	if !opened {
 		// the views are opened at the start for every source's scope
 		return nil, errors.New("the store holds no view of the source's scope identifier")
@@ -1251,13 +1264,14 @@ func (g *gatewayService) reachOf(who *caller) scopeReach {
 	return reach
 }
 
-// reachesEverySource is whether a reach takes every source this gateway
-// serves, of every scope identifier a source is fixed to and of none.
-func (g *gatewayService) reachesEverySource(reach scopeReach) bool {
+// reachesEverySource is whether a reach takes every source of sources, of
+// every scope identifier a source is fixed to and of none: those of the set
+// a request was admitted under (admittedSources).
+func reachesEverySource(sources map[string]sourceSpec, reach scopeReach) bool {
 	if reach.every {
 		return true
 	}
-	for _, spec := range g.sources {
+	for _, spec := range sources {
 		if !reach.holds(spec.scope) {
 			return false
 		}
@@ -1294,8 +1308,11 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // resolved, when not nil, is told the tool a delegated call names once it is
 // one the source's configuration names (the refusal journal's, ADR-0059's
 // amendment).
-func (g *gatewayService) acquireScoped(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireWithScope(sessionID, source, trail, scope, arguments, who, nil, resolved)
+// named is the session id the request's Gateway-Session header names, ""
+// for none (session_headers.go). sources is the set the request was admitted
+// under (admittedSources).
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, nil, resolved)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1325,17 +1342,24 @@ func (g *gatewayService) acquireWithReconciliation(sessionID, source, trail stri
 }
 
 func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireNamed(g.sourcesNow(), sessionID, "", source, trail, scope, arguments, who, reconciliation, resolved)
+}
+
+// acquireNamed is acquireWithScope for a request whose Gateway-Session header
+// names named ("" for none), over the sources given: /acquire's are those of
+// the set its request was admitted under (admittedSources).
+func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
-	spec, known := g.sources[source]
+	spec, known := sources[source]
 	if !known || strings.HasSuffix(source, "/write") {
 		// A write source is the executor's alone (executor.md): a read
 		// that writes is not a read, and /acquire names no such source.
 		// A caller that does not reach every source is answered as for a
 		// source of a scope it does not reach (ADR-0037), so it does not
 		// learn which names the sources of other scopes have.
-		if !g.reachesEverySource(g.reachOf(who)) {
+		if !reachesEverySource(sources, g.reachOf(who)) {
 			return nil, badRequest{errors.New(scopeRefusal)}
 		}
 		return nil, badRequest{fmt.Errorf("unknown source: %s", requestText(source))}
@@ -1443,6 +1467,15 @@ func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope
 		if sessionID, labelMinted, err = g.labelledSession(label, spec.scope); err != nil {
 			return nil, err
 		}
+	}
+	// The session the request's Gateway-Session header names, where it
+	// names one, is the session the body names (ADR-0066): held here, once
+	// the caller's reach holds the source's scope and the label is looked up
+	// in that scope's namespace alone, and before the registry, the
+	// admission, the series' claim, a label's record or the source. A label
+	// minted here names an id no header can, and is refused so.
+	if err := sessionHeaderHeld(named, sessionID); err != nil {
+		return nil, ofSession(badRequest{err})
 	}
 	canonicalArgs := canon(arguments)
 
@@ -2585,7 +2618,10 @@ func (g *gatewayService) publicKeyDocument() map[string]any {
 // handler is the gateway's routes under its request limits (ADR-0057;
 // limits_serve.go): the routes alone where none are configured.
 func (g *gatewayService) handler() http.Handler {
-	return g.limitedHandler(g.routes())
+	// from platformRereadVersion every request is counted against the set
+	// it was admitted under, so a removal's teardown waits for it
+	// (platform_reread.go); below it, as before
+	return g.reread.heldHandler(g.limitedHandler(g.routes()))
 }
 
 func (g *gatewayService) routes() http.Handler {
@@ -2710,8 +2746,13 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		// A session another live instance serving the database holds
 		// (open_sessions.go): the caller's calls belong to that instance.
+		// Its holder, in Gateway-Instance (ADR-0066), so a front can route
+		// the call sent again; the sentence still names no instance.
 		var elsewhere sessionHeldElsewhere
 		if errors.As(err, &elsewhere) {
+			if elsewhere.holder != "" {
+				w.Header().Set(instanceHeader, elsewhere.holder)
+			}
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
 		}
@@ -2782,11 +2823,16 @@ func (g *gatewayService) routes() http.Handler {
 	// identifier (ADR-0026): /acquire reads a scope member only then, and a
 	// gateway fixing none reads it as any member it does not know, as it did
 	// before the member existed.
-	scoped := false
-	for _, spec := range g.sources {
-		if spec.scope != "" {
-			scoped = true
+	// read at each request, of the set it was admitted under: a platform
+	// re-read may add or remove the platforms fixed to one
+	// (platform_reread.go)
+	scopedNow := func(r *http.Request) bool {
+		for _, spec := range g.admittedSources(r) {
+			if spec.scope != "" {
+				return true
+			}
 		}
+		return false
 	}
 	// presented holds a chain the caller sends beside its credential to the
 	// bound chain, byte for byte (step 0); a chain sent with anything but a
@@ -2818,6 +2864,9 @@ func (g *gatewayService) routes() http.Handler {
 		if !ok {
 			return
 		}
+		// the sources of the set the request was admitted under, read once:
+		// its charge and its acquisition are of that set
+		sources := g.admittedSources(r)
 		// a caller of one scope is charged to it before the body is read
 		// (ADR-0057, decision 2)
 		oneScope, one := g.oneScopeOf(who)
@@ -2827,10 +2876,18 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
+		// the Gateway-Session header's form, before the body is read
+		// (ADR-0066); its session is held to the body's below
+		named, err := requestSessionHeader(r)
+		if err != nil {
+			noteRefusal(w, "session")
+			fail(w, badRequest{err})
+			return
+		}
 		limitBodyTo(w, r, g.maxRequest)
 		noteRefusal(w, "body")
 		allowed := members(acquireRequestMembers, "delegation")
-		if scoped {
+		if scopedNow(r) {
 			allowed = withMember(allowed, "scope")
 		}
 		body, err := requestMembers(r.Body, allowed)
@@ -2874,19 +2931,20 @@ func (g *gatewayService) routes() http.Handler {
 		// hold, and before it and everything after it: a request whose
 		// scope is not established is charged to no scope, and is refused
 		// by that check as before
-		if spec, known := g.sources[source]; !one && known && !strings.HasSuffix(source, "/write") &&
+		if spec, known := sources[source]; !one && known && !strings.HasSuffix(source, "/write") &&
 			requireSession(session) == nil && acquisitionHeld(spec, scope, g.reachOf(who)) {
 			if err := chargeRequest(r, who, limitScopeKey(spec.scope)); err != nil {
 				writeLimitFailure(w, err, "")
 				return
 			}
 		}
-		out, err := g.acquireScoped(session, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
+		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)
 			return
 		}
+		headerSession(w, out, g.instanceName())
 		writeJSON(w, http.StatusOK, out)
 	})
 
@@ -2933,7 +2991,11 @@ func (g *gatewayService) routes() http.Handler {
 		// (ADR-0026): a caller that does not reach the sources of none is
 		// refused before the body is read, with one answer whatever session
 		// it names (ADR-0037), on every kind.
-		if refusal := g.writeReachRefusal(who); refusal != "" {
+		// the sources of the set the request was admitted under, read once:
+		// every step of the ladder, its charge and its read-back are of that
+		// set, as /acquire's are (ADR-0064 §6)
+		sources := g.admittedSources(r)
+		if refusal := g.writeReachRefusal(sources, who); refusal != "" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
 			return
 		}
@@ -2957,6 +3019,13 @@ func (g *gatewayService) routes() http.Handler {
 		} else {
 			limit = g.actScopeCharge(r)
 		}
+		// the Gateway-Session header's form, before the body is read
+		// (ADR-0066); its session is held to the body's at the session step
+		named, err := requestSessionHeader(r)
+		if err != nil {
+			writeActRefusal(w, actRefusal{"session", err.Error()})
+			return
+		}
 		limitBody(w, r)
 		// Every member is read at its own step of the ladder (act), the
 		// string-valued ones included: a member of the wrong type is a
@@ -2965,7 +3034,7 @@ func (g *gatewayService) routes() http.Handler {
 		// ladder: an action is a write, and a write taken from a member this
 		// engine does not read is one nobody asked for.
 		allowed := members(actRequestMembers, "delegation", "reservation")
-		if g.scopedWrite() {
+		if scopedWriteIn(sources) {
 			// read only where some write source is fixed to a scope
 			// identifier (ADR-0054); elsewhere a member /act does not read
 			allowed = withMember(allowed, "scope")
@@ -3025,7 +3094,7 @@ func (g *gatewayService) routes() http.Handler {
 				}
 				if raw, named := body["scope"]; named {
 					var refusal actRefusal
-					if err := g.senderScopeHeld(raw, who, sender); errors.As(err, &refusal) {
+					if err := g.senderScopeHeld(sources, raw, who, sender); errors.As(err, &refusal) {
 						writeActRefusal(w, refusal)
 						return
 					}
@@ -3038,12 +3107,12 @@ func (g *gatewayService) routes() http.Handler {
 			}
 			// the action is the delegation subject's now, held as a
 			// delegated request is (ADR-0037, decision 5)
-			if refusal := g.writeReachRefusal(who); refusal != "" {
+			if refusal := g.writeReachRefusal(sources, who); refusal != "" {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
 				return
 			}
 		}
-		out, err := g.actKeyed(body["session"], body["platform"], body["tool"], body["arguments"], body["decision"], body["cites"], who, actionKeyMembers{key: body["actionKey"], keyScope: body["keyScope"], reconcile: body["reconcile"], scopeIdentifier: body["scope"], approvals: body["approvals"], dryRun: dryRun, limit: limit,
+		out, err := g.actKeyed(body["session"], body["platform"], body["tool"], body["arguments"], body["decision"], body["cites"], who, actionKeyMembers{key: body["actionKey"], keyScope: body["keyScope"], reconcile: body["reconcile"], scopeIdentifier: body["scope"], approvals: body["approvals"], dryRun: dryRun, limit: limit, sessionHeader: named, sources: sources,
 			resolved: func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }})
 		if err != nil {
 			var limited *limitRefusal
@@ -3069,6 +3138,7 @@ func (g *gatewayService) routes() http.Handler {
 			fail(w, err)
 			return
 		}
+		headerSession(w, out, g.instanceName())
 		writeJSON(w, http.StatusOK, out)
 	})
 
@@ -3125,12 +3195,20 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
+		// the Gateway-Session header's form, before the body is read
+		// (ADR-0066); its session is held to the body's below
+		named, err := requestSessionHeader(r)
+		if err != nil {
+			noteRefusal(w, "session")
+			fail(w, badRequest{err})
+			return
+		}
 		limitBody(w, r)
 		// /seal reads a scope member where /acquire does: only where the
 		// configuration fixes some source to a scope identifier (ADR-0041)
 		noteRefusal(w, "body")
 		allowed := sealRequestMembers
-		if scoped {
+		if scopedNow(r) {
 			allowed = withMember(allowed, "scope")
 		}
 		body, err := requestMembers(r.Body, allowed)
@@ -3142,6 +3220,16 @@ func (g *gatewayService) routes() http.Handler {
 		if err != nil {
 			fail(w, badRequest{err})
 			return
+		}
+		// before labelsVersion the body's session is its id, held to the
+		// header's before anything is read; from it, the label's id is
+		// (sealLabelled)
+		if g.labels == nil {
+			if err := sessionHeaderHeld(named, session); err != nil {
+				noteRefusal(w, "session")
+				fail(w, badRequest{err})
+				return
+			}
 		}
 		asked, err := requestScope(body)
 		if err != nil {
@@ -3187,7 +3275,7 @@ func (g *gatewayService) routes() http.Handler {
 		if g.labels != nil {
 			// the session a label in the namespace the request names
 			// (ADR-0051), looked up there alone
-			out, err = g.sealLabelled(session, asked, g.reachOf(who).narrowedTo(asked))
+			out, err = g.sealLabelled(session, named, asked, g.reachOf(who).narrowedTo(asked))
 		} else {
 			out, err = g.sealFor(session, g.reachOf(who).narrowedTo(asked))
 		}
@@ -3215,7 +3303,7 @@ func (g *gatewayService) routes() http.Handler {
 		// removed from the configuration, once its verdict is made, and a
 		// verdict covering one is refused with the same answer.
 		reach := g.reachOf(who)
-		if !reach.every && (scoped || !reach.none) {
+		if !reach.every && (scopedNow(r) || !reach.none) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": reachRefusalVerify})
 			return
 		}
@@ -3294,6 +3382,15 @@ func (g *gatewayService) routes() http.Handler {
 		_, _ = w.Write(doc)
 	})
 
+	// one key admission, with no token (SPEC.md §3g, §6; ADR-0068). A
+	// gateway that admits no receipt key registers no such route, so it
+	// answers as for no route, the bare path among them, not with the
+	// mux's redirect to the subtree; the ring is started before the
+	// routes are built (main.go) and never later.
+	if g.store != nil && g.store.receiptKeys != nil {
+		mux.HandleFunc(admissionRoute, g.serveAdmission)
+	}
+
 	// /posture is gateway posture's report for this gateway as it runs
 	// (posture.go), in canonical JSON so a desk can compare two answers
 	// byte for byte, its reasons naming no path, no account and no address;
@@ -3306,7 +3403,7 @@ func (g *gatewayService) routes() http.Handler {
 		if !ok {
 			return
 		}
-		in := postureInput{configured: true, seed: g.seedPath, sources: g.sources, public: true,
+		in := postureInput{configured: true, seed: g.seedPath, sources: g.sourcesNow(), public: true,
 			listener:     listenerReach{loopback: boundToLoopback(g.listening), authenticated: g.identity != nil},
 			callerScopes: callerScopesMode(g.identity)}
 		// With caller scopes checked, the report is of the sources the
@@ -3319,9 +3416,9 @@ func (g *gatewayService) routes() http.Handler {
 		if g.delegation != nil {
 			in.delegation = &delegationPosture{bearerReadOnly: g.delegation.bearerReadOnly, readVersions: g.delegation.readVersions(), scopeBinding: g.delegation.bindsSomeScope()}
 		}
-		if g.limits != nil {
+		if limits := g.limitsNow(); limits != nil {
 			// the count is of no scope, and every caller reads it
-			in.limits = g.limits
+			in.limits = limits
 			in.sharedLimits = g.limiter.sharedState()
 			in.refusalJournal = g.refusalConfig
 			n := g.limiter.unauthenticatedRefusals()
@@ -3331,7 +3428,18 @@ func (g *gatewayService) routes() http.Handler {
 		// have moved it to another key or algorithm.
 		if g.store != nil && g.store.signing != nil {
 			in.signing = signingPostureOf(g.store.signing.key())
+			if ring := g.store.receiptKeys; ring != nil && in.signing != nil {
+				in.signing.receiptWindow = int(ring.window / time.Second)
+				if from, to, ok := ring.current(); ok {
+					in.signing.notBefore, in.signing.notAfter = from.Format(admissionStampLayout), to.Format(admissionStampLayout)
+				}
+			}
 		}
+		// the drop made at this process's start, before any request
+		in.rootDrop = startRootDrop
+		// from platformRereadVersion, the configuration in force and the
+		// last re-read (platform_reread.go)
+		in.configuration = g.reread.postureLines(in.reach == nil)
 		report := hostPosture(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(report.canonical())
@@ -3367,7 +3475,11 @@ var errWitnessTokenHere = errors.New("a token for the witness is refused here")
 // audience check first; it is verified again under the witness's audience,
 // so that a submitter is told its token opens the witness and nothing else.
 func engineToken(id *identityConfig, witness *witnessSpec, token string, now time.Time) (*caller, error) {
-	who, err := verifyToken(token, *id, now)
+	// the key set read once, for both verifications: an identity key
+	// re-read swapping between them never makes one token verify against
+	// two sets (ADR-0064's amendment)
+	pin := id.pinned()
+	who, err := verifyToken(token, pin, now)
 	if witness == nil {
 		if err != nil {
 			return nil, err
@@ -3381,12 +3493,19 @@ func engineToken(id *identityConfig, witness *witnessSpec, token string, now tim
 		return &who, nil
 	}
 	if errors.Is(err, errNotEngineAudience) {
-		if _, forWitness := verifyTokenFor(token, *id, witness.audience, now); forWitness == nil {
+		if betweenVerifications != nil {
+			betweenVerifications()
+		}
+		if _, forWitness := verifyTokenFor(token, pin, witness.audience, now); forWitness == nil {
 			return nil, errWitnessTokenHere
 		}
 	}
 	return nil, err
 }
+
+// betweenVerifications, where a test sets it, runs between engineToken's
+// two verifications of one token.
+var betweenVerifications func()
 
 // engineCaller is engineToken on a request's Authorization header.
 func engineCaller(id *identityConfig, witness *witnessSpec, authorization string, now time.Time) (*caller, error) {
@@ -3417,7 +3536,7 @@ func bearerCallerFor(id *identityConfig, audience, authorization string, now tim
 	if token == "" {
 		return nil, errNoBearerToken
 	}
-	who, err := verifyTokenFor(token, *id, audience, now)
+	who, err := verifyTokenFor(token, id.pinned(), audience, now)
 	if err != nil {
 		return nil, err
 	}
@@ -3522,7 +3641,7 @@ func listenerServer(addr net.Addr, handler http.Handler) *http.Server {
 func boundOpenWrites(next http.Handler, within time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var deadline time.Time
-		if openRoutes[r.URL.Path] {
+		if openRoutes[r.URL.Path] || strings.HasPrefix(r.URL.Path, admissionRoute) {
 			deadline = time.Now().Add(within)
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(deadline)

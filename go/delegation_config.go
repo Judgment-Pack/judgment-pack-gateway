@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync/atomic"
 )
 
 // The engine configuration's delegation member (engineVersion 15, SPEC.md
@@ -275,6 +276,20 @@ func validAdmissionURL(s string) error {
 type delegationHost struct {
 	delegationHostSpec
 	bearer string
+	// reread is the scopeIds a platform re-read swapped in
+	// (platform_reread.go); nil until one does, and scopeIDs is read
+	reread *atomic.Pointer[map[string]bool]
+}
+
+// scopeIDSet is the host's scope identifiers in force: a platform
+// re-read's, or the start's.
+func (h *delegationHost) scopeIDSet() map[string]bool {
+	if h.reread != nil {
+		if ids := h.reread.Load(); ids != nil {
+			return *ids
+		}
+	}
+	return h.scopeIDs
 }
 
 // loadDelegation reads each host's admission credential and returns the

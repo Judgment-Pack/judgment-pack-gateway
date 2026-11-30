@@ -157,16 +157,36 @@ func TestTwoPostgresInstancesServeTheirOwnSessionsAndRefuseTheOthers(t *testing.
 		{serverA, "/acquire", `{"session":"b-1","source":"plain","arguments":{"q":"x"}}`, "b-1"},
 		{serverA, "/seal", `{"session":"b-2"}`, "b-2"},
 	} {
-		code, got := post(t, tc.server, tc.path, tc.body)
+		code, got, headers := headed(t, tc.server, tc.path, tc.body, "", naming(tc.s))
 		if code != http.StatusConflict || got["error"] != fmt.Sprintf(refusalHeldElsewhere, tc.s) {
 			t.Fatalf("%s %s on the other instance: %d %v", tc.path, tc.body, code, got)
 		}
 		if strings.Contains(fmt.Sprint(got["error"]), "instance-") {
 			t.Fatalf("the refusal names an instance: %v", got["error"])
 		}
+		// the holder's row of the start lease is named in the header
+		// (ADR-0066), the same one on every 409 of its sessions
+		holder := a.kind.fence
+		if strings.HasPrefix(tc.s, "b-") {
+			holder = b.kind.fence
+		}
+		if values := headers.Values(instanceHeader); len(values) != 1 || values[0] != holder || !holderPattern.MatchString(values[0]) || headers.Get(sessionHeader) != "" {
+			t.Fatalf("%s %s names %v, not its holder %s", tc.path, tc.body, values, holder)
+		}
 	}
 	if a.service.started.Load() != startedA || b.service.started.Load() != startedB {
 		t.Fatal("a source ran for a session the other instance holds")
+	}
+	// an answer that opens or continues a session names the instance that
+	// answers it, the one that holds the session (ADR-0066)
+	for _, tc := range []struct {
+		server        *httptest.Server
+		session, held string
+	}{{serverA, "a-3", a.kind.fence}, {serverA, "a-3", a.kind.fence}, {serverB, "b-3", b.kind.fence}} {
+		code, out, got := headed(t, tc.server, "/acquire", `{"session":"`+tc.session+`","source":"plain","arguments":{"q":"x"}}`, "", nil)
+		if values := got.Values(instanceHeader); code != http.StatusOK || len(values) != 1 || values[0] != tc.held || !holderPattern.MatchString(values[0]) || got.Get(sessionHeader) != tc.session {
+			t.Fatalf("%s on its instance: %d %v names %v, not %s", tc.session, code, out, values, tc.held)
+		}
 	}
 
 	// the series is made, holding its instance, before the source runs: a
@@ -239,7 +259,7 @@ func TestAPostgresSessionWithNoReceiptIsTakenUpOnlyOnceItsHoldersRowExpired(t *t
 	b, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
 	claim := func(k *pgKind, name string, want seriesClaim) {
 		t.Helper()
-		if got, err := k.claimSeries(name, ""); err != nil || got != want {
+		if got, _, err := k.claimSeries(name, ""); err != nil || got != want {
 			t.Fatalf("claim %s: %v %v, want %v", name, got, err, want)
 		}
 	}
@@ -251,7 +271,7 @@ func TestAPostgresSessionWithNoReceiptIsTakenUpOnlyOnceItsHoldersRowExpired(t *t
 		t.Fatal(err)
 	}
 	claim(b, "used-1", seriesHeldElsewhere)
-	if got, err := b.seriesHolding("empty-1"); err != nil || got != seriesHeldElsewhere {
+	if got, _, err := b.seriesHolding("empty-1"); err != nil || got != seriesHeldElsewhere {
 		t.Fatalf("seriesHolding while a is live: %v %v", got, err)
 	}
 
@@ -265,7 +285,7 @@ func TestAPostgresSessionWithNoReceiptIsTakenUpOnlyOnceItsHoldersRowExpired(t *t
 		t.Fatalf("the take-up is not recorded at turn 1: %v", rows.rows)
 	}
 	// the expired instance writes nothing more: its writes fail at its fence
-	if _, err := a.claimSeries("empty-2", ""); err == nil {
+	if _, _, err := a.claimSeries("empty-2", ""); err == nil {
 		t.Fatal("an instance whose row expired made a series")
 	}
 	c, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
@@ -288,7 +308,7 @@ func TestAPostgresSessionWithNoReceiptIsTakenUpOnlyOnceItsHoldersRowExpired(t *t
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				got[i], errs[i] = k.claimSeries(name, "")
+				got[i], _, errs[i] = k.claimSeries(name, "")
 			}()
 		}
 		wg.Wait()
@@ -316,7 +336,7 @@ func TestAPostgresClaimNoScopeAnswersIsRefused(t *testing.T) {
 	if made, err := (pgIndexed{unrecorded}).makeSeries("orphan-1"); err != nil || !made {
 		t.Fatalf("the series of a scope not recorded: %v %v", made, err)
 	}
-	got, err := a.claimSeries("orphan-1", "")
+	got, _, err := a.claimSeries("orphan-1", "")
 	if err == nil || faultOf(err) != faultUnreadable {
 		t.Fatalf("a claim no scope answered: %v %v", got, err)
 	}
@@ -835,7 +855,7 @@ func TestAPostgresStoreAtSchemaFiveMigratesToRowsOfEachInstance(t *testing.T) {
 	}
 	// a start takes it
 	a, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
-	if got, err := a.claimSeries("before-6", ""); err != nil || got != seriesHeldHere {
+	if got, _, err := a.claimSeries("before-6", ""); err != nil || got != seriesHeldHere {
 		t.Fatalf("a series of no holder, with no receipt: %v %v", got, err)
 	}
 }

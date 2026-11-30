@@ -278,7 +278,10 @@ verification requires their retained evidence (SPEC.md §9).
   signer on loopback. From version 28, `scope` (a scope identifier) fixes the server to that
   identifier's platforms, or `scopeFrom` (the string `"caller"`) serves each caller the
   platforms of the scope identifiers its token reaches ("The MCP server on scoped platforms
-  (engine version 28)", below); one or neither. The signer reads the member and does nothing with it; the MCP server reads the whole
+  (engine version 28)", below); one or neither. From version 53, `publicURL` names the URL a
+  client sends the MCP server's messages to, for a delegated call's proof ("The MCP server's
+  public URL (ADR-0069; engine version 53)", below). The signer reads the member and uses only
+  `publicURL`, for that proof; the MCP server reads the whole
   file as metadata and holds `identity.issuer`, when it serves HTTP, to an authorization
   server's identifier (an absolute `https` URL with no query and no fragment), which the
   signer does not demand.
@@ -410,8 +413,10 @@ verification requires their retained evidence (SPEC.md §9).
   since a verifier fetches its anchors there and holds no token. A witness's submission carries
   one verified the same way but under `witness.audience`, which the engine's own endpoints refuse
   in turn; its two reads stay open, as `/registry` does. A receipt then carries
-  `caller: {issuer, subject, tokenDigest}` (SPEC.md §1.2a). The key file is read once, when
-  the engine starts; a key not in it is a key the engine does not know. From version 27,
+  `caller: {issuer, subject, tokenDigest}` (SPEC.md §1.2a). The key file is read when the
+  engine starts, and from version 53 again at each re-read of the configuration ("The caller
+  identity key file at a re-read", below); a key not in the key set in force is a key the engine
+  does not know. From version 27,
   `identity.callerScopes` grants each subject the scope identifiers its token may name; a
   caller is held to them at every version ("Caller scope identifiers (engine version 27)",
   below).
@@ -494,7 +499,9 @@ engine refuses to start under a configuration the isolation claim of
   startup that the separation between signer and adapters rests on the host, not on the
   configuration. The way to avoid it: run the signer as a user of its own holding
   `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` **as file capabilities on the gateway binary**,
-  which is what lets it switch adapters to their users;
+  which is what lets it switch adapters to their users; or, where the host strips file
+  capabilities, start it as root with `engineUser` (engine version 53, "A signer started as root
+  drops to the engine user", below), and it drops to that user before anything else;
 - a non-root signer holding **`CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`** in its effective
   or permitted set (a permitted capability is raised without any privilege gained), which read
   past every permission; or holding any **ambient** capability, which would survive the switch
@@ -585,7 +592,10 @@ engine refuses to start under a configuration the isolation claim of
   `"accepted"` for it: make the directory and what is in it writable by its owner alone (`chmod
   -R go-w`);
 - the seed file's own checks, as for any `serve`: a regular file, owned by the signer, readable
-  by nobody else.
+  by nobody else;
+- from version 53, the caller identity key file `identity.keys` names: its way held as the
+  seed's, and the file owned by root or the signer, writable by its owner alone (`chmod go-w`),
+  since a re-read reads it again (ADR-0064's amendment, F).
 
 What these checks establish, and no more: every adapter runs as a user that is neither root nor
 the signer nor another platform's; as the owners and modes stood when the engine started, no
@@ -1537,6 +1547,9 @@ What it changes for callers, all in SPEC.md §11:
   each call immediately before it is dispatched, and receipt it with the `delegation` member;
 - `/act` takes `reservation`, through which the subject, the issuing host or an operator reaches
   a delegated action by its key, never a dispatch;
+- the MCP server's streamable HTTP transport relays a delegated run's credential, proof and
+  chain to `/acquire` for a live tool's call (docs/design/mcp-server.md, "Delegated calls";
+  ADR-0069), and from version 53 `/acquire` also accepts a proof made for `mcp.publicURL`;
 - `/posture` adds `delegation-narrowing`, `delegation-sender-constraint` and
   `delegation-grants`, the last naming each platform a delegated call can reach that names no
   `grant` (engine version 16) and so refuses every delegated call `grant-unknown`:
@@ -2134,6 +2147,35 @@ service-account key is held anywhere the gateway runs
   `{alnumId}` is refused at start. A gateway older than this one refuses a version-33 file by its
   version.
 
+## An upstream bearer from the metadata server (engine version 53)
+
+[ADR-0067](../adr/0067-an-upstream-bearer-is-an-identity-token-from-the-metadata-server.md).
+From `"engineVersion": "53"`, a live operation's token step may be an identity token the
+platform's metadata server issues for one audience, sent as the upstream bearer:
+
+```json
+"credentials": {"live": {"file": "/etc/gateway/records-live.json",
+  "tokenStep": {"identityToken": {"kind": "metadata", "audience": "https://records.example"}}}}
+```
+
+- `identityToken` is the whole step: no `endpoint`, `clientId`, assertion, thumbprint or
+  `requestScope` beside it. `kind` is `"metadata"` alone. `audience` is 1 to 256 ASCII letters,
+  digits and `. _ ~ : / @ -`, as `federatedToken`'s is. No member names an address. Under an
+  earlier version the member is refused by name.
+- It is taken by an http live operation that sends its credential as `bearer`, and by a remote mcp
+  live operation (`server.url`). The adapter is given `--identity-token-audience=AUDIENCE` in place
+  of the binding's `--bearer`. A server the adapter runs sends no bearer and is refused.
+- The live credentials file holds `sealKey` alone, a string of at least 32 bytes. Any other member
+  is refused, so nothing in the file supplies a bearer beside the token.
+- The adapter, as the platform's user, asks the metadata server at its fixed address for the token
+  (no proxy, no redirect, a 64 KiB header and a 16 KiB body). It answers the token sealed under
+  `sealKey`. The signer holds the sealed token until 60 seconds before its lifetime ends, where the
+  lifetime is the token's `exp`, read and never longer than one hour. Each call is handed the sealed
+  token in `ADAPTER_HTTP_SEALED_TOKEN`, which a platform's `environment` may not set. A check asks
+  the metadata server itself.
+- The token is in no log, diagnostic, receipt or `/posture` line, and the signer never holds it in
+  the clear. A configuration without the member loads as before.
+
 ## A platform that keeps no payload (engine version 22)
 
 Version 22 adds a platform's optional `artifact` member
@@ -2241,6 +2283,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `connections` | integer, 1 to 64; 4 without it | outside the range, not an integer |
 | `operationSeconds` | integer, 1 to 600; 30 without it | outside the range, not an integer |
 | `startWaitSeconds` | integer, 1 to 3600, from version 25; without it the start does not wait (below) | outside the range, not an integer, at version 24 |
+| `connectorUser` | integer uid, 1 to 2147483646, from version 53: beside root, the owner the connection string's socket form is held to ([postgresql-store.md](../postgresql-store.md), "The socket form") | outside the range, not an integer, below version 53, beside a TCP host, a platform's user, a `grant.user` or the MCP server's user |
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at
@@ -3140,6 +3183,139 @@ ADR-0054 adds, from engine version 43 (`actScopeVersion` in `go/engine.go`):
 Below that version `scope` and `decisionRecords` are refused by name, and `dryRun` and `approvals`
 as members `/act` does not read, as before.
 
+## Platform entries added and removed at a re-read (ADR-0064; engine version 53)
+
+Version 53 (`platformRereadVersion` in `go/platform_reread.go`) adds no member. From it, `serve`
+reads its configuration file again, at the same path and under the same checks as at start, at
+`SIGHUP` and whenever a watcher, which reads the file's SHA-256 every 5 seconds, sees it change. One
+re-read runs at a time.
+
+- **What may change.** A platform whose name is new in the file is added; one whose name is gone is
+  removed. A platform that stays must keep its canonical bytes, its binding pin and the user id its
+  user resolves to. Outside `platforms` only these may differ, and only for a scope that is added
+  (an added platform names it and none in force does) or removed (only removed platforms name it):
+  its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
+  removed), and its place in a delegation host's `scopeIds`. Any other difference refuses the whole
+  re-read, naming the first changed entry and member and repeating no value. A platform of no scope
+  is the scope key `unscoped`.
+- **One change per re-read.** The signing key alone changed is the rotation of ADR-0050, with its
+  refusals on the PostgreSQL kind and beside a witness. The signing key and the platforms changed
+  together are refused (`one change per re-read`).
+- **An add** passes the start's checks for the added sources (their users resolved, user switching,
+  the sandbox measured as each new source's user, a gcp-asset source's read-only check) and is
+  built off to the side: its limiter scope, under `limits.shared` its rate row and first batch,
+  its refusal journal. Then the operator journal entry is appended, then on PostgreSQL the scope
+  identifier is recorded, then the new set is swapped in at once. A failure before the swap leaves
+  what is served as it was; it may leave a rate row or a refusal journal's key, neither a record.
+  Only a crash between the scope identifier's record and the swap leaves a record of a scope not
+  served.
+- **A removal.** From the swap, a call to a removed platform's tools is answered exactly as for a
+  source never configured. Calls admitted before it complete within their own deadline; then the
+  scope's limiter scope, its shared refill, its refusal journal (flushed and closed) and every
+  token-cache entry of its sources are torn down, unless another platform still names the scope.
+  Sessions and records stay; `gateway remove-scope` stays the stopped-gateway step (ADR-0034).
+- **The record.** Each re-read appends an operator journal entry of the body `platform-reread`
+  (`outcome` `applied` or `refused`; `added` and `removed`, each `[{platform, scope}]`; `config`, the
+  file's SHA-256; and a fixed `reason` where refused). An applied re-read's entry is durable before
+  the swap: an append that fails refuses the re-read. A refused one's is appended best effort.
+- **The entry's bound.** The entry is an entry of at most 4096 bytes, so a re-read adds about 8 platforms at most where each name is 256 bytes (the longest a re-read entry's `platform` holds) and each scope key 128 bytes (the longest scope identifier), and about 50 at a typical name and scope key of about 20 bytes each; the removed platforms share the same room. A re-read whose entry
+  would be larger is refused with the reason `the entry would pass 4096 bytes: add or remove fewer
+  platforms per re-read`, and nothing changes. A start has no such bound: load many platforms at
+  once by naming them all in the file the gateway starts from, and re-read in smaller steps after.
+- **The name's bound.** From engine version 53 a platform name is at most 256 bytes, the most a
+  re-read entry holds; a longer one is refused when the file is read, at start as at a re-read.
+- **What it says.** stderr names each outcome (`reread: applied: ...` or `reread: refused: ...;
+  nothing was changed`). `/posture` adds the line `configuration`: the SHA-256 of the configuration
+  in force, a digest of its platforms member, the platform count, and the last re-read's outcome,
+  time and reason; a caller whose token does not reach every source is told the line is not given
+  to it. `/healthz` is unchanged.
+- **The watcher.** A digest whose re-read was refused is not tried again until the file's digest
+  changes again. A file read part way written does not load and is refused; nothing is applied in
+  part. Write the file whole, ideally by renaming a finished copy over it.
+- **Not re-read.** A running `gateway mcp` reads its configuration at start alone: restart it to
+  serve a change.
+- **Several instances on PostgreSQL** each re-read their own file with no coordination; roll every
+  change to every instance (docs/postgresql-store.md, "Several instances on one database").
+
+Below version 53 a `SIGHUP` is the rotation alone, byte for byte as before, and there is no watcher.
+
+### The caller identity key file at a re-read (ADR-0064's amendment; engine version 53)
+
+From version 53, where `identity` is configured, each re-read reads the key file `identity.keys`
+names beside the configuration file, whatever the trigger, and the watcher reads its SHA-256 beside
+the configuration file's every 5 seconds. The gateway still fetches no key over the network: an
+operator job fetches the issuer's key set and writes the file, whole, ideally by renaming a finished
+copy over it.
+
+- **What may change.** The file at the path `identity.keys` names, which itself stays as it is (the
+  `identity` member may differ only in the `callerScopes` grants above). A key id new in the file is
+  added, one gone is removed, and one whose key or algorithm changed is both removed and added.
+- **The checks.** The file is read as at start, no more and no less: a regular file, at most 1 MiB,
+  a JSON Web Key Set whose every key has the form the start reads (`identity`, above), each key id
+  once, and at least one key. A file that cannot be read or does not load, a half-written one among
+  them, refuses the re-read whatever else changed, and the keys in force stay.
+- **Who may write it.** From version 53 the start and each re-read hold the key file to the rule the
+  seed's way is held to: every directory on its way root's or the signer's and written by its owner
+  alone or sticky, every link on it root's or the signer's, and the file owned by root or the
+  signer with no group or other write (`chmod go-w`). The start refuses a file that fails it; a
+  re-read is refused (`the caller identity key file, or the way to it, could be written by a user
+  other than root and the signer`), journaled where the file reads, and the keys in force stay.
+  Below 53 the file is held to no owner or mode, as before.
+- **One change per re-read.** A key file changed beside the signing key, the platforms or any other
+  member of the configuration file is refused (`one change per re-read`): change one, re-read, then
+  the other. A key file changed alone runs on the filesystem kind, on PostgreSQL and beside a
+  witness.
+- **The swap.** The new key set replaces the old in one step. Each token is verified against one
+  set, the old or the new, never a mix; a call verified before the swap completes with the caller
+  it proved, and a removed key's tokens are refused from the swap on.
+- **The record.** The operator journal entry of the body `identity-keys-reread` (`outcome`;
+  `added` and `removed`, the key ids in byte order; `keyFile`, the file's SHA-256; and a fixed
+  `reason` where refused) is durable before the swap: an append that fails refuses the re-read. It
+  holds no key. Its 4096 bytes hold about 79 key ids in all at 43 bytes each and about 190 at 16; a
+  re-read past it is refused (`the entry would pass 4096 bytes: add or remove fewer keys per
+  re-read`) and nothing changes. A file that could not be read has no digest and no entry.
+- **What it says.** stderr says `reread: applied: caller identity keys: <a> added, <r> removed; the
+  key file in force has SHA-256 <digest> and holds <n> keys`, or the refusal. `/posture`'s
+  `configuration` line adds the key file in force's SHA-256 and key count, withheld as the rest of
+  the line from a caller whose token does not reach every source.
+- **Not re-read.** A running `gateway mcp` reads the key file at its start alone, as its
+  configuration: restart it to verify against a changed key set. From 53 its start holds the file
+  to the same rule, as its own user: root's or the MCP front's own, so a key file both read is
+  root's.
+
+Below version 53 the key file is read once, at start, as before.
+
+## A signer started as root drops to the engine user (ADR-0065; engine version 53)
+
+`engineUser`, from version `53`, names the user a signer started as root runs as. It is for hosts
+that strip file capabilities from images, where the non-root layout cannot hold its three
+capabilities. A version below `53` refuses it by name. It is refused beside `rootSigner` (with it
+there is no root signer to accept, so `rootSigner` is not needed), and when it names `root`. At
+the start of `serve --config`, before anything but the configuration is read and before any
+goroutine of the gateway's runs, a signer started as root does this on every thread: keeps its
+capabilities across the switch; drops every capability but `CAP_SETUID`, `CAP_SETGID` and
+`CAP_KILL` from its bounding set; switches its groups, gid and uid to the user's; sets its
+effective and permitted sets to the three and empties its inheritable and ambient sets; and locks
+its securebits (noroot, no-setuid-fixup and keep-caps off, each locked). It then reads
+`/proc/self/status` and every thread's status back, and refuses to start unless each says the
+user's uid and gid four times, exactly the user's groups, the three in the effective, permitted
+and bounding sets, and nothing inheritable or ambient. The non-root checks above then run on it
+unchanged.
+
+The user must not have uid `0`, group `0` or group `0` among its groups, and must not be the MCP
+server's. A platform's user is refused after the drop as the signer's own. Started as another user
+than root, the signer must already be the engine user, and nothing is switched. The configuration
+is the one file read as root. It is read again after the drop, as the engine user, and the start
+goes on from that reading, which must name the same `engineUser`, so the configuration file and
+the directories on the way to it must be readable by the engine user. Root needs `CAP_SETPCAP`
+besides the three for the drop. The gateway is built without cgo, which the drop requires.
+
+The start says it in one line, `start: engineUser: dropped root to <user> (uid …, gid …, groups …)
+on all <n> threads …`. `/posture` and `gateway posture --config`, which drops as serve does when
+run as root, add `signer-root-drop` `enforced`, naming no account. This restores the start-time
+claim of the non-root layout, no more: a signer holding `CAP_SETUID` can still switch to any user,
+uid 0 included, which regains no capability but owns root's files.
+
 ## Resolved approval citations (ADR-0063; engine version 52)
 
 Version 52 (`approvalRecordsVersion` in `go/approval_records.go`) adds `approvalRecords`, at the top
@@ -3167,6 +3343,23 @@ chooses. The gateway only reads it; nothing is synchronized or fetched.
 Below version 52 either member is refused by name (`approvalRecords is a version-52 member;
 engineVersion <m> has no approvalRecords`). Without it, at any version, a citation is the
 requester's claim, and every answer and receipt is as before, byte for byte.
+
+## Receipts signed by a short-lived admitted key (ADR-0068; engine version 53)
+
+Version 53 (`receiptKeyWindowVersion` in `go/receipt_keys.go`) adds `receiptKeyWindow`, an integer
+number of seconds from 60 to 3600. Where it is given, the gateway signs each receipt with a key it
+draws in memory and that its key-service key admits for at most that many seconds (SPEC.md §3g). Seals
+and every other statement are still signed by the key-service key.
+
+- It needs `signingKeyVersion`. Without it, the configuration is refused (`receiptKeyWindow needs
+  signingKeyVersion: the key that admits a receipt key is a key service's`).
+- Where `receiptSink` is named, it needs `deliveryVersion` `"3"`, so that the admission is delivered
+  before the receipts it admits.
+- 3600 is the fixed bound. The member can lower it and never raise it.
+
+Below version 53 the member is refused by name (`receiptKeyWindow is a version-53 member;
+engineVersion <m> has no receiptKeyWindow`). Without it, at any version, every receipt is signed by
+the configured signer, byte for byte as before.
 
 ## A key history that marks each store continuation (engine version 42)
 
@@ -3287,7 +3480,9 @@ configuration may carry a top-level `limits` member. Below that version it is re
     and a second line names the live instances once the first batches are leased. The
     `request-limits` posture line gives the bounds in place of `counted by this instance alone`.
 - Without the member nothing is counted, and every answer, start line and posture report is as
-  before, byte for byte. The limits are read at start; a `SIGHUP` does not change them.
+  before, byte for byte. The limits are read at start; below engine version 53 a `SIGHUP` does not
+  change them, and from 53 a re-read changes only the `scopes` entries of a scope it adds or
+  removes ("Platform entries added and removed at a re-read", below).
 
 ## The refusal journal (ADR-0059; engine version 48)
 
@@ -3389,3 +3584,24 @@ cache refuses safely and never creates a fresh dispatch opportunity. Preserve
 exclude this private journal and cannot serve as a dispatch-history backup. The
 journal's retention, its offline compaction and the procedure for a damaged entry
 are in [action reconciliation](action-reconciliation.md#operating-the-journal).
+
+## The MCP server's public URL (ADR-0069; engine version 53)
+
+From version 53 (`mcpPublicURLVersion` in `go/mcp_delegation.go`), `mcp` takes an optional
+`publicURL`: the URL a client sends the MCP server's messages to, written exactly as clients
+write it, behind any load balancer or proxy that terminates TLS:
+
+```json
+"mcp": {"listen": "127.0.0.1:8788", "resource": "https://engine.example/mcp", "publicURL": "https://engine.example/mcp"}
+```
+
+It is an absolute `https` URL, or an `http` URL of a loopback host, with a path and no user
+information, query or fragment, spelled as it parses. A standard DPoP client names that URL as
+its proof's `htu`. The MCP server relays the proof unchanged (docs/design/mcp-server.md, "Delegated
+calls"), and `/acquire` accepts it beside a proof for its own URL: for `/acquire` alone, and with
+`htm`, `iat`, `ath`, the key's thumbprint and the signature held exactly as before. One memory of
+`jti`s serves both URLs, so a proof is spent once, through the MCP server or directly. Without the
+member, `/acquire` accepts a proof for its own URL alone, and a client of the MCP server makes its
+proof for `http://` followed by the signer's `listen` and `/acquire`. Below version 53 the member
+is refused by name (`mcp.publicURL is a version-53 member; engineVersion 52 has no
+mcp.publicURL`).

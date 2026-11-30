@@ -45,6 +45,12 @@ check of its own reach at start and a loader rule that reserves its user against
 use. It holds no key, no credential and no store; it verifies the caller's token as the
 signer does and forwards it to the signer alone; it never seals a session on its own.
 
+*Amended 2026-11-29 ([ADR-0069](0069-the-mcp-front-relays-a-delegated-calls-credential-proof-and-chain-to-acquire.md), gateway #639):* on the streamable HTTP transport, a live
+tool's call may carry a delegated run's credential, DPoP proof and chain beside the bearer
+that admits it. The front holds them to form and size, then forwards them to that call's one
+`/acquire` byte for byte, in place of the bearer, and keeps none of them. It still holds no
+credential: what it relays is the caller's, checked by `/acquire` alone.
+
 ### Consequences
 
 - Good, because any MCP client — a gateway federating servers, an agent's host, a desk — gets

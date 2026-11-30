@@ -263,7 +263,8 @@ customer.
    digits, and nothing else; the segment is sent as the request wrote it, case preserved. A
    segment of letters and digits changes what a path names in no case: no `/`, `.`, `%`, `@`,
    `-`, `_`, non-ASCII letter or empty segment is admitted, and the 64-character bound stands.
-   `{numericId}` and `{id}` are unchanged.
+   `{numericId}` and `{id}` are unchanged. `/aB` and `/ab` are both admitted, and the gateway
+   treats them as two segments: an upstream that folds case may answer both with one resource.
 2. **Earlier versions.** Under version 52 or earlier `{alnumId}` is lowercase alone, as decision
    9 decided, and a request with an upper-case letter in it is refused, by the engine and by the
    adapter.

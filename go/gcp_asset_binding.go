@@ -652,8 +652,15 @@ func gcpAssetSourceNames(sources map[string]sourceSpec) []string {
 // complete, refuses the start, said by name; a source that passed has its
 // lines said on said.
 func (g *gatewayService) gcpAssetStart(said io.Writer) error {
-	for _, name := range gcpAssetSourceNames(g.sources) {
-		spec := g.sources[name]
+	return g.gcpAssetCheck(g.sources, said, "start:")
+}
+
+// gcpAssetCheck is gcpAssetStart's check of each gcp-asset source of
+// sources, its lines said under prefix: at the start, and for the sources a
+// platform re-read adds (platform_reread.go).
+func (g *gatewayService) gcpAssetCheck(sources map[string]sourceSpec, said io.Writer, prefix string) error {
+	for _, name := range gcpAssetSourceNames(sources) {
+		spec := sources[name]
 		ctx, timeout, cancel := g.sourceRunContext(name, spec)
 		_, err := g.tokens.obtain(ctx, tokenKey{source: name, scope: spec.scope}, func() (string, int, error) {
 			return g.gcpAssetToken(ctx, timeout, name, spec, "start")
@@ -670,7 +677,7 @@ func (g *gatewayService) gcpAssetStart(said io.Writer) error {
 		spec.gcpAsset.checked = true
 		spec.gcpAsset.mu.Unlock()
 		for _, line := range gcpAssetStartLines(name, spec) {
-			fmt.Fprintln(said, "start:", line)
+			fmt.Fprintln(said, prefix, line)
 		}
 	}
 	return nil

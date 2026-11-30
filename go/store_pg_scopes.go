@@ -53,8 +53,37 @@ func (k *pgKind) scopeViews(scopes []string) (map[string]storeKind, error) {
 		views[scope] = view
 		rows = append(rows, view.row)
 	}
+	if err := k.recordScopeRows(rows); err != nil {
+		return nil, err
+	}
+	return views, nil
+}
+
+// scopeView is the view of scope, recording nothing: a platform re-read
+// opens an added scope's view, and holds it to the key, before the record
+// (platform_reread.go).
+func (k *pgKind) scopeView(scope string) (storeKind, error) {
+	return k.inScope(scope)
+}
+
+// recordScopes records each scope identifier, as scopeViews does.
+func (k *pgKind) recordScopes(scopes []string) error {
+	var rows []string
+	for _, scope := range scopes {
+		view, err := k.inScope(scope)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, view.row)
+	}
+	return k.recordScopeRows(rows)
+}
+
+// recordScopeRows inserts the record of each row's scope identifier where
+// it is not there.
+func (k *pgKind) recordScopeRows(rows []string) error {
 	if len(rows) == 0 {
-		return views, nil
+		return nil
 	}
 	root := k.ofNoScope()
 	err := root.transact(pgWriteCommitted, func(tx pgTx) error {
@@ -67,9 +96,9 @@ func (k *pgKind) scopeViews(scopes []string) (map[string]storeKind, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, pgFailure("record-scopes", true, err)
+		return pgFailure("record-scopes", true, err)
 	}
-	return views, nil
+	return nil
 }
 
 // everyScope runs fn in one transaction of mode, first for the rows of no

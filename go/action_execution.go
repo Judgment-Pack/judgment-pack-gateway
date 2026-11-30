@@ -295,7 +295,7 @@ func (r *actionReconciliationRequest) member(result value) *vObject {
 // reconcileAction answers an uncertain key by its declared read-back:
 // one the key lookup found uncertain (lookup), or one this request's own
 // dispatch left uncertain.
-func (g *gatewayService) reconcileAction(session, platform, scope string, args value, who *caller, key string, recovery *actionRecovery, prior map[string]any, lookup bool) (map[string]any, error) {
+func (g *gatewayService) reconcileAction(sources map[string]sourceSpec, session, platform, scope string, args value, who *caller, key string, recovery *actionRecovery, prior map[string]any, lookup bool) (map[string]any, error) {
 	if recovery == nil || recovery.readBack == nil {
 		return nil, &actionUncertain{"action-reconciliation-unavailable", prior}
 	}
@@ -347,7 +347,8 @@ func (g *gatewayService) reconcileAction(session, platform, scope string, args v
 	// action's scope, which the request check already held at step 8, so
 	// acquireWithScope skips the request check for it (reconciliation set)
 	// and still holds it to the source's scope and the caller's reach.
-	read, err := g.acquireWithScope(session, platform+"/live", "", requestedScope{value: scope, named: scope != ""}, request, who, r, nil)
+	// of the set the action was admitted under (ADR-0064 §6)
+	read, err := g.acquireNamed(sources, session, "", platform+"/live", "", requestedScope{value: scope, named: scope != ""}, request, who, r, nil)
 	var refused *readBackRefused
 	if errors.As(err, &refused) {
 		if refused.grant {
