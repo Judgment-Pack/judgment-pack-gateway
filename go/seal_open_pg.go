@@ -96,6 +96,9 @@ type pgSealOpenStore struct {
 	// elsewhere holds each series another live instance holds, which --all
 	// passes over
 	elsewhere map[string]bool
+	// admissions is the run's one loader of the key admissions (ADR-0068
+	// §6), which every session's reading shares
+	admissions admissionLoader
 }
 
 // refusalSealHeldElsewhere is a session named to seal that another live
@@ -106,7 +109,7 @@ const refusalSealHeldElsewhere = "session %s is held by another gateway instance
 // recorded and the removal records in a transaction of no scope, then each
 // scope's series in a transaction of that scope.
 func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
-	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}}
+	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k.ofNoScope().documents())}
 	var recorded []string
 	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
 		var err error
@@ -285,8 +288,9 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 			provenance: func(descriptorProvenance, string, string, string, bool, []reachedKey) string {
 				return "descriptor-provenance-missing"
 			},
-			// an earlier process's receipt keys, by their admissions (ADR-0068 §6)
-			admissions: pgAdmissions(st.kind.ofNoScope().documents()),
+			// an earlier process's receipt keys, by their admissions (ADR-0068
+			// §6), fetched and checked once for the run
+			admissions: st.admissions,
 		},
 	}, "", nil
 }

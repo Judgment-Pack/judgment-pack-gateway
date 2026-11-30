@@ -127,12 +127,22 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
 
 ### 5. Renewal, fail closed, retirement
 
-- **Renewal.** A key is used for receipts whose `servedAt` its window covers. Once a quarter of the
-  window or less remains, the next key is admitted. Its `notBefore` is 30 seconds before the
-  admission, so that a receipt whose `servedAt` was stamped as its call began is still covered. The
-  window still counts from `notBefore`. The old key
-  keeps signing receipts whose `servedAt` it covers until its `notAfter`. Its window and the next
-  one overlap, so no receipt falls between two windows.
+- **Renewal.** A key is used for receipts whose `servedAt` its window covers. Its `notBefore` is 30
+  seconds before the admission, so that a receipt whose `servedAt` was stamped as its call began is
+  still covered. The window still counts from `notBefore`, so only the window less those 30 seconds
+  lies ahead of the admission: the usable window. Once a quarter of the usable window or less
+  remains, the next key is admitted. The old key keeps signing receipts whose `servedAt` it covers
+  until its `notAfter`. Its window and the next one overlap, so no receipt falls between two
+  windows.
+- **How fast admissions grow.** One admission is made every three quarters of the usable window:
+  about one per instance per window. At 3600 seconds that is one every 2678 seconds or so, 1.3 a
+  window. At the 60-second minimum, where the leeway takes half the window, it is one every 22.5
+  seconds, 2.7 a window. Every
+  admission stays in the store (`key-admissions.jsonl`, or one document each on the PostgreSQL
+  kind), so the store holds one more line per instance per window, for as long as the store is
+  kept. Nothing compacts them yet: dropping the admissions that no kept receipt names is follow-up
+  work. Readers bound what they keep: `gateway verify` and seal-open read and check them once per
+  run and keys, and verify-ts charges the file to its budget, as it does every file it reads.
 - **Fail closed.** Where no admitted key covers a receipt's `servedAt`, the store tries one new
   admission. If that fails (the key service, the store write or the sink), nothing is signed and
   `/acquire` is refused with the signer's fixed sentence. An instance whose window ends without a

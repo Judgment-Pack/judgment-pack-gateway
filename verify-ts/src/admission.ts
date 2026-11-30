@@ -14,6 +14,7 @@ import { hasDuplicate, member, parse } from "./json.ts";
 import type { ObjectValue, Value } from "./json.ts";
 import { recordAlg, verifyByAlg } from "./alg.ts";
 import type { Alg } from "./alg.ts";
+import { Budget, NoVerdict, entryCost } from "./inputs.ts";
 import { keySound, reached } from "./rotation.ts";
 import type { ReachedKey } from "./rotation.ts";
 
@@ -130,15 +131,32 @@ export function admissionOf(line: Uint8Array, keys: readonly ReachedKey[]): (Adm
 
 // loadAdmissions is <root>/key-admissions.jsonl's admissions that load under
 // keys; a file not there, not a regular file, or unreadable admits nothing.
-export function loadAdmissions(root: string, keys: readonly ReachedKey[]): Admissions {
+// What it keeps is charged to budget as the other files read are: the file
+// itself while it is held whole, before it is read (and what it grew by
+// since), given back once its lines are read; and each admission that
+// loads, as it is kept. A file past the budget is no verdict.
+export function loadAdmissions(root: string, keys: readonly ReachedKey[], budget: Budget): Admissions {
+  const what = "the key admissions";
   const p = path.join(root, admissionsFile);
   let data: Buffer;
+  let held = 0;
   try {
-    if (!fs.lstatSync(p).isFile()) {
+    const info = fs.lstatSync(p);
+    if (!info.isFile()) {
       return noAdmissions;
     }
+    budget.charge(info.size, what);
+    held = info.size;
     data = fs.readFileSync(p);
-  } catch {
+    if (data.length > held) {
+      budget.charge(data.length - held, what);
+      held = data.length;
+    }
+  } catch (e) {
+    if (e instanceof NoVerdict) {
+      throw e;
+    }
+    budget.refund(held);
     return noAdmissions;
   }
   const byKey = new Map<string, Admission[]>();
@@ -152,16 +170,18 @@ export function loadAdmissions(root: string, keys: readonly ReachedKey[]): Admis
     if (end > start) {
       const a = admissionOf(data.subarray(start, end), keys);
       if (a !== null) {
-        const held = byKey.get(a.keyId) ?? [];
-        if (held.some((h) => !Buffer.from(h.key.raw).equals(Buffer.from(a.key.raw)))) {
+        budget.charge(entryCost + 2 * a.keyId.length + 64, what);
+        const named = byKey.get(a.keyId) ?? [];
+        if (named.some((h) => !Buffer.from(h.key.raw).equals(Buffer.from(a.key.raw)))) {
           conflicted.add(a.keyId);
         }
-        held.push(a);
-        byKey.set(a.keyId, held);
+        named.push(a);
+        byKey.set(a.keyId, named);
       }
     }
     start = end + 1;
   }
+  budget.refund(held);
   return { byKey, conflicted };
 }
 

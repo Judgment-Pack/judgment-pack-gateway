@@ -196,16 +196,18 @@ func TestAnExpiredWindowStopsSigningAndARenewalOverlaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := ring.keys[0]
-	// three quarters of the way in, nothing renews yet
-	clock.at = first.notAfter.Add(-16 * time.Minute)
+	// nothing renews while more than a quarter of the usable window, the
+	// window less the leeway, is left
+	lead := (time.Hour - admissionLeeway) / 4
+	clock.at = first.notAfter.Add(-lead - time.Second)
 	if _, err := ring.keyFor(clock.at); err != nil || len(ring.keys) != 1 {
-		t.Fatalf("no renewal before a quarter of the window is left: %v, %d keys", err, len(ring.keys))
+		t.Fatalf("no renewal before a quarter of the usable window is left: %v, %d keys", err, len(ring.keys))
 	}
 	// a quarter left: the next key is admitted, and the windows overlap
-	clock.at = first.notAfter.Add(-15 * time.Minute)
+	clock.at = first.notAfter.Add(-lead)
 	k, err := ring.keyFor(clock.at)
 	if err != nil || len(ring.keys) != 2 {
-		t.Fatalf("a renewal with a quarter of the window left: %v, %d keys", err, len(ring.keys))
+		t.Fatalf("a renewal with a quarter of the usable window left: %v, %d keys", err, len(ring.keys))
 	}
 	next := ring.keys[1]
 	if k != next.key || !next.notBefore.Before(first.notAfter) || !next.notAfter.After(first.notAfter) {

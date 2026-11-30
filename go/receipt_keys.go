@@ -230,19 +230,27 @@ func (r *receiptKeyRing) start() error {
 	return nil
 }
 
+// renewalLead is how much of the newest key's window is left when the next
+// is admitted: a quarter of the usable window, the window less the leeway
+// its notBefore was put back by, since only that part of it lies ahead of
+// the admission. Taken from the whole window it renewed when half the
+// usable part was left at the 60-second minimum, four admissions a window.
+func (r *receiptKeyRing) renewalLead() time.Duration {
+	return (r.window - admissionLeeway) / 4
+}
+
 // keyFor is the key that signs a receipt served at: the newest admitted key
-// whose window covers it. A ring whose newest key has a quarter of its
-// window or less left admits the next first, outside mu while a key still
-// covers the receipt, and no sooner than nextTry after a failure; where
-// that fails, a key that still covers the receipt signs it, and otherwise
-// nothing does.
+// whose window covers it. A ring whose newest key has renewalLead or less
+// left admits the next first, outside mu while a key still covers the
+// receipt, and no sooner than nextTry after a failure; where that fails, a
+// key that still covers the receipt signs it, and otherwise nothing does.
 func (r *receiptKeyRing) keyFor(at time.Time) (*signingKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	r.retire(now)
 	var admitErr error
-	if n := len(r.keys); (n == 0 || r.keys[n-1].notAfter.Sub(now) <= r.window/4) && !r.renewing {
+	if n := len(r.keys); (n == 0 || r.keys[n-1].notAfter.Sub(now) <= r.renewalLead()) && !r.renewing {
 		if now.Before(r.nextTry) {
 			admitErr = errAdmissionBackingOff
 		} else {
@@ -508,27 +516,27 @@ func pgAdmissionWriter(docs documentSpace) func([]byte, string) error {
 	}
 }
 
-// pgAdmissions is the loader of a PostgreSQL kind's admissions.
+// pgAdmissions is the loader of a PostgreSQL kind's admissions: their
+// documents fetched once, and checked once under each set of keys, so that
+// a run that reads the store a session at a time shares one loader and
+// fetches and verifies each admission once, not once a session.
 func pgAdmissions(docs documentSpace) admissionLoader {
-	var once sync.Once
-	var lines []byte
-	return func(keys []reachedKey) *admissionSet {
-		once.Do(func() {
-			names, err := docs.listDocuments()
-			if err != nil {
-				return
+	return onceAdmissions(func() []byte {
+		names, err := docs.listDocuments()
+		if err != nil {
+			return nil
+		}
+		var lines []byte
+		for _, name := range names {
+			if !strings.HasPrefix(name, pgAdmissionDocument) {
+				continue
 			}
-			for _, name := range names {
-				if !strings.HasPrefix(name, pgAdmissionDocument) {
-					continue
-				}
-				if data, _, err := docs.getDocument(name); err == nil {
-					lines = append(append(lines, data...), '\n')
-				}
+			if data, _, err := docs.getDocument(name); err == nil {
+				lines = append(append(lines, data...), '\n')
 			}
-		})
-		return loadAdmissions(lines, keys)
-	}
+		}
+		return lines
+	})
 }
 
 // admissionLine is the admission of admittedKeyID the service's store

@@ -61,7 +61,7 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		return nil, fmt.Errorf("key admissions: %w", err)
 	}
 	probe := attributionProbe
-	probe.admissions = func(keys []reachedKey) *admissionSet { return loadAdmissions(admissions, keys) }
+	probe.admissions = onceAdmissions(func() []byte { return admissions })
 	holdings := map[string]*scopeHolding{}
 	// unproven are each session's receipt files that fail the signed orders
 	unproven := map[string][]string{}

@@ -209,6 +209,29 @@ func (s *admissionSet) covering(keyID, servedAt string) (keyAdmission, bool) {
 // reached, read once.
 type admissionLoader func(keys []reachedKey) *admissionSet
 
+// onceAdmissions is the loader of the admissions read reads: read once, on
+// the first call, and the set that loads under keys kept for the next call
+// under the same keys, so that every receipt and every session a run reads
+// through the loader shares one read and one check of each admission.
+func onceAdmissions(read func() []byte) admissionLoader {
+	var mu sync.Mutex
+	var lines []byte
+	var done bool
+	var fingerprint string
+	var set *admissionSet
+	return func(keys []reachedKey) *admissionSet {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			lines, done = read(), true
+		}
+		if f := keysFingerprint(keys); set == nil || f != fingerprint {
+			set, fingerprint = loadAdmissions(lines, keys), f
+		}
+		return set
+	}
+}
+
 // fsAdmissionCache keeps the last admissions read of each store directory,
 // so that a verification that reads a store a session at a time reads and
 // checks its admissions once, not once a session. An entry is used again

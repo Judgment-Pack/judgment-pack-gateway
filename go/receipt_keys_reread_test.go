@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A scope a platform re-read adds signs through the instance's one ring
@@ -45,5 +46,38 @@ func TestAPostgresPlatformRereadAddsAScopeThatSignsThroughTheRing(t *testing.T) 
 	}
 	if admitted := ring.keys[len(ring.keys)-1].key.keyID; !strings.Contains(out, `"keyId":"`+admitted+`"`) || strings.Contains(out, `"keyId":"`+h.g.store.keyID+`"`) {
 		t.Fatalf("the added scope's receipt is not the admitted key's (%s): %s", admitted, out)
+	}
+}
+
+// Seal-open on the PostgreSQL kind reads every session through the run's
+// one admission loader: the admissions are fetched and checked once, not
+// once a session.
+func TestPostgresSealOpenSharesOneAdmissionLoaderAcrossItsReadings(t *testing.T) {
+	kind, _ := pgTestKind(t, "", nil)
+	admitting := newSignerHolder(p256Local{p256Key(7)})
+	g := &gatewayService{kind: kind, store: newStoreOnWith("", kind.artifacts(), kind.receipts(), testSeed, admitting, corpusV3Authority)}
+	if err := g.startReceiptKeys(3600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.closeReceiptKeys)
+	if err := mintV3(t, g.store, 0, vNull{}, time.Now().UTC().Format(admissionStampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	so, err := readPgSealOpenStore(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := admitting.key().public
+	keys := []reachedKey{{key: pub, keyID: keyIDFor(pub), alg: algES256}}
+	var sets []*admissionSet
+	for range 2 {
+		reading, refusal, err := so.reading("s2")
+		if err != nil || refusal != "" {
+			t.Fatalf("seal-open reads the session: %v %q", err, refusal)
+		}
+		sets = append(sets, reading.probe.admissions(keys))
+	}
+	if sets[0] == nil || sets[0] != sets[1] || len(sets[0].byKey) != 1 {
+		t.Fatal("each reading fetched and checked the admissions again")
 	}
 }

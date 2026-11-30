@@ -1213,7 +1213,7 @@ export function verifyStore(
   // §1.3a: the removal records, under the keys the walk reached.
   const loaded = loadRemovals(root, keys, budget);
   // §3g: the key admissions, under the keys the walk reached.
-  const admissions = loadAdmissions(root, keys);
+  const admissions = loadAdmissions(root, keys, budget);
   // §4 step 9: the store's journals (ADR-0056 §6), and --require-journal.
   // A verdict by scope reads its scope's refusal journal alone (ADR-0059 §8).
   const onlyJournal = options.scope === undefined ? undefined : refusalJournalName(options.scope);
