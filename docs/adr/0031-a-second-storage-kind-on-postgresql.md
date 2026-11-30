@@ -105,6 +105,11 @@ the maintainer (below).
      runs as root therefore needs a connector user, and a `connectorUser` that is one of these is
      refused at the configuration's load;
    - neither may be written by others, and the directory not by its group (search is allowed);
+   - neither may carry a POSIX access ACL (`system.posix_acl_access`), nor the directory a default
+     one (`system.posix_acl_default`), as `getxattr(2)` answers: an ACL's named entries are
+     bounded by the mask its group bits then show, so the mode would not say who else may write
+     it. ENODATA and ENOTSUP are no ACL; an ACL that cannot be read otherwise refuses the connect
+     (as built after the v0.42.0 clean room);
    - the socket may be written by its group only where that group is the gateway's own, the
      effective gid it serves as, and no platform's user, `grant.user` or the MCP server's user is
      a member of it, by its primary group or a supplementary one, as the group database answers at

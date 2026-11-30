@@ -5,11 +5,13 @@ package main
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -259,4 +261,83 @@ func TestTheStoreSocketsPeerRunsAsItsOwner(t *testing.T) {
 	}
 	pgSocketPeerUID = func(*net.UnixConn) (int, error) { return 0, os.ErrPermission }
 	refusedSaying(t, pgSocketConnect(t, d), "could not be read", dir)
+}
+
+// posixACL is a system.posix_acl_access value: the owner, a named user
+// 65601 who may write, the owning group, the mask and others, each read
+// and execute but the owner's and the named user's.
+func posixACL() []byte {
+	var b []byte
+	le32 := func(v uint32) { b = binary.LittleEndian.AppendUint32(b, v) }
+	entry := func(tag, perm uint16, id uint32) {
+		b = binary.LittleEndian.AppendUint16(b, tag)
+		b = binary.LittleEndian.AppendUint16(b, perm)
+		le32(id)
+	}
+	le32(2)
+	entry(0x01, 7, 0xffffffff)
+	entry(0x02, 6, 65601)
+	entry(0x04, 5, 0xffffffff)
+	entry(0x10, 5, 0xffffffff)
+	entry(0x20, 5, 0xffffffff)
+	return b
+}
+
+// A socket or a directory carrying a POSIX access ACL, and a directory
+// carrying a default one, is refused at the connect: the ACL's named
+// entries are bounded by the mask its group bits show, so its mode would
+// not say who else may write it. An ACL that cannot be read refuses too;
+// ENODATA and ENOTSUP are no ACL.
+func TestTheStoreSocketCarryingAPOSIXACLIsRefused(t *testing.T) {
+	dir, d := pgSocketFixture(t)
+	socket := pgSocketPath(dir, "5432")
+	if err := pgSocketConnect(t, d); err != nil {
+		t.Fatalf("no ACL on either: %v", err)
+	}
+	real := pgSocketXattr
+	t.Cleanup(func() { pgSocketXattr = real })
+	for _, tc := range []struct {
+		path, name, says string
+		err              error
+	}{
+		{socket, "system.posix_acl_access", "the socket carries a POSIX ACL", nil},
+		{dir, "system.posix_acl_access", "the socket's directory carries a POSIX ACL", nil},
+		{dir, "system.posix_acl_default", "the socket's directory carries a POSIX ACL", nil},
+		{socket, "system.posix_acl_access", "the socket's ACL could not be read", syscall.EACCES},
+	} {
+		pgSocketXattr = func(path, name string) (bool, error) {
+			if path == tc.path && name == tc.name {
+				return tc.err == nil, tc.err
+			}
+			return false, nil
+		}
+		refusedSaying(t, pgSocketConnect(t, d), tc.says, dir)
+	}
+	// a socket's default ACL is never asked for: a socket carries none
+	pgSocketXattr = func(path, name string) (bool, error) {
+		return path == socket && name == "system.posix_acl_default", nil
+	}
+	if err := pgSocketConnect(t, d); err != nil {
+		t.Fatalf("a socket's default ACL was judged: %v", err)
+	}
+	pgSocketXattr = real
+
+	// a real ACL, where this filesystem keeps one
+	if err := syscall.Setxattr(dir, "system.posix_acl_access", posixACL(), 0); err != nil {
+		if errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EPERM) {
+			t.Logf("this filesystem keeps no ACL (%v): the getxattr names are not tried on a real one", err)
+			return
+		}
+		t.Fatal(err)
+	}
+	refusedSaying(t, pgSocketConnect(t, d), "the socket's directory carries a POSIX ACL", dir)
+	if err := syscall.Removexattr(dir, "system.posix_acl_access"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgSocketConnect(t, d); err != nil {
+		t.Fatalf("the ACL removed: %v", err)
+	}
 }

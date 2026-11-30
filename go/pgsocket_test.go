@@ -139,11 +139,19 @@ func TestEachCheckOfTheStoreSocketRefusesOnItsOwn(t *testing.T) {
 			{pgSocketEntry{uid: 1000, perm: 0o755, kind: true}, "the gateway's own user"},
 			{pgSocketEntry{uid: 4242, gid: 4343, perm: 0o775, kind: true}, "written by"},
 			{pgSocketEntry{uid: 4242, gid: 5000, perm: 0o757, kind: true}, "written by others"},
+			{pgSocketEntry{uid: 4242, perm: 0o755, kind: true, acl: true}, "carries a POSIX ACL"},
 		} {
 			if err := policy.judge(dir, tc.entry); err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "nothing was sent") {
 				t.Fatalf("directory %v, %+v: %v", dir, tc.entry, err)
 			}
 		}
+	}
+	// a default ACL is a directory's alone: a socket carries none to judge
+	if err := policy.judge(true, pgSocketEntry{uid: 4242, perm: 0o755, kind: true, defaultACL: true}); err == nil || !strings.Contains(err.Error(), "carries a POSIX ACL") {
+		t.Fatalf("a directory carrying a default ACL: %v", err)
+	}
+	if err := policy.judge(false, pgSocketEntry{uid: 4242, perm: 0o755, kind: true, defaultACL: true}); err != nil {
+		t.Fatalf("a socket marked with a default ACL: %v", err)
 	}
 	// a gateway that runs as root holds root apart: the connector then owns
 	// the socket

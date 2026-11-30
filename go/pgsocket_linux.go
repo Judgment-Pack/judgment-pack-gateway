@@ -3,11 +3,26 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
 	"syscall"
 	"time"
 )
+
+// pgSocketXattr is whether path carries the extended attribute name, as
+// getxattr(2) answers: ENODATA is none, and so is ENOTSUP, a filesystem
+// that keeps no extended attributes and so no ACL; a test replaces it.
+var pgSocketXattr = func(path, name string) (bool, error) {
+	_, err := syscall.Getxattr(path, name, nil)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, syscall.ENODATA), errors.Is(err, syscall.ENOTSUP), errors.Is(err, syscall.EOPNOTSUPP):
+		return false, nil
+	}
+	return false, err
+}
 
 // pgSocketPeerChecked is true where the kernel reports the uid of the
 // process listening on a connected Unix socket, which the socket form needs.
@@ -52,7 +67,20 @@ func pgSocketEntryOf(path string, dir bool) (pgSocketEntry, error) {
 	if dir {
 		kind = info.IsDir()
 	}
-	return pgSocketEntry{uid: int(st.Uid), gid: int(st.Gid), perm: info.Mode().Perm(), link: info.Mode()&os.ModeSymlink != 0, kind: kind}, nil
+	e := pgSocketEntry{uid: int(st.Uid), gid: int(st.Gid), perm: info.Mode().Perm(), link: info.Mode()&os.ModeSymlink != 0, kind: kind}
+	if e.link {
+		// judged as a link, and refused as one, before any ACL is read
+		return e, nil
+	}
+	if e.acl, err = pgSocketXattr(path, "system.posix_acl_access"); err != nil {
+		return pgSocketEntry{}, &pgTransportError{what + "'s ACL could not be read; nothing was sent"}
+	}
+	if dir {
+		if e.defaultACL, err = pgSocketXattr(path, "system.posix_acl_default"); err != nil {
+			return pgSocketEntry{}, &pgTransportError{what + "'s default ACL could not be read; nothing was sent"}
+		}
+	}
+	return e, nil
 }
 
 // pgJudgeSocket holds the socket's directory and the socket the connection

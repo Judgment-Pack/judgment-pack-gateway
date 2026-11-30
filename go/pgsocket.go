@@ -16,6 +16,9 @@ package main
 //   - neither is owned by a uid held apart: a platform's user or grant user,
 //     the MCP server's user, or the gateway's own;
 //   - neither may be written by others, nor the directory by its group;
+//   - neither carries a POSIX access ACL, nor the directory a default ACL:
+//     an ACL's named entries are bounded by the mask the group bits then
+//     show, so the mode alone would not say who else may write either;
 //   - the socket may be written by its group only where that group is the
 //     gateway's own (its effective gid) and no platform's user, grant user
 //     or the MCP server's user is a member of it, by its primary group or a
@@ -161,6 +164,10 @@ type pgSocketEntry struct {
 	// kind is true for a directory where the directory is judged, and for
 	// a socket where the socket is
 	kind bool
+	// acl is whether the entry carries a POSIX access ACL
+	// (system.posix_acl_access), and defaultACL a default one
+	// (system.posix_acl_default), which a directory alone may carry
+	acl, defaultACL bool
 }
 
 // owner refuses a uid that may not own the socket, its directory, or the
@@ -196,6 +203,9 @@ func (p *pgSocketPolicy) judge(dir bool, e pgSocketEntry) error {
 	}
 	if err := p.owner(what, e.uid); err != nil {
 		return err
+	}
+	if e.acl || (dir && e.defaultACL) {
+		return &pgTransportError{what + " carries a POSIX ACL, whose named entries its mode does not show, so who else may write it is not known; nothing was sent"}
 	}
 	if e.perm&0o002 != 0 || (dir && e.perm&0o020 != 0) {
 		return &pgTransportError{fmt.Sprintf("%s may be written by others, or a directory by its group (mode %04o); nothing was sent", what, e.perm)}
