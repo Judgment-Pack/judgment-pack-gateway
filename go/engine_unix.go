@@ -88,3 +88,13 @@ func osEngineHost() engineHost {
 		device:           deviceOf,
 	}
 }
+
+// keyFileOwnerOf holds the caller identity key file opened at path, by
+// what its descriptor's fstat(2) reports, to keyFileOwnerRefusal.
+func keyFileOwnerOf(path string, info os.FileInfo, euid int) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s: ownership could not be determined", path)
+	}
+	return keyFileOwnerRefusal(path, int(st.Uid), info.Mode().Perm(), euid)
+}

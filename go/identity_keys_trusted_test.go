@@ -62,6 +62,8 @@ func TestTheStartHoldsTheIdentityKeyFileToTheTrustedFileRuleFrom53(t *testing.T)
 				t.Fatalf("%s at %s: %v, want %q", tc.name, version, err, want)
 			case want == "" && version != "52" && (cfg.identity.keys != keys || cfg.identity.keysNamed != keys):
 				t.Fatalf("%s at %s: read %q, named %q", tc.name, version, cfg.identity.keys, cfg.identity.keysNamed)
+			case want == "" && version != "52" && (!cfg.identity.keysHeld || cfg.identity.keysEUID != 1000):
+				t.Fatalf("%s at %s: the read is not held to the rule by its descriptor: %v %d", tc.name, version, cfg.identity.keysHeld, cfg.identity.keysEUID)
 			case version == "52" && cfg.identity.keysNamed != "":
 				t.Fatalf("at 52 the start resolved the key file: %q", cfg.identity.keysNamed)
 			}

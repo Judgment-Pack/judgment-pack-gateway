@@ -61,7 +61,9 @@ func readKeyFile(path string) keyFileRead {
 // the signer's), and the file the way arrives at owned by root or the
 // signer and written by its owner alone, so no other user can put a key
 // in it. It returns the path the way resolved to. A file not there is left
-// to the read, which refuses it as one that cannot be read.
+// to the read (readKeyFileHeld), which refuses it as one that cannot be
+// read, and holds the file it opens, by its descriptor, to the same owner
+// and mode: a file put at the path after this look is judged too.
 func holdKeyFile(path string, host engineHost) (string, error) {
 	resolved, err := trustedFile(path, host.euid, linkOwners{other: host.euid}, host)
 	if err != nil {
@@ -73,12 +75,47 @@ func holdKeyFile(path string, host engineHost) (string, error) {
 		return resolved, nil
 	case err != nil:
 		return "", fmt.Errorf("%s: %v", resolved, err)
-	case owner.uid != 0 && owner.uid != host.euid:
-		return "", fmt.Errorf("%s is owned by uid %d, neither root nor uid %d, so its owner could put a key in it", resolved, owner.uid, host.euid)
-	case owner.mode&0o022 != 0:
-		return "", fmt.Errorf("%s is writable beyond its owner (mode %04o), so another user could put a key in it; run: chmod go-w %s", resolved, owner.mode, resolved)
+	}
+	if err := keyFileOwnerRefusal(resolved, owner.uid, owner.mode, host.euid); err != nil {
+		return "", err
 	}
 	return resolved, nil
+}
+
+// keyFileOwnerRefusal is why a key file of owner uid and mode may not be
+// read as the caller identity key file of a gateway running as euid, or
+// nil: owned by root or euid and written by its owner alone.
+func keyFileOwnerRefusal(path string, uid int, mode os.FileMode, euid int) error {
+	switch {
+	case uid != 0 && uid != euid:
+		return fmt.Errorf("%s is owned by uid %d, neither root nor uid %d, so its owner could put a key in it", path, uid, euid)
+	case mode&0o022 != 0:
+		return fmt.Errorf("%s is writable beyond its owner (mode %04o), so another user could put a key in it; run: chmod go-w %s", path, mode.Perm(), path)
+	}
+	return nil
+}
+
+// readKeyFileHeld reads the key file at path through one descriptor, a
+// regular file of at most maxKeySetBytes, and holds the file it opened to
+// keyFileOwnerRefusal by that descriptor (keyFileOwnerOf), so the file read
+// is the file judged: untrusted is why it is refused, its bytes read even
+// then, for the digest a refusal's entry names alone.
+func readKeyFileHeld(path string, euid int) (data []byte, untrusted, err error) {
+	file, err := openRegular(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	untrusted = keyFileOwnerOf(path, info, euid)
+	data, err = readBoundedFrom(file, path, maxKeySetBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, untrusted, nil
 }
 
 // readHeldKeyFile is the key file as a re-read reads it: held first, as
@@ -92,7 +129,15 @@ func (r *platformReread) readHeldKeyFile() keyFileRead {
 		k.data, k.untrusted = nil, err
 		return k
 	}
-	return readKeyFile(resolved)
+	data, untrusted, err := readKeyFileHeld(resolved, r.keysHost.euid)
+	if err != nil {
+		return keyFileRead{err: err}
+	}
+	k := keyFileRead{data: data, digest: rereadDigest(data)}
+	if untrusted != nil {
+		k.data, k.untrusted = nil, untrusted
+	}
+	return k
 }
 
 // keySetDiff is the key ids of next not in old (added) and of old not in

@@ -143,9 +143,13 @@ fetches the issuer's key set and writes the file.
   seed, so nothing else is held there. A key file serve and `gateway mcp` both read, each as its
   own user, passes both only as root's.
 - The rule is held by a walk of the path (`trustedFile` and an lstat of the file), and the read
-  then opens the path the walk resolved to: two steps, not one descriptor. That is accepted:
-  every directory on the way is root's or the signer's, so only they could put another file there
-  between the two.
+  then opens the path the walk resolved to, and holds the file it opened to the same owner and
+  mode by an `fstat(2)` of its descriptor (`readKeyFileHeld`), at start, in `gateway mcp` and at
+  each re-read (as built after the v0.42.0 clean room). A file the walk found nothing at, put
+  there before the open, is judged so too: a sticky directory on the way lets another user make
+  one. What the descriptor's check refuses is refused as the walk's refusal is, with the same
+  sentence. The way itself is held by the walk alone: every directory on it is root's or the
+  signer's, or sticky, so only they could swap a directory between the two.
 - The gate is engine version 53, `platformRereadVersion`; no version is added. Below 53 the key
   file is read once, at start, as before.
 

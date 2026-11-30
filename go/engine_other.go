@@ -35,3 +35,7 @@ func accountOf(name string) (int, string, error) {
 func osEngineHost() engineHost {
 	return engineHost{euid: -1, sockets: hostRuntimeSockets, fileOwner: fileOwnerOf, readLink: os.Readlink, account: accountOf, switching: requireUserSwitching, executable: executableFacts, lookPath: exec.LookPath, executableFormat: readNativeExecutable}
 }
+
+// keyFileOwnerOf holds nothing here: this platform reports no owner uid of
+// a file, and the engine's isolation checks refuse it (fileOwnerOf).
+func keyFileOwnerOf(string, os.FileInfo, int) error { return nil }

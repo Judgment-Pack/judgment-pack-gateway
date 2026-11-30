@@ -465,6 +465,12 @@ type identitySpec struct {
 	// held the file's way and keys became the path it resolved to
 	// (version 53): what a re-read walks again (holdKeyFile)
 	keysNamed string
+	// keysHeld is whether a start held keys to the trusted-file rule
+	// (holdKeyFile, version 53), and keysEUID the uid besides root that
+	// may own it: loadIdentity then holds the file it opens to that owner
+	// and mode by its descriptor (readKeyFileHeld)
+	keysHeld bool
+	keysEUID int
 	// callers is callerScopes (version 27); its zero value, the member
 	// absent, is checked with every subject "unscoped".
 	callers callerScopes
@@ -2455,6 +2461,7 @@ func engineRefusals(cfg *engineConfig, host engineHost) ([]string, error) {
 			return nil, fmt.Errorf("identity.keys: %v", err)
 		}
 		cfg.identity.keysNamed, cfg.identity.keys = cfg.identity.keys, resolved
+		cfg.identity.keysHeld, cfg.identity.keysEUID = true, host.euid
 	}
 	// The decision-record directory, whose records a write is held to: a
 	// record found there stands for one the runtime wrote only as far as
@@ -3124,7 +3131,17 @@ func loadIdentity(spec *identitySpec) (*identityConfig, error) {
 	if spec == nil {
 		return nil, nil
 	}
-	data, err := readBounded(spec.keys, maxKeySetBytes)
+	var data []byte
+	var err error
+	if spec.keysHeld {
+		var untrusted error
+		data, untrusted, err = readKeyFileHeld(spec.keys, spec.keysEUID)
+		if err == nil && untrusted != nil {
+			err = untrusted
+		}
+	} else {
+		data, err = readBounded(spec.keys, maxKeySetBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("identity.keys: %v", err)
 	}

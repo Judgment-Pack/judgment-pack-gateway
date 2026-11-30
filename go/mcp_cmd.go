@@ -148,5 +148,6 @@ func mcpHoldKeyFile(cfg *engineConfig, host engineHost) error {
 		return fmt.Errorf("identity.keys: %v", err)
 	}
 	cfg.identity.keys = resolved
+	cfg.identity.keysHeld, cfg.identity.keysEUID = true, host.euid
 	return nil
 }
