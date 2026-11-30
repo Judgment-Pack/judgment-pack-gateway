@@ -465,6 +465,15 @@ until it changes, and refusing a partial write. They hold too a removed scope's 
 added refused, and its `limits.scopes` entry added, changed or kept refused at load, each with
 nothing changed (gateway #660).
 
+`go/platform_reread_socket_linux_test.go` holds section 5's socket hold on Linux: an added
+platform's user that is a member of the socket's group refused, and its user held apart once
+added; a connect during a removal's teardown refused for the removed platform's user, at the swap
+before the teardown is pending (the swap's own policy, `holdSocketApart(cfg.platforms,
+d.removed)`) and while a call admitted before the swap still runs, and admitted once the teardown
+has ended; and the production wiring (`installReread`) on a store of the PostgreSQL kind reached
+through the socket form, whose re-read judges by the pool's connection string and whose swap
+gives the policy the pool's connects judge by (gateway #660).
+
 `scripts/checks/image-platform-reread.sh` holds an add and a refused add in the engine image.
 
 `go/identity_reread_test.go` and `go/identity_reread_pg_test.go` hold the amendment: a token of a
