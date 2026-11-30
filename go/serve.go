@@ -3382,15 +3382,14 @@ func (g *gatewayService) routes() http.Handler {
 		_, _ = w.Write(doc)
 	})
 
-	// one key admission, with no token (SPEC.md §3g, §6; ADR-0068); a
-	// gateway that admits no receipt key answers as for no route
-	mux.HandleFunc(admissionRoute, func(w http.ResponseWriter, r *http.Request) {
-		if g.store == nil || g.store.receiptKeys == nil {
-			http.NotFound(w, r)
-			return
-		}
-		g.serveAdmission(w, r)
-	})
+	// one key admission, with no token (SPEC.md §3g, §6; ADR-0068). A
+	// gateway that admits no receipt key registers no such route, so it
+	// answers as for no route, the bare path among them, not with the
+	// mux's redirect to the subtree; the ring is started before the
+	// routes are built (main.go) and never later.
+	if g.store != nil && g.store.receiptKeys != nil {
+		mux.HandleFunc(admissionRoute, g.serveAdmission)
+	}
 
 	// /posture is gateway posture's report for this gateway as it runs
 	// (posture.go), in canonical JSON so a desk can compare two answers
