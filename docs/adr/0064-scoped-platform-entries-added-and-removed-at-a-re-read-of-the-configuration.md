@@ -16,7 +16,7 @@ deciders: maintainer
 >   that stays and differs in any way refuses the whole re-read, naming the entry and the member.
 >   Outside `platforms`, only `limits.scopes[<scope>]`, `identity.callerScopes` grants of a scope
 >   and a delegation host's `scopeIds` may differ, and only for an added or a removed scope; a
->   removed scope's are only taken away.
+>   removed scope's may be kept or taken away, never added, host by host.
 > - **An add** is built whole off to the side, journaled, recorded, and swapped in under one lock.
 >   A failure before the swap leaves the running set exactly as it was.
 > - **A removal** answers a call to the platform's tools exactly as for a source never configured.
@@ -477,8 +477,8 @@ platform's user that is a member of the socket's group refused, and its user hel
 added; a connect during a removal's teardown refused for the removed platform's user, at the swap
 before the teardown is pending (the swap's own policy, `holdSocketApart(cfg.platforms,
 d.removed)`) and while a call admitted before the swap still runs, and admitted once the teardown
-has ended; and the production wiring (`installReread`) on a store of the PostgreSQL kind reached
-through the socket form, whose re-read judges by the pool's connection string and whose swap
+has ended; and the re-read's installation (`installReread`) on a store of the PostgreSQL kind reached
+through the socket form (the re-read itself then runs on the filesystem kind), whose re-read judges by the pool's connection string and whose swap
 gives the policy the pool's connects judge by (gateway #660).
 
 `scripts/checks/image-platform-reread.sh` holds an add and a refused add in the engine image.

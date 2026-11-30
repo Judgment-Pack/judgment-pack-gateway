@@ -987,6 +987,42 @@ func TestAPlatformRereadAddsNoScopeIdOfAScopeItRemoves(t *testing.T) {
 	}
 }
 
+// The rule is held host by host (gateway #661's review): a removed scope's id
+// that leaves one host may not arrive at another, though the ids of all the
+// hosts together are the same before and after.
+func TestAPlatformRereadMovesNoScopeIdOfAScopeItRemovesBetweenHosts(t *testing.T) {
+	f := newRereadFixture(t)
+	pub := hex.EncodeToString(ed25519.NewKeyFromSeed(delegationHostSeed).Public().(ed25519.PublicKey))
+	tokenPath := filepath.Join(t.TempDir(), "host-token")
+	if err := os.WriteFile(tokenPath, []byte("host-admission-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := func(name string, ids ...string) string {
+		return `{"host":"` + name + `","requester":"service:` + name + `","scopeIds":["` + strings.Join(ids, `","`) + `"],"keys":["` + pub + `"],"admission":{"url":"https://` + name + `.example/admission","credential":` + jsonText(t, tokenPath) + `}}`
+	}
+	delegation := func(hosts ...string) string {
+		return `,"delegation":{"hosts":[` + strings.Join(hosts, ",") + `]}`
+	}
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), delegation(host("desk", callerScopeA, limitsScopeC), host("crm", callerScopeA)), "alpha", "gamma"))
+	cfg, _, err := loadEngineConfig(h.path, stubAccounts(h.users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.g.delegation, err = loadDelegation(cfg.delegation); err != nil || h.g.delegation == nil {
+		t.Fatalf("the delegation: %v", err)
+	}
+	h.g.installReread(h.r)
+	ids := func(name string) string {
+		return strings.Join(slices.Sorted(maps.Keys(h.g.delegation.hosts[name].scopeIDSet())), ",")
+	}
+	before := ids("crm")
+	h.write(f.text(t, "53", rereadCallers(), delegation(host("desk", callerScopeA), host("crm", callerScopeA, limitsScopeC)), "alpha"))
+	rereadRefusedNothingChanged(t, h, h.reread(), "member delegation changed", reasonOutside, "alpha/history,gamma/history")
+	if got := ids("crm"); got != before {
+		t.Fatalf("crm's scopeIds after the refusal: %s, want %s", got, before)
+	}
+}
+
 // A file that removes a scope cannot add, change or keep its limits.scopes
 // entry (gateway #660): a key of limits.scopes is a scope some platform of
 // the file names, as the start reads it, so the file does not load and the

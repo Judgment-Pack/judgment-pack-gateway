@@ -3195,7 +3195,7 @@ re-read runs at a time.
   user resolves to. Outside `platforms` only these may differ, and only for a scope that is added
   (an added platform names it and none in force does) or removed (only removed platforms name it):
   its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
-  removed), and its place in a delegation host's `scopeIds`. A removed scope's are only taken away:
+  removed), and its place in a delegation host's `scopeIds`. A removed scope's may be kept or taken away, never added (host by host):
   its `limits.scopes` entry cannot stay, as every key there names a scope some platform of the file
   names, and a grant of it or a host's `scopeIds` place of it added refuses. Any other difference
   refuses the whole re-read, naming the first changed entry and member and repeating no value. A
