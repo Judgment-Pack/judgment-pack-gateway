@@ -109,6 +109,13 @@ func TestTheSocketFormIsAVersion53Form(t *testing.T) {
 	if err := holdStoreSocketApart(&held); err == nil || !strings.Contains(err.Error(), "the MCP server's user") {
 		t.Fatalf("a connectorUser that is the MCP server's user: %v", err)
 	}
+	// the gateway's own user, refused at the load as at the connect
+	if euid := os.Geteuid(); euid != 0 {
+		held = engineConfig{storage: &storageSpec{connectorUser: euid}}
+		if err := holdStoreSocketApart(&held); err == nil || !strings.Contains(err.Error(), "the gateway's own user") {
+			t.Fatalf("a connectorUser that is the gateway's own user: %v", err)
+		}
+	}
 	held = engineConfig{storage: &storageSpec{connectorUser: 4242}, platforms: []platformConfig{{name: "a", uid: 65601, grant: &platformGrant{uid: 65602}}}}
 	if err := holdStoreSocketApart(&held); err != nil || held.storage.heldApart[65601] == "" || held.storage.heldApart[65602] == "" || held.storage.heldApart[frontendUID] == "" {
 		t.Fatalf("the held-apart uids: %v %v", held.storage.heldApart, err)

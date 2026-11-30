@@ -194,6 +194,11 @@ func holdStoreSocketApart(cfg *engineConfig) error {
 	if who, isHeld := held[cfg.storage.connectorUser]; isHeld {
 		return fmt.Errorf("engine configuration: storage.connectorUser is uid %d, %s; the connector runs as a user of its own", cfg.storage.connectorUser, who)
 	}
+	// the gateway's own user, held apart at each connect (storageConnection):
+	// refused here too, so the load says so rather than every connect
+	if cfg.storage.connectorUser != 0 && cfg.storage.connectorUser == os.Geteuid() {
+		return fmt.Errorf("engine configuration: storage.connectorUser is uid %d, the gateway's own user; the connector runs as a user of its own", cfg.storage.connectorUser)
+	}
 	cfg.storage.heldApart = held
 	return nil
 }
