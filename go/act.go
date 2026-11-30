@@ -55,7 +55,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	// its session is looked up and before anything of its key is read; under
 	// a delegation, held to its chain's scope binding there too (spec RFC
 	// 0030 §2), before the session, the platform and any admission read.
-	asked, err := g.actScope(keyMembers.scopeIdentifier, who)
+	sources := keyMembers.sources
+	if sources == nil {
+		sources = g.sourcesNow()
+	}
+	asked, err := g.actScope(sources, keyMembers.scopeIdentifier, who)
 	if err != nil {
 		return nil, err
 	}
@@ -106,9 +110,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		return nil, actRefusal{"platform", err.Error()}
 	}
 	source := platform + "/write"
-	sources := g.sourcesNow()
 	spec, known := sources[source]
-	if refusal := g.actPlatformScope(platform, spec, known, asked, who); refusal != nil {
+	if refusal := g.actPlatformScope(sources, platform, spec, known, asked, who); refusal != nil {
 		return nil, refusal
 	}
 	tool, err := parseString("tool", toolRaw)
@@ -512,7 +515,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 						return nil, actRefusal{"session", err.Error()}
 					}
 				}
-				return g.reconcileAction(sessionID, platform, spec.scope, arguments, who, key, recovery, prior.response, true)
+				return g.reconcileAction(sources, sessionID, platform, spec.scope, arguments, who, key, recovery, prior.response, true)
 			}
 			if !errors.Is(readErr, os.ErrNotExist) {
 				return nil, readErr
@@ -895,7 +898,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 	}
 	if claim != nil && uncertain {
-		return g.reconcileAction(sessionID, platform, spec.scope, arguments, who, key, recovery, out, !dispatched)
+		return g.reconcileAction(sources, sessionID, platform, spec.scope, arguments, who, key, recovery, out, !dispatched)
 	}
 	return out, nil
 }

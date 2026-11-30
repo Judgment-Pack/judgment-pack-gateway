@@ -284,7 +284,9 @@ shared scopes and refusal scopes are dropped and never served.
   covers a caller that does not reach every source, which is answered as for a scope it does not
   reach (ADR-0037), and nothing in the answer says the source was served.
 - A call admitted before the swap completes within its own deadline, under the set it was admitted
-  under.
+  under. That holds for `/act` as for `/acquire`: its reach step before the body, every step of its
+  ladder and its read-back read the set its request was admitted under (as built after the v0.42.0
+  clean room; `/act` read the set in force before).
 - Once every request admitted before the swap has ended, the removed scopes are torn down: the
   limiter scope, the shared count's refill of it, the refusal journal's scope (its queue written,
   its tally written, then closed), and every cached token of the removed sources. A platform added

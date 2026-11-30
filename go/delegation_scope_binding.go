@@ -119,11 +119,11 @@ func (g *gatewayService) delegatedScopeRefused(who *caller, asked requestedScope
 // 8's one refusal, which is the answer to a scope identifier that exists
 // nowhere. Admitted, s names that identifier, and step 8 holds the request
 // to it (scopeIDMismatch). It reads nothing but the configuration.
-func (g *gatewayService) senderScopeHeld(raw json.RawMessage, token *caller, s *delegatedSender) error {
+func (g *gatewayService) senderScopeHeld(sources map[string]sourceSpec, raw json.RawMessage, token *caller, s *delegatedSender) error {
 	refused := actRefusal{"scope-identifier", scopeRefusal}
 	v, err := parseJSON(raw)
 	id, isString := v.(vString)
-	if err != nil || !isString || !g.scopedWrite() || !g.senderReaches(token, s, string(id)) {
+	if err != nil || !isString || !scopedWriteIn(sources) || !g.senderReaches(token, s, string(id)) {
 		return refused
 	}
 	s.scopeID = string(id)

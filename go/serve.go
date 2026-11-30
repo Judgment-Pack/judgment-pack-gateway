@@ -1263,13 +1263,14 @@ func (g *gatewayService) reachOf(who *caller) scopeReach {
 	return reach
 }
 
-// reachesEverySource is whether a reach takes every source this gateway
-// serves, of every scope identifier a source is fixed to and of none.
-func (g *gatewayService) reachesEverySource(reach scopeReach) bool {
+// reachesEverySource is whether a reach takes every source of sources, of
+// every scope identifier a source is fixed to and of none: those of the set
+// a request was admitted under (admittedSources).
+func reachesEverySource(sources map[string]sourceSpec, reach scopeReach) bool {
 	if reach.every {
 		return true
 	}
-	for _, spec := range g.sourcesNow() {
+	for _, spec := range sources {
 		if !reach.holds(spec.scope) {
 			return false
 		}
@@ -1357,7 +1358,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		// A caller that does not reach every source is answered as for a
 		// source of a scope it does not reach (ADR-0037), so it does not
 		// learn which names the sources of other scopes have.
-		if !g.reachesEverySource(g.reachOf(who)) {
+		if !reachesEverySource(sources, g.reachOf(who)) {
 			return nil, badRequest{errors.New(scopeRefusal)}
 		}
 		return nil, badRequest{fmt.Errorf("unknown source: %s", requestText(source))}
@@ -2989,7 +2990,11 @@ func (g *gatewayService) routes() http.Handler {
 		// (ADR-0026): a caller that does not reach the sources of none is
 		// refused before the body is read, with one answer whatever session
 		// it names (ADR-0037), on every kind.
-		if refusal := g.writeReachRefusal(who); refusal != "" {
+		// the sources of the set the request was admitted under, read once:
+		// every step of the ladder, its charge and its read-back are of that
+		// set, as /acquire's are (ADR-0064 §6)
+		sources := g.admittedSources(r)
+		if refusal := g.writeReachRefusal(sources, who); refusal != "" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
 			return
 		}
@@ -3028,7 +3033,7 @@ func (g *gatewayService) routes() http.Handler {
 		// ladder: an action is a write, and a write taken from a member this
 		// engine does not read is one nobody asked for.
 		allowed := members(actRequestMembers, "delegation", "reservation")
-		if g.scopedWrite() {
+		if scopedWriteIn(sources) {
 			// read only where some write source is fixed to a scope
 			// identifier (ADR-0054); elsewhere a member /act does not read
 			allowed = withMember(allowed, "scope")
@@ -3088,7 +3093,7 @@ func (g *gatewayService) routes() http.Handler {
 				}
 				if raw, named := body["scope"]; named {
 					var refusal actRefusal
-					if err := g.senderScopeHeld(raw, who, sender); errors.As(err, &refusal) {
+					if err := g.senderScopeHeld(sources, raw, who, sender); errors.As(err, &refusal) {
 						writeActRefusal(w, refusal)
 						return
 					}
@@ -3101,12 +3106,12 @@ func (g *gatewayService) routes() http.Handler {
 			}
 			// the action is the delegation subject's now, held as a
 			// delegated request is (ADR-0037, decision 5)
-			if refusal := g.writeReachRefusal(who); refusal != "" {
+			if refusal := g.writeReachRefusal(sources, who); refusal != "" {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
 				return
 			}
 		}
-		out, err := g.actKeyed(body["session"], body["platform"], body["tool"], body["arguments"], body["decision"], body["cites"], who, actionKeyMembers{key: body["actionKey"], keyScope: body["keyScope"], reconcile: body["reconcile"], scopeIdentifier: body["scope"], approvals: body["approvals"], dryRun: dryRun, limit: limit, sessionHeader: named,
+		out, err := g.actKeyed(body["session"], body["platform"], body["tool"], body["arguments"], body["decision"], body["cites"], who, actionKeyMembers{key: body["actionKey"], keyScope: body["keyScope"], reconcile: body["reconcile"], scopeIdentifier: body["scope"], approvals: body["approvals"], dryRun: dryRun, limit: limit, sessionHeader: named, sources: sources,
 			resolved: func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }})
 		if err != nil {
 			var limited *limitRefusal
