@@ -275,6 +275,59 @@ func TestARemovedScopesTeardownHoldsUntilItsRefusalJournalRetires(t *testing.T) 
 	rereadHeldRefused(t, h, h.reread(), "platform epsilon: its scope was removed by a re-read whose teardown has not ended", reasonScopeHeld, "alpha/history")
 }
 
+// A writer that does not retire a removed scope's refusal journal is said
+// once on stderr, rereadJournalStuckAfter after the calls admitted before
+// the swap ended, while the teardown still holds (gateway #660): one line,
+// naming the journal and the removed platform and no path, however long
+// the writer stays stuck; the hold stays, and a gateway that stops says
+// nothing more.
+func TestAStuckRefusalJournalWriterIsSaidOnce(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	j := rereadJournals(t, h)
+	stuckAfter := rereadJournalStuckAfter
+	rereadJournalStuckAfter = 50 * time.Millisecond
+	t.Cleanup(func() { rereadJournalStuckAfter = stuckAfter })
+	ctx, cancel := context.WithCancel(context.Background())
+	h.r.ctx = ctx
+	t.Cleanup(func() {
+		cancel()
+		h.r.teardowns.Wait()
+	})
+	// stopped, as a writer stuck on its store would never settle the scope
+	j.stop()
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	const line = "reread: teardown: the refusal journal "
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(h.said.String(), line) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// ten times the wait more: a line said again would be here
+	time.Sleep(10 * rereadJournalStuckAfter)
+	said := h.said.String()
+	if n := strings.Count(said, line); n != 1 {
+		t.Fatalf("the stuck writer is said %d times, want once: %q", n, said)
+	}
+	want := line + refusalJournalName(callerScopeB) + " of a removed scope has not retired 50ms after the calls admitted before the swap ended; the removed platforms (beta) and their scopes stay held until it retires or the gateway stops\n"
+	if !strings.Contains(said, want) {
+		t.Fatalf("stderr: %q, want %q", said, want)
+	}
+	if strings.Contains(said, h.g.storeRoot) {
+		t.Fatalf("the line names the store's path: %q", said)
+	}
+	if n := h.pendingTeardowns(); n != 1 {
+		t.Fatalf("the teardown ended though its refusal journal has not retired: %d pending", n)
+	}
+	cancel()
+	h.r.teardowns.Wait()
+	if n := strings.Count(h.said.String(), line); n != 1 {
+		t.Fatalf("a gateway that stops said the stuck writer again: %d lines", n)
+	}
+}
+
 // A swap that falls between heldHandler's load of the flights in force and
 // its count on them leaves the request counted on flights already retired,
 // whose teardown may have run: the request is counted again on the flights

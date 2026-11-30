@@ -38,6 +38,13 @@ const platformRereadVersion = "53"
 // file's digest (ADR-0064 §9); a test shortens it.
 var rereadWatchInterval = 5 * time.Second
 
+// rereadJournalStuckAfter is how long a removal's teardown waits for a
+// removed scope's refusal journal to retire, once the calls admitted before
+// the swap have ended, before it says once on stderr that the writer has
+// not retired it and the hold stays (ADR-0064 §6): the refusal journal's
+// own drain, refusalDrainWithin. A test shortens it.
+var rereadJournalStuckAfter = refusalDrainWithin
+
 // rereadOrdinalLost, where a test sets it, is called in each PostgreSQL
 // transaction of a re-read's entry before the insert, with the attempt's
 // number from 1; an error it answers ends that transaction as the insert's
@@ -1410,12 +1417,25 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		// the hold stays until each removed scope's refusal journal has
 		// retired, however long its writer takes: a scope or user released
 		// while the journal still writes for it could be added again beside
-		// it. A gateway that stops ends the wait, and the hold with it.
+		// it. A gateway that stops ends the wait, and the hold with it. A
+		// writer that has not retired them within rereadJournalStuckAfter
+		// is said once, as the hold it keeps lasts until it retires or the
+		// gateway stops.
+		wait := rereadJournalStuckAfter
+		stuck := time.NewTimer(wait)
+		defer stuck.Stop()
 		for _, rs := range gone.refusals {
-			select {
-			case <-g.refusals.retire(rs):
-			case <-r.ctx.Done():
-				return
+			retired := g.refusals.retire(rs)
+			for waiting := true; waiting; {
+				select {
+				case <-retired:
+					waiting = false
+				case <-stuck.C:
+					fmt.Fprintf(said, "reread: teardown: the refusal journal %s of a removed scope has not retired %v after the calls admitted before the swap ended; the removed platforms%s and their scopes stay held until it retires or the gateway stops\n",
+						rs.name, wait, platformNamesOf(d.removed))
+				case <-r.ctx.Done():
+					return
+				}
 			}
 		}
 		g.tokens.dropSources(removedSources)

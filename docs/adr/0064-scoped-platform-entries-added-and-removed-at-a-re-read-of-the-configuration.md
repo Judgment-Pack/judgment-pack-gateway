@@ -321,7 +321,13 @@ shared scopes and refusal scopes are dropped and never served.
   5), ends only once each removed scope's refusal journal has retired, however long its writer
   takes; a gateway that stops ends it. (As built after the v0.42.0 clean room: the wait was bounded
   by the journal's drain, `refusalDrainWithin` and a second, and released the hold after it, so a
-  scope could be added again while its old journal still wrote.)
+  scope could be added again while its old journal still wrote.) A writer that has not retired them
+  `refusalDrainWithin` (5 seconds) after the calls admitted before the swap ended is said once on
+  stderr, while the hold stays: `reread: teardown: the refusal journal <name> of a removed scope has
+  not retired 5s after the calls admitted before the swap ended; the removed platforms (<names>) and
+  their scopes stay held until it retires or the gateway stops`. It names the journal as the
+  refusal journal's own lines do, and no path. (As built for v0.43.0, gateway #660: such a hold
+  lasted until a restart and said nothing.)
 - "Every request admitted before the swap" is every one, under whichever earlier set it was
   admitted: each set's flights are chained to the set it replaced, and a set's flights end only
   once its own requests and every earlier set's have ended, so a call admitted two or more swaps
@@ -463,7 +469,8 @@ watcher; an add under `limits.shared` and two instances disagreeing; an append t
 refusing with nothing changed; and the watcher applying a change, not retrying a refused digest
 until it changes, and refusing a partial write. They hold too a removed scope's `scopeIds` place
 added refused, and its `limits.scopes` entry added, changed or kept refused at load, each with
-nothing changed (gateway #660).
+nothing changed; and a refusal journal whose writer does not retire it said once on stderr, the
+hold kept (gateway #660).
 
 `go/platform_reread_socket_linux_test.go` holds section 5's socket hold on Linux: an added
 platform's user that is a member of the socket's group refused, and its user held apart once
