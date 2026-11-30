@@ -231,7 +231,11 @@ platforms name):
   but it never adds or removes a subject; a new subject is identity material and belongs with the
   re-read of the caller identity key file (D14). For example, a collector caller already listed
   may be given the new scope's grant in the re-read that adds the scope's platform; a caller not
-  yet listed may not.
+  yet listed may not. A removed scope's grant may only be taken away (as built after the v0.42.0
+  clean room): a call admitted before the swap reaches the removed scope's sources until its
+  teardown, held to the callers in force, so a grant of it added in the same re-read would let a
+  subject never granted the scope reach it there. A re-read that adds one is refused as another
+  difference (`identity.callerScopes`).
 - `delegation.hosts[i].scopeIds`: that scope added or taken away. A host whose list differs in any
   other way, or is added or removed, is another difference.
 

@@ -692,6 +692,11 @@ type rereadDiff struct {
 	// names it and no platform in force does) and of the removed ones (only
 	// removed platforms name it)
 	changing map[string]bool
+	// removing are the removed ones among them: a callerScopes grant of
+	// one may be taken away and never added (callerScopesAlike), since a
+	// call admitted before the swap still reaches its sources until its
+	// teardown and is held to the callers in force
+	removing map[string]bool
 }
 
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
@@ -740,7 +745,7 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 	for _, p := range cfg.platforms {
 		nextScopes[limitScopeKey(p.scope)] = true
 	}
-	d.changing = map[string]bool{}
+	d.changing, d.removing = map[string]bool{}, map[string]bool{}
 	for _, p := range d.added {
 		if key := limitScopeKey(p.scope); !inForceScopes[key] {
 			d.changing[key] = true
@@ -748,7 +753,7 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 	}
 	for _, p := range d.removed {
 		if key := limitScopeKey(p.scope); !nextScopes[key] {
-			d.changing[key] = true
+			d.changing[key], d.removing[key] = true, true
 		}
 	}
 	members := map[string]bool{}
@@ -764,7 +769,7 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 		}
 		ov, _ := in.doc.get(name)
 		nv, _ := doc.get(name)
-		if member := outsideDifference(name, ov, nv, d.changing); member != "" {
+		if member := outsideDifference(name, ov, nv, d.changing, d.removing); member != "" {
 			return d, &rereadRefusal{reason: reasonOutside, detail: fmt.Sprintf("member %s changed; outside platforms only limits.scopes, identity.callerScopes grants and delegation scopeIds of an added or removed scope may change", member)}
 		}
 	}
@@ -800,7 +805,7 @@ func firstDifferingMember(a, b value) string {
 // outsideDifference is the member a top-level member name differs in, ""
 // where it does not, once the differences the re-read allows for the
 // changing scope keys are taken away (ADR-0064 §4).
-func outsideDifference(name string, a, b value, changing map[string]bool) string {
+func outsideDifference(name string, a, b value, changing, removing map[string]bool) string {
 	switch name {
 	case "limits":
 		a, b = limitsWithout(a, changing), limitsWithout(b, changing)
@@ -818,7 +823,7 @@ func outsideDifference(name string, a, b value, changing map[string]bool) string
 			}
 			ac, _ := ao.get("callerScopes")
 			bc, _ := bo.get("callerScopes")
-			if !callerScopesAlike(ac, bc, changing) {
+			if !callerScopesAlike(ac, bc, changing, removing) {
 				return "identity.callerScopes"
 			}
 			return ""
@@ -881,10 +886,11 @@ func limitsWithout(v value, changing map[string]bool) value {
 
 // callerScopesAlike is whether two callerScopes members are one but for
 // the grants of the scope keys changing (ADR-0064 §4): the same subjects,
-// each entry the same once those grants are taken from its array. A
-// subject added or removed, or an entry changed in any other way, is
-// another difference.
-func callerScopesAlike(a, b value, changing map[string]bool) bool {
+// each entry the same once those grants are taken from its array, and no
+// entry granting a scope key removing that it did not grant before. A
+// subject added or removed, a grant of a removed scope added, or an entry
+// changed in any other way, is another difference.
+func callerScopesAlike(a, b value, changing, removing map[string]bool) bool {
 	ao, bo := asObject(a), asObject(b)
 	if ao == nil || bo == nil {
 		if (a == nil) != (b == nil) {
@@ -909,11 +915,27 @@ func callerScopesAlike(a, b value, changing map[string]bool) bool {
 		sort.Strings(kept)
 		return "[" + strings.Join(kept, ",") + "]"
 	}
+	granted := func(v value) map[string]bool {
+		out := map[string]bool{}
+		grants, _ := v.(vArray)
+		for _, g := range grants {
+			if s, isString := g.(vString); isString && removing[string(s)] {
+				out[string(s)] = true
+			}
+		}
+		return out
+	}
 	for _, subject := range ao.names {
 		av, _ := ao.get(subject)
 		bv, present := bo.get(subject)
 		if !present || entry(av) != entry(bv) {
 			return false
+		}
+		before := granted(av)
+		for key := range granted(bv) {
+			if !before[key] {
+				return false
+			}
 		}
 	}
 	return true

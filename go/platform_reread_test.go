@@ -507,6 +507,25 @@ func TestAPlatformRereadHoldsTheMembersOutsidePlatforms(t *testing.T) {
 	}
 }
 
+// A removed scope's callerScopes grants may be taken away and never added:
+// a call admitted before the swap reaches the removed scope's sources until
+// its teardown, held to the callers in force, so a grant added there would
+// let a subject never granted the scope reach it. An added scope's grants
+// may be added (TestAPlatformRereadHoldsTheMembersOutsidePlatforms).
+func TestAPlatformRereadAddsNoGrantOfAScopeItRemoves(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(limitsScopeC), "", "alpha", "gamma"))
+	added := strings.Replace(f.text(t, "53", rereadCallers(limitsScopeC), "", "alpha"), `"`+subjectB+`":["`+callerScopeB+`"]`, `"`+subjectB+`":["`+callerScopeB+`","`+limitsScopeC+`"]`, 1)
+	h.write(added)
+	rereadRefusedNothingChanged(t, h, h.reread(), "member identity.callerScopes changed", reasonOutside, "alpha/history,gamma/history")
+	// the grant taken away from one subject that held it, kept by the
+	// other: applied
+	h.write(f.text(t, "53", rereadCallers(), "", "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (gamma)") {
+		t.Fatalf("a removed scope's grant taken away: %q", said)
+	}
+}
+
 // One change kind per re-read: the signing key and the platforms changed
 // together refuse; the key alone is the rotation of ADR-0050.
 func TestAPlatformRereadRefusesARotationBesidePlatforms(t *testing.T) {
