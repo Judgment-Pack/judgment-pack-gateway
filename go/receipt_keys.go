@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -491,8 +492,8 @@ type fsAdmissionIndex struct {
 // each admitted key id is the one the route answers.
 func openFsAdmissionIndex(storeRoot string) (*fsAdmissionIndex, error) {
 	x := &fsAdmissionIndex{root: storeRoot, byID: map[string][]byte{}}
-	data, err := os.ReadFile(filepath.Join(storeRoot, admissionsFile))
-	if err != nil && !os.IsNotExist(err) {
+	data, err := readAdmissionsFile(storeRoot)
+	if err != nil {
 		return nil, err
 	}
 	for _, line := range bytes.Split(data, []byte("\n")) {
@@ -514,6 +515,58 @@ func openFsAdmissionIndex(storeRoot string) (*fsAdmissionIndex, error) {
 	return x, nil
 }
 
+// errAdmissionsNotRegular is a key-admissions.jsonl that is not a regular
+// file: a link, whatever it leads to, among them. It is neither read nor
+// written, and the ring does not start (fail closed).
+var errAdmissionsNotRegular = errors.New(admissionsFile + " is not a regular file; it is neither read nor written through a link")
+
+// readAdmissionsFile is storeRoot's key-admissions.jsonl, opened inside the
+// store directory and following no link, as the operator journal is
+// (operator_journal.go): none where it is not there.
+func readAdmissionsFile(storeRoot string) ([]byte, error) {
+	root, err := os.OpenRoot(storeRoot)
+	if err != nil {
+		if absent(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer root.Close()
+	f, err := openAdmissionsEntry(root, openNoFollow)
+	if err != nil {
+		if absent(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// openAdmissionsEntry opens the admissions file of root by open, as
+// openRemovalEntry opens the removal file: the entry judged by lstat a
+// regular file, opened following no link, and the file opened the one the
+// entry named. A root follows a link that stays inside it, so the entry's
+// own lstat is what refuses one.
+func openAdmissionsEntry(root *os.Root, open func(*os.Root, string) (*os.File, error)) (*os.File, error) {
+	entry, err := root.Lstat(admissionsFile)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, errAdmissionsNotRegular
+	}
+	f, err := open(root, admissionsFile)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !os.SameFile(entry, info) {
+		f.Close()
+		return nil, errAdmissionsNotRegular
+	}
+	return f, nil
+}
+
 // fsAdmissionWriter is a fresh index's writer of storeRoot's admissions.
 func fsAdmissionWriter(storeRoot string) func([]byte, string) error {
 	x, err := openFsAdmissionIndex(storeRoot)
@@ -531,9 +584,23 @@ func (x *fsAdmissionIndex) write(line []byte, admittedKeyID string) error {
 	if _, held := x.byID[admittedKeyID]; held {
 		return errAdmittedKeyIDHeld
 	}
-	f, err := os.OpenFile(filepath.Join(x.root, admissionsFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	// opened inside the store directory following no link, and made
+	// exclusively where it is not there (operator_journal.go)
+	root, err := os.OpenRoot(x.root)
 	if err != nil {
 		return err
+	}
+	defer root.Close()
+	f, err := openAdmissionsEntry(root, openAppendNoFollow)
+	if err != nil && absent(err) {
+		f, err = root.OpenFile(admissionsFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return errAdmissionsNotRegular
 	}
 	if _, err := f.Write(append(append([]byte(nil), line...), '\n')); err != nil {
 		f.Close()
