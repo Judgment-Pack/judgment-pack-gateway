@@ -109,10 +109,13 @@ Chosen: (a), (d) and (f), with (c) kept for a configuration without the member.
      `/acquire` did not.
 
      That memory is one process's (the delegation service's `proofs`, in
-     `delegation_credential.go`). Several instances on one PostgreSQL database (ADR-0035) that
-     share one `mcp.publicURL` each accept a proof naming it, and each keeps its own memory, so
-     such a proof can be spent once at each instance it reaches, within its minute. A memory the
-     instances share is not built; until it is, the once is per instance.
+     `delegation_credential.go`), and that is enough across several instances on one PostgreSQL
+     database (ADR-0035) that share one `mcp.publicURL`. A delegated credential is held in the
+     memory of the instance that bound it alone (ADR-0035 §5, SPEC §11.3), a proof names that
+     credential by its `ath`, and any other instance refuses the credential as not live there
+     before it reads the proof. So a proof can be spent at one instance only, and once there.
+     (Amended 2026-11-30: an earlier text of this record said the once was per instance; it was
+     not.)
    - **Every other binding is unchanged.** The proof still names this credential, this key, this
      method and this minute.
 
@@ -170,8 +173,9 @@ Chosen: (a), (d) and (f), with (c) kept for a configuration without the member.
 - Good, because a standard DPoP client works unchanged where `mcp.publicURL` is configured.
 - Bad, because `/acquire` accepts a second `htu`. The single-use `jti` and the unchanged
   bindings are what keep that safe, and a change to either reopens this record.
-- Bad, because the `jti` memory is per process: where several instances share `mcp.publicURL`, a
-  proof can be spent once per instance, within its minute, not once in all.
+- Neutral, because the `jti` memory is per process and that suffices only while a credential is
+  bound at one instance (ADR-0035 §5). If bindings ever move into the shared store, the `jti`
+  memory must move with them, and this record is reopened.
 - Bad, because without `mcp.publicURL` the client must know the signer's `/acquire` URL as the
   front reaches it.
 - Bad, because a client pointed at a release before this one has its call run under the bearer,
