@@ -1341,6 +1341,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	r.pending[held] = true
 	r.pendingMu.Unlock()
+	// recomputed now the teardown is pending, so an earlier teardown that
+	// ends before this one cannot drop the removed users from the policy
+	r.holdSocketApart(nil, nil)
 	r.teardowns.Add(1)
 	go func() {
 		defer r.teardowns.Done()
