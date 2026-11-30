@@ -190,6 +190,10 @@ type rereadView struct {
 // platformReread is the re-read of one gateway's configuration file.
 type platformReread struct {
 	path string
+	// admitting, where a test sets it, runs between heldHandler's load of
+	// the flights in force and its count on them: the window a swap may
+	// fall in (nil otherwise)
+	admitting func()
 	// account looks up a platform's user; start is engineStart's checks of
 	// the file read again, answering every source it derives; check is the
 	// start's checks of the added sources run as their users. Each is a
@@ -445,6 +449,9 @@ func (r *platformReread) heldHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		for {
 			f := r.flights.Load()
+			if r.admitting != nil {
+				r.admitting()
+			}
 			f.n.Add(1)
 			if r.flights.Load() != f {
 				f.leave()

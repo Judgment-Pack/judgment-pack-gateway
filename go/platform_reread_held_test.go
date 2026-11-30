@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,4 +273,44 @@ func TestARemovedScopesTeardownHoldsUntilItsRefusalJournalRetires(t *testing.T) 
 	}
 	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "epsilon"))
 	rereadHeldRefused(t, h, h.reread(), "platform epsilon: its scope was removed by a re-read whose teardown has not ended", reasonScopeHeld, "alpha/history")
+}
+
+// A swap that falls between heldHandler's load of the flights in force and
+// its count on them leaves the request counted on flights already retired,
+// whose teardown may have run: the request is counted again on the flights
+// in force and served their set, the set the swap put in, not the set it
+// replaced.
+func TestARequestCountedOnReplacedFlightsIsAdmittedUnderTheSetInForce(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), "", "alpha", "beta"))
+	replaced := h.r.flights.Load()
+	h.write(f.text(t, "53", rereadCallers(), "", "alpha"))
+	swaps := 0
+	h.r.admitting = func() {
+		if swaps++; swaps == 1 {
+			if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
+				t.Errorf("stderr: %q", said)
+			}
+		}
+	}
+	var served *servedSet
+	handler := h.r.heldHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		set, _ := req.Context().Value(admittedSetKey{}).(admittedSet)
+		served = set.set
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/posture", nil))
+	h.r.admitting = nil
+	inForce := h.r.flights.Load()
+	if inForce == replaced || swaps != 2 {
+		t.Fatalf("the swap did not fall in the window: %d loads", swaps)
+	}
+	if served != inForce.set || served == replaced.set {
+		t.Fatal("the request was served the set the swap replaced")
+	}
+	if _, stillServed := served.sources["beta/history"]; stillServed {
+		t.Fatal("the request admitted after the swap reaches the removed platform")
+	}
+	if n := replaced.n.Load(); n != 0 {
+		t.Fatalf("the replaced flights still count %d requests", n)
+	}
 }
