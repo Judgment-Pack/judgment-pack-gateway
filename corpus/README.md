@@ -241,7 +241,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 277 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 279 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -367,12 +367,19 @@ TypeScript) answers `ok` for every one of them but the tampered member, and read
 naming the subject: that is the compatibility §11.7 states, and these vectors hold the readers
 that know the members to more.
 
-Ten, `v3-admission-*`, are the key admission's (`SPEC.md` §3g; ADR-0068): receipts signed by a
+Twelve, `v3-admission-*`, are the key admission's (`SPEC.md` §3g; ADR-0068): receipts signed by a
 short-lived key that the pinned key admits in `key-admissions.jsonl`. `admits-the-receipt` and
 `renewal-overlap` verify `ok`. `absent`, `forged`, `signer-not-reached`, `key-id-not-the-keys`,
 `window-over-its-bound` and `bound-over-the-ceiling` each break one load condition, so no admission
 loads and every receipt is `key-mismatch`. `served-before-the-window` and `served-at-the-window-end`
 each put one receipt's `servedAt` outside the window, and that receipt alone is `key-mismatch`.
+`rotation-after-the-admission` and `admitted-key-after-a-later-key` follow the admission with a
+rotation from the pinned key to rotation key 1, so the walk reaches two keys, and hold where the
+admitted key stands: at the place of the key that admitted it, the first. A session under the
+admitted key and then the pinned key is `ok`; one under rotation key 1 and then the admitted key
+goes back, and is `chain-broken`. A verifier that places the admitted key at the last key reached
+answers each the other way. The admitted key's seed is the SHA-256 of the ASCII text
+`judgment-pack-gateway corpus admitted key 3`.
 
 Three, `v3-admission-es256-*`, are the same under ECDSA P-256 (ADR-0053): they give
 `"publicKeyAlg": "ES256"` and pin `TEST-P256-PUBLIC-KEY`, which admits a short-lived P-256 key by
