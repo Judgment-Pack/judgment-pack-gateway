@@ -67,6 +67,7 @@ var (
 	// acknowledge: it admits nothing, and the key is zeroed.
 	errAdmissionBackingOff      = errors.New("the last key admission failed; the next is tried after a pause")
 	errReceiptKeysClosed        = errors.New("the gateway is stopping, and admits no receipt key")
+	errAdmissionRenewing        = errors.New("another call is admitting the next receipt key")
 	errAdmissionNotAcknowledged = errors.New("the receipt sink did not acknowledge the key admission; nothing was signed")
 )
 
@@ -290,11 +291,25 @@ func (r *receiptKeyRing) keyFor(at time.Time) (*signingKey, error) {
 	now := r.now()
 	r.retire(now)
 	var admitErr error
-	if n := len(r.keys); (n == 0 || r.keys[n-1].notAfter.Sub(now) <= r.renewalLead()) && !r.renewing {
-		if now.Before(r.nextTry) {
+	if n := len(r.keys); n == 0 || r.keys[n-1].notAfter.Sub(now) <= r.renewalLead() {
+		switch {
+		case r.renewing:
+			// another call admits the next key outside mu: a receipt no key
+			// covers meanwhile is refused for that reason
+			admitErr = errAdmissionRenewing
+		case now.Before(r.nextTry):
 			admitErr = errAdmissionBackingOff
-		} else {
-			admitErr = r.renew(now, r.covering(at, now) != nil)
+		default:
+			unlocked := r.covering(at, now) != nil
+			admitErr = r.renew(now, unlocked)
+			if unlocked {
+				// mu was given up across the key service, the store and the
+				// sink: the clock is read again, and a key whose window
+				// ended meanwhile is retired before one is chosen, so no
+				// key signs past its notAfter
+				now = r.now()
+				r.retire(now)
+			}
 		}
 	}
 	if k := r.covering(at, now); k != nil {
