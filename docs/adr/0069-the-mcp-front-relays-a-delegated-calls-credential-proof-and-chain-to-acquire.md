@@ -107,6 +107,12 @@ Chosen: (a), (d) and (f), with (c) kept for a configuration without the member.
      `/acquire` first, and a proof seen through the front cannot be spent again directly, nor the
      reverse. So capturing a proof at the front gains nothing that capturing it on its way to
      `/acquire` did not.
+
+     That memory is one process's (the delegation service's `proofs`, in
+     `delegation_credential.go`). Several instances on one PostgreSQL database (ADR-0035) that
+     share one `mcp.publicURL` each accept a proof naming it, and each keeps its own memory, so
+     such a proof can be spent once at each instance it reaches, within its minute. A memory the
+     instances share is not built; until it is, the once is per instance.
    - **Every other binding is unchanged.** The proof still names this credential, this key, this
      method and this minute.
 
@@ -164,6 +170,8 @@ Chosen: (a), (d) and (f), with (c) kept for a configuration without the member.
 - Good, because a standard DPoP client works unchanged where `mcp.publicURL` is configured.
 - Bad, because `/acquire` accepts a second `htu`. The single-use `jti` and the unchanged
   bindings are what keep that safe, and a change to either reopens this record.
+- Bad, because the `jti` memory is per process: where several instances share `mcp.publicURL`, a
+  proof can be spent once per instance, within its minute, not once in all.
 - Bad, because without `mcp.publicURL` the client must know the signer's `/acquire` URL as the
   front reaches it.
 - Bad, because a client pointed at a release before this one has its call run under the bearer,
