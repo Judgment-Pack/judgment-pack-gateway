@@ -836,6 +836,9 @@ func outsideDifference(name string, a, b value, changing, removing map[string]bo
 			return ""
 		}
 	case "delegation":
+		if delegationAddsRemoved(a, b, removing) {
+			return name
+		}
 		a, b = delegationWithout(a, changing), delegationWithout(b, changing)
 	}
 	if (a == nil) != (b == nil) || a != nil && string(canon(a)) != string(canon(b)) {
@@ -946,6 +949,52 @@ func callerScopesAlike(a, b value, changing, removing map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// delegationAddsRemoved is whether a host of b names in its scopeIds a
+// scope key removing that the host at its place in a did not name (ADR-0064
+// §4): a removed scope's id may be taken away from a host and never added,
+// as callerScopesAlike holds a grant, since a call admitted before the swap
+// reaches the removed scope's sources until its teardown and is held to the
+// hosts' scopeIds in force. Hosts are held by place, as delegationWithout's
+// comparison holds them; a host past a's last names none.
+func delegationAddsRemoved(a, b value, removing map[string]bool) bool {
+	if len(removing) == 0 {
+		return false
+	}
+	named := func(v value) []map[string]bool {
+		obj := asObject(v)
+		if obj == nil {
+			return nil
+		}
+		m, _ := obj.get("hosts")
+		hosts, _ := m.(vArray)
+		out := make([]map[string]bool, len(hosts))
+		for i, h := range hosts {
+			out[i] = map[string]bool{}
+			ho := asObject(h)
+			if ho == nil {
+				continue
+			}
+			ids, _ := ho.get("scopeIds")
+			list, _ := ids.(vArray)
+			for _, id := range list {
+				if s, isString := id.(vString); isString && removing[string(s)] {
+					out[i][string(s)] = true
+				}
+			}
+		}
+		return out
+	}
+	before, after := named(a), named(b)
+	for i, ids := range after {
+		for key := range ids {
+			if i >= len(before) || !before[i][key] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // delegationWithout is a delegation member whose hosts' scopeIds are
