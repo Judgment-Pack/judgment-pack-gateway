@@ -940,6 +940,128 @@ func TestAPlatformRereadChangesADelegationHostsScopeIds(t *testing.T) {
 	}
 }
 
+// A removed scope's place in a host's scopeIds may be taken away and never
+// added, as a grant of it in callerScopes (gateway #660): a call admitted
+// before the swap reaches the removed scope's sources until its teardown,
+// held to the hosts' scopeIds in force, so an id added there would bind a
+// delegation to a scope the host was never given. The removal that leaves
+// the host as it was is applied.
+func TestAPlatformRereadAddsNoScopeIdOfAScopeItRemoves(t *testing.T) {
+	f := newRereadFixture(t)
+	pub := hex.EncodeToString(ed25519.NewKeyFromSeed(delegationHostSeed).Public().(ed25519.PublicKey))
+	tokenPath := filepath.Join(t.TempDir(), "desk-token")
+	if err := os.WriteFile(tokenPath, []byte("desk-admission-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delegation := func(ids ...string) string {
+		return `,"delegation":{"hosts":[{"host":"desk","requester":"service:desk","scopeIds":["` + strings.Join(ids, `","`) + `"],"keys":["` + pub + `"],"admission":{"url":"https://desk.example/admission","credential":` + jsonText(t, tokenPath) + `}}]}`
+	}
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), delegation(callerScopeA), "alpha", "gamma"))
+	cfg, _, err := loadEngineConfig(h.path, stubAccounts(h.users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.g.delegation, err = loadDelegation(cfg.delegation); err != nil || h.g.delegation == nil {
+		t.Fatalf("the delegation: %v", err)
+	}
+	h.g.installReread(h.r)
+	ids := func() string {
+		return strings.Join(slices.Sorted(maps.Keys(h.g.delegation.hosts["desk"].scopeIDSet())), ",")
+	}
+	for _, c := range []struct{ name, text string }{
+		{"the removed scope's id added", f.text(t, "53", rereadCallers(), delegation(callerScopeA, limitsScopeC), "alpha")},
+		{"the removed scope's id in place of the one kept", f.text(t, "53", rereadCallers(), delegation(limitsScopeC, callerScopeA), "alpha")},
+	} {
+		h.write(c.text)
+		rereadRefusedNothingChanged(t, h, h.reread(), "member delegation changed", reasonOutside, "alpha/history,gamma/history")
+		if got := ids(); got != callerScopeA {
+			t.Fatalf("%s: the host's scopeIds after the refusal: %s", c.name, got)
+		}
+	}
+	h.write(f.text(t, "53", rereadCallers(), delegation(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (gamma)") {
+		t.Fatalf("a removal that leaves the host as it was: %q", said)
+	}
+	if got := ids(); got != callerScopeA {
+		t.Fatalf("the host's scopeIds after the removal: %s", got)
+	}
+}
+
+// The rule is held host by host (gateway #661's review): a removed scope's id
+// that leaves one host may not arrive at another, though the ids of all the
+// hosts together are the same before and after.
+func TestAPlatformRereadMovesNoScopeIdOfAScopeItRemovesBetweenHosts(t *testing.T) {
+	f := newRereadFixture(t)
+	pub := hex.EncodeToString(ed25519.NewKeyFromSeed(delegationHostSeed).Public().(ed25519.PublicKey))
+	tokenPath := filepath.Join(t.TempDir(), "host-token")
+	if err := os.WriteFile(tokenPath, []byte("host-admission-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := func(name string, ids ...string) string {
+		return `{"host":"` + name + `","requester":"service:` + name + `","scopeIds":["` + strings.Join(ids, `","`) + `"],"keys":["` + pub + `"],"admission":{"url":"https://` + name + `.example/admission","credential":` + jsonText(t, tokenPath) + `}}`
+	}
+	delegation := func(hosts ...string) string {
+		return `,"delegation":{"hosts":[` + strings.Join(hosts, ",") + `]}`
+	}
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), delegation(host("desk", callerScopeA, limitsScopeC), host("crm", callerScopeA)), "alpha", "gamma"))
+	cfg, _, err := loadEngineConfig(h.path, stubAccounts(h.users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.g.delegation, err = loadDelegation(cfg.delegation); err != nil || h.g.delegation == nil {
+		t.Fatalf("the delegation: %v", err)
+	}
+	h.g.installReread(h.r)
+	ids := func(name string) string {
+		return strings.Join(slices.Sorted(maps.Keys(h.g.delegation.hosts[name].scopeIDSet())), ",")
+	}
+	before := ids("crm")
+	h.write(f.text(t, "53", rereadCallers(), delegation(host("desk", callerScopeA), host("crm", callerScopeA, limitsScopeC)), "alpha"))
+	rereadRefusedNothingChanged(t, h, h.reread(), "member delegation changed", reasonOutside, "alpha/history,gamma/history")
+	if got := ids("crm"); got != before {
+		t.Fatalf("crm's scopeIds after the refusal: %s, want %s", got, before)
+	}
+}
+
+// A file that removes a scope cannot add, change or keep its limits.scopes
+// entry (gateway #660): a key of limits.scopes is a scope some platform of
+// the file names, as the start reads it, so the file does not load and the
+// re-read is refused, the removed scope's limiter scope in force as it
+// was. Its limiter scope stays until its teardown ends (ADR-0064 §6), and
+// no entry of the file can stand beside it meanwhile. The removal that
+// takes the entry away is applied.
+func TestAPlatformRereadKeepsNoLimitOfAScopeItRemoves(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha", "gamma"))
+	if h.g.limiter.scopeOf(limitsScopeC) != nil {
+		t.Fatal("the rig's gamma has a limiter scope before any entry names it")
+	}
+	h2 := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha", "gamma"))
+	held := h2.g.limiter.scopeOf(limitsScopeC)
+	if held == nil {
+		t.Fatal("the rig's gamma has no limiter scope")
+	}
+	for _, c := range []struct {
+		name string
+		h    *rereadRig
+		text string
+	}{
+		{"the removed scope's entry added", h, f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha")},
+		{"the removed scope's entry changed", h2, strings.Replace(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha"), `"`+limitsScopeC+`":{"inFlight":4}`, `"`+limitsScopeC+`":{"inFlight":5}`, 1)},
+		{"the removed scope's entry kept", h2, f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha")},
+	} {
+		c.h.write(c.text)
+		rereadRefusedNothingChanged(t, c.h, c.h.reread(), "limits.scopes: a key is a scope identifier some platform is fixed to", reasonUnread, "alpha/history,gamma/history")
+	}
+	if h.g.limiter.scopeOf(limitsScopeC) != nil || h2.g.limiter.scopeOf(limitsScopeC) != held {
+		t.Fatal("a refused re-read changed the removed scope's limiter scope")
+	}
+	h2.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h2.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (gamma)") {
+		t.Fatalf("a removal that takes the entry away: %q", said)
+	}
+}
+
 // From platformRereadVersion a platform name is at most 256 bytes, the
 // bound a platform-reread entry admits, and a longer one is refused at
 // load by its length alone, so no start serves a platform whose re-read

@@ -15,7 +15,8 @@ deciders: maintainer
 > - **What may change:** a platform entry is added (a new name) or removed (a name gone). An entry
 >   that stays and differs in any way refuses the whole re-read, naming the entry and the member.
 >   Outside `platforms`, only `limits.scopes[<scope>]`, `identity.callerScopes` grants of a scope
->   and a delegation host's `scopeIds` may differ, and only for an added or a removed scope.
+>   and a delegation host's `scopeIds` may differ, and only for an added or a removed scope; a
+>   removed scope's may be kept or taken away, never added, host by host.
 > - **An add** is built whole off to the side, journaled, recorded, and swapped in under one lock.
 >   A failure before the swap leaves the running set exactly as it was.
 > - **A removal** answers a call to the platform's tools exactly as for a source never configured.
@@ -224,7 +225,13 @@ Outside `platforms`, a member may differ only as follows, and only for an added 
 added platform names and no platform in force names) or a removed scope (one only removed
 platforms name):
 
-- `limits.scopes[<scope>]`: present, absent or different.
+- `limits.scopes[<scope>]`: present, absent or different, for an added scope. A removed scope's
+  entry is only taken away: a key of `limits.scopes` is a scope some platform of the file names, as
+  the start reads it (`errLimitsUnknown`), so a file that adds, changes or keeps a removed scope's
+  entry does not load, and the re-read is refused with the reason `the configuration file could not
+  be read or does not load`. The removed scope's limiter scope stays until its teardown ends (§6),
+  and no entry of the file stands beside it meanwhile. (As checked for v0.43.0, gateway #660: the
+  start's rule holds it, and a test holds the rule, so the re-read adds no check and no reason.)
 - `identity.callerScopes`: a subject's grant of that scope added or taken away. A subject added
   or removed, or an entry changed in any other way, is another difference. callerScopes stays
   strict: a re-read may add or take away an existing subject's grant of an added or removed scope,
@@ -237,7 +244,13 @@ platforms name):
   subject never granted the scope reach it there. A re-read that adds one is refused as another
   difference (`identity.callerScopes`).
 - `delegation.hosts[i].scopeIds`: that scope added or taken away. A host whose list differs in any
-  other way, or is added or removed, is another difference.
+  other way, or is added or removed, is another difference. A removed scope's id may only be taken
+  away from a host, as a grant of it in `callerScopes` (as built for v0.43.0, gateway #660): a call
+  admitted before the swap reaches the removed scope's sources until its teardown, held to the
+  hosts' `scopeIds` in force, so an id of it added in the same re-read would bind a host's
+  delegations to a scope the host was never given there. A re-read that adds one to a host, the
+  host held by its place in `hosts`, is refused as another difference (`delegation`). The rule
+  holds wherever a re-read runs, from version 53; no version is added, as the re-read is 53's own.
 
 Any other difference refuses the re-read, naming the member (for example `limits.default`,
 `identity.callerScopes`, or `delegation`). Platform names, scope identifiers and the scope keys of
@@ -308,7 +321,13 @@ shared scopes and refusal scopes are dropped and never served.
   5), ends only once each removed scope's refusal journal has retired, however long its writer
   takes; a gateway that stops ends it. (As built after the v0.42.0 clean room: the wait was bounded
   by the journal's drain, `refusalDrainWithin` and a second, and released the hold after it, so a
-  scope could be added again while its old journal still wrote.)
+  scope could be added again while its old journal still wrote.) A writer that has not retired them
+  `refusalDrainWithin` (5 seconds) after the calls admitted before the swap ended is said once on
+  stderr, while the hold stays: `reread: teardown: the refusal journal <name> of a removed scope has
+  not retired 5s after the calls admitted before the swap ended; the removed platforms (<names>) and
+  their scopes stay held until it retires or the gateway stops`. It names the journal as the
+  refusal journal's own lines do, and no path. (As built for v0.43.0, gateway #660: such a hold
+  lasted until a restart and said nothing.)
 - "Every request admitted before the swap" is every one, under whichever earlier set it was
   admitted: each set's flights are chained to the set it replaced, and a set's flights end only
   once its own requests and every earlier set's have ended, so a call admitted two or more swaps
@@ -448,7 +467,19 @@ changed and the refusal journaled; the members of section 4 allowed and another 
 a rotation and a platform change in one re-read refused; version 52's SIGHUP as before and no
 watcher; an add under `limits.shared` and two instances disagreeing; an append that fails
 refusing with nothing changed; and the watcher applying a change, not retrying a refused digest
-until it changes, and refusing a partial write.
+until it changes, and refusing a partial write. They hold too a removed scope's `scopeIds` place
+added refused, and its `limits.scopes` entry added, changed or kept refused at load, each with
+nothing changed; and a refusal journal whose writer does not retire it said once on stderr, the
+hold kept (gateway #660).
+
+`go/platform_reread_socket_linux_test.go` holds section 5's socket hold on Linux: an added
+platform's user that is a member of the socket's group refused, and its user held apart once
+added; a connect during a removal's teardown refused for the removed platform's user, at the swap
+before the teardown is pending (the swap's own policy, `holdSocketApart(cfg.platforms,
+d.removed)`) and while a call admitted before the swap still runs, and admitted once the teardown
+has ended; and the re-read's installation (`installReread`) on a store of the PostgreSQL kind reached
+through the socket form (the re-read itself then runs on the filesystem kind), whose re-read judges by the pool's connection string and whose swap
+gives the policy the pool's connects judge by (gateway #660).
 
 `scripts/checks/image-platform-reread.sh` holds an add and a refused add in the engine image.
 
