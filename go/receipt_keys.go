@@ -66,6 +66,7 @@ var (
 	// errAdmissionNotAcknowledged is an admission the sink did not
 	// acknowledge: it admits nothing, and the key is zeroed.
 	errAdmissionBackingOff      = errors.New("the last key admission failed; the next is tried after a pause")
+	errReceiptKeysClosed        = errors.New("the gateway is stopping, and admits no receipt key")
 	errAdmissionNotAcknowledged = errors.New("the receipt sink did not acknowledge the key admission; nothing was signed")
 )
 
@@ -274,13 +275,18 @@ func (r *receiptKeyRing) renewalLead() time.Duration {
 }
 
 // keyFor is the key that signs a receipt served at: the newest admitted key
-// whose window covers it. A ring whose newest key has renewalLead or less
+// whose window covers it, and none once the ring is closed. A ring whose newest key has renewalLead or less
 // left admits the next first, outside mu while a key still covers the
 // receipt, and no sooner than nextTry after a failure; where that fails, a
 // key that still covers the receipt signs it, and otherwise nothing does.
 func (r *receiptKeyRing) keyFor(at time.Time) (*signingKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// a stopping gateway signs nothing, and asks the key service, the
+	// store and the sink for nothing
+	if r.closed {
+		return nil, signingFailure{fmt.Errorf("%w: %v", errNoAdmittedKey, errReceiptKeysClosed)}
+	}
 	now := r.now()
 	r.retire(now)
 	var admitErr error
