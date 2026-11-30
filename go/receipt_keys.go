@@ -92,36 +92,67 @@ func parseReceiptKeyWindow(obj *vObject, version string, keyService bool, sink *
 	return int(n), nil
 }
 
-// ephemeralSigner is a key drawn in memory, which zero overwrites.
+// ephemeralSigner is a key drawn in memory, which zero overwrites. A key
+// is shared by every request keyFor hands it to: each sign holds the key's
+// read lock across the signature, and zero takes its write lock, so a key
+// is zeroed only once the signatures in flight under it are made, and a
+// sign after that finds no key (errNoAdmittedKey), never a key half gone.
 type ephemeralSigner interface {
 	signer
 	zero()
 }
 
-type ephemeralEd25519 struct{ private ed25519.PrivateKey }
+type ephemeralEd25519 struct {
+	mu      sync.RWMutex
+	private ed25519.PrivateKey
+}
 
-func (e *ephemeralEd25519) publicKey() []byte { return append([]byte(nil), e.private[32:]...) }
+func (e *ephemeralEd25519) publicKey() []byte {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.private == nil {
+		return nil
+	}
+	return append([]byte(nil), e.private[32:]...)
+}
 func (e *ephemeralEd25519) algorithm() string { return algEd25519 }
 func (e *ephemeralEd25519) sign(m []byte) ([]byte, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	if e.private == nil {
 		return nil, errNoAdmittedKey
 	}
 	return ed25519.Sign(e.private, m), nil
 }
 
-// zero drops the key, overwriting the bytes the gateway holds first. Go
-// gives no guarantee that no other copy is left in memory, so what is held
-// is that a dropped key is not kept, not that every copy of it is erased
-// (ADR-0068 §5).
-func (e *ephemeralEd25519) zero() { clear(e.private); e.private = nil }
+// zero drops the key, overwriting the bytes the gateway holds first, once
+// the signatures in flight under it are made. Go gives no guarantee that
+// no other copy is left in memory, so what is held is that a dropped key
+// is not kept, not that every copy of it is erased (ADR-0068 §5).
+func (e *ephemeralEd25519) zero() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	clear(e.private)
+	e.private = nil
+}
 
-type ephemeralP256 struct{ private *ecdsa.PrivateKey }
+type ephemeralP256 struct {
+	mu      sync.RWMutex
+	private *ecdsa.PrivateKey
+}
 
 func (e *ephemeralP256) publicKey() []byte {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.private == nil {
+		return nil
+	}
 	return elliptic.MarshalCompressed(elliptic.P256(), e.private.X, e.private.Y)
 }
 func (e *ephemeralP256) algorithm() string { return algES256 }
 func (e *ephemeralP256) sign(m []byte) ([]byte, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	if e.private == nil {
 		return nil, errNoAdmittedKey
 	}
@@ -138,10 +169,13 @@ func (e *ephemeralP256) sign(m []byte) ([]byte, error) {
 }
 
 // zero drops the key, overwriting the scalar's words the gateway holds
-// first (big.Int.Bits shares them). The standard library's own form of the
-// key, and any copy the runtime made, are beyond reach: as for Ed25519, a
-// dropped key is not kept, which is not that every copy is erased.
+// first (big.Int.Bits shares them), once the signatures in flight under it
+// are made. The standard library's own form of the key, and any copy the
+// runtime made, are beyond reach: as for Ed25519, a dropped key is not
+// kept, which is not that every copy is erased.
 func (e *ephemeralP256) zero() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.private != nil && e.private.D != nil {
 		clear(e.private.D.Bits())
 	}

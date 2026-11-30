@@ -153,7 +153,8 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
   are not held up by the key service, the store or the sink.
 - **Retirement.** The private key never touches disk. It is dropped when it is retired: once its
   `notAfter` passes, when its admission cannot be written, when a third key is admitted, and when
-  the gateway stops. Dropping overwrites the bytes the gateway holds where Go lets it: the Ed25519
+  the gateway stops. A key is dropped only once the signatures already under way with it are made;
+  a signature asked of it after that is refused, as for no admitted key. Dropping overwrites the bytes the gateway holds where Go lets it: the Ed25519
   key, and the words of the P-256 scalar. Go gives no guarantee that no other copy remains in
   memory: the standard library's own form of a P-256 key, or a copy the runtime made. So what this
   record claims is that a retired key is dropped and not kept, not that every copy of it is erased.
