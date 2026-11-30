@@ -66,8 +66,13 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// unproven are each session's receipt files that fail the signed orders
 	unproven := map[string][]string{}
 	judged := map[string][sha256.Size]byte{}
+	// keyIDs are the key ids each session's receipts name, which pick the
+	// admissions an export by scope carries
+	keyIDs := map[string]map[string]bool{}
 	for _, series := range cut.series {
 		h, signatures := newScopeHolding(), map[string]string{}
+		named := map[string]bool{}
+		keyIDs[series] = named
 		for _, entry := range cut.entries[series] {
 			data, err := cut.entry(series, entry)
 			if err != nil {
@@ -82,6 +87,9 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			}
 			if !pastSignedOrders(r, status) {
 				unproven[series] = append(unproven[series], series+"/"+entry+".json")
+			}
+			if r != nil {
+				named[r.keyID] = true
 			}
 			judged[series+"/"+entry] = sha256.Sum256(data)
 			h.take(r, status)
@@ -123,7 +131,36 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			strings.Join(mixed, ", "))
 	}
 	sel.judged = judged
+	sel.admitted = map[string]bool{}
+	for _, sessionID := range sel.Sessions {
+		for keyID := range keyIDs[sessionID] {
+			sel.admitted[keyID] = true
+		}
+	}
 	return sel, nil
+}
+
+// admissionsOfCut is the admission lines an export by scope keeps, in
+// their order and byte for byte: each whose admittedKeyId a receipt of the
+// cut's sessions names as its keyId (ADR-0068 §6). An admission of a key
+// only another scope's receipts name, or none, is left out, and so is a
+// line that reads as no object.
+func admissionsOfCut(data []byte, sel *scopeCut) []byte {
+	var out []byte
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		v, err := parseJSON(line)
+		if err != nil {
+			continue
+		}
+		obj, isObject := v.(*vObject)
+		if !isObject {
+			continue
+		}
+		if id, _ := memberString(obj, "admittedKeyId"); id != "" && sel.admitted[id] {
+			out = append(append(out, line...), '\n')
+		}
+	}
+	return out
 }
 
 // registryOfCut is the registry's lines an export by scope keeps, in their

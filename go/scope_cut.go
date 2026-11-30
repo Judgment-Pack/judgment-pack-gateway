@@ -199,6 +199,9 @@ type scopeCut struct {
 	// judged is, for an export by scope, the SHA-256 of each receipt file's
 	// bytes as its attribution read them, by "<session>/<entry>".
 	judged map[string][32]byte
+	// admitted is, for an export by scope, the key ids its sessions'
+	// receipts name: the admissions it carries are of those (ADR-0068 §6).
+	admitted map[string]bool
 }
 
 // cutOf attributes every session the store holds (holdings, by id) and

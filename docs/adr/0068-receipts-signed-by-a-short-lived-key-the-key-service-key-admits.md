@@ -168,7 +168,9 @@ process's receipts through that process's admissions in the store. They seal the
 key-service key, as every seal is sealed. A dry-run receipt (§1.2c) is still signed by the
 key-service key. `/publickey` still answers the key-service key, never a short-lived one. An export
 (`gateway export`) carries the admissions as `store/key-admissions.jsonl`, so an exported store
-verifies as the store does. An export by scope (`--scope`) also attributes receipts through them.
+verifies as the store does. An export by scope (`--scope`) also attributes receipts through them,
+and carries only the admissions whose `admittedKeyId` a receipt of its sessions names: an
+admission of a key that signed only another scope's receipts is left out.
 
 ### 7. ADR-0050 and ADR-0053: what is held
 

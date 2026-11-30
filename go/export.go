@@ -540,11 +540,15 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 			return nil, err
 		}
 	}
-	// the key admissions, whole (SPEC.md §3g; ADR-0068 §4): a receipt an
-	// admitted key signs verifies through its admission
+	// the key admissions (SPEC.md §3g; ADR-0068 §4): a receipt an admitted
+	// key signs verifies through its admission. A cut by scope keeps those
+	// its receipts name; the whole store, every one.
 	admissions, err := exportAdmissions(cut, in.storeRoot)
 	if err != nil {
 		return nil, err
+	}
+	if sel != nil {
+		admissions = admissionsOfCut(admissions, sel)
 	}
 	if len(admissions) > 0 {
 		if err := w.put("store/"+admissionsFile, admissions); err != nil {
