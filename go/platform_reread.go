@@ -1258,7 +1258,10 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	g.mu.Lock()
 	if g.limiter != nil {
-		g.limiter.swapScopes(c.limiters, goneKeys)
+		// a removed scope's limiter scope stays until the teardown, so a
+		// call admitted before the swap is still counted against it
+		// (ADR-0064 §6)
+		g.limiter.swapScopes(c.limiters, nil)
 		if g.limiter.shared != nil {
 			g.limiter.shared.swapScopes(c.shared, nil)
 		}
@@ -1292,7 +1295,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
 	replaced.retire()
-	if len(removedSources) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {
+	if len(removedSources) == 0 && len(goneKeys) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {
 		r.holdSocketApart(nil, nil)
 		return nil
 	}
@@ -1315,6 +1318,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		case <-replaced.done:
 		case <-r.ctx.Done():
 			return
+		}
+		if g.limiter != nil {
+			g.limiter.swapScopes(nil, goneKeys)
 		}
 		if g.limiter != nil && g.limiter.shared != nil {
 			g.limiter.shared.swapScopes(nil, gone.shared)

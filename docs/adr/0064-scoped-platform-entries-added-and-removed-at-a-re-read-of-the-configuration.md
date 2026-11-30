@@ -288,7 +288,12 @@ shared scopes and refusal scopes are dropped and never served.
 - Once every request admitted before the swap has ended, the removed scopes are torn down: the
   limiter scope, the shared count's refill of it, the refusal journal's scope (its queue written,
   its tally written, then closed), and every cached token of the removed sources. A platform added
-  again later starts with no token.
+  again later starts with no token. Until then the limiter scope stays in the limiter, so a call
+  admitted before the swap and charged after it is counted against it, as are the calls still
+  holding it (as built after the v0.42.0 clean room; it was dropped at the swap before). A caller
+  of that scope alone is charged to it at step 3a meanwhile, as before the removal: while the
+  calls in flight fill its `inFlight`, such a caller is answered `429` where a gateway never
+  configured with the scope would answer as for a source never configured.
 - "Every request admitted before the swap" is every one, under whichever earlier set it was
   admitted: each set's flights are chained to the set it replaced, and a set's flights end only
   once its own requests and every earlier set's have ended, so a call admitted two or more swaps

@@ -398,8 +398,10 @@ func TestAPlatformRereadRemovesAPlatform(t *testing.T) {
 			t.Fatalf("%s: the removed platform's answer %d %q, never configured %d %q", who, code, out, wantCode, want)
 		}
 	}
-	if h.g.limiter.scopeOf(callerScopeB) != nil || h.g.limiter.scopeOf(callerScopeA) == nil {
-		t.Fatal("the limiter's scopes after the removal")
+	// beta's limiter scope stays while the call admitted before the swap
+	// runs, and leaves with the teardown
+	if h.g.limiter.scopeOf(callerScopeB) == nil || h.g.limiter.scopeOf(callerScopeA) == nil {
+		t.Fatal("the limiter's scopes after the removal, before its teardown")
 	}
 	if err := os.WriteFile(filepath.Join(barrier, releaseFile), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -408,6 +410,9 @@ func TestAPlatformRereadRemovesAPlatform(t *testing.T) {
 		t.Fatalf("the call in flight: %d", code)
 	}
 	h.r.teardowns.Wait()
+	if h.g.limiter.scopeOf(callerScopeB) != nil || h.g.limiter.scopeOf(callerScopeA) == nil {
+		t.Fatal("the limiter's scopes after the teardown")
+	}
 	h.g.tokens.mu.Lock()
 	_, alpha := h.g.tokens.entries[tokenKey{source: "alpha/history", scope: callerScopeA}]
 	n := len(h.g.tokens.entries)

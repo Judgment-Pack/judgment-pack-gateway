@@ -134,6 +134,7 @@ func TestAPlatformRereadRefusesAScopeWhoseTeardownIsPending(t *testing.T) {
 		defer j.orderMu.Unlock()
 		return j.scopes[callerScopeB]
 	}
+	limiterOf := h.g.limiter.scopeOf(callerScopeB)
 	held, release := h.holdCall(t, "s-held")
 	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
 	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
@@ -145,7 +146,7 @@ func TestAPlatformRereadRefusesAScopeWhoseTeardownIsPending(t *testing.T) {
 	}
 	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "epsilon"))
 	rereadHeldRefused(t, h, h.reread(), "platform epsilon: its scope was removed by a re-read whose teardown has not ended", reasonScopeHeld, "alpha/history")
-	if h.g.limiter.scopeOf(callerScopeB) != nil || journalOf() != removed {
+	if h.g.limiter.scopeOf(callerScopeB) != limiterOf || journalOf() != removed {
 		t.Fatal("the refused re-read set the scope up again")
 	}
 	release()
@@ -206,5 +207,37 @@ func TestARemovalsTeardownWaitsForACallAdmittedSwapsEarlier(t *testing.T) {
 	h.r.teardowns.Wait()
 	if n := h.pendingTeardowns(); n != 0 {
 		t.Fatalf("%d teardowns pending once the call ended", n)
+	}
+}
+
+// A removed scope's limiter scope is torn down once the calls admitted
+// before the swap have ended, not at the swap (ADR-0064 §6): while a call
+// to beta runs, beta's limiter scope is the one it was charged to, counting
+// it, and it leaves the limiter with the teardown.
+func TestARemovedScopesLimiterStaysUntilItsCallsEnd(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "53", f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	before := h.g.limiter.scopeOf(callerScopeB)
+	if before == nil {
+		t.Fatal("beta's scope is not limited")
+	}
+	held, release := h.holdCall(t, "s-held")
+	h.write(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA), "alpha"))
+	if said := h.reread(); !strings.Contains(said, "reread: applied: 0 platforms added, 1 removed (beta)") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if s := h.g.limiter.scopeOf(callerScopeB); s != before || s.held.Load() != 1 {
+		t.Fatalf("beta's limiter scope while its call runs: %p (was %p), held %d", s, before, before.held.Load())
+	}
+	release()
+	if code := <-held; code != http.StatusOK {
+		t.Fatalf("the call in flight: %d", code)
+	}
+	h.r.teardowns.Wait()
+	if h.g.limiter.scopeOf(callerScopeB) != nil || before.held.Load() != 0 {
+		t.Fatalf("beta's limiter scope after its teardown: %p, held %d", h.g.limiter.scopeOf(callerScopeB), before.held.Load())
+	}
+	if h.g.limiter.scopeOf(callerScopeA) == nil {
+		t.Fatal("alpha's scope left the limiter")
 	}
 }
