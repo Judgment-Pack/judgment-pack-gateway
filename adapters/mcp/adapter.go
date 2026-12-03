@@ -467,7 +467,10 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 		// A DPoP nonce challenge keeps its nonce, which the caller alone
 		// can make a new proof with (ADR-0070).
 		var challenge *mcphttp.NonceChallenge
-		if errors.As(err, &challenge) {
+		// A nonce that holds a secret (a value passed through, the session
+		// id, a credential) is no nonce to hand back: the failure is said
+		// redacted, without it (gateway #664's re-check).
+		if errors.As(err, &challenge) && redact.Redact(challenge.Nonce, secrets) == challenge.Nonce {
 			return nil, &DPoPNonceRequired{Nonce: challenge.Nonce, text: text}
 		}
 		return nil, errors.New(text)

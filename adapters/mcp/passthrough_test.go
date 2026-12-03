@@ -134,6 +134,15 @@ func TestADPoPNonceChallengeIsHandedBackAndNotRetried(t *testing.T) {
 	if _, err := Acquire(within(t), cfg, query("select 1")); err == nil || strings.Contains(err.Error(), "DPoP-Nonce") {
 		t.Fatalf("no passthrough: %v", err)
 	}
+	// A server that echoes a passed-through value as its nonce has it
+	// handed back to no one.
+	nonce = "echo." + subjectMarker
+	_, cfg = remote(t, true, challenge)
+	_, err = Acquire(within(t), withPassthrough(cfg), query("select 1"))
+	if err == nil || errors.As(err, &required) {
+		t.Fatalf("an echoing nonce was handed back: %v", err)
+	}
+	noPassthrough(t, "the echoing challenge", err.Error())
 }
 
 // The request's member is read apart from the tool and its arguments and
