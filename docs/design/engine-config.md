@@ -3607,3 +3607,41 @@ member, `/acquire` accepts a proof for its own URL alone, and a client of the MC
 proof for `http://` followed by the signer's `listen` and `/acquire`. Below version 53 the member
 is refused by name (`mcp.publicURL is a version-53 member; engineVersion 52 has no
 mcp.publicURL`).
+
+## Passthrough headers of a remote MCP binding (ADR-0070; engine version 54)
+
+From engine version 54, a remote mcp live operation's `server` may name up to two headers a caller
+sends with a call, which the gateway passes through to the server beside the binding's bearer:
+
+```json
+"server": {
+  "url": "https://upstream-api.example/mcp",
+  "bearer": "TOKEN",
+  "passthroughHeaders": [
+    {"name": "X-Subject-Token", "upstreamName": "X-Subject-Token", "whenAbsent": "refuse", "on": "call"},
+    {"name": "X-Upstream-DPoP", "upstreamName": "DPoP", "whenAbsent": "omit"}
+  ]
+}
+```
+
+- `name` is the header the MCP front and `/acquire` read. `upstreamName` is the header the server
+  is sent. Each is a header name of 1 to 64 bytes, and none is given twice or fixed by
+  `server.headers`.
+- `name` may not be one the gateway reads for itself: Authorization, Proxy-Authorization, Cookie,
+  DPoP, Delegation-Authorization, Delegation-Chain, Gateway-Session, Gateway-Instance, Origin, any
+  `Mcp-*`, Forwarded, `X-Forwarded-*`, or a transport header. `upstreamName` may not be one the
+  adapter writes or a credential's. DPoP is allowed there.
+- `whenAbsent` is `"refuse"` (a call without the header is refused at the front and at `/acquire`)
+  or `"omit"` (the call is made without it).
+- `on` is `"call"` (the default: the header goes on the `tools/call` request alone) or `"session"`
+  (on every request of that call's own upstream session). An `upstreamName` of DPoP must be
+  `"call"`.
+- The engine must have an `identity`: a call that carries a value is made by a verified caller.
+- Under an earlier version, a binding naming the member does not load. It is refused on a write
+  operation and on a server the adapter runs.
+
+Each value is 8 to 8192 bytes of visible ASCII with no quote or backslash, given once. Anything
+else is refused before anything runs, and no refusal quotes the value. The value is never on the
+adapter's command line or in its environment. The signer hands it to adapter-mcp on stdin. It is
+in no receipt, journal, diagnostic or `/posture` line. The receipt of a call that carried values
+has the shape of one that carried none. An upstream answer that repeats a value is refused.

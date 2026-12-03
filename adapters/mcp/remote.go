@@ -106,6 +106,9 @@ func (cfg Config) remoteRefusal() error {
 	if _, err := fixedHeaders(cfg.Headers); err != nil {
 		return err
 	}
+	if err := cfg.passthroughRefusal(); err != nil {
+		return err
+	}
 	if cfg.MaxOutput > maxOutputCeiling {
 		return fmt.Errorf("max-output is at most %d bytes", int64(maxOutputCeiling))
 	}
@@ -215,6 +218,26 @@ func openRemote(cfg Config) (*server, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// A call's passthrough values (ADR-0070): sent under their upstream
+	// names, as given, on the tools/call request alone or, for a session
+	// header, on each request of this call's own session, beside the bearer;
+	// secrets every error is redacted of, which an answer may not repeat.
+	var passthrough []string
+	var callHeaders http.Header
+	for name, v := range cfg.PassthroughValues {
+		if callHeaders == nil {
+			callHeaders = http.Header{}
+		}
+		// a session header goes on every request of this call's own
+		// session; any other on the tools/call request alone
+		if contains(cfg.PassthroughSession, name) {
+			headers[name] = []string{v}
+		} else {
+			callHeaders[name] = []string{v}
+		}
+		secrets = append(secrets, v)
+		passthrough = append(passthrough, v)
+	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile)
@@ -243,7 +266,7 @@ func openRemote(cfg Config) (*server, []string, error) {
 		return nil, secrets, err
 	}
 	client, err := mcphttp.Open(cfg.URL, mcphttp.Options{Token: token, Headers: headers, MaxResponse: cfg.MaxOutput + callOverhead,
-		RefuseEncoding: true, InitializeLimit: initializeLimit, ListLimit: listLimit, CallLimit: cfg.MaxOutput + callOverhead, Tools: cfg.Tools}, &http.Client{Transport: transport})
+		RefuseEncoding: true, InitializeLimit: initializeLimit, ListLimit: listLimit, CallLimit: cfg.MaxOutput + callOverhead, Tools: cfg.Tools, Secrets: passthrough, CallHeaders: callHeaders}, &http.Client{Transport: transport})
 	if err != nil {
 		return nil, secrets, err
 	}

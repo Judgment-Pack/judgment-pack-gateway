@@ -86,6 +86,10 @@ type Client struct {
 	peer string
 	// screen is the caller's Options.Screen, or nil.
 	screen func(message []byte, session string) bool
+	// secrets are Options.Secrets.
+	secrets []string
+	// callHeaders are Options.CallHeaders.
+	callHeaders http.Header
 }
 
 // Options is how Open configures a client for adapter-mcp's remote form.
@@ -126,6 +130,16 @@ type Options struct {
 	// A caller that holds credentials this client does not know -- other
 	// connections', a client secret -- screens for them here.
 	Screen func(message []byte, session string) bool
+	// Secrets are values this client sends besides Token -- a call's
+	// passthrough header -- which an answer may not repeat, as written or
+	// as decoded: such an answer is refused as one that repeats the
+	// credential, before anything of it is read.
+	Secrets []string
+	// CallHeaders are sent on the tools/call request alone, as given, and
+	// on no other request of the session: a call's passthrough values
+	// (ADR-0070), a single-use DPoP proof among them. Open refuses one the
+	// client writes itself.
+	CallHeaders http.Header
 }
 
 // EndpointProblem is why endpoint is not one a client is opened on, or nil,
@@ -298,6 +312,18 @@ func Open(endpoint string, opts Options, transport *http.Client) (*Client, error
 	if len(opts.Token) > 8192 || strings.ContainsAny(opts.Token, "\r\n\x00") {
 		return nil, fault(ErrProtocol, "the credential is not one a header can carry")
 	}
+	for _, secret := range opts.Secrets {
+		if secret == "" || len(secret) > 8192 || strings.ContainsAny(secret, "\r\n\x00") {
+			return nil, fault(ErrProtocol, "a passed-through value is not one a header can carry")
+		}
+	}
+	for name, values := range opts.CallHeaders {
+		lower := strings.ToLower(name)
+		if len(values) != 1 || len(values[0]) > 8192 || strings.ContainsAny(values[0], "\r\n\x00") ||
+			lower == "authorization" || lower == "content-type" || lower == "accept" || strings.HasPrefix(lower, "mcp-") {
+			return nil, fault(ErrProtocol, "a passed-through header is not one this client sends")
+		}
+	}
 	if transport == nil {
 		transport = HTTPClient()
 	}
@@ -315,7 +341,7 @@ func Open(endpoint string, opts Options, transport *http.Client) (*Client, error
 	}
 	c := &Client{endpoint: endpoint, token: opts.Token, allowed: map[string]bool{}, http: &h, headers: opts.Headers.Clone(), limit: limit,
 		initializeLimit: own(opts.InitializeLimit), listLimit: own(opts.ListLimit), callLimit: own(opts.CallLimit),
-		kinded: opts.InitializeLimit > 0 || opts.ListLimit > 0 || opts.CallLimit > 0, refuseEncoding: opts.RefuseEncoding, requestLimit: 2 << 20, anyTool: opts.Tools == nil, refuseSession: true, screen: opts.Screen}
+		kinded: opts.InitializeLimit > 0 || opts.ListLimit > 0 || opts.CallLimit > 0, refuseEncoding: opts.RefuseEncoding, requestLimit: 2 << 20, anyTool: opts.Tools == nil, refuseSession: true, screen: opts.Screen, secrets: append([]string(nil), opts.Secrets...), callHeaders: opts.CallHeaders.Clone()}
 	for _, name := range opts.Tools {
 		if name == "" {
 			return nil, ErrTool
@@ -536,6 +562,14 @@ func (c *Client) post(ctx context.Context, message any, id int, limit int64, met
 		return nil, ErrProtocol
 	}
 	c.setHeaders(req)
+	// A call's passthrough values go on the tools/call request alone: a
+	// DPoP proof is single-use, and nothing else of the session is the
+	// call's (ADR-0070).
+	if method == "tools/call" {
+		for name, values := range c.callHeaders {
+			req.Header[name] = append([]string(nil), values...)
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -552,6 +586,14 @@ func (c *Client) post(ctx context.Context, message any, id int, limit int64, met
 	defer resp.Body.Close()
 	status := fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	if resp.StatusCode == 401 {
+		// A DPoP nonce challenge to a call that passed values through is
+		// handed back, nonce and all, for the caller to mint a new proof:
+		// the client never retries a call and never makes a proof (ADR-0070).
+		if method == "tools/call" && len(c.callHeaders) > 0 {
+			if nonce, ok := dpopNonceChallenge(resp.Header); ok {
+				return nil, &NonceChallenge{Nonce: nonce}
+			}
+		}
 		return nil, fault(ErrUnauthorized, "the server answered %s", status)
 	}
 	// A redirect is an answer from another resource than the one the
@@ -679,6 +721,13 @@ func (c *Client) message(ctx context.Context, body []byte, id int) (json.RawMess
 	}
 	if c.token != "" && bytes.Contains(normalized, []byte(c.token)) {
 		return nil, false, fault(ErrProtocol, "the server's answer repeats the credential")
+	}
+	// Nor a value sent beside the token (Options.Secrets), as written or as
+	// decoded, by the same sentence.
+	for _, secret := range c.secrets {
+		if bytes.Contains(body, []byte(secret)) || bytes.Contains(normalized, []byte(secret)) {
+			return nil, false, fault(ErrProtocol, "the server's answer repeats the credential")
+		}
 	}
 	// Nor is the session id the server issued -- the initialize answer's
 	// own body included, its header read first -- carried into a result or

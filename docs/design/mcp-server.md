@@ -631,3 +631,23 @@ session, the seal tool and its refusals, and the three refusal kinds; a bounds s
 of the four limits; the start-up check against fixtures that mount a readable seed, a readable credentials
 file, a readable store, and a missing seed path, each a refusal; and the image check's
 negative cases.
+
+## Passthrough headers (ADR-0070)
+
+A tool whose binding names `passthroughHeaders` (engine-config.md, engine version 54) takes those
+headers on the HTTP request that carries its `tools/call`. The front reads them by their
+client-side names, beside the caller's `Authorization`, which it still verifies and which they
+never replace. It relays each value byte for byte to `/acquire` as a header, and never in the body.
+
+- Refused before anything is forwarded, as a JSON-RPC invalid-params error that names the header
+  and never its value: a header that another served binding names but this tool's binding does not
+  (the seal tool names none); one given more than once or off its form; one absent where its entry
+  says `"refuse"`. A header that no served binding names is not read and not forwarded.
+- `DPoP` at the front is a delegated call's own proof (ADR-0069), never a passthrough header. A
+  binding that passes a DPoP proof through names a header of its own, such as `X-Upstream-DPoP`,
+  and maps it to the upstream `DPoP`. The proof's `htu` is the binding's `server.url` as
+  configured, which the receipt records as the endpoint. Its `htm` is POST. The gateway never makes,
+  checks or replays a proof. A server's `use_dpop_nonce` challenge comes back as a tool error that
+  ends `DPoP-Nonce NONCE`, and nothing is retried.
+- Over stdio there are no headers. A tool whose binding refuses a call without one cannot be called
+  that way.

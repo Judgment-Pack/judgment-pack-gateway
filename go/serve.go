@@ -179,6 +179,10 @@ type sourceSpec struct {
 	// sends (engineVersion 21, token_step.go): an acquisition is then handed
 	// the source's sealed token, held in tokens.
 	tokenStep bool
+	// passthrough is a remote mcp live source's passthroughHeader
+	// (ADR-0070): the header /acquire reads a call's value from and hands
+	// the adapter on stdin; nil for none.
+	passthrough []passthroughHeader
 	// tokenScopes are the scopes a signedBy token step asks for, as
 	// configured, where they were held to the read-only rule
 	// (delegatedScopeRuleVersion), which /posture shows; "" otherwise.
@@ -1311,8 +1315,8 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // named is the session id the request's Gateway-Session header names, ""
 // for none (session_headers.go). sources is the set the request was admitted
 // under (admittedSources).
-func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, nil, resolved)
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, resolved)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1342,13 +1346,13 @@ func (g *gatewayService) acquireWithReconciliation(sessionID, source, trail stri
 }
 
 func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireNamed(g.sourcesNow(), sessionID, "", source, trail, scope, arguments, who, reconciliation, resolved)
+	return g.acquireNamed(g.sourcesNow(), sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, resolved)
 }
 
 // acquireNamed is acquireWithScope for a request whose Gateway-Session header
 // names named ("" for none), over the sources given: /acquire's are those of
 // the set its request was admitted under (admittedSources).
-func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
@@ -1386,6 +1390,22 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	if !acquisitionHeld(spec, scope, g.reachOf(who)) {
 		return nil, badRequest{errors.New(scopeRefusal)}
+	}
+	// The passthrough header (ADR-0070), once the caller is known to reach
+	// the source and before anything is counted or run: a header another
+	// binding names, this one's off its form or given twice, or absent where
+	// the binding refuses a call without it, is refused here as at the
+	// front. A read-back carries none. The value reaches the adapter on
+	// stdin alone, so an mcp request's body may not name the member it is
+	// handed in.
+	passed, passErr := passthroughFrom(spec.passthrough, given, "source "+source)
+	if passErr != nil {
+		return nil, badRequest{passErr}
+	}
+	if obj, isObject := arguments.(*vObject); isObject && spec.shape == "mcp" {
+		if _, named := obj.get(passthroughStdinMember); named {
+			return nil, badRequest{fmt.Errorf("arguments name %s, which the gateway hands the adapter from a header the binding passes through, never from a body", passthroughStdinMember)}
+		}
 	}
 	if spec.scope != "" && g.receiptVersion != receiptVersion3 {
 		// Version 2 has no scope member: a receipt minted without it
@@ -1607,7 +1627,15 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if err != nil {
 		return nil, err
 	}
-	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, canonicalArgs)
+	// The adapter's stdin: the canonical arguments, and a passed-through
+	// value beside them, outside what the receipt digests.
+	stdin := canonicalArgs
+	if len(passed) > 0 {
+		if stdin, err = withPassthrough(canonicalArgs, passed); err != nil {
+			return nil, err
+		}
+	}
+	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin)
 	if err != nil {
 		return nil, err
 	}
@@ -2938,7 +2966,7 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
+		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)

@@ -80,6 +80,17 @@ type Config struct {
 	// request as written: a read-only header the server honours, say,
 	// which is the server's promise and nothing this adapter claims.
 	Headers []string
+	// PassthroughHeaders are the upstream names, one --passthrough-header
+	// each and at most two, a call's passthrough values are sent to a remote
+	// server under (ADR-0070). PassthroughValues are that call's values by
+	// those names, read from the request on stdin, never from a command
+	// line or the environment; none sends none.
+	PassthroughHeaders []string
+	PassthroughValues  map[string]string
+	// PassthroughSession are upstream names, one --passthrough-session-header
+	// each, whose values go on every request of the call's own session
+	// rather than on the tool call alone; at most two names in all.
+	PassthroughSession []string
 	// CAFile, for a remote server, is a PEM file whose certificates are
 	// the only roots trusted for it, instead of the system's.
 	CAFile string
@@ -181,6 +192,25 @@ func TakeCallMeta(lookup func(string) (string, bool), unset func(string) error) 
 type Request struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
+	// Passthrough is the call's passthrough header value (ADR-0070), the
+	// request's passthroughHeader member: kept apart from the tool and its
+	// arguments, it is in no envelope, statement or receipt.
+	Passthrough map[string]string `json:"-"`
+}
+
+// wireRequest is the request as it is read: Request's members and the
+// passthrough value the gateway hands in beside them.
+type wireRequest struct {
+	Tool        string            `json:"tool"`
+	Arguments   json.RawMessage   `json:"arguments"`
+	Passthrough []wirePassthrough `json:"passthroughHeaders"`
+}
+
+// wirePassthrough is one passed-through value: its upstream name and the
+// value.
+type wirePassthrough struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 const (
@@ -202,13 +232,14 @@ var supportedVersions = map[string]bool{"2025-06-18": true, "2025-03-26": true, 
 // to nothing here.
 func ParseRequest(r io.Reader) (Request, error) {
 	var req Request
+	var wire wireRequest
 	raw, err := io.ReadAll(io.LimitReader(r, 1<<20))
 	if err != nil {
 		return req, fmt.Errorf("request: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(&wire); err != nil {
 		return req, fmt.Errorf("request: %w", err)
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -216,8 +247,16 @@ func ParseRequest(r io.Reader) (Request, error) {
 	}
 	// The decoder takes "TOOL" for tool, and the last of the two where a
 	// request holds both.
-	if err := canon.ExactNames(raw, &req); err != nil {
+	if err := canon.ExactNames(raw, &wire); err != nil {
 		return Request{}, fmt.Errorf("request: %w", err)
+	}
+	req = Request{Tool: wire.Tool, Arguments: wire.Arguments}
+	if wire.Passthrough != nil {
+		values, err := passthroughValues(wire.Passthrough)
+		if err != nil {
+			return Request{}, err
+		}
+		req.Passthrough = values
 	}
 	if req.Tool == "" {
 		return req, errors.New(`request: "tool" is required`)
@@ -290,6 +329,9 @@ func credentialsEnv(path string) (env []string, secrets []string, err error) {
 // form takes. It reads nothing -- not the request, not the credentials --
 // so a configuration refused is refused before anything is read.
 func (cfg Config) Refusal() error {
+	if cfg.URL == "" && (len(cfg.PassthroughHeaders) > 0 || len(cfg.PassthroughSession) > 0 || len(cfg.PassthroughValues) > 0) {
+		return errors.New("--passthrough-header is for a remote server given by --url")
+	}
 	if cfg.SandboxEnclosing && (!cfg.Customer || len(cfg.Command) == 0 || cfg.URL != "" || cfg.Image != "") {
 		return errors.New("sandbox-policy-invalid: enclosing boundary requires a customer command")
 	}

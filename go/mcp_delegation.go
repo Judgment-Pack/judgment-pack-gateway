@@ -99,6 +99,9 @@ const (
 // as received: every value of each, so a header named twice is seen twice.
 type mcpDelegation struct {
 	authorization, proof, chain []string
+	// passthrough is every value of each header a served binding passes
+	// through (ADR-0070), read from the same request; not a delegation's.
+	passthrough map[string][]string
 }
 
 // delegationOf reads the three headers of one request.
