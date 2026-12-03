@@ -93,6 +93,10 @@ type mcpTool struct {
 	// passthrough is the tool's binding's passthroughHeader (ADR-0070);
 	// nil for none, and for the seal tool.
 	passthrough [passthroughMaxEntries]passthroughHeader
+	// passthroughURL is the binding's server.url where it passes headers
+	// through, which the listing names so a client can make a DPoP proof's
+	// htu (ADR-0070 decision 12); "" otherwise.
+	passthroughURL string
 }
 
 // mcpSession is one transport session: over HTTP one per Mcp-Session-Id,
@@ -277,7 +281,7 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		}
 		for _, tool := range b.live.tools {
 			if err := add(mcpTool{name: p.name + "." + tool, platform: p.name, tool: tool, binding: p.binding, taxonomy: b.live.taxonomies[tool], scope: p.scope,
-				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool], passthrough: passthroughArray(b.live.passthrough)}); err != nil {
+				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool], passthrough: passthroughArray(b.live.passthrough), passthroughURL: passthroughURLOf(b.live)}); err != nil {
 				return nil, err
 			}
 		}

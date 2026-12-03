@@ -509,6 +509,21 @@ func listingEntry(t mcpTool, p *servedPlatform, limit int) (json.RawMessage, err
 			meta["versionLabel"] = t.versionLabel
 		}
 	}
+	// A tool whose binding passes headers through names them and its
+	// server's url (ADR-0070 decision 12): what a client sends, under which
+	// names, and the htu a DPoP proof is made for. The url is the endpoint
+	// the tool's receipts already name; it grants nothing.
+	if entries := passthroughEntries(t.passthrough); len(entries) > 0 && !t.seal {
+		headers := make([]map[string]any, 0, len(entries))
+		for _, h := range entries {
+			headers = append(headers, map[string]any{"name": h.name, "upstreamName": h.upstream, "whenAbsent": h.whenAbsentText(), "on": h.onText()})
+		}
+		pt := map[string]any{"headers": headers}
+		if t.passthroughURL != "" {
+			pt["url"] = t.passthroughURL
+		}
+		meta["passthrough"] = pt
+	}
 	entry["_meta"] = meta
 	out, err := json.Marshal(entry)
 	if err != nil || (limit >= 0 && len(out) > limit) {
