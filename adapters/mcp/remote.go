@@ -224,6 +224,7 @@ func openRemote(cfg Config) (*server, []string, error) {
 	// secrets every error is redacted of, which an answer may not repeat.
 	var passthrough []string
 	var callHeaders http.Header
+	sessionPassthrough := false
 	for name, v := range cfg.PassthroughValues {
 		if callHeaders == nil {
 			callHeaders = http.Header{}
@@ -232,6 +233,7 @@ func openRemote(cfg Config) (*server, []string, error) {
 		// session; any other on the tools/call request alone
 		if contains(cfg.PassthroughSession, name) {
 			headers[name] = []string{v}
+			sessionPassthrough = true
 		} else {
 			callHeaders[name] = []string{v}
 		}
@@ -266,7 +268,7 @@ func openRemote(cfg Config) (*server, []string, error) {
 		return nil, secrets, err
 	}
 	client, err := mcphttp.Open(cfg.URL, mcphttp.Options{Token: token, Headers: headers, MaxResponse: cfg.MaxOutput + callOverhead,
-		RefuseEncoding: true, InitializeLimit: initializeLimit, ListLimit: listLimit, CallLimit: cfg.MaxOutput + callOverhead, Tools: cfg.Tools, Secrets: passthrough, CallHeaders: callHeaders}, &http.Client{Transport: transport})
+		RefuseEncoding: true, InitializeLimit: initializeLimit, ListLimit: listLimit, CallLimit: cfg.MaxOutput + callOverhead, Tools: cfg.Tools, Secrets: passthrough, CallHeaders: callHeaders, SessionPassthrough: sessionPassthrough}, &http.Client{Transport: transport})
 	if err != nil {
 		return nil, secrets, err
 	}

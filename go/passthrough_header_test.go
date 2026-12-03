@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -134,9 +135,19 @@ func TestPassthroughFromHoldsEachCall(t *testing.T) {
 	if passed, err := passthroughFrom(ptEntries(), given("X-Subject-Token", longest), "source t"); err != nil || passed[0].value != longest {
 		t.Fatalf("8192 bytes: %v", err)
 	}
+	// a header this binding does not name is ignored, whether another
+	// binding names it or none does: a call learns nothing of another
+	// binding's names (ADR-0070)
+	if passed, err := passthroughFrom(ptEntries(), given("X-Subject-Token", ptSubject, "X-Other-Token", ptSubject), "source t"); err != nil || len(passed) != 1 || passed[0].value != ptSubject {
+		t.Fatalf("another binding's: %+v %v", passed, err)
+	}
+	if passed, err := passthroughFrom(ptEntries(), given("X-Subject-Token", ptSubject, "X-Unknown-Token", ptSubject), "source t"); err != nil || len(passed) != 1 {
+		t.Fatalf("no binding's: %+v %v", passed, err)
+	}
 	for name, g := range map[string]map[string][]string{
 		"absent where refuse":    given("X-Upstream-DPoP", ptProof),
-		"another binding's":      given("X-Subject-Token", ptSubject, "X-Other-Token", ptSubject),
+		"two values folded":      given("X-Subject-Token", ptSubject+","+ptSubject),
+		"a comma":                given("X-Subject-Token", "a,"+ptSubject),
 		"given twice":            given("X-Subject-Token", ptSubject, "X-Subject-Token", ptSubject),
 		"past 8192 bytes":        given("X-Subject-Token", longest+"a"),
 		"under 8 bytes":          given("X-Subject-Token", "abcdefg"),
@@ -157,8 +168,8 @@ func TestPassthroughFromHoldsEachCall(t *testing.T) {
 		}
 		noPassthroughValue(t, name, err.Error())
 	}
-	if _, err := passthroughFrom(nil, given("X-Subject-Token", ptSubject), "source o"); err == nil {
-		t.Fatal("a binding naming none passed one through")
+	if passed, err := passthroughFrom(nil, given("X-Subject-Token", ptSubject), "source o"); err != nil || len(passed) != 0 {
+		t.Fatalf("a binding naming none: %+v %v", passed, err)
 	}
 }
 
@@ -217,9 +228,10 @@ func receiptKeys(t *testing.T, raw []byte) []string {
 // The signer hands the values to the adapter on stdin under their upstream
 // names, byte for byte, beside the canonical arguments; the receipt has the
 // shape of a call that passed none, and neither the answer nor the store
-// holds a value. Refused at the signer, before anything runs: a header the
-// source's binding does not name, its own given twice, one absent where
-// the binding refuses, and a body that names the stdin member itself.
+// holds a value. A header the source's binding does not name is ignored.
+// Refused at the signer, before anything runs: its own given twice, one
+// absent where the binding refuses, and a body that names the stdin member
+// itself, whether or not the call carries a header.
 func TestASignerHandsPassthroughValuesOnStdinAndRecordsNone(t *testing.T) {
 	service, server := testService(t)
 	stdinFile := filepath.Join(t.TempDir(), "stdin")
@@ -227,6 +239,8 @@ func TestASignerHandsPassthroughValuesOnStdinAndRecordsNone(t *testing.T) {
 	t.Setenv(envSourceStdinFile, stdinFile)
 	service.sources["tickets/live"] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, shape: "mcp", endpoint: "https://upstream-api.example/mcp", passthrough: ptEntries()}
 	service.sources["other/live"] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, shape: "mcp", endpoint: "https://upstream-api.example/mcp"}
+	service.sources["optional/live"] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, shape: "mcp", endpoint: "https://upstream-api.example/mcp",
+		passthrough: []passthroughHeader{{name: "X-Optional-Token", upstream: "X-Optional-Token"}}}
 	args := `{"tool":"read","arguments":{"id":"T-1"}}`
 
 	code, raw, stdin := acquireWith(t, server, stdinFile, "tickets/live", args, "X-Subject-Token", ptSubject, "X-Upstream-DPoP", ptProof)
@@ -249,6 +263,11 @@ func TestASignerHandsPassthroughValuesOnStdinAndRecordsNone(t *testing.T) {
 	if code != http.StatusOK || stdin != `{"arguments":{"id":"T-1"},"tool":"read"}` {
 		t.Fatalf("none: %d %s %q", code, raw, stdin)
 	}
+	// another binding's header, on a binding that names none: ignored, and
+	// answered as any call that passes none
+	if code, raw, stdin := acquireWith(t, server, stdinFile, "other/live", args, "X-Subject-Token", ptSubject); code != http.StatusOK || stdin != `{"arguments":{"id":"T-1"},"tool":"read"}` {
+		t.Fatalf("another binding's header: %d %s %q", code, raw, stdin)
+	}
 	if without := receiptKeys(t, raw); strings.Join(without, ",") != strings.Join(withValues, ",") {
 		t.Fatalf("the receipt changed shape:\n%v\n%v", withValues, without)
 	}
@@ -270,10 +289,12 @@ func TestASignerHandsPassthroughValuesOnStdinAndRecordsNone(t *testing.T) {
 		headers            []string
 	}{
 		{"absent where the binding refuses", "tickets/live", args, []string{"X-Upstream-DPoP", ptProof}},
-		{"a binding that names none", "other/live", args, []string{"X-Subject-Token", ptSubject}},
 		{"given twice", "tickets/live", args, []string{"X-Subject-Token", ptSubject, "X-Subject-Token", ptSubject}},
 		{"off its form", "tickets/live", args, []string{"X-Subject-Token", "short"}},
 		{"named in the body", "tickets/live", `{"tool":"read","arguments":{},"passthroughHeaders":[{"name":"X-Subject-Token","value":"` + ptSubject + `"}]}`, []string{"X-Subject-Token", ptSubject}},
+		// no header at all, on a binding whose every entry is "omit": the
+		// body's member alone is refused, by the body rule and nothing else
+		{"named in the body, no header", "optional/live", `{"tool":"read","arguments":{},"passthroughHeaders":[{"name":"X-Optional-Token","value":"` + ptSubject + `"}]}`, nil},
 	} {
 		code, raw, stdin := acquireWith(t, server, stdinFile, tc.source, tc.args, tc.headers...)
 		if code != http.StatusBadRequest || stdin != "" {
@@ -285,8 +306,8 @@ func TestASignerHandsPassthroughValuesOnStdinAndRecordsNone(t *testing.T) {
 
 // The front relays the values under their client-side names beside the
 // caller's verified bearer, never in its place, and refuses before
-// forwarding: a header the tool's binding does not name, one absent where
-// it refuses, and the seal tool's call. DPoP is the front's own delegation
+// forwarding one absent where it refuses; a header the tool's binding does
+// not name, the seal tool's call among them, is ignored. DPoP is the front's own delegation
 // proof and is never read as a passthrough header; the binding's proof
 // header has a name of its own, which no delegation reads.
 func TestTheFrontRelaysPassthroughValuesBesideTheBearer(t *testing.T) {
@@ -340,13 +361,32 @@ func TestTheFrontRelaysPassthroughValuesBesideTheBearer(t *testing.T) {
 	if len(handed.Passthrough) != 2 || handed.Passthrough[0].Value != ptSubject || handed.Passthrough[1].Name != "DPoP" || handed.Passthrough[1].Value != ptProof {
 		t.Fatalf("handed %+v", handed)
 	}
+	// another binding's header on a tool whose binding names none is
+	// ignored: the call runs, and nothing of it is relayed or handed in
+	if code, body, stdin := call("other.lookup", map[string]string{"X-Subject-Token": ptSubject}); code != http.StatusOK || body["error"] != nil || stdin == "" || strings.Contains(stdin, passthroughStdinMember) {
+		t.Fatalf("a tool whose binding names none: %d %v, handed %q", code, body, stdin)
+	}
+	// a server's DPoP nonce challenge, reported beside the adapter's status:
+	// the tool error carries the nonce whole, at its 256-byte bound, in
+	// dpopNonce and at the end of its sentence
+	nonce := strings.Repeat("n", maxDPoPNonce-8) + "-_.~+/=!"
+	t.Setenv(envSourceExit, "11")
+	t.Setenv(envSourceReport, `{"dpopNonce":"`+nonce+`"}`)
+	_, body, _ = call("screen.lookup", map[string]string{"X-Subject-Token": ptSubject, "X-Upstream-DPoP": ptProof})
+	t.Setenv(envSourceExit, "")
+	t.Setenv(envSourceReport, "")
+	result, _ = body["result"].(map[string]any)
+	structured, _ := result["structuredContent"].(map[string]any)
+	if result["isError"] != true || structured["code"] != sourceDPoPNonceCode || structured["dpopNonce"] != nonce ||
+		!strings.HasSuffix(fmt.Sprint(structured["error"]), "DPoP-Nonce "+nonce) {
+		t.Fatalf("the nonce challenge: %v", body)
+	}
 	for name, tc := range map[string]struct {
 		tool    string
 		headers map[string]string
 	}{
-		"a tool whose binding names none":  {"other.lookup", map[string]string{"X-Subject-Token": ptSubject}},
 		"absent where the binding refuses": {"screen.lookup", map[string]string{"X-Upstream-DPoP": ptProof}},
-		"the seal tool":                    {mcpSealTool, map[string]string{"X-Subject-Token": ptSubject}},
+		"the seal tool, off its arguments": {mcpSealTool, map[string]string{"X-Subject-Token": ptSubject}},
 		"DPoP, the front's own proof":      {"screen.lookup", map[string]string{"X-Subject-Token": ptSubject, "DPoP": ptProof}},
 	} {
 		_, body, stdin := call(tc.tool, tc.headers)
@@ -388,6 +428,109 @@ func TestAPassthroughHeadersRequestScope(t *testing.T) {
 	} {
 		if _, err := parse(entries); err == nil {
 			t.Fatalf("%s: loaded", name)
+		}
+	}
+}
+
+// A server's DPoP nonce challenge reaches the caller whole, end to end:
+// the real adapter-mcp, a remote server answering the tool call 401 with a
+// nonce at its 256-byte bound, and /acquire answering the code, a sentence
+// ending with the nonce and the nonce in dpopNonce. The adapter's stderr,
+// quoted at 200 bytes, would have cut it; nothing was minted.
+func TestADPoPNonceReachesTheCallerWholeThroughTheSigner(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := buildMCPStandIns(t, dir)
+	nonce := strings.Repeat("n", maxDPoPNonce-8) + "-_.~+/=!"
+	proofs := 0
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		json.Unmarshal(body, &m)
+		if r.Method == http.MethodDelete || len(m.ID) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var result any
+		switch m.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "remote-session")
+			result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "remote-standin", "version": "3.1"}}
+		case "tools/list":
+			result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "inputSchema": map[string]any{"type": "object"}}}}
+		case "tools/call":
+			if r.Header.Get("DPoP") == ptProof && r.Header.Get("X-Subject-Token") == ptSubject {
+				proofs++
+			}
+			w.Header().Set("WWW-Authenticate", `DPoP error="use_dpop_nonce"`)
+			w.Header().Set("DPoP-Nonce", nonce)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
+		w.Write(out)
+	}))
+	t.Cleanup(remote.Close)
+	credentials := filepath.Join(dir, "remote.json")
+	if err := os.WriteFile(credentials, []byte(`{"TOKEN":"remote-secret-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		filepath.Join(dir, "store"), "seed-is-loaded-separately", "gateway:test", filepath.Join(dir, "registry.jsonl"),
+		"--source", "live=" + filepath.Join(bin, "adapter-mcp") + " --url " + remote.URL + "/api/mcp --credentials " + credentials +
+			" --bearer TOKEN --tools lookup --passthrough-header X-Subject-Token --passthrough-header DPoP",
+		"--source-shape", "live=mcp",
+	}
+	opts, msg, ok := parseServeOptions(args)
+	if !ok {
+		t.Fatal(msg)
+	}
+	service, err := buildService(args[0], testSeed, args[2], args[3], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := service.sources["live"]
+	spec.passthrough = ptEntries()
+	service.sources["live"] = spec
+	server := httptest.NewServer(service.handler())
+	t.Cleanup(server.Close)
+	code, raw, _ := acquireWith(t, server, filepath.Join(dir, "unused"), "live", `{"tool":"lookup","arguments":{"id":7}}`, "X-Subject-Token", ptSubject, "X-Upstream-DPoP", ptProof)
+	var answer struct {
+		Error, Code, DPoPNonce string
+		Receipt                json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || code != http.StatusBadRequest || answer.Code != sourceDPoPNonceCode ||
+		answer.DPoPNonce != nonce || !strings.HasSuffix(answer.Error, "DPoP-Nonce "+nonce) || answer.Receipt != nil {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if proofs != 1 {
+		t.Fatalf("the proof went upstream %d times", proofs)
+	}
+	noPassthroughValue(t, "the answer", string(raw))
+}
+
+// A nonce report is read in its one form alone: anything else beside the
+// status is a failed source as any other.
+func TestADPoPNonceReportIsReadInItsFormAlone(t *testing.T) {
+	longest := strings.Repeat("a", maxDPoPNonce)
+	if nonce, ok := dpopNonceReport([]byte(`{"dpopNonce":"` + longest + `"}`)); !ok || nonce != longest {
+		t.Fatalf("256 bytes: %q %v", nonce, ok)
+	}
+	for name, report := range map[string]string{
+		"past 256 bytes": `{"dpopNonce":"` + longest + `a"}`,
+		"empty":          `{"dpopNonce":""}`,
+		"a space":        `{"dpopNonce":"a b"}`,
+		"an escape":      `{"dpopNonce":"a` + "\\" + `u0062"}`,
+		"a quote":        `{"dpopNonce":"a"b"}`,
+		"whitespace":     `{"dpopNonce":"ab"} `,
+		"another member": `{"dpopNonce":"ab","x":1}`,
+		"none":           ``,
+	} {
+		if _, ok := dpopNonceReport([]byte(report)); ok {
+			t.Fatalf("%s: read", name)
 		}
 	}
 }

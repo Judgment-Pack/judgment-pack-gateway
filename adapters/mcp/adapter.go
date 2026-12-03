@@ -464,6 +464,12 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 		if cfg.IdentityAudience != "" && errors.Is(err, mcphttp.ErrUnauthorized) {
 			return nil, identityFailure(IdentityRejectedBySource, text)
 		}
+		// A DPoP nonce challenge keeps its nonce, which the caller alone
+		// can make a new proof with (ADR-0070).
+		var challenge *mcphttp.NonceChallenge
+		if errors.As(err, &challenge) {
+			return nil, &DPoPNonceRequired{Nonce: challenge.Nonce, text: text}
+		}
 		return nil, errors.New(text)
 	}
 	rpc := srv.rpc

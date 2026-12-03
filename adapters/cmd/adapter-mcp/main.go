@@ -209,6 +209,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		envelope, err := mcp.Acquire(ctx, cfg, req)
 		if err != nil {
 			fmt.Fprintln(stderr, "adapter-mcp:", err)
+			// A DPoP nonce challenge's nonce goes on stdout beside its
+			// status, whole, for the gateway to hand the caller.
+			var nonce *mcp.DPoPNonceRequired
+			if errors.As(err, &nonce) {
+				stdout.Write(nonce.Report())
+				return mcp.DPoPNonceStatus
+			}
 			return failed(err)
 		}
 		out = envelope

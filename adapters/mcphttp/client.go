@@ -34,6 +34,12 @@ var ErrUnauthorized = errors.New("reconnect-required")
 var ErrLimit = errors.New("provider-response-too-large")
 var ErrTool = errors.New("tool-not-allowed")
 
+// ErrPassthroughRefused is a 401 to a request that carried a caller's
+// passed-through value (ADR-0070): the caller's credential is the one
+// refused, not the binding's own, so it is never ErrUnauthorized, which a
+// caller of this client may take as its own credential refused.
+var ErrPassthroughRefused = errors.New("passthrough-refused")
+
 // Error is one of the errors above with what happened in words: the status
 // a server answered, the error it answered with, the reason an answer was
 // not read. It is what errors.Is matches as its kind, so a caller that maps
@@ -90,6 +96,8 @@ type Client struct {
 	secrets []string
 	// callHeaders are Options.CallHeaders.
 	callHeaders http.Header
+	// sessionPassthrough is Options.SessionPassthrough.
+	sessionPassthrough bool
 }
 
 // Options is how Open configures a client for adapter-mcp's remote form.
@@ -140,6 +148,11 @@ type Options struct {
 	// (ADR-0070), a single-use DPoP proof among them. Open refuses one the
 	// client writes itself.
 	CallHeaders http.Header
+	// SessionPassthrough says Headers holds a caller's passed-through value,
+	// sent on every request of the session: a 401 to any of them is then
+	// the caller's credential refused, as a 401 to a tools/call that carried
+	// CallHeaders is (ErrPassthroughRefused).
+	SessionPassthrough bool
 }
 
 // EndpointProblem is why endpoint is not one a client is opened on, or nil,
@@ -341,7 +354,7 @@ func Open(endpoint string, opts Options, transport *http.Client) (*Client, error
 	}
 	c := &Client{endpoint: endpoint, token: opts.Token, allowed: map[string]bool{}, http: &h, headers: opts.Headers.Clone(), limit: limit,
 		initializeLimit: own(opts.InitializeLimit), listLimit: own(opts.ListLimit), callLimit: own(opts.CallLimit),
-		kinded: opts.InitializeLimit > 0 || opts.ListLimit > 0 || opts.CallLimit > 0, refuseEncoding: opts.RefuseEncoding, requestLimit: 2 << 20, anyTool: opts.Tools == nil, refuseSession: true, screen: opts.Screen, secrets: append([]string(nil), opts.Secrets...), callHeaders: opts.CallHeaders.Clone()}
+		kinded: opts.InitializeLimit > 0 || opts.ListLimit > 0 || opts.CallLimit > 0, refuseEncoding: opts.RefuseEncoding, requestLimit: 2 << 20, anyTool: opts.Tools == nil, refuseSession: true, screen: opts.Screen, secrets: append([]string(nil), opts.Secrets...), callHeaders: opts.CallHeaders.Clone(), sessionPassthrough: opts.SessionPassthrough}
 	for _, name := range opts.Tools {
 		if name == "" {
 			return nil, ErrTool
@@ -593,6 +606,14 @@ func (c *Client) post(ctx context.Context, message any, id int, limit int64, met
 			if nonce, ok := dpopNonceChallenge(resp.Header); ok {
 				return nil, &NonceChallenge{Nonce: nonce}
 			}
+		}
+		// A 401 to a request that carried a caller's passed-through value
+		// cannot be told from the binding's own credential refused, and is
+		// said as the caller's: a caller's bad value must not cost every
+		// other caller the binding's token (ADR-0070). A 401 to a request
+		// that carried none is the binding's, as before.
+		if (method == "tools/call" && len(c.callHeaders) > 0) || c.sessionPassthrough {
+			return nil, fault(ErrPassthroughRefused, "passthrough-refused: the server answered %s to a request carrying the caller's passed-through credential; the caller's credential is the one refused, and the binding's own is kept", status)
 		}
 		return nil, fault(ErrUnauthorized, "the server answered %s", status)
 	}

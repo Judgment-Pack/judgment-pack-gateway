@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 )
 
@@ -51,14 +50,15 @@ const passthroughStdinMember = "passthroughHeaders"
 // to 8192 bytes of visible ASCII (RFC 9110 field-value's VCHAR) with no
 // quote and no backslash, so the form an answer could repeat one in is the
 // form it was sent in and the adapter's refusal of an answer that repeats
-// it finds it there. No space, tab, CR, LF, NUL or other control byte, and
+// it finds it there; and no comma, so two values folded into one field
+// ("a,b") do not pass the one-value rule as one. No space, tab, CR, LF, NUL or other control byte, and
 // nothing outside ASCII.
 const (
 	passthroughMaxEntries = 2
 	passthroughMinValue   = 8
 	passthroughMaxValue   = 8192
 	passthroughMaxName    = 64
-	passthroughValueForm  = "8 to 8192 bytes of visible ASCII with no quote or backslash"
+	passthroughValueForm  = "8 to 8192 bytes of visible ASCII with no quote, backslash or comma"
 )
 
 // passthroughReserved are the client-side names a passthrough header may
@@ -94,7 +94,7 @@ func passthroughValueProblem(v string) bool {
 		return true
 	}
 	for i := 0; i < len(v); i++ {
-		if c := v[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+		if c := v[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' || c == ',' {
 			return true
 		}
 	}
@@ -221,22 +221,13 @@ func passthroughNamesOf(sources map[string]sourceSpec) map[string]bool {
 type passedHeader struct{ name, upstream, value string }
 
 // passthroughFrom is the values a call passes through to the binding whose
-// entries are own, none for a call that passes none, or the refusal: a
-// header another binding names and this one does not, one of this one's
-// given more than once or off its form, or one absent where its entry says
-// refuse. The front and the signer each hold a call to it. A refusal names
-// the header and the call, never a value.
+// entries are own, none for a call that passes none, or the refusal: one
+// of this one's given more than once or off its form, or one absent where
+// its entry says refuse. A header this binding does not name is ignored,
+// whether another binding names it or none does, so a call learns nothing
+// of another binding's names. The front and the signer each hold a call to
+// it. A refusal names the header and the call, never a value.
 func passthroughFrom(own []passthroughHeader, given map[string][]string, call string) ([]passedHeader, error) {
-	names := make([]string, 0, len(given))
-	for name := range given {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if !slicesContainsFold(own, name) {
-			return nil, fmt.Errorf("header %s is passed through by no binding of %s; nothing was forwarded", name, call)
-		}
-	}
 	var passed []passedHeader
 	for _, h := range own {
 		values := given[http.CanonicalHeaderKey(h.name)]
@@ -271,15 +262,6 @@ func passthroughEntries(a [passthroughMaxEntries]passthroughHeader) []passthroug
 		}
 	}
 	return out
-}
-
-func slicesContainsFold(own []passthroughHeader, name string) bool {
-	for _, h := range own {
-		if strings.EqualFold(h.name, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // withPassthrough is the adapter's stdin for a call that passes values

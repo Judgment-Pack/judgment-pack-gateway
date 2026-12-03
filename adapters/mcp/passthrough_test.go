@@ -2,9 +2,11 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"adapters/internal/fakemcp"
 	"adapters/internal/redact"
@@ -70,9 +72,11 @@ func TestPassthroughGoesOnTheToolCallAloneByteForByte(t *testing.T) {
 // that repeats the credential, and the refusal quotes neither.
 func TestAnAnswerRepeatingAPassthroughValueIsRefused(t *testing.T) {
 	for name, script := range map[string]fakemcp.Script{
-		"the token in a result":   {Result: `{"content":[{"type":"text","text":"hello ` + subjectMarker + `"}]}`},
-		"the proof in an error":   {Refuse: `{"code":-32000,"message":"bad proof ` + proofMarker + `"}`},
-		"the token, escaped":      {Result: `{"content":[{"type":"text","text":"s` + subjectMarker[1:] + `"}]}`},
+		"the token in a result": {Result: `{"content":[{"type":"text","text":"hello ` + subjectMarker + `"}]}`},
+		"the proof in an error": {Refuse: `{"code":-32000,"message":"bad proof ` + proofMarker + `"}`},
+		// the first byte as a JSON escape: \u0073 is the token's "s", so the
+		// bytes as written do not hold the token and its decoded form does
+		"the token, escaped":      {Result: `{"content":[{"type":"text","text":"` + "\\u0073" + subjectMarker[1:] + `"}]}`},
 		"the proof in initialize": {ServerInfo: `{"name":"` + proofMarker + `","version":"1"}`},
 	} {
 		_, cfg := remote(t, true, script)
@@ -100,18 +104,22 @@ func TestPassthroughValuesAreInTheRedactionSet(t *testing.T) {
 // call is not retried: the proof went upstream once. Without passthrough
 // values the same 401 is the server's refusal, and no nonce is said.
 func TestADPoPNonceChallengeIsHandedBackAndNotRetried(t *testing.T) {
+	// the nonce at its 256-byte bound, which the report carries whole
+	nonce := "eyJ7S_zG.nonce-1" + strings.Repeat("n", 240)
 	challenge := fakemcp.Script{Answer: func(w http.ResponseWriter, method string, id json.RawMessage) bool {
 		if method != "tools/call" {
 			return false
 		}
 		w.Header().Set("WWW-Authenticate", `DPoP error="use_dpop_nonce", error_description="nonce required"`)
-		w.Header().Set("DPoP-Nonce", "eyJ7S_zG.nonce-1")
+		w.Header().Set("DPoP-Nonce", nonce)
 		w.WriteHeader(http.StatusUnauthorized)
 		return true
 	}}
 	srv, cfg := remote(t, true, challenge)
 	_, err := Acquire(within(t), withPassthrough(cfg), query("select 1"))
-	if err == nil || !strings.Contains(err.Error(), "dpop-nonce-required") || !strings.Contains(err.Error(), "DPoP-Nonce eyJ7S_zG.nonce-1") {
+	var required *DPoPNonceRequired
+	if err == nil || !strings.Contains(err.Error(), "dpop-nonce-required") || !strings.HasSuffix(err.Error(), "DPoP-Nonce "+nonce) ||
+		!errors.As(err, &required) || required.Nonce != nonce || string(required.Report()) != `{"dpopNonce":"`+nonce+`"}` {
 		t.Fatalf("%v", err)
 	}
 	noPassthrough(t, "the challenge", err.Error())
@@ -146,6 +154,7 @@ func TestPassthroughRequestAndConfigurationAreHeld(t *testing.T) {
 		"a name twice":  request(entry("DPoP", proofMarker), entry("dpop", proofMarker)),
 		"a space":       request(entry("X-A", subjectMarker+" x")),
 		"too short":     request(entry("X-A", "short")),
+		"a comma":       request(entry("X-A", subjectMarker+","+subjectMarker)),
 		"a member more": `{"tool":"query","arguments":{},"passthroughHeaders":[{"name":"X-A","value":"` + subjectMarker + `","x":1}]}`,
 	} {
 		_, err := ParseRequest(strings.NewReader(text))
@@ -163,6 +172,7 @@ func TestPassthroughRequestAndConfigurationAreHeld(t *testing.T) {
 		"a fixed header's":      func(c *Config) { c.Headers, c.PassthroughHeaders = []string{"X-A=1"}, []string{"x-a"} },
 		"a value no name names": func(c *Config) { c.PassthroughValues = map[string]string{"X-Other": subjectMarker} },
 		"a value off its form":  func(c *Config) { c.PassthroughValues = map[string]string{"DPoP": proofMarker + "\r\n"} },
+		"a value with a comma":  func(c *Config) { c.PassthroughValues = map[string]string{"DPoP": proofMarker + "," + proofMarker} },
 		"a server the adapter runs": func(c *Config) {
 			c.URL, c.Credentials, c.Bearer, c.Command = "", "", "", []string{"server-that-is-never-run"}
 		},
@@ -207,5 +217,62 @@ func TestASessionHeaderGoesOnEachRequestOfItsSessionAlone(t *testing.T) {
 	c.PassthroughSession, c.PassthroughValues = []string{"DPoP"}, map[string]string{"DPoP": proofMarker}
 	if err := c.Refusal(); err == nil {
 		t.Fatal("DPoP was taken as a session header")
+	}
+}
+
+// A 401 to a request that carried the caller's value is the caller's
+// credential refused, never the binding's (ADR-0070, decision 11): with an
+// identity token, it is not exit 5, so the signer keeps the token every
+// caller shares. A 401 to a request that carried none -- initialize under
+// "call", or a call whose "omit" header was absent -- is the binding's
+// token refused, exit 5, as before.
+func TestA401ToTheCallersValueKeepsTheBindingsToken(t *testing.T) {
+	const audience = "https://upstream-api.example"
+	identity := identityJWT(t, audience, time.Now().Add(time.Hour))
+	metadataStandIn(t, answering(identity+"\n"))
+	for _, c := range []struct {
+		name, refused  string
+		session, value bool
+		want           int
+	}{
+		{"tools/call that carried the value", "tools/call", false, true, 0},
+		{"initialize under call", "initialize", false, true, IdentityRejectedBySource},
+		{"tools/call without the omit value", "tools/call", false, false, IdentityRejectedBySource},
+		{"initialize under session", "initialize", true, true, 0},
+		{"tools/list under session", "tools/list", true, true, 0},
+		{"tools/call under session", "tools/call", true, true, 0},
+	} {
+		refused := c.refused
+		_, cfg := identityRemoteScripted(t, audience, fakemcp.Script{Answer: func(w http.ResponseWriter, method string, id json.RawMessage) bool {
+			if method != refused {
+				return false
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return true
+		}})
+		sealedOut, err := ObtainSealed(within(t), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer struct {
+			Sealed string `json:"sealed"`
+		}
+		if err := json.Unmarshal(sealedOut, &answer); err != nil {
+			t.Fatal(err)
+		}
+		cfg.SealedToken = answer.Sealed
+		if c.session {
+			cfg.PassthroughSession = []string{"X-Subject-Token"}
+		} else {
+			cfg.PassthroughHeaders = []string{"X-Subject-Token"}
+		}
+		if c.value {
+			cfg.PassthroughValues = map[string]string{"X-Subject-Token": subjectMarker}
+		}
+		_, err = Acquire(within(t), cfg, query("select 1"))
+		if err == nil || identityStatus(err) != c.want || (c.want == 0) != strings.Contains(err.Error(), "passthrough-refused") {
+			t.Fatalf("%s: status %d, err %v", c.name, identityStatus(err), err)
+		}
+		noPassthrough(t, c.name, err.Error())
 	}
 }

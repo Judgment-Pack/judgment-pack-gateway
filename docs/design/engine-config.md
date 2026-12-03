@@ -3640,7 +3640,7 @@ sends with a call, which the gateway passes through to the server beside the bin
 - Under an earlier version, a binding naming the member does not load. It is refused on a write
   operation and on a server the adapter runs.
 
-Each value is 8 to 8192 bytes of visible ASCII with no quote or backslash, given once. Anything
+Each value is 8 to 8192 bytes of visible ASCII with no quote, backslash or comma, given once. Anything
 else is refused before anything runs, and no refusal quotes the value. The value is never on the
 adapter's command line or in its environment. The signer hands it to adapter-mcp on stdin. It is
 in no receipt, journal, diagnostic or `/posture` line. The receipt of a call that carried values

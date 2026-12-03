@@ -1392,10 +1392,10 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil, badRequest{errors.New(scopeRefusal)}
 	}
 	// The passthrough header (ADR-0070), once the caller is known to reach
-	// the source and before anything is counted or run: a header another
-	// binding names, this one's off its form or given twice, or absent where
-	// the binding refuses a call without it, is refused here as at the
-	// front. A read-back carries none. The value reaches the adapter on
+	// the source and before anything is counted or run: one of this
+	// binding's off its form or given twice, or absent where the binding
+	// refuses a call without it, is refused here as at the front; a header
+	// the binding does not name is ignored. A read-back carries none. The value reaches the adapter on
 	// stdin alone, so an mcp request's body may not name the member it is
 	// handed in.
 	passed, passErr := passthroughFrom(spec.passthrough, given, "source "+source)
@@ -2055,6 +2055,14 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 			if refused, ok := accessRefusedReport(stdout.buf.Bytes(), spec.errorCodes, spec.tokenStep); ok {
 				refused.failed = failed
 				return nil, "", "", refused
+			}
+		}
+		if code == sourceExitDPoPNonce && spec.shape == "mcp" && len(spec.passthrough) > 0 {
+			// adapter-mcp's DPoP nonce challenge, read from the report it
+			// wrote beside the status (source_dpop_nonce.go), the nonce
+			// whole; a report out of its form is a failure as any other.
+			if nonce, ok := dpopNonceReport(stdout.buf.Bytes()); ok {
+				return nil, "", "", &sourceDPoPNonce{nonce: nonce}
 			}
 		}
 		if code == sourceExitRefused && spec.gcpAsset != nil {
@@ -2766,6 +2774,14 @@ func (g *gatewayService) routes() http.Handler {
 		// refused; the code a caller acts on, the endpoint's status, the
 		// endpoint's code from the binding's list or "unlisted", and the
 		// gateway's sentence.
+		// A DPoP nonce challenge (source_dpop_nonce.go): 400, as a failed
+		// source is answered, with the code, the gateway's sentence ending
+		// with the nonce, and the nonce in its own member.
+		var nonce *sourceDPoPNonce
+		if errors.As(err, &nonce) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": nonce.Error(), "code": sourceDPoPNonceCode, "dpopNonce": nonce.nonce})
+			return
+		}
 		var refused *sourceAccessRefused
 		if errors.As(err, &refused) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": refused.Error(), "code": sourceAccessRefusedCode,

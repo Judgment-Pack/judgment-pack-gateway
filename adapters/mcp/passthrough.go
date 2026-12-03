@@ -15,20 +15,44 @@ import (
 
 // PassthroughValueForm is what a passthrough value is held to: RFC 9110
 // field-value's visible characters, with no quote or backslash, so the
-// form an answer could repeat it in is the form it was sent in.
-const PassthroughValueForm = "8 to 8192 bytes of visible ASCII with no quote or backslash"
+// form an answer could repeat it in is the form it was sent in, and no
+// comma, so no two values folded into one pass as one.
+const PassthroughValueForm = "8 to 8192 bytes of visible ASCII with no quote, backslash or comma"
+
+// DPoPNonceStatus is the exit status a DPoP nonce challenge to a call that
+// passed values through is reported by, its report on stdout beside it
+// (DPoPNonceRequired.Report): the nonce whole, which the gateway hands the
+// caller, never cut as a quoted stderr line is (ADR-0070, decision 10).
+const DPoPNonceStatus = 11
+
+// DPoPNonceRequired is a call's failure to a server's DPoP nonce
+// challenge: the nonce, of RFC 9449's NQCHAR and at most 256 bytes
+// (mcphttp.NonceChallenge), and the redacted text the failure is said in.
+type DPoPNonceRequired struct {
+	Nonce string
+	text  string
+}
+
+func (e *DPoPNonceRequired) Error() string { return e.text }
+
+// Report is what goes on stdout beside DPoPNonceStatus:
+// {"dpopNonce":"NONCE"}, the nonce written as it is, since its form needs
+// no escape.
+func (e *DPoPNonceRequired) Report() []byte {
+	return []byte(`{"dpopNonce":"` + e.Nonce + `"}`)
+}
 
 // maxPassthrough is how many headers a call passes through, at most.
 const maxPassthrough = 2
 
 // PassthroughValueProblem is whether v is not a value a call may pass
-// through: 8 to 8192 bytes, each 0x21 to 0x7E and neither '"' nor '\'.
+// through: 8 to 8192 bytes, each 0x21 to 0x7E and none of '"', '\' and ','.
 func PassthroughValueProblem(v string) bool {
 	if len(v) < 8 || len(v) > 8192 {
 		return true
 	}
 	for i := 0; i < len(v); i++ {
-		if c := v[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+		if c := v[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' || c == ',' {
 			return true
 		}
 	}

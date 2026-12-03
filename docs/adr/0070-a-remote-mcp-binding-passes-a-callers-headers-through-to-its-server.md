@@ -21,7 +21,9 @@ Example: an upstream `upstream-api` checks, on each call, an end user's short-li
 - The value is never on a command line, never in an environment a process listing shows, and never
   in a receipt, journal, diagnostic, refusal, `/posture` line or adapter stderr line.
 - The front still requires the caller's verified bearer. A header never stands in for it.
-- A header is refused at the front and at the signer for a binding that does not name it.
+- A header reaches the adapter only for a binding that names it. The front and the signer ignore a
+  header the called binding does not name, whether another binding names it or none does, so a
+  caller cannot probe other bindings' names.
 - The gateway never makes, alters, checks or replays a proof. It carries bytes.
 - A configuration without the member loads and runs byte for byte as before.
 
@@ -73,10 +75,11 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
    are unchanged (`withPassthrough`). The adapter's command line carries the upstream names alone
    (`--passthrough-header` or `--passthrough-session-header`). A body that itself names
    `passthroughHeaders` in an mcp request's arguments is refused at the signer.
-6. **Values.** Each value is 8 to 8192 bytes of visible ASCII (VCHAR, 0x21 to 0x7E) with no quote
-   and no backslash. That is a strict subset of RFC 9110's field-value: no space, tab, CR, LF, NUL,
+6. **Values.** Each value is 8 to 8192 bytes of visible ASCII (VCHAR, 0x21 to 0x7E) with no quote,
+   no backslash and no comma. That is a strict subset of RFC 9110's field-value: no space, tab, CR, LF, NUL,
    other control or non-ASCII byte. A header given more than once, in several lines or several
-   values, is refused. The form keeps the bytes an answer could repeat the value in equal to the
+   values, is refused; with no comma, two values a proxy folded into one line (`a,b`) are refused
+   too. The form keeps the bytes an answer could repeat the value in equal to the
    bytes sent, so the refusal in decision 7 finds them.
 7. **Never recorded.** No receipt member names a passthrough, configured or carried. The receipt of
    a call that carried values has the shape of one that carried none, and SPEC.md is unchanged. The
@@ -99,9 +102,25 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
 10. **Nonce challenge.** A 401 to that tool call, carrying `WWW-Authenticate: DPoP
     error="use_dpop_nonce"` and one `DPoP-Nonce` of 1 to 256 NQCHAR bytes, is not retried. It is
     handed back as a failure whose text ends `DPoP-Nonce NONCE`, which the front returns as a tool
-    error, so the client can make a new proof. A nonce is no secret, but it is in no receipt: a
-    failed call mints none. For a binding with an identity token step this is not ADR-0067's
-    "source refused the token", so the token is kept.
+    error, so the client can make a new proof. The nonce travels whole, up to its 256 bytes: the
+    adapter exits with status 11 and writes `{"dpopNonce":"NONCE"}` on stdout
+    (`DPoPNonceStatus`); the signer reads that report, not the adapter's stderr, whose quoted text
+    is bounded at 200 bytes (`source_dpop_nonce.go`), and /acquire answers 400 with code
+    `dpop_nonce_required`, its sentence ending with the nonce, and a `dpopNonce` member. The front
+    carries the code and `dpopNonce` into its tool error. A nonce is no secret, but it is in no
+    receipt: a failed call mints none. For a binding with an identity token step this is not
+    ADR-0067's "source refused the token", so the token is kept.
+11. **A 401 to the caller's value.** The upstream's 401 to a request that carried a passthrough
+    value cannot say which credential it refused, and the binding's token (an identity token, held
+    by source and scope for every caller, `go/token_step.go`) must not be dropped for one caller's
+    bad value. So such a 401 is the caller's: the adapter reports it as a failed source with the
+    sentence `passthrough-refused: ...`, never ADR-0067's exit 5, and the signer keeps the token
+    (`ErrPassthroughRefused`, `adapters/mcphttp/client.go`). Under `on: "call"` that is a 401 to a
+    tools/call that carried a value. Under `on: "session"` the value is on every request, initialize
+    included, so a 401 to any of them is the caller's. A 401 to a request that carried no value,
+    such as initialize under `on: "call"` or a call whose `"omit"` header was absent, is the
+    binding's as before (exit 5, the token dropped). A binding token the upstream truly stopped
+    honouring is then replaced at its stated expiry, or by the next call that carries no value.
 
 ### Answers to the review questions
 
@@ -136,6 +155,8 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
   headers, so a `"refuse"` binding cannot be called that way.
 - Bad, because an upstream that needs the caller's token on initialize must name it `"session"`.
 - Bad, because a client must learn the upstream URL to make a proof (decision 9).
+- Bad, because under `on: "session"` a binding token the upstream revoked early is kept until its
+  stated expiry while every call carries a value (decision 11).
 
 ## More information
 

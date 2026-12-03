@@ -1000,9 +1000,9 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 		relay, invalid = s.readDelegation(delegation)
 	}
 	// the passthrough header (ADR-0070), for the tool's binding alone: held
-	// to its form, and refused where another binding names it or where the
-	// binding refuses a call without it; never quoted, and relayed beside
-	// the caller's bearer, never in its place
+	// to its form, refused where the binding refuses a call without it, and
+	// ignored where the binding does not name it; never quoted, and relayed
+	// beside the caller's bearer, never in its place
 	var passed []passedHeader
 	if invalid == nil {
 		passed, invalid = s.readPassthrough(tool, delegation.passthrough)
@@ -1166,7 +1166,13 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		}
 	}
 	if status < 200 || status >= 300 {
-		return mcpOutcome{response: rpcResult(id, toolError(map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)}))}
+		refusal := map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)}
+		// a DPoP nonce challenge's nonce, whole, in a member of its own
+		// beside the sentence that ends with it (ADR-0070, decision 10)
+		if nonce, ok := signerDPoPNonce(answer); ok && len(passed) > 0 {
+			refusal["code"], refusal["dpopNonce"] = sourceDPoPNonceCode, nonce
+		}
+		return mcpOutcome{response: rpcResult(id, toolError(refusal))}
 	}
 	if tool.seal {
 		var record map[string]json.RawMessage
@@ -1321,6 +1327,20 @@ func signerReason(answer []byte) string {
 		return "no reason given"
 	}
 	return boundedText(text, maxSignerReason)
+}
+
+// signerDPoPNonce is the nonce of a signer's DPoP nonce challenge
+// (source_dpop_nonce.go): its answer's code sourceDPoPNonceCode and a
+// dpopNonce of dpopNonceForm, or false.
+func signerDPoPNonce(answer []byte) (string, bool) {
+	var e struct {
+		Code  string `json:"code"`
+		Nonce string `json:"dpopNonce"`
+	}
+	if json.Unmarshal(answer, &e) != nil || e.Code != sourceDPoPNonceCode || !dpopNonceForm(e.Nonce) {
+		return "", false
+	}
+	return e.Nonce, true
 }
 
 // --- identity ---------------------------------------------------------------

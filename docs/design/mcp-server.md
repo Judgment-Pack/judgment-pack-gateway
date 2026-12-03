@@ -640,14 +640,18 @@ client-side names, beside the caller's `Authorization`, which it still verifies 
 never replace. It relays each value byte for byte to `/acquire` as a header, and never in the body.
 
 - Refused before anything is forwarded, as a JSON-RPC invalid-params error that names the header
-  and never its value: a header that another served binding names but this tool's binding does not
-  (the seal tool names none); one given more than once or off its form; one absent where its entry
-  says `"refuse"`. A header that no served binding names is not read and not forwarded.
+  and never its value: one of the tool's binding's headers given more than once or off its form;
+  one absent where its entry says `"refuse"`. A header the tool's binding does not name is not
+  forwarded and not refused, whether another served binding names it or none does (the seal tool
+  names none), so a call learns nothing of another binding's names.
 - `DPoP` at the front is a delegated call's own proof (ADR-0069), never a passthrough header. A
   binding that passes a DPoP proof through names a header of its own, such as `X-Upstream-DPoP`,
   and maps it to the upstream `DPoP`. The proof's `htu` is the binding's `server.url` as
   configured, which the receipt records as the endpoint. Its `htm` is POST. The gateway never makes,
   checks or replays a proof. A server's `use_dpop_nonce` challenge comes back as a tool error that
-  ends `DPoP-Nonce NONCE`, and nothing is retried.
+  ends `DPoP-Nonce NONCE`, with `code` `dpop_nonce_required` and the nonce, whole, in `dpopNonce`;
+  nothing is retried. A server's `401` to a request that carried a value is the caller's
+  credential refused, a tool error saying `passthrough-refused`; the binding's own token is kept
+  (ADR-0070, decision 11).
 - Over stdio there are no headers. A tool whose binding refuses a call without one cannot be called
   that way.
