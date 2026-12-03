@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -743,5 +744,24 @@ func TestLimitNilLimiterLimitsNothing(t *testing.T) {
 	l.noteUnauthenticated()
 	if l.unauthenticatedRefusals() != 0 {
 		t.Fatal("a nil limiter counted a refusal")
+	}
+}
+
+// TestALimitRefusalHasItsOwnWriteDeadline: the 429 of a limiter refusal is
+// written under a write deadline of its own, whatever the route (#620).
+func TestALimitRefusalHasItsOwnWriteDeadline(t *testing.T) {
+	clk := &fakeLimitClock{}
+	l := mustLimiter(t, clk.clock(), 1, map[string]limitEntry{})
+	hold, _ := l.enter()
+	defer hold.release()
+	_, refused := l.enter()
+	if refused == nil {
+		t.Fatal("a second request beside the held slot was not refused")
+	}
+	w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	before := time.Now()
+	writeLimitRefusal(w, refused, "")
+	if w.Code != http.StatusTooManyRequests || len(w.deadlines) != 1 || w.deadlines[0].Before(before) || w.deadlines[0].After(before.Add(limitRefusalWriteTimeout+time.Second)) {
+		t.Fatalf("%d deadlines=%v", w.Code, w.deadlines)
 	}
 }
