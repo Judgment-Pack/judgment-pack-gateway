@@ -90,6 +90,9 @@ type mcpTool struct {
 	// binding's toolVersions label for the tool, "" for none.
 	versionMeta  bool
 	versionLabel string
+	// passthrough is the tool's binding's passthroughHeader (ADR-0070);
+	// nil for none, and for the seal tool.
+	passthrough [passthroughMaxEntries]passthroughHeader
 }
 
 // mcpSession is one transport session: over HTTP one per Mcp-Session-Id,
@@ -118,14 +121,17 @@ type mcpServer struct {
 	// witness is the witness's configuration where this signer is one: a
 	// submitter's token is refused on this transport as on the HTTP
 	// endpoints (#214).
-	witness  *witnessSpec
-	signer   string // http://listen
-	client   *http.Client
-	now      func() time.Time
-	newID    func() string
-	log      io.Writer     // where diagnostics go: categories, never a token, never an address
-	forwards chan struct{} // one token per forward in flight
-	queue    chan struct{} // one token per call waiting
+	witness *witnessSpec
+	signer  string // http://listen
+	client  *http.Client
+	now     func() time.Time
+	newID   func() string
+	log     io.Writer // where diagnostics go: categories, never a token, never an address
+	// passthroughNames are the headers a served binding passes through
+	// (ADR-0070): the only headers of a request read for a call.
+	passthroughNames map[string]bool
+	forwards         chan struct{} // one token per forward in flight
+	queue            chan struct{} // one token per call waiting
 	// forwardTimeout bounds one forward, queueWait one wait for a slot,
 	// readTimeout the reading of one request, responseMargin what an
 	// answer may take past the two; the constants above unless a test
@@ -197,14 +203,15 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		signer: "http://" + cfg.listen,
 		// the one destination is the configured signer: a redirect is not
 		// followed, and is answered as the status it is
-		client:   &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		now:      time.Now,
-		newID:    randomSessionName,
-		log:      os.Stderr,
-		forwards: make(chan struct{}, cfg.mcp.concurrency),
-		queue:    make(chan struct{}, cfg.mcp.concurrency),
-		sessions: map[string]*mcpSession{},
-		gate:     newAdmissionGate(),
+		client:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		now:              time.Now,
+		newID:            randomSessionName,
+		log:              os.Stderr,
+		forwards:         make(chan struct{}, cfg.mcp.concurrency),
+		queue:            make(chan struct{}, cfg.mcp.concurrency),
+		sessions:         map[string]*mcpSession{},
+		passthroughNames: map[string]bool{},
+		gate:             newAdmissionGate(),
 
 		forwardTimeout: mcpForwardTimeout,
 		queueWait:      mcpQueueWait,
@@ -265,9 +272,12 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		if !ok || b.live == nil {
 			continue
 		}
+		for _, h := range b.live.passthrough {
+			s.passthroughNames[http.CanonicalHeaderKey(h.name)] = true
+		}
 		for _, tool := range b.live.tools {
 			if err := add(mcpTool{name: p.name + "." + tool, platform: p.name, tool: tool, binding: p.binding, taxonomy: b.live.taxonomies[tool], scope: p.scope,
-				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool]}); err != nil {
+				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool], passthrough: passthroughArray(b.live.passthrough)}); err != nil {
 				return nil, err
 			}
 		}
@@ -989,6 +999,14 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	if invalid == nil && !tool.seal {
 		relay, invalid = s.readDelegation(delegation)
 	}
+	// the passthrough header (ADR-0070), for the tool's binding alone: held
+	// to its form, refused where the binding refuses a call without it, and
+	// ignored where the binding does not name it; never quoted, and relayed
+	// beside the caller's bearer, never in its place
+	var passed []passedHeader
+	if invalid == nil {
+		passed, invalid = s.readPassthrough(tool, delegation.passthrough)
+	}
 	// the window: counted at arrival, whatever becomes of the call
 	if refusal := s.countCall(sess, session); refusal != nil {
 		return mcpOutcome{response: rpcResult(req.id, refusal)}
@@ -1015,7 +1033,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	}
 	deadline := time.Now().Add(s.queueWait)
 	return mcpOutcome{run: func(ctx context.Context) mcpOutcome {
-		return s.runCall(ctx, token, relay, req.id, tool, session, arguments, generation, wake, deadline)
+		return s.runCall(ctx, token, relay, passed, req.id, tool, session, arguments, generation, wake, deadline)
 	}}
 }
 
@@ -1026,7 +1044,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 // gate has reopened since), and when it gets its slot, where the gate's
 // last word counts it as dispatching under the closure's own lock. A seal
 // is woken by nothing (a nil channel never fires).
-func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, id json.RawMessage, tool mcpTool, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
+func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, passed []passedHeader, id json.RawMessage, tool mcpTool, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
 	closedMeanwhile := func() mcpOutcome {
 		return mcpOutcome{response: rpcResult(id, overload(session, "admission closed for maintenance while the call waited; nothing was forwarded"))}
 	}
@@ -1129,7 +1147,7 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		}
 		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}}`)
 	}
-	status, answer, err := s.forward(ctx, path, token, relay, body)
+	status, answer, err := s.forward(ctx, path, token, relay, passed, body)
 	answered = err == nil
 	if err != nil {
 		// the category stays here, token-free and address-free; the
@@ -1148,7 +1166,13 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		}
 	}
 	if status < 200 || status >= 300 {
-		return mcpOutcome{response: rpcResult(id, toolError(map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)}))}
+		refusal := map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)}
+		// a DPoP nonce challenge's nonce, whole, in a member of its own
+		// beside the sentence that ends with it (ADR-0070, decision 10)
+		if nonce, ok := signerDPoPNonce(answer); ok && len(passed) > 0 {
+			refusal["code"], refusal["dpopNonce"] = sourceDPoPNonceCode, nonce
+		}
+		return mcpOutcome{response: rpcResult(id, toolError(refusal))}
 	}
 	if tool.seal {
 		var record map[string]json.RawMessage
@@ -1240,7 +1264,7 @@ func (s *mcpServer) countCall(sess *mcpSession, session string) map[string]any {
 // forward sends one request to the signer under the caller's token, or
 // under the delegation the call relays, and returns the status and the
 // answer's bytes, bounded.
-func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpRelay, body []byte) (int, []byte, error) {
+func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpRelay, passed []passedHeader, body []byte) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.forwardTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.signer+path, bytes.NewReader(body))
@@ -1259,6 +1283,11 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpR
 		}
 	case token != "":
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	// the caller's values byte for byte, under their client-side names,
+	// beside the caller's credential and never in its place (ADR-0070)
+	for _, p := range passed {
+		req.Header.Set(p.name, p.value)
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
@@ -1298,6 +1327,20 @@ func signerReason(answer []byte) string {
 		return "no reason given"
 	}
 	return boundedText(text, maxSignerReason)
+}
+
+// signerDPoPNonce is the nonce of a signer's DPoP nonce challenge
+// (source_dpop_nonce.go): its answer's code sourceDPoPNonceCode and a
+// dpopNonce of dpopNonceForm, or false.
+func signerDPoPNonce(answer []byte) (string, bool) {
+	var e struct {
+		Code  string `json:"code"`
+		Nonce string `json:"dpopNonce"`
+	}
+	if json.Unmarshal(answer, &e) != nil || e.Code != sourceDPoPNonceCode || !dpopNonceForm(e.Nonce) {
+		return "", false
+	}
+	return e.Nonce, true
 }
 
 // --- identity ---------------------------------------------------------------

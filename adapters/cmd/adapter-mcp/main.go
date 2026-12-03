@@ -40,6 +40,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	image := fs.String("image", "", "pinned server image, name[:tag]@sha256:<64 hex>; or give a local server command after --, or a remote server's --url")
 	url := fs.String("url", "", "a remote server reached over Streamable HTTP, used as written: https, or http at a loopback address written as one; no user, no query, no fragment")
 	bearer := fs.String("bearer", "", "with --url, the member of the --credentials file sent as Authorization: Bearer")
+	var passthroughHeaders, passthroughSession headerList
+	fs.Var(&passthroughSession, "passthrough-session-header", "with --url: as --passthrough-header, its value sent on every request of the call's own upstream session (ADR-0070); never DPoP")
+	fs.Var(&passthroughHeaders, "passthrough-header", "with --url: an upstream name a call's passthrough value, from the passthroughHeaders member of the request on stdin, is sent under on the tools/call request (ADR-0070); at most twice; never a value on the command line")
 	identityAudience := fs.String("identity-token-audience", "", "with --url, in place of --bearer: the audience of an identity token asked of the platform's metadata server at its fixed address, sent as Authorization: Bearer; the --credentials file holds sealKey alone (ADR-0067)")
 	tokenOnly := fs.Bool("token-only", false, "with --identity-token-audience: obtain the identity token and write it on stdout sealed under the credentials file's sealKey, instead of reading a request; a call is then handed it in "+mcp.SealedTokenVariable)
 	var headers headerList
@@ -84,11 +87,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *image == "" && *url == "" && len(positional) == 0 {
-		fmt.Fprintln(stderr, "usage: adapter-mcp (--image REF@sha256:HEX [-- SERVER ARGS...] | --url https://HOST/PATH [--bearer MEMBER | --identity-token-audience AUDIENCE [--token-only]] [--header NAME=VALUE]... [--ca-file PEM] | [options] -- CMD ARGS...) [--check] [--credentials FILE] [--runtime docker|podman] [--endpoint HOST] [--tools A,B] [--max-output BYTES] [--timeout D]")
+		fmt.Fprintln(stderr, "usage: adapter-mcp (--image REF@sha256:HEX [-- SERVER ARGS...] | --url https://HOST/PATH [--bearer MEMBER | --identity-token-audience AUDIENCE [--token-only]] [--header NAME=VALUE]... [--passthrough-header NAME] [--ca-file PEM] | [options] -- CMD ARGS...) [--check] [--credentials FILE] [--runtime docker|podman] [--endpoint HOST] [--tools A,B] [--max-output BYTES] [--timeout D]")
 		return 2
 	}
 	cfg := mcp.Config{Runtime: *runtime, Image: *image, URL: *url, Bearer: *bearer, IdentityAudience: *identityAudience, Headers: headers, CAFile: *caFile, Credentials: *credentials, Endpoint: *endpoint, MaxOutput: *maxOutput}
 	cfg.Customer = *customer
+	cfg.PassthroughHeaders = []string(passthroughHeaders)
+	cfg.PassthroughSession = []string(passthroughSession)
 	cfg.SandboxPolicy, cfg.SandboxSource, cfg.SandboxWorkspace = *sandboxPolicy, *sandboxSource, *sandboxWorkspace
 	cfg.SandboxEnclosing = *sandboxEnclosing
 	if !*customer && (*sandboxPolicy != "" || *sandboxSource != "" || *sandboxWorkspace != "") {
@@ -187,6 +192,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "adapter-mcp:", err)
 			return 1
 		}
+		// A call's passthrough value, from the request alone (ADR-0070): a
+		// request carrying one for a binding that names no header is
+		// refused, its value quoted nowhere.
+		if len(req.Passthrough) > 0 {
+			if len(cfg.PassthroughHeaders)+len(cfg.PassthroughSession) == 0 {
+				fmt.Fprintln(stderr, "adapter-mcp: request: passthroughHeaders is given and --passthrough-header names no header to send them under")
+				return 1
+			}
+			cfg.PassthroughValues = req.Passthrough
+		}
 		if cfg.CallMeta, err = mcp.TakeCallMeta(os.LookupEnv, os.Unsetenv); err != nil {
 			fmt.Fprintln(stderr, "adapter-mcp:", err)
 			return 1
@@ -194,6 +209,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		envelope, err := mcp.Acquire(ctx, cfg, req)
 		if err != nil {
 			fmt.Fprintln(stderr, "adapter-mcp:", err)
+			// A DPoP nonce challenge's nonce goes on stdout beside its
+			// status, whole, for the gateway to hand the caller.
+			var nonce *mcp.DPoPNonceRequired
+			if errors.As(err, &nonce) {
+				stdout.Write(nonce.Report())
+				return mcp.DPoPNonceStatus
+			}
 			return failed(err)
 		}
 		out = envelope

@@ -73,9 +73,12 @@ const (
 	// many values in few bytes.
 	envSourceValues = "GATEWAY_TEST_SOURCE_VALUES"
 	// The helper exits at once with the stated status, having written
-	// nothing; or it writes the canonical arguments it was given on stdout,
+	// nothing but envSourceReport; or it writes the canonical arguments it was given on stdout,
 	// so a request's own text comes back as the source's output.
-	envSourceExit      = "GATEWAY_TEST_SOURCE_EXIT"
+	envSourceExit = "GATEWAY_TEST_SOURCE_EXIT"
+	// envSourceReport, beside envSourceExit, is written on stdout before
+	// the helper exits with that status: an adapter's report.
+	envSourceReport    = "GATEWAY_TEST_SOURCE_REPORT"
 	envSourceEchoStdin = "GATEWAY_TEST_SOURCE_ECHO_STDIN"
 	// The helper writes the command line it was started with, one word to
 	// a line, to the file named here before anything else it does, so a
@@ -105,7 +108,7 @@ func recordPid(path string, pid int) {
 // longer hands a source its own environment (ADR-0001), so every variable the
 // helper reads is declared here by name and copied at spawn time -- which is
 // what keeps t.Setenv working between acquisitions.
-var helperEnv = []string{envSourceHelper, envSourceReady, envSourceWait, envSourceFail, envSourceEcho, envSourceEnvelope, envSourceBig, envSourceHold, envSourceHolder, envSourceStderr, envSourceFdProbe, envSourceEscape, envSourceHolderPid, envSourceQuiet, envSourceDelay, envSourceParentPid, envSourceValues, envSourceExit, envSourceEchoStdin, envSourceArgv, envSourceStdinFile, envSourceCallMetaFile}
+var helperEnv = []string{envSourceHelper, envSourceReady, envSourceWait, envSourceFail, envSourceEcho, envSourceEnvelope, envSourceBig, envSourceHold, envSourceHolder, envSourceStderr, envSourceFdProbe, envSourceEscape, envSourceHolderPid, envSourceQuiet, envSourceDelay, envSourceParentPid, envSourceValues, envSourceExit, envSourceReport, envSourceEchoStdin, envSourceArgv, envSourceStdinFile, envSourceCallMetaFile}
 
 // A barrier named in the ARGUMENTS rather than the environment. Every helper
 // this process starts inherits the same environment, so an environment-named
@@ -176,6 +179,7 @@ func TestMain(m *testing.M) {
 			_ = os.WriteFile(path, arguments, 0o600)
 		}
 		if status := os.Getenv(envSourceExit); status != "" {
+			os.Stdout.WriteString(os.Getenv(envSourceReport))
 			n, _ := strconv.Atoi(status)
 			os.Exit(n)
 		}

@@ -228,7 +228,14 @@ import (
 // change, adding and removing platform entries, and re-reads the caller
 // identity key file (ADR-0064). An earlier version has SIGHUP as the
 // rotation alone. One key, delegatedScopeRuleVersion, lists 53 below.
-const engineVersion = delegatedScopeRuleVersion
+// Version 54 (passthroughHeaderVersion; passthrough_header.go) adds a
+// remote mcp live server's passthroughHeaders: up to two headers a caller's
+// call carries, which the MCP front and /acquire read and adapter-mcp is
+// handed on stdin and sends on the tools/call request beside the bearer,
+// never recorded (ADR-0070). An
+// earlier version refuses a binding naming it, and a binding without it is
+// called as before.
+const engineVersion = passthroughHeaderVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -239,7 +246,7 @@ const engineVersion = delegatedScopeRuleVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -525,8 +532,12 @@ type operation struct {
 	// headers are NAME=VALUE pairs sent to a remote server on every
 	// request: a read-only header it honours, say, the server's promise.
 	headers []string
-	tools   []string
-	probe   string // a tool a check calls once to reach the platform (mcp)
+	// passthrough is a remote live server's passthroughHeader (ADR-0070):
+	// the header a caller's call carries and the server is sent beside the
+	// bearer; nil for none.
+	passthrough []passthroughHeader
+	tools       []string
+	probe       string // a tool a check calls once to reach the platform (mcp)
 	// probeFailure is text the probe's answer begins with when the
 	// platform was not reached, for a server that answers its own failure
 	// as ordinary text.
@@ -1883,7 +1894,7 @@ var (
 // a platform's credentials name a file for; and each header NAME=VALUE of
 // a name an operator may fix.
 func parseRemoteServer(server *vObject, name string, o *operation) error {
-	if err := exactlyMembers(server, map[string]bool{"url": true, "bearer": true, "headers": false}, "operation "+name+" server"); err != nil {
+	if err := exactlyMembers(server, map[string]bool{"url": true, "bearer": true, "headers": false, "passthroughHeaders": false}, "operation "+name+" server"); err != nil {
 		return err
 	}
 	var err error
@@ -1922,6 +1933,11 @@ func parseRemoteServer(server *vObject, name string, o *operation) error {
 				return fmt.Errorf("operation %s: server.headers names %s, which is not one an operator fixes", name, header)
 			}
 			o.headers = append(o.headers, string(pair))
+		}
+	}
+	if v, present := server.get("passthroughHeaders"); present {
+		if o.passthrough, err = parsePassthroughHeaders(v, name, o.headers); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -2033,7 +2049,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if len(b.live.command) > 0 {
 				argv = append(append(argv, "--"), b.live.command...)
 			}
-			sources[p.name+"/live"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", binding: p.binding, tools: b.live.tools, check: check, endpoint: b.live.url, descriptorProvenance: platformProvenance(p, b, "live"), approval: approvalOf(p, b.live), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.live), grant: grant, scope: p.scope, notRetained: p.notRetained, tokenStep: p.tokenStep != nil}
+			sources[p.name+"/live"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", binding: p.binding, tools: b.live.tools, check: check, endpoint: b.live.url, descriptorProvenance: platformProvenance(p, b, "live"), approval: approvalOf(p, b.live), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.live), grant: grant, scope: p.scope, notRetained: p.notRetained, tokenStep: p.tokenStep != nil, passthrough: b.live.passthrough}
 		}
 		// The write operation, for a platform that allows writes: the
 		// executor is adapter-mcp on the binding's write server with the
@@ -2174,6 +2190,15 @@ func mcpServerArgv(adapter string, op operation, credentials, runtime, endpoint,
 		argv := []string{adapter, "--url=" + op.url, "--credentials=" + credentials, "--bearer=" + op.bearer}
 		for _, h := range op.headers {
 			argv = append(argv, "--header="+h)
+		}
+		// The header's name alone: its value is a call's, handed in on
+		// stdin (ADR-0070), never on a command line.
+		for _, h := range op.passthrough {
+			flag := "--passthrough-header="
+			if h.session {
+				flag = "--passthrough-session-header="
+			}
+			argv = append(argv, flag+h.upstream)
 		}
 		return append(append(argv, "--tools="+strings.Join(op.tools, ",")), extra...)
 	}
@@ -3229,6 +3254,9 @@ func resolveEngineConfig(cfg *engineConfig, account func(name string) (int, stri
 			return nil, fmt.Errorf("platform %s: %v", p.name, err)
 		}
 		if err := tokenStepMatch(*p, b); err != nil {
+			return nil, fmt.Errorf("platform %s: %v", p.name, err)
+		}
+		if err := passthroughMatch(b, cfg.version, cfg.identity != nil); err != nil {
 			return nil, fmt.Errorf("platform %s: %v", p.name, err)
 		}
 		if err := gcpAssetPlatformMatch(*p, b, cfg.version); err != nil {
