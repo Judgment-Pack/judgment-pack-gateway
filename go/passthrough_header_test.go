@@ -342,6 +342,27 @@ func TestTheFrontRelaysPassthroughValuesBesideTheBearer(t *testing.T) {
 	f.front = httptest.NewServer(f.server.httpHandler())
 	t.Cleanup(f.front.Close)
 	sid := f.open(t)
+	// The listing names the headers of each tool of the passing binding, and
+	// nothing of the kind for another tool or the seal.
+	_, _, listed := f.call(t, http.MethodPost, sid, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, nil)
+	lres, _ := listed["result"].(map[string]any)
+	ltools, _ := lres["tools"].([]any)
+	metas := map[string]string{}
+	for _, raw := range ltools {
+		entry, _ := raw.(map[string]any)
+		meta, _ := entry["_meta"].(map[string]any)
+		pt, _ := json.Marshal(meta["passthrough"])
+		metas[fmt.Sprint(entry["name"])] = string(pt)
+	}
+	wantMeta := `{"headers":[{"name":"X-Subject-Token","on":"call","upstreamName":"X-Subject-Token","whenAbsent":"refuse"},{"name":"X-Upstream-Dpop","on":"call","upstreamName":"DPoP","whenAbsent":"omit"}]}`
+	if metas["screen.lookup"] != wantMeta || metas["engine.seal"] != "null" {
+		t.Fatalf("the listing's passthrough: %v", metas)
+	}
+	for name, m := range metas {
+		if strings.HasPrefix(name, "screen.") != (m == wantMeta) || !strings.HasPrefix(name, "screen.") && m != "null" {
+			t.Fatalf("%s lists a passthrough: %s", name, m)
+		}
+	}
 	call := func(tool string, headers map[string]string) (int, map[string]any, string) {
 		t.Helper()
 		_ = os.Remove(stdinFile)
@@ -615,5 +636,30 @@ func TestWithPassthroughKeepsTheCanonicalBytes(t *testing.T) {
 		if _, ok := request[passthroughStdinMember]; !ok {
 			t.Fatalf("no member: %s", out)
 		}
+	}
+}
+
+// TestTheListingNamesThePassthroughURL: a tool whose binding passes headers
+// through is listed with its server's url, the htu a DPoP proof is made
+// for, beside the headers; a tool of a binding passing none is not.
+func TestTheListingNamesThePassthroughURL(t *testing.T) {
+	tool := mcpTool{name: "screen.lookup", platform: "screen", tool: "lookup", taxonomy: ToolTaxonomy{Operation: "read", Effect: "read-external"}, passthrough: passthroughArray(ptEntries()), passthroughURL: "https://upstream-api.example/mcp"}
+	out, err := listingEntry(tool, nil, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if err := json.Unmarshal(out, &entry); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"headers":[{"name":"X-Subject-Token","on":"call","upstreamName":"X-Subject-Token","whenAbsent":"refuse"},{"name":"X-Upstream-Dpop","on":"call","upstreamName":"DPoP","whenAbsent":"omit"}],"url":"https://upstream-api.example/mcp"}`
+	if string(entry.Meta["passthrough"]) != want {
+		t.Fatalf("listed %s", entry.Meta["passthrough"])
+	}
+	plain, err := listingEntry(mcpTool{name: "screen.lookup", platform: "screen", tool: "lookup", taxonomy: ToolTaxonomy{Operation: "read", Effect: "read-external"}}, nil, -1)
+	if err != nil || strings.Contains(string(plain), "passthrough") {
+		t.Fatalf("a tool passing nothing: %s %v", plain, err)
 	}
 }

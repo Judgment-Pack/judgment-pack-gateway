@@ -97,8 +97,8 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
    binding's `server.url` exactly as configured: scheme, host and path, with no query or fragment
    (`EndpointProblem`). The receipt records that URL as the acquisition's endpoint. Its `htm` is
    POST: `tools/call` is one POST to that URL, with no rewrite (`post`, `adapters/mcphttp/client.go`).
-   A client learns the URL from the operator, or from the endpoint of an earlier receipt of that
-   tool. The token passes unchanged, so its `ath` holds. The client-side name of a proof is never
+   A client learns the URL from the tool's `tools/list` entry (decision 12), from the operator, or
+   from the endpoint of an earlier receipt of that tool. The token passes unchanged, so its `ath` holds. The client-side name of a proof is never
    `DPoP`, which at the front is a delegated call's own proof (ADR-0069). The binding maps a name of
    its own, such as `X-Upstream-DPoP`, to upstream `DPoP`. So a delegation's proof and a passthrough
    proof cannot be confused.
@@ -124,6 +124,14 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
     such as initialize under `on: "call"` or a call whose `"omit"` header was absent, is the
     binding's as before (exit 5, the token dropped). A binding token the upstream truly stopped
     honouring is then replaced at its stated expiry, or by the next call that carries no value.
+12. **The listing names it.** From v0.44.0, each `tools/list` entry of a tool whose binding passes
+    headers through carries `_meta.passthrough`: `headers`, one `{name, upstreamName, whenAbsent,
+    on}` per configured entry in configured order, and `url`, the binding's `server.url`. A client
+    so learns which headers to send and the `htu` to make a proof for, without asking the operator.
+    The url is the endpoint the tool's receipts already name, and a scoped caller is listed only
+    the tools it reaches (ADR-0041), so the listing tells a caller nothing a call would not. It
+    grants nothing and is no part of a receipt. Another tool's entry, and the seal tool's, carry no
+    `passthrough` member, byte for byte as before.
 
 ### Answers to the review questions
 

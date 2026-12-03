@@ -323,3 +323,28 @@ func (s *mcpServer) readPassthrough(tool mcpTool, given map[string][]string) ([]
 	}
 	return passed, nil
 }
+
+// passthroughURLOf is an operation's server.url where it passes headers
+// through, "" where it passes none.
+func passthroughURLOf(o *operation) string {
+	if o == nil || len(o.passthrough) == 0 {
+		return ""
+	}
+	return o.url
+}
+
+// whenAbsentText is the entry's whenAbsent as configured.
+func (h passthroughHeader) whenAbsentText() string {
+	if h.refuseWhenAbsent {
+		return "refuse"
+	}
+	return "omit"
+}
+
+// onText is the entry's on as configured.
+func (h passthroughHeader) onText() string {
+	if h.session {
+		return "session"
+	}
+	return "call"
+}
