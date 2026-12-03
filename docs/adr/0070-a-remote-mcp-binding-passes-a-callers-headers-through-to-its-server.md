@@ -53,10 +53,11 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
    the name the adapter sends. Each is an RFC 9110 token of 1 to 64 bytes. No name is given twice,
    and no `upstreamName` is a `server.headers` name. `name` may not be a header the gateway reads for
    itself: Authorization, Proxy-Authorization, Cookie, DPoP, Delegation-Authorization,
-   Delegation-Chain, Gateway-Session, Gateway-Instance, Origin, any `Mcp-*`, Forwarded, the
-   `X-Forwarded-*` headers, or the transport's. `upstreamName` may not be a header the adapter's
-   client writes or a credential's (`reservedHeaders`, `adapters/mcp/remote.go:70`). DPoP is allowed
-   there.
+   Delegation-Chain, Gateway-Session, Gateway-Instance, Origin, any `Mcp-*`, Forwarded, any
+   `X-Forwarded-*`, X-Real-IP, Via, or the transport's (Connection, Transfer-Encoding, Host, TE,
+   Trailer, Upgrade, Keep-Alive, Proxy-Connection, Expect). `upstreamName` may not be a header the
+   adapter's client writes or a credential's (`reservedHeaders`, `adapters/mcp/remote.go:70`), nor
+   one of the transport's just named, which the client drops or refuses. DPoP is allowed there.
 3. **Absence.** With `whenAbsent: "refuse"`, a call without the header is refused at the front and at
    the signer before anything runs. With `"omit"`, the call is made without it.
 4. **Request scope.** `on: "call"`, the default, sends the header on the one upstream POST that
@@ -71,8 +72,10 @@ signer has no seal key (ADR-0027). Option 3 does not carry a per-call value.
    commitment is over the body and does not cover headers (`refusalCommitment`,
    `go/refusal_journal.go:200`). The signer reads the client-side names that the admitted sources
    name. It hands the values to the adapter on stdin, in the request's `passthroughHeaders` member
-   (`[{"name": UPSTREAM, "value": V}]`), beside the canonical arguments the receipt digests, which
-   are unchanged (`withPassthrough`). The adapter's command line carries the upstream names alone
+   (`[{"name": UPSTREAM, "value": V}]`), beside the canonical arguments the receipt digests. The member is
+   spliced in ahead of the canonical bytes, which stay byte for byte as they were, so the
+   acquisition's statement and every commitment are those of a call that passes nothing
+   (`withPassthrough`; a re-encoding would escape `<`, `>` and `&`). The adapter's command line carries the upstream names alone
    (`--passthrough-header` or `--passthrough-session-header`). A body that itself names
    `passthroughHeaders` in an mcp request's arguments is refused at the signer.
 6. **Values.** Each value is 8 to 8192 bytes of visible ASCII (VCHAR, 0x21 to 0x7E) with no quote,
