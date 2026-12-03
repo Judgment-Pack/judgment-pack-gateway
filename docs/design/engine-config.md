@@ -3629,8 +3629,10 @@ sends with a call, which the gateway passes through to the server beside the bin
   `server.headers`.
 - `name` may not be one the gateway reads for itself: Authorization, Proxy-Authorization, Cookie,
   DPoP, Delegation-Authorization, Delegation-Chain, Gateway-Session, Gateway-Instance, Origin, any
-  `Mcp-*`, Forwarded, `X-Forwarded-*`, or a transport header. `upstreamName` may not be one the
-  adapter writes or a credential's. DPoP is allowed there.
+  `Mcp-*`, Forwarded, any `X-Forwarded-*`, X-Real-IP, Via, or a transport header (Connection,
+  Transfer-Encoding, Host, TE, Trailer, Upgrade, Keep-Alive, Proxy-Connection, Expect).
+  `upstreamName` may not be one the adapter writes, a credential's, or a transport header. DPoP is
+  allowed there.
 - `whenAbsent` is `"refuse"` (a call without the header is refused at the front and at `/acquire`)
   or `"omit"` (the call is made without it).
 - `on` is `"call"` (the default: the header goes on the `tools/call` request alone) or `"session"`

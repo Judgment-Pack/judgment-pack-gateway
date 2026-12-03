@@ -534,3 +534,86 @@ func TestADPoPNonceReportIsReadInItsFormAlone(t *testing.T) {
 		}
 	}
 }
+
+// A caller that does not reach a source is refused for its reach before its
+// passthrough header is looked at (v0.43.0's clean room): the header absent
+// or off its form, the answer is the one a binding without passthrough
+// gives, so the refusal says nothing of the source or of the header it
+// needs. At the signer, then at the front.
+func TestReachIsHeldBeforeThePassthroughHeader(t *testing.T) {
+	service, server := testService(t)
+	stdinFile := filepath.Join(t.TempDir(), "stdin")
+	t.Setenv(envSourceEnvelope, callRefEnvelope)
+	t.Setenv(envSourceStdinFile, stdinFile)
+	service.sources["scoped/live"] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, shape: "mcp", endpoint: "https://upstream-api.example/mcp", scope: callerScopeA, passthrough: ptEntries()}
+	service.sources["bare/live"] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, shape: "mcp", endpoint: "https://upstream-api.example/mcp", scope: callerScopeA}
+	ask := func(source string, headers ...string) (int, string) {
+		body := `{"session":"pt-r","source":"` + source + `","scope":"` + callerScopeB + `","arguments":{"tool":"read","arguments":{}}}`
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/acquire", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for i := 0; i < len(headers); i += 2 {
+			req.Header.Add(headers[i], headers[i+1])
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, strings.ReplaceAll(string(raw), source, "SOURCE")
+	}
+	wantCode, want := ask("bare/live")
+	if wantCode != http.StatusBadRequest || !strings.Contains(want, scopeRefusal) {
+		t.Fatalf("the bare binding: %d %s", wantCode, want)
+	}
+	for _, headers := range [][]string{nil, {"X-Subject-Token", "short"}, {"X-Subject-Token", ptSubject, "X-Subject-Token", ptSubject}} {
+		if code, got := ask("scoped/live", headers...); code != wantCode || got != want {
+			t.Fatalf("headers %q: %d %s, want %d %s", headers, code, got, wantCode, want)
+		}
+	}
+
+	f := scopedMCPFixtureWith(t, mcpConfig{scopeFromCaller: true}, "", func(b map[string]binding) {
+		bb := b["b"]
+		live := *bb.live
+		live.passthrough = ptEntries()
+		bb.live = &live
+		b["b"] = bb
+	})
+	f.token = tokenFor(t, f.issuer, subjectA, []any{callerScopeA})
+	sid := f.open(t)
+	started := f.service.started.Load()
+	for i, headers := range []map[string]string{nil, {"X-Subject-Token": "short"}} {
+		_, _, body := f.call(t, http.MethodPost, sid, toolCall(20+i, "b.lookup", `{}`, ""), headers)
+		if got := rpcErrorOf(t, body); got != "unknown tool: b.lookup" {
+			t.Fatalf("the front, headers %v: %s", headers, got)
+		}
+	}
+	if f.service.started.Load() != started {
+		t.Fatal("a source started for a tool the caller does not reach")
+	}
+}
+
+// The adapter's stdin for a call that passes values through holds the
+// canonical arguments byte for byte, so the statement written from them is
+// the one a call without passthrough has (v0.43.0's clean room).
+func TestWithPassthroughKeepsTheCanonicalBytes(t *testing.T) {
+	for _, canonical := range []string{`{"arguments":{"q":"<a&b>\u2028"},"tool":"search"}`, `{}`} {
+		out, err := withPassthrough([]byte(canonical), []passedHeader{{upstream: "X-Subject-Token", value: "a<b&c>d" + ptSubject}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request map[string]json.RawMessage
+		if err := json.Unmarshal(out, &request); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		if !strings.HasSuffix(string(out), canonical[1:]) || strings.Contains(string(out), `\u0026`) || strings.Contains(string(out), `\u003c`) {
+			t.Fatalf("%s from %s", out, canonical)
+		}
+		if _, ok := request[passthroughStdinMember]; !ok {
+			t.Fatalf("no member: %s", out)
+		}
+	}
+}

@@ -42,6 +42,13 @@ func scopedMCPFixture(t *testing.T, form mcpConfig) *mcpFixture {
 // version ("" none).
 func scopedMCPFixtureAt(t *testing.T, form mcpConfig, version string) *mcpFixture {
 	t.Helper()
+	return scopedMCPFixtureWith(t, form, version, nil)
+}
+
+// scopedMCPFixtureWith is scopedMCPFixtureAt with its bindings changed by
+// edit (nil, none) before the server is declared.
+func scopedMCPFixtureWith(t *testing.T, form mcpConfig, version string, edit func(map[string]binding)) *mcpFixture {
+	t.Helper()
 	t.Setenv(envSourceHelper, "1")
 	t.Setenv(envSourceEchoStdin, "1")
 	root := t.TempDir()
@@ -75,6 +82,9 @@ func scopedMCPFixtureAt(t *testing.T, form mcpConfig, version string) *mcpFixtur
 		"a":     {platform: "a", live: live(), write: &operation{shape: "mcp", tools: []string{"update"}}},
 		"b":     {platform: "b", live: live()},
 		"plain": {platform: "plain", live: live()},
+	}
+	if edit != nil {
+		edit(bindings)
 	}
 	server, err := newDeclaredMCPTestServer(t, cfg, bindings, &id, "")
 	if err != nil {

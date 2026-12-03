@@ -13,6 +13,7 @@ package main
 // arguments and outside what the receipt digests.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,14 +70,21 @@ const (
 var passthroughReserved = map[string]bool{
 	"gateway-session": true, "gateway-instance": true, "dpop": true, "delegation-authorization": true, "delegation-chain": true,
 	"origin": true, "te": true, "trailer": true, "upgrade": true, "keep-alive": true, "proxy-connection": true, "expect": true,
-	"forwarded": true, "x-forwarded-for": true, "x-forwarded-host": true, "x-forwarded-proto": true,
+	"forwarded": true, "x-real-ip": true, "via": true, "connection": true, "transfer-encoding": true, "host": true,
 }
 
 // passthroughNameReserved is whether a client-side name is not one a
 // passthrough header may take.
 func passthroughNameReserved(name string) bool {
 	lower := strings.ToLower(name)
-	return reservedRemoteHeaders[lower] || passthroughReserved[lower] || strings.HasPrefix(lower, "mcp-")
+	return reservedRemoteHeaders[lower] || passthroughReserved[lower] || strings.HasPrefix(lower, "mcp-") || strings.HasPrefix(lower, "x-forwarded-")
+}
+
+// passthroughHopByHop are the names the transport owns, end to end or hop
+// by hop, that no upstream name may take: the client drops or refuses them.
+var passthroughHopByHop = map[string]bool{
+	"te": true, "trailer": true, "upgrade": true, "keep-alive": true, "proxy-connection": true, "expect": true,
+	"connection": true, "transfer-encoding": true, "host": true,
 }
 
 // passthroughUpstreamReserved is whether an upstream name is one the
@@ -84,7 +92,7 @@ func passthroughNameReserved(name string) bool {
 // reservedRemoteHeaders): DPoP is not among them.
 func passthroughUpstreamReserved(name string) bool {
 	lower := strings.ToLower(name)
-	return reservedRemoteHeaders[lower] || strings.HasPrefix(lower, "mcp-")
+	return reservedRemoteHeaders[lower] || passthroughHopByHop[lower] || strings.HasPrefix(lower, "mcp-")
 }
 
 // passthroughValueProblem is whether v is not a value a call may pass
@@ -266,8 +274,11 @@ func passthroughEntries(a [passthroughMaxEntries]passthroughHeader) []passthroug
 
 // withPassthrough is the adapter's stdin for a call that passes values
 // through: the canonical arguments with passthroughStdinMember added, each
-// value under its upstream name. The canonical arguments themselves, which
-// the receipt digests, are untouched.
+// value under its upstream name. The member is spliced in ahead of the
+// canonical bytes, which stay byte for byte what they were: the statement
+// the adapter writes from them, and the receipt's commitments, are the same
+// as for a call that passes nothing (a re-encoding would escape <, > and &;
+// v0.43.0's clean room).
 func withPassthrough(canonicalArgs []byte, passed []passedHeader) ([]byte, error) {
 	var request map[string]json.RawMessage
 	if err := json.Unmarshal(canonicalArgs, &request); err != nil || request == nil {
@@ -284,17 +295,27 @@ func withPassthrough(canonicalArgs []byte, passed []passedHeader) ([]byte, error
 	for _, p := range passed {
 		entries = append(entries, entry{Name: p.upstream, Value: p.value})
 	}
-	encoded, err := json.Marshal(entries)
-	if err != nil {
+	var encoded bytes.Buffer
+	enc := json.NewEncoder(&encoded)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(entries); err != nil {
 		return nil, err
 	}
-	request[passthroughStdinMember] = encoded
-	return json.Marshal(request)
+	trimmed := bytes.TrimSpace(canonicalArgs)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return nil, errors.New("a passthrough header goes with a request of an mcp source, an object")
+	}
+	out := append([]byte(`{"`+passthroughStdinMember+`":`), bytes.TrimSpace(encoded.Bytes())...)
+	if rest := bytes.TrimSpace(trimmed[1:]); len(rest) > 0 && rest[0] != '}' {
+		out = append(out, ',')
+	}
+	return append(out, trimmed[1:]...), nil
 }
 
 // readPassthrough holds a call to its tool's passthrough headers, as the
 // signer holds it (passthroughFrom): none for a call that passes none. The
-// seal tool names none, so a passthrough header on its call is refused.
+// seal tool names none, so a passthrough header on its call is ignored, as
+// any header its binding does not name is (ADR-0070).
 func (s *mcpServer) readPassthrough(tool mcpTool, given map[string][]string) ([]passedHeader, *jsonrpcError) {
 	passed, err := passthroughFrom(passthroughEntries(tool.passthrough), given, "tool "+tool.name)
 	if err != nil {
