@@ -42,11 +42,11 @@ func TestAnEmptyFirstSeriesDoesNotHideASeriesUnderAnotherKey(t *testing.T) {
 	keys := []reachedKey{{keyID: keyIDFor(own), key: own}}
 	receipt := func(key ed25519.PublicKey) []byte { return []byte(`{"keyId":"` + keyIDFor(key) + `"}`) }
 	space := seriesStandIn{names: []string{"a-empty", "b-other"}, entries: map[string][][]byte{"b-other": {receipt(other)}}}
-	if err := heldUnderAnotherKey(nil, keys, own, space); err == nil || !strings.Contains(err.Error(), "the store holds a receipt that is under key id "+keyIDFor(other)) {
+	if err := heldUnderAnotherKey(nil, keys, own, space, nil); err == nil || !strings.Contains(err.Error(), "the store holds a receipt that is under key id "+keyIDFor(other)) {
 		t.Fatalf("an empty first series hid a series under another key: %v", err)
 	}
 	space.entries["b-other"] = [][]byte{receipt(own)}
-	if err := heldUnderAnotherKey(nil, keys, own, space); err != nil {
+	if err := heldUnderAnotherKey(nil, keys, own, space, nil); err != nil {
 		t.Fatalf("an empty first series and one under the gateway's key: %v", err)
 	}
 }

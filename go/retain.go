@@ -583,7 +583,7 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	if err != nil {
 		return out, unlocked, err
 	}
-	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts()); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts(), fsAdmissions(cfg.store)); err != nil {
 		return out, unlocked, err
 	}
 	// the operator journal, its staged entry settled before the call's own

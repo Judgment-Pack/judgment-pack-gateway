@@ -259,7 +259,7 @@ func removeArtifact(o removeArtifactOptions, stamp func() string) (out removalOu
 	}
 	// history under a key the walk did not reach -- a store a key service
 	// signs for, given here the seed by --seed -- is refused (ADR-0050)
-	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: o.store}).receipts()); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: o.store}).receipts(), fsAdmissions(o.store)); err != nil {
 		return out, unlocked, err
 	}
 	if o.journal, err = beginOperatorJournal(o.store, o.registry, o.engineVersion, key, walk.keys, stamp); err != nil {

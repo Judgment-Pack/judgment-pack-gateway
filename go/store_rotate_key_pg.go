@@ -287,7 +287,7 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 	// the key rotated from is the key in force: nothing in the registry,
 	// and no session's first receipt, is under a key the walk did not
 	// reach, read in every row scope under its row security
-	if err := heldUnderAnotherKey(data, walk.keys, from.public, nil); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, from.public, nil, nil); err != nil {
 		return failed(err)
 	}
 	ids, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers ORDER BY identifier`)
@@ -315,7 +315,13 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
 		return failed(err)
 	}
-	if err := firstsUnderAnotherKey(firsts, walk.keys, from.public); err != nil {
+	// a first receipt under a short-lived key is held to the admissions of
+	// no scope, read in the same transaction (ADR-0068)
+	admissions, err := pgAdmissionsTx(tx)
+	if err != nil {
+		return failed(err)
+	}
+	if err := firstsUnderAnotherKey(firsts, walk.keys, from.public, admissions); err != nil {
 		return failed(err)
 	}
 	for _, f := range firsts {

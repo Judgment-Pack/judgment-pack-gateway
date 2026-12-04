@@ -86,7 +86,7 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 			if err != nil {
 				return err
 			}
-			if err := heldUnderAnotherKey(data, walk.keys, key.public, kind.receipts()); err != nil {
+			if err := heldUnderAnotherKey(data, walk.keys, key.public, kind.receipts(), kindAdmissions(kind)); err != nil {
 				return err
 			}
 			// a continuation stamped before the last rotation of the history

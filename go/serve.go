@@ -489,7 +489,7 @@ func newGatewayServiceSigned(storeRoot string, seed []byte, sig signer, authorit
 	if err != nil {
 		return nil, err
 	}
-	if err := holdStoreUnderKey(st, reg); err != nil {
+	if err := holdStoreUnderKey(st, reg, fsAdmissions(storeRoot)); err != nil {
 		return nil, err
 	}
 	return newServiceAround(st, reg, storeRoot, registryPath, authority, sources), nil
@@ -613,7 +613,10 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 	if err != nil {
 		return nil, err
 	}
-	if err := holdStoreUnderKey(st, reg); err != nil {
+	// the kind's admissions, read once for the rows of no scope and every
+	// scope's view: one instance's ring admits for them all (ADR-0068 §8)
+	admissions := kindAdmissions(kind)
+	if err := holdStoreUnderKey(st, reg, admissions); err != nil {
 		return nil, err
 	}
 	g := newServiceAround(st, reg, "", "", authority, sources)
@@ -634,7 +637,7 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 		// each scope's series are held to the key as the rows of no scope
 		// are: a view's receipts are its scope's alone (ADR-0050)
 		for _, scope := range slices.Sorted(maps.Keys(g.scoped)) {
-			if err := holdStoreUnderKey(g.scoped[scope], reg); err != nil {
+			if err := holdStoreUnderKey(g.scoped[scope], reg, admissions); err != nil {
 				return nil, fmt.Errorf("scope %s: %w", scope, err)
 			}
 		}
@@ -833,9 +836,10 @@ func (g *gatewayService) bindLifetime(parent context.Context) {
 // holdStoreUnderKey refuses a store whose receipts are under a key the
 // registry's walk did not reach, whether a key service or the seed signs
 // (ADR-0050): a store a key service signed for, started under the seed, is
-// refused as the reverse is.
-func holdStoreUnderKey(st *store, reg *registryWriter) error {
-	return heldUnderAnotherKey(nil, reg.startKeys, st.signing.key().public, st.receipts)
+// refused as the reverse is. A first receipt under a short-lived key is
+// held to admissions, the store's admissions by its kind (ADR-0068).
+func holdStoreUnderKey(st *store, reg *registryWriter, admissions admissionLoader) error {
+	return heldUnderAnotherKey(nil, reg.startKeys, st.signing.key().public, st.receipts, admissions)
 }
 
 // envGroupAnchor and anchorArg together select the anchor mode of this

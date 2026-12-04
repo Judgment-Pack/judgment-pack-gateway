@@ -354,7 +354,7 @@ func beginPgOwnerRemoval(dsn pgDSN, roles pgRoles, timeout time.Duration, priv *
 	}
 	// the seed signs here: a registry holding records under a key the walk
 	// did not reach, a key service's among them, is refused (ADR-0050)
-	if err := heldUnderAnotherKey(data, r.walk.keys, priv.public, nil); err != nil {
+	if err := heldUnderAnotherKey(data, r.walk.keys, priv.public, nil, nil); err != nil {
 		return nil, r.fail(err)
 	}
 	file, next, err := pgRemovalFile(r.tx)

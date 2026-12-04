@@ -104,6 +104,16 @@ The receipt passes order 3 only through an admission that loads, names its `keyI
 - **Both verifiers.** `gateway verify` (`go/receipt_admission.go`) and verify-ts
   (`verify-ts/src/admission.ts`) both read `<root>/key-admissions.jsonl`. The corpus cases
   `corpus/v3/stores/v3-admission-*` hold both to the same verdicts.
+- **At start, and in the commands that hold a store to its key (ADR-0050).** The check that
+  refuses a store whose series begins with a receipt under a key the walk did not reach reads that
+  first receipt through the store's admissions, by the same rule: it is the store's own only where
+  an admission loads under the keys the walk reached, names the receipt's `keyId` as
+  `admittedKeyId`, and covers the receipt's `servedAt`. No clock is read, so a gateway that scales
+  to zero starts again over receipts whose windows have ended. Each kind is read by its own loader:
+  the filesystem kind's `key-admissions.jsonl`, the PostgreSQL kind's documents of no scope, which
+  every scope's view shares (`gateway store rotate-key` reads them in its own transaction). Any
+  other `keyId` the walk did not reach refuses with the same message as before, and a registry
+  record is never read through an admission (#676).
 
 ### 4. Where an admission is stored and sent
 

@@ -242,7 +242,7 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	// the key in force signs here: a registry holding records under a key
 	// the walk did not reach, the seed's or a key service's, is refused
 	// (ADR-0050)
-	if err := heldUnderAnotherKey(data, walk.keys, priv.public, nil); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, priv.public, nil, nil); err != nil {
 		return failed(err)
 	}
 	file, next, err := pgRemovalFile(tx)

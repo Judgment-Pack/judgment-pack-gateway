@@ -464,7 +464,7 @@ func newRegistryWriterOnWith(log appendLog, name string, seed []byte, signing *s
 	// history as well: a record under a key no rotation leads from to it
 	// refuses the start, so a store a key service signed for does not take
 	// the seed's records, nor the seed's a key service's, without a rotation
-	if err := heldUnderAnotherKey(existing, walk.keys, own.key, nil); err != nil {
+	if err := heldUnderAnotherKey(existing, walk.keys, own.key, nil, nil); err != nil {
 		return nil, fmt.Errorf("registry %s: %w", name, err)
 	}
 	w := &registryWriter{

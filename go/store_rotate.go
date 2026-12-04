@@ -267,7 +267,7 @@ func storeRotate(o sealOpenOptions, newStore, newRegistry string, stamp func() s
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := heldUnderAnotherKey(data, walk.keys, pub, newFsKind(fsLayout{store: o.store}).receipts()); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, pub, newFsKind(fsLayout{store: o.store}).receipts(), fsAdmissions(o.store)); err != nil {
 		return nil, nil, err
 	}
 	marks := fsSealOpenStore{o.store}.forwarding()

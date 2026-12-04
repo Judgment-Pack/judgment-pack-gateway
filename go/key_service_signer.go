@@ -476,7 +476,14 @@ func commandSigner(version, expected, alg string, seed []byte) (signer, error) {
 // whether own is a key service's or the seed's. A gateway moved from
 // its seed to a key service, or to another key version, signs once a
 // rotation to its key is recorded, and not before. receipts may be nil.
-func heldUnderAnotherKey(registry []byte, keys []reachedKey, own ed25519.PublicKey, receipts indexedSpace) error {
+//
+// A series' first receipt under a short-lived key is the store's own where
+// admissions, the loader of the admissions the same store keeps by its own
+// kind, admits that key at the receipt's servedAt (ADR-0068): see
+// firstUnderAnotherKey. admissions is nil where receipts is, and a nil
+// loader admits nothing. A registry record is never read through an
+// admission: an admitted key signs receipts alone.
+func heldUnderAnotherKey(registry []byte, keys []reachedKey, own ed25519.PublicKey, receipts indexedSpace, admissions admissionLoader) error {
 	reached := func(keyID string) bool { return keyReached(keys, keyID) }
 	refuse := func(what, keyID string) error { return underAnotherKey(what, keyID, own) }
 	for _, line := range bytes.Split(registry, []byte("\n")) {
@@ -501,7 +508,7 @@ func heldUnderAnotherKey(registry []byte, keys []reachedKey, own ed25519.PublicK
 		if err != nil {
 			return fmt.Errorf("the store's sessions could not be read to find the key their receipts are under, and nothing was signed: %w", err)
 		}
-		return firstsUnderAnotherKey(firsts, keys, own)
+		return firstsUnderAnotherKey(firsts, keys, own, admissions)
 	}
 	series, err := receipts.listSeries()
 	if err != nil {
@@ -527,8 +534,8 @@ func heldUnderAnotherKey(registry []byte, keys []reachedKey, own ed25519.PublicK
 		if err != nil {
 			return unread(s, err)
 		}
-		if keyID := receiptKeyID(data); keyID != "" && !reached(keyID) {
-			return refuse("store holds a receipt that", keyID)
+		if err := firstUnderAnotherKey(data, keys, own, admissions); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -536,14 +543,36 @@ func heldUnderAnotherKey(registry []byte, keys []reachedKey, own ed25519.PublicK
 
 // firstsUnderAnotherKey is heldUnderAnotherKey's judgment of the first
 // receipt of each series, read already: one under a key id the walk did not
-// reach refuses, as at the start.
-func firstsUnderAnotherKey(firsts []seriesFirst, keys []reachedKey, own ed25519.PublicKey) error {
+// reach, and no admission admits, refuses, as at the start.
+func firstsUnderAnotherKey(firsts []seriesFirst, keys []reachedKey, own ed25519.PublicKey, admissions admissionLoader) error {
 	for _, f := range firsts {
-		if keyID := receiptKeyID(f.data); keyID != "" && !keyReached(keys, keyID) {
-			return underAnotherKey("store holds a receipt that", keyID, own)
+		if err := firstUnderAnotherKey(f.data, keys, own, admissions); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// firstUnderAnotherKey is the refusal of a series' first receipt, data,
+// under a key id the walk did not reach; nil where the walk reached it, or
+// the receipt names none. A key id the walk did not reach is still the
+// store's own where it is a short-lived key the store's admissions admit
+// (ADR-0068, SPEC.md §3g): an admission that loads under the keys the walk
+// reached, names that key id as admittedKeyId, and whose window covers the
+// receipt's own servedAt. No clock is read, so a store started again after
+// its windows ended is judged as it was written. Any other key id refuses
+// as before.
+func firstUnderAnotherKey(data []byte, keys []reachedKey, own ed25519.PublicKey, admissions admissionLoader) error {
+	keyID, servedAt := receiptKeyAndServedAt(data)
+	if keyID == "" || keyReached(keys, keyID) {
+		return nil
+	}
+	if admissions != nil {
+		if _, admitted := admissions(keys).covering(keyID, servedAt); admitted {
+			return nil
+		}
+	}
+	return underAnotherKey("store holds a receipt that", keyID, own)
 }
 
 // keyReached is whether keyID names one of the keys a walk reached.
@@ -564,12 +593,19 @@ func underAnotherKey(what, keyID string, own ed25519.PublicKey) error {
 // receiptKeyID is the keyId a receipt's bytes name, "" where they are not
 // one JSON object naming one.
 func receiptKeyID(data []byte) string {
+	keyID, _ := receiptKeyAndServedAt(data)
+	return keyID
+}
+
+// receiptKeyAndServedAt are the keyId and the servedAt a receipt's bytes
+// name, each "" where they are not one JSON object naming it.
+func receiptKeyAndServedAt(data []byte) (keyID, servedAt string) {
 	v, err := parseJSON(data)
 	if obj, ok := v.(*vObject); err == nil && ok {
-		keyID, _ := memberString(obj, "keyId")
-		return keyID
+		keyID, _ = memberString(obj, "keyId")
+		servedAt, _ = memberString(obj, "servedAt")
 	}
-	return ""
+	return keyID, servedAt
 }
 
 // seriesFirst is a series' first entry, the lowest of its names, sorted as
