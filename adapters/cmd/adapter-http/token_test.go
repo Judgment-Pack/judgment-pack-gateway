@@ -71,9 +71,14 @@ func TestRunReportsTheTokenStepByItsStatus(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &sealed); err != nil || sealed.ExpiresIn != 600 {
 		t.Fatalf("token only's answer: %q %v", out, err)
 	}
+	// The gateway starts the run with the argv of the --token-only run
+	// less that flag, and the sealed token in the environment: each such
+	// run opens it, and none sends a token request (#679).
 	t.Setenv(httpsource.SealedTokenVariable, sealed.Sealed)
-	if code, out, errText := runWith(args()); code != 0 || !strings.Contains(out, `"ok":true`) || tokenHits != 1 {
-		t.Fatalf("handed the sealed token: %d %q %q, %d token requests", code, out, errText, tokenHits)
+	for i := 0; i < 5; i++ {
+		if code, out, errText := runWith(args()); code != 0 || !strings.Contains(out, `"ok":true`) || tokenHits != 1 {
+			t.Fatalf("run %d handed the sealed token: %d %q %q, %d token requests", i, code, out, errText, tokenHits)
+		}
 	}
 	accept = "another"
 	if code, _, errText := runWith(args()); code != int(httpsource.TokenRejectedBySource) || strings.Contains(errText, issued) {
