@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,13 +261,29 @@ func keysFingerprint(keys []reachedKey) string {
 	return b.String()
 }
 
-// fsAdmissions is the loader of a store directory's key-admissions.jsonl:
-// a file that is not there, or cannot be read, admits nothing.
+// fsAdmissions is the loader of a store directory's key-admissions.jsonl,
+// opened inside the store directory and following no link
+// (openAdmissionsEntry), and read whole: a file that is not there, cannot
+// be read or is not a regular file admits nothing. It carries no size bound,
+// as the ring's own read of the file at the start carries none: the file is
+// never compacted and grows by about one line per instance per window
+// (ADR-0068), so a bound would one day refuse to start a store that is the
+// gateway's own. Bounding it belongs with compacting it.
 func fsAdmissions(storeRoot string) admissionLoader {
 	path := filepath.Join(storeRoot, admissionsFile)
 	return func(keys []reachedKey) *admissionSet {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		root, err := os.OpenRoot(storeRoot)
+		if err != nil {
+			return nil
+		}
+		defer root.Close()
+		f, err := openAdmissionsEntry(root, openNoFollow)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
 			return nil
 		}
 		fingerprint := keysFingerprint(keys)
@@ -276,14 +293,16 @@ func fsAdmissions(storeRoot string) admissionLoader {
 		if held && e.size == info.Size() && e.modTime.Equal(info.ModTime()) && e.keys == fingerprint {
 			return e.set
 		}
-		data, err := os.ReadFile(path)
+		data, err := io.ReadAll(f)
 		if err != nil {
 			return nil
 		}
 		set := loadAdmissions(data, keys)
-		fsAdmissionCache.Lock()
-		fsAdmissionCache.entries[path] = fsAdmissionEntry{size: info.Size(), modTime: info.ModTime(), keys: fingerprint, set: set}
-		fsAdmissionCache.Unlock()
+		if int64(len(data)) == info.Size() {
+			fsAdmissionCache.Lock()
+			fsAdmissionCache.entries[path] = fsAdmissionEntry{size: info.Size(), modTime: info.ModTime(), keys: fingerprint, set: set}
+			fsAdmissionCache.Unlock()
+		}
 		return set
 	}
 }

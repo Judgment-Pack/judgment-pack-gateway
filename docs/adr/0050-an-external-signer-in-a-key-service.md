@@ -79,6 +79,15 @@ Anything else is a fixed sentence, and the gateway does not start. The `keyId` i
 
 The key is also held to the history (`heldUnderAnotherKey`), at a key service's start and at a seed's alike. A registry record other than a rotation, or the first receipt of any series in the store (a series holding none is passed over, never the ones after it), under a `keyId` the walk did not reach refuses the start. A seed-signed store restarted with `signingKeyVersion`, a store a key service signed for restarted under the seed, or a mistyped version naming another key in the ring, therefore does not start; the move is a rotation (below). So a history under key B, then a start under seed A, then B again, never leaves a store mixed without a rotation: the start under A is refused. The start line names the version, the protection level and the `keyId`.
 
+With `receiptKeyWindow` (ADR-0068), a series' first receipt is under a short-lived key that the
+key in force admitted, which no rotation leads from. Such a receipt is the store's own, and does
+not refuse, only where the store holds an admission that loads under the keys the walk reached,
+names that `keyId` as `admittedKeyId`, and whose window covers the receipt's `servedAt` (ADR-0068
+§3, "At start"). No clock is read. Every caller that holds receipts to the walk (the start, a
+scope added by a re-read, and the commands of the table above) reads the store's admissions by its
+kind; a `keyId` no admission admits refuses as before, and registry records are held to the walk
+alone (#676).
+
 ### The calls
 
 - **The API host is built in.** It is `https://cloudkms.googleapis.com`, and no configuration member, flag or environment variable names it. The client uses TLS 1.2 or later against the system roots, dials that host and port alone, goes through no proxy, follows no redirect, and reads at most 64 KiB of any answer.

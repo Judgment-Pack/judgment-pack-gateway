@@ -586,7 +586,7 @@ func sealOpen(o sealOpenOptions, stamp func() string) (sealed []*vObject, refuse
 	if err != nil {
 		return nil, nil, unlocked, err
 	}
-	if err := heldUnderAnotherKey(data, walk.keys, sig.publicKey(), newFsKind(fsLayout{store: o.store}).receipts()); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, sig.publicKey(), newFsKind(fsLayout{store: o.store}).receipts(), fsAdmissions(o.store)); err != nil {
 		return nil, nil, unlocked, err
 	}
 	writer, err := newRegistryWriterWith(o.registry, seed, newSignerHolder(sig), func() (bool, error) { return true, nil })

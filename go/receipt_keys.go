@@ -661,6 +661,50 @@ func pgAdmissions(docs documentSpace) admissionLoader {
 	})
 }
 
+// pgAdmissionsTx is pgAdmissions read in tx, whose gateway.scope is no
+// scope: the documents key-admission.<admittedKeyId> of no scope, as the
+// kind's loader reads them, for a command that holds the store in one
+// transaction (gateway store rotate-key). They are read on the loader's
+// first call, so a store whose first receipts are all under keys the walk
+// reached reads none; readErr is that read's failure, nil until then. A
+// read that fails admits nothing.
+func pgAdmissionsTx(tx pgTx) (admissions admissionLoader, readErr func() error) {
+	var failed error
+	return onceAdmissions(func() []byte {
+		rows, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND name LIKE $2 ORDER BY name COLLATE "C"`,
+			pgNoScope, pgAdmissionDocument+"%")
+		if err != nil {
+			failed = fmt.Errorf("the store's key admissions could not be read: %w", err)
+			return nil
+		}
+		var lines []byte
+		for _, r := range rows.rows {
+			if strings.HasPrefix(string(r[0]), pgAdmissionDocument) {
+				lines = append(append(lines, r[1]...), '\n')
+			}
+		}
+		return lines
+	}), func() error { return failed }
+}
+
+// kindAdmissions is the loader of the admissions kind keeps (ADR-0068 §4):
+// the PostgreSQL kind's documents of no scope, which every scope's view
+// shares, or the filesystem kind's key-admissions.jsonl at its store; none,
+// which admits nothing, for a kind that keeps no admission.
+func kindAdmissions(kind storeKind) admissionLoader {
+	switch k := kind.(type) {
+	case *pgKind:
+		if k != nil {
+			return pgAdmissions(k.ofNoScope().documents())
+		}
+	case *fsKind:
+		if k != nil && k.layout.store != "" {
+			return fsAdmissions(k.layout.store)
+		}
+	}
+	return nil
+}
+
 // admissionLine is the admission of admittedKeyID the service's store
 // holds: from the ring's index of the filesystem kind's file, kept as it is
 // written, or the PostgreSQL kind's one document; none without a ring.
