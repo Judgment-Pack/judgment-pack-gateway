@@ -15,7 +15,7 @@ import (
 )
 
 const storeUsage = `usage:
-  gateway store migrate (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> [--timeout <seconds>]
+  gateway store migrate (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> [--config <engine.json>] [--timeout <seconds>]
 Creates or raises the PostgreSQL storage kind's schema in the database the
 connection string names, as the migration login it names: a login that
 reaches the owner role by SET ROLE and nothing more, never the run-time
@@ -49,7 +49,7 @@ func cmdStore(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, storeUsage+"\n"+storeRemoveScopeUsage+"\n"+storeRetainUsage+"\n"+storeRotateUsage+"\n"+storeRotateKeyUsage+"\n"+storeJournalResetUsage)
 		return 2
 	}
-	flags, code := storeFlags(args[1:], []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--timeout"}, "store migrate", storeUsage, stderr)
+	flags, code := storeFlags(args[1:], []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--timeout"}, "store migrate", storeUsage, stderr)
 	if code != 0 {
 		return code
 	}

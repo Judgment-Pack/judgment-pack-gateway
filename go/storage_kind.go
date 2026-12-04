@@ -62,6 +62,11 @@ type storageSpec struct {
 	// groupMembers are the accounts that may not be members of a group the
 	// socket gives write to (holdStoreSocketApart).
 	groupMembers []pgSocketMember
+	// byCommand is a login a store command was given by its flags and held
+	// to the configuration (storeConnectionSpec): connectorUser is the
+	// run-time login's connector, so a command's own login over TCP beside
+	// it is admitted, as before the command held its login to it (#671).
+	byCommand bool
 }
 
 var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false}
@@ -273,10 +278,13 @@ func storageConnection(spec *storageSpec) (pgDSN, error) {
 		return pgDSN{}, fmt.Errorf("storage.connection: %w", err)
 	}
 	if d.socketDir == "" {
-		if spec.connectorUser != 0 {
+		if spec.connectorUser != 0 && !spec.byCommand {
 			return pgDSN{}, errors.New("storage.connectorUser names the connector whose Unix socket the connection string reaches, and the connection string names a host over TCP, not the socket form (host= a directory)")
 		}
 		return d, nil
+	}
+	if spec.version == "" {
+		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form, and no engine configuration states a version; give --config naming the engine configuration, of engineVersion %s or later", storeSocketLoginVersion, storeSocketLoginVersion)
 	}
 	if !versionAtLeast(spec.version, storeSocketLoginVersion) {
 		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form; engineVersion %s takes a host over TCP and a password", storeSocketLoginVersion, spec.version)
