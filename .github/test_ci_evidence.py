@@ -19,7 +19,8 @@ describes, so that the three cannot drift apart unnoticed until a release refuse
 - the gate takes a re-run of failed jobs from the attempt each job last ran in, and refuses
   evidence older than the limit, of a job whose latest run failed, or of another commit or runner
   (FailedJobsRerunTest, fixtures in the shape the API gives such a re-run);
-- the matrix legs each event runs, and the Windows leg's shards: each top-level test of the core
+- the matrix legs each event runs, and the Windows leg's shards; ci-macos.yml, the same Go steps
+  on macOS, held to ci.yml's and never evidence; each top-level test of the core
   in exactly one (.github/go_test_shard.py, held here too);
 - release.yml's admission refuses notes whose first line is not `# <tag>` exactly, a draft's
   `# <tag> (draft)` included;
@@ -44,6 +45,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = '.github/ci-evidence.json'
 HELPER = 'scripts/dev/release_evidence.py'
 RELEASE = '.github/workflows/release.yml'
+MACOS = '.github/workflows/ci-macos.yml'
 TEST = '.github/test_ci_evidence.py'
 # The SHA-256 of the kit's lib/release_evidence.py at each kit release this repository has
 # vendored. A re-vendor adds the new release's digest, taken from the kit's tag.
@@ -543,13 +545,14 @@ class ConfigurationTest(unittest.TestCase):
         required = {job['name'] for job in self.spec['jobs'].values()}
         self.assertEqual(set(names), required | set(self.spec.get('skipped_jobs', [])))
         self.assertEqual(self.spec.get('skipped_jobs', []), [])
-        # The go matrix is three native operating systems, never one, macOS and Windows in shards.
+        # The go matrix is two native operating systems, Windows in shards; macOS is ci-macos.yml's,
+        # never evidence.
         self.assertEqual(sorted(values['os'] for values in legs(self.ci['jobs']['go'])),
-                         ['macos-latest', 'macos-latest', 'ubuntu-latest', 'windows-latest', 'windows-latest'])
+                         ['ubuntu-latest', 'windows-latest', 'windows-latest'])
 
     def test_the_shards_test_the_core_once_and_the_linux_leg_whole(self):
-        """Each leg runs the core's tests by one step: on Linux `go test -timeout 30m ./...`, on macOS
-        and Windows one shard of the script's split, the shards being 1 to N of its --of N, under
+        """Each leg runs the core's tests by one step: on Linux `go test -timeout 30m ./...`, on
+        Windows one shard of the script's split, the shards being 1 to N of its --of N, under
         the leg names and evidence keys `· shard K of N` and `-K`. The sandbox boundary tests run
         once on each operating system, in the first shard."""
         go = self.ci['jobs']['go']
@@ -564,7 +567,7 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(shard.get('working-directory'), '.')
         self.assertTrue(command.startswith('"${PYTHON}" .github/go_test_shard.py '))
         count = int(option(command, '--of')[0])
-        sharded = ('macos-latest', 'windows-latest')
+        sharded = ('windows-latest',)
         for os_label in sharded:
             with self.subTest(os=os_label):
                 mine = [values for values in legs(go) if values['os'] == os_label]
@@ -582,21 +585,17 @@ class ConfigurationTest(unittest.TestCase):
                 if runs_on_leg(steps['Native sandbox boundary tests'].get('if'), values):
                     sandbox[values['os']] = sandbox.get(values['os'], 0) + 1
                     self.assertEqual(values['shard'], '1')
-        self.assertEqual(sandbox, {'ubuntu-latest': 1, 'macos-latest': 1, 'windows-latest': 1})
+        self.assertEqual(sandbox, {'ubuntu-latest': 1, 'windows-latest': 1})
 
-    def test_the_macos_leg_runs_on_main_and_nightly_and_no_leg_else_drops_out(self):
-        """A pull request and a merge group run without the macOS leg; a push to main, whose run
-        the release takes, and the nightly run have it. Every other leg runs on every event, and
-        on the nightly run only the go matrix runs."""
+    def test_every_leg_runs_on_every_event_and_the_nightly_run_is_the_go_matrix(self):
+        """ci.yml runs no macOS leg, and every leg it has on every event; on the nightly run only
+        the go matrix runs."""
         go = self.ci['jobs']['go']
         on_push = sorted(expand(go['name'], values) for values in legs(go, 'push'))
-        macos = [name for name in on_push if name.startswith('macos-latest')]
-        self.assertEqual(macos, ['macos-latest · Go 1.26 · shard 1 of 2', 'macos-latest · Go 1.26 · shard 2 of 2'])
-        for event, has_macos in (('push', True), ('schedule', True), ('pull_request', False),
-                                 ('merge_group', False)):
+        self.assertFalse([name for name in on_push if 'macos' in name])
+        for event in ('push', 'schedule', 'pull_request', 'merge_group'):
             with self.subTest(event=event):
-                names = sorted(expand(go['name'], values) for values in legs(go, event))
-                self.assertEqual(names, on_push if has_macos else sorted(set(on_push) - set(macos)))
+                self.assertEqual(sorted(expand(go['name'], values) for values in legs(go, event)), on_push)
         self.assertEqual(set(self.ci['on']), {'pull_request', 'merge_group', 'push', 'schedule',
                                               'workflow_call'})
         for key, job in self.ci['jobs'].items():
@@ -605,6 +604,40 @@ class ConfigurationTest(unittest.TestCase):
                     self.assertNotIn('if', job)
                 else:
                     self.assertIn("github.event_name != 'schedule'", job['if'])
+
+    def test_the_macos_workflow_mirrors_the_go_matrix_and_is_never_evidence(self):
+        """ci-macos.yml runs the core's Go steps on macOS on a push to main and nightly, in the
+        shards ci.yml's Windows legs use (the sandbox boundary tests in the first), every step of
+        ci.yml's go matrix that runs on each leg, at the same toolchain; it records no evidence,
+        and the configuration names no job of it."""
+        macos = load_yaml(read(MACOS))
+        self.assertEqual(set(macos['on']), {'push', 'schedule', 'workflow_dispatch'})
+        self.assertEqual(macos['on']['push'], {'branches': [self.config['branch']]})
+        self.assertEqual(macos['on']['schedule'], self.ci['on']['schedule'])
+        self.assertEqual(list(macos['jobs']), ['go'])
+        job, go = macos['jobs']['go'], self.ci['jobs']['go']
+        self.assertEqual(job['runs-on'], 'macos-latest')
+        names = sorted(expand(job['name'], values) for values in legs(job))
+        self.assertEqual(names, ['macos-latest · Go 1.26 · shard 1 of 2', 'macos-latest · Go 1.26 · shard 2 of 2'])
+        # The evidence steps aside: a push to main's, by a condition on the event, not the leg.
+        steps = [step for step in go['steps'] if 'github.event_name' not in (step.get('if') or '')]
+        self.assertEqual(len(go['steps']) - len(steps), 2)
+        everywhere = [step for step in steps if all(runs_on_leg(step.get('if'), values) for values in legs(go))]
+        windows = [values for values in legs(go) if values['os'] == 'windows-latest']
+        mirrored = [step for step in steps if any(runs_on_leg(step.get('if'), values) for values in windows)]
+        mine = {step['name']: step for step in job['steps']}
+        self.assertEqual(list(mine), [step['name'] for step in mirrored])
+        for step in everywhere:
+            with self.subTest(step=step['name']):
+                self.assertEqual(mine[step['name']].get('run'), step.get('run'))
+                self.assertEqual(mine[step['name']].get('with'), step.get('with'))
+        shard = mine['Tests, one shard of two']
+        self.assertEqual(shard['run'], {s['name']: s for s in go['steps']}['Tests, one shard of two']['run'])
+        self.assertEqual(shard['env']['SHARD'], '${{ matrix.shard }}')
+        self.assertEqual(mine['Native sandbox boundary tests']['if'], "matrix.shard == '1'")
+        self.assertNotIn('release_evidence', read(MACOS))
+        self.assertFalse([key for key, spec in self.spec['jobs'].items() if 'macos' in key or 'macos' in spec['name']])
+        self.assertNotIn('go-macos', self.config['profiles'])
 
     def test_the_check_job_passes_only_when_both_lanes_did_and_reads_both(self):
         """`check` needs the lanes, runs when one failed or the run was cancelled, and fails unless both succeeded; on a push

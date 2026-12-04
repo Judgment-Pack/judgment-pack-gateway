@@ -37,7 +37,7 @@ go build -trimpath -o gateway . && ./gateway conform   # the frozen corpus is th
 ```
 
 CI runs the same four on Linux, macOS and Windows against Go 1.26 (macOS on a push to `main`
-and nightly, not on a pull request). `gateway conform`
+and nightly, not on a pull request, by `ci-macos.yml`, which no release waits on). `gateway conform`
 matters most: `corpus/` is frozen, and a change that makes it pass differently has
 changed the format, whatever the diff looks like.
 
