@@ -720,13 +720,37 @@ func TestTokenStepDrivesTheHTTPAdapterEndToEnd(t *testing.T) {
 		t.Fatalf("a path not in the binding: %d %v; %v token requests, %v requests to the API", code, body, requested, hit)
 	}
 
-	// One token request serves two acquisitions.
+	// One token request serves every acquisition within the token's
+	// lifetime: two in turn, then several at once (#679).
 	beforeRequests, beforeHits = counts()
 	first := succeeds("the first acquisition", "records/live")
 	succeeds("the second acquisition", "records/live")
+	const together = 6
+	var wg sync.WaitGroup
+	codes := make([]int, together)
+	for i := range together {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mu.Lock()
+			session++
+			n := session
+			mu.Unlock()
+			body := fmt.Sprintf(`{"session":"tok-together-%d","source":"records/live","arguments":{"path":"/records","method":"GET"}}`, n)
+			resp, err := http.Post(server.URL+"/acquire", "application/json", strings.NewReader(body))
+			if err != nil {
+				return
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			codes[i] = resp.StatusCode
+		}()
+	}
+	wg.Wait()
 	requested, hit := counts()
-	if requested["records-client"]-beforeRequests["records-client"] != 1 || hit["/records"]-beforeHits["/records"] != 2 {
-		t.Fatalf("two acquisitions: %d token requests, %d requests to the API", requested["records-client"]-beforeRequests["records-client"], hit["/records"]-beforeHits["/records"])
+	if slices.ContainsFunc(codes, func(c int) bool { return c != http.StatusOK }) ||
+		requested["records-client"]-beforeRequests["records-client"] != 1 || hit["/records"]-beforeHits["/records"] != 2+together {
+		t.Fatalf("%d acquisitions: %v, %d token requests, %d requests to the API", 2+together, codes, requested["records-client"]-beforeRequests["records-client"], hit["/records"]-beforeHits["/records"])
 	}
 	recordsSealed := held("records/live")
 	// Each platform's token is its own: the API takes the records token at
@@ -790,6 +814,14 @@ func TestTokenStepDrivesTheHTTPAdapterEndToEnd(t *testing.T) {
 	succeeds("after the federated token was renewed", "docs/live")
 	if requested, hit = counts(); requested["docs-client"]-beforeRequests["docs-client"] != 1 || hit["/docs"]-beforeHits["/docs"] != 1 {
 		t.Fatalf("a renewed federated token: %d token requests, the API asked %d times", requested["docs-client"]-beforeRequests["docs-client"], hit["/docs"]-beforeHits["/docs"])
+	}
+	// The drop is said, naming the source, so a step whose sealed tokens
+	// never open shows in the log and not only in the token endpoint's
+	// count (#679).
+	service.reports.flush(5 * time.Second)
+	if said := logs.String(); strings.Count(said, "serve: source docs/live: the adapter did not open the sealed token it was handed") != 1 ||
+		strings.Contains(said, "serve: source records/live: the adapter did not open") {
+		t.Fatalf("the dropped sealed token is not said once, for its source alone:\n%s", said)
 	}
 	held("docs/live")
 

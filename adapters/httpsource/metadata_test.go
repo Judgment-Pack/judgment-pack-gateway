@@ -157,14 +157,18 @@ func TestMetadataTokenIsAskedOfTheFixedAddressForItsAudience(t *testing.T) {
 	if err := json.Unmarshal(out, &answer); err != nil || answer.ExpiresIn != 3600 {
 		t.Fatalf("%s %v", out, err)
 	}
+	// Each acquisition is its own run, reading the credentials file again:
+	// the sealed token opens in every one, and none asks the metadata
+	// server or the token endpoint (#679).
 	handed := cfg
 	handed.SealedToken = answer.Sealed
-	for i := 0; i < 2; i++ {
+	const acquisitions = 8
+	for i := 0; i < acquisitions; i++ {
 		if _, err := Acquire(context.Background(), handed, Request{Path: "/read", Method: "GET"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if meta.hits.Load() != 1 || stub.tokenHits.Load() != 1 || stub.sourceHits.Load() != 2 {
+	if meta.hits.Load() != 1 || stub.tokenHits.Load() != 1 || stub.sourceHits.Load() != acquisitions {
 		t.Fatalf("a sealed token is sent without asking anything: %d metadata, %d token, %d source requests", meta.hits.Load(), stub.tokenHits.Load(), stub.sourceHits.Load())
 	}
 	// The seal is bound to the audience and to the sealKey.
@@ -183,7 +187,7 @@ func TestMetadataTokenIsAskedOfTheFixedAddressForItsAudience(t *testing.T) {
 			t.Fatalf("%s: not TokenSealUnusable: %v", name, err)
 		}
 	}
-	if meta.hits.Load() != 1 || stub.sourceHits.Load() != 2 {
+	if meta.hits.Load() != 1 || stub.sourceHits.Load() != acquisitions {
 		t.Fatal("an unusable sealed token asked the metadata server or reached the source")
 	}
 	// A step of the key form is bound as it was before the metadata form.

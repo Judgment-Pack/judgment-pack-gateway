@@ -859,6 +859,7 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 			return nil, "", "", fmt.Errorf(errTokenRejected, source)
 		case tokenExitSealUnusable:
 			g.tokens.drop(key, sealed)
+			g.saySealUnusable(source, attempt == 0)
 			if attempt == 0 {
 				continue
 			}
@@ -872,6 +873,21 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 		}
 		return result, digest, observedAt, err
 	}
+}
+
+// saySealUnusable says that the adapter did not open the sealed token an
+// acquisition of source handed it, which was dropped: again is whether
+// another is obtained and the acquisition run once more. The acquisition
+// that obtains it succeeds, so without this line a token step whose sealed
+// tokens never open would cost a token request on every acquisition and
+// show nothing. It names the source alone: nothing of the token, the seal
+// or the credential.
+func (g *gatewayService) saySealUnusable(source string, again bool) {
+	if again {
+		g.reports.trafficf("serve: source %s: the adapter did not open the sealed token it was handed, which was dropped; another is obtained for this acquisition (a credential or a token step changed since it was sealed, or the two runs are given different ones)", source)
+		return
+	}
+	g.reports.trafficf("serve: source %s: the adapter did not open the sealed token obtained for this acquisition either, which was dropped; the acquisition fails", source)
 }
 
 // acquisitionEnded is the failure of an acquisition whose context ended

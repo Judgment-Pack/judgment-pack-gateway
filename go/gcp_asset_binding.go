@@ -617,6 +617,7 @@ func (g *gatewayService) runGCPAssetSource(source string, spec sourceSpec, stdin
 			return nil, "", "", fmt.Errorf(errTokenRejected, source)
 		case tokenExitSealUnusable:
 			g.tokens.drop(key, sealed)
+			g.saySealUnusable(source, attempt == 0)
 			if attempt == 0 {
 				continue
 			}
