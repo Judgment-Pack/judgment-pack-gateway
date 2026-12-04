@@ -230,9 +230,17 @@ func (f *rereadFixture) identityOf(t *testing.T, cfg engineConfig, issuer *testI
 	return &id
 }
 
+// write replaces the configuration file with text whole: written beside it
+// and renamed over it, so a watcher polling the file reads the file before
+// or the file after and never one cut short part way through the write
+// (#675). A text that is itself cut short is still read as written.
 func (h *rereadRig) write(text string) {
 	h.t.Helper()
-	if err := os.WriteFile(h.path, []byte(text), 0o600); err != nil {
+	next := h.path + ".next"
+	if err := os.WriteFile(next, []byte(text), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.Rename(next, h.path); err != nil {
 		h.t.Fatal(err)
 	}
 }
