@@ -142,8 +142,11 @@ func TestEachStoreCommandHoldsItsConnectionToItsConfiguration(t *testing.T) {
 				code := cmdStore(command.args(storeSocketConfigWith(t, version, extra)), &stdout, &stderr)
 				refusedAsVersion := strings.Contains(stderr.String(), "is a version-53 form")
 				// under version 53 the command goes on to the socket's
-				// owner check, which the absent directory fails
-				reachedSocket := strings.Contains(stderr.String(), "the socket's directory could not be read")
+				// checks at the connect: on Linux the owner check, which the
+				// absent directory fails; elsewhere the refusal of the socket
+				// form off Linux
+				reachedSocket := strings.Contains(stderr.String(), "the socket's directory could not be read") ||
+					strings.Contains(stderr.String(), "the socket form of the connection string is admitted on Linux alone")
 				if code == 0 || refusedAsVersion != (version == "52") || reachedSocket != (version == "53") {
 					t.Fatalf("version %s: %d %q", version, code, stderr.String())
 				}
