@@ -363,33 +363,15 @@ func TestAStartCheckReadsAgainAnAdmissionMadeAfterItsSharedRead(t *testing.T) {
 	judgeAgainOnRefusal(t, keys, own, shared, newFsKind(fsLayout{store: root}), admitted, unknown)
 }
 
-// fsAdmissions reads key-admissions.jsonl to admissionsReadBound bytes: a
-// file over it admits nothing, and so does a link to a file that would.
-func TestTheFilesystemAdmissionsAreReadBoundedAndThroughNoLink(t *testing.T) {
+// fsAdmissions reads key-admissions.jsonl through no link: a link to a file
+// that would admit admits nothing.
+func TestTheFilesystemAdmissionsAreReadThroughNoLink(t *testing.T) {
 	keys, own, cases := admissionCases(t)
 	c := admissionCaseNamed(t, cases, "admitted")
 	data := []byte(c.lines[0] + "\n")
 	firsts := []seriesFirst{{series: "s", data: c.receipts[len(c.receipts)-1]}}
 	refusedID := receiptKeyID(firsts[0].data)
 	judge := func(root string) error { return firstsUnderAnotherKey(firsts, keys, own, fsAdmissions(root)) }
-
-	bound := admissionsReadBound
-	t.Cleanup(func() { admissionsReadBound = bound })
-	for _, limit := range []int64{int64(len(data)), int64(len(data)) - 1} {
-		admissionsReadBound = limit
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, admissionsFile), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		err := judge(root)
-		switch {
-		case limit == int64(len(data)) && err != nil:
-			t.Fatalf("a file at the bound admits nothing: %v", err)
-		case limit < int64(len(data)) && (err == nil || err.Error() != underAnotherKeyMessage(refusedID, own)):
-			t.Fatalf("a file over the bound is not refused with today's message: %v", err)
-		}
-	}
-	admissionsReadBound = bound
 
 	root := t.TempDir()
 	target := filepath.Join(root, "elsewhere.jsonl")

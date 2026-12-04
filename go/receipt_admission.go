@@ -261,19 +261,14 @@ func keysFingerprint(keys []reachedKey) string {
 	return b.String()
 }
 
-// admissionsReadBound bounds the key-admissions.jsonl fsAdmissions reads,
-// a test lowers it. It is maxExportManifestBytes's 1 GiB, the bound the
-// gateway already sets on the largest store file it reads whole: the file
-// is never compacted and grows by one line per instance per window
-// (ADR-0068), so a bound near the other files' would refuse a store that
-// is its own at a later start. A file over it admits nothing.
-var admissionsReadBound int64 = 1 << 30
-
 // fsAdmissions is the loader of a store directory's key-admissions.jsonl,
 // opened inside the store directory and following no link
-// (openAdmissionsEntry), and read to admissionsReadBound bytes: a file that
-// is not there, cannot be read, is not a regular file or is larger admits
-// nothing.
+// (openAdmissionsEntry), and read whole: a file that is not there, cannot
+// be read or is not a regular file admits nothing. It carries no size bound,
+// as the ring's own read of the file at the start carries none: the file is
+// never compacted and grows by about one line per instance per window
+// (ADR-0068), so a bound would one day refuse to start a store that is the
+// gateway's own. Bounding it belongs with compacting it.
 func fsAdmissions(storeRoot string) admissionLoader {
 	path := filepath.Join(storeRoot, admissionsFile)
 	return func(keys []reachedKey) *admissionSet {
@@ -288,7 +283,7 @@ func fsAdmissions(storeRoot string) admissionLoader {
 		}
 		defer f.Close()
 		info, err := f.Stat()
-		if err != nil || info.Size() > admissionsReadBound {
+		if err != nil {
 			return nil
 		}
 		fingerprint := keysFingerprint(keys)
@@ -298,8 +293,8 @@ func fsAdmissions(storeRoot string) admissionLoader {
 		if held && e.size == info.Size() && e.modTime.Equal(info.ModTime()) && e.keys == fingerprint {
 			return e.set
 		}
-		data, err := io.ReadAll(io.LimitReader(f, admissionsReadBound+1))
-		if err != nil || int64(len(data)) > admissionsReadBound {
+		data, err := io.ReadAll(f)
+		if err != nil {
 			return nil
 		}
 		set := loadAdmissions(data, keys)
