@@ -278,6 +278,9 @@ func storageConnection(spec *storageSpec) (pgDSN, error) {
 		}
 		return d, nil
 	}
+	if spec.version == "" {
+		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form, and no engine configuration states a version; give --config naming the engine configuration, of engineVersion %s or later", storeSocketLoginVersion, storeSocketLoginVersion)
+	}
 	if !versionAtLeast(spec.version, storeSocketLoginVersion) {
 		return pgDSN{}, fmt.Errorf("storage.connection: the socket form of the connection string (host= a directory) is a version-%s form; engineVersion %s takes a host over TCP and a password", storeSocketLoginVersion, spec.version)
 	}

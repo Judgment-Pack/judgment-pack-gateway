@@ -105,7 +105,12 @@ func storeFlags(args []string, names []string, command, usage string, stderr io.
 }
 
 // storeConnectionSpec holds the connection's reference storeFlags checked:
-// a file is held as the seed's is (1 when it cannot be).
+// a file is held as the seed's is (1 when it cannot be). Where --config
+// names the engine configuration, the connection is held to its storage
+// member as the start holds it (#671): its engineVersion decides whether
+// the socket form is admitted, and its connectorUser and the users it holds
+// apart who may own the socket. Without --config, no version is stated, so
+// a host over TCP and a password alone, as before.
 func storeConnectionSpec(flags map[string]string, command string, stderr io.Writer) (*storageSpec, int) {
 	file, environment := flags["--connection-file"], flags["--connection-env"]
 	spec := &storageSpec{kind: storagePostgreSQL, environment: environment}
@@ -124,6 +129,14 @@ func storeConnectionSpec(flags map[string]string, command string, stderr io.Writ
 			return nil, 1
 		}
 		spec.file = resolved
+	}
+	if path, given := flags["--config"]; given {
+		configured, err := storeConfiguredStorage(path)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: --config: %v\n", command, err)
+			return nil, 1
+		}
+		spec.holdAs(configured)
 	}
 	return spec, 0
 }
@@ -622,4 +635,25 @@ func pgRemovalFile(tx pgTx) ([]byte, int64, error) {
 		file = append(append(file, r[1]...), '\n')
 	}
 	return file, int64(len(rows.rows)), nil
+}
+
+// storeConfiguredStorage is the storage member of the engine configuration
+// at path, loaded as the start loads it; refused where it names no
+// PostgreSQL store, which a store command's connection is held to.
+func storeConfiguredStorage(path string) (*storageSpec, error) {
+	cfg, _, err := loadEngineConfig(path, osEngineHost().account)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.storage == nil || cfg.storage.kind != storagePostgreSQL {
+		return nil, errors.New("the engine configuration names no PostgreSQL storage, whose engineVersion and connectorUser the connection is held to")
+	}
+	return cfg.storage, nil
+}
+
+// holdAs holds the connection to a configuration's storage member: its
+// engineVersion, its connectorUser and the users it holds apart from the
+// socket, as storageConnection reads them for the start.
+func (s *storageSpec) holdAs(configured *storageSpec) {
+	s.version, s.connectorUser, s.heldApart, s.groupMembers = configured.version, configured.connectorUser, configured.heldApart, configured.groupMembers
 }

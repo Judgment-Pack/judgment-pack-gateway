@@ -216,6 +216,24 @@ listens on.
 `gateway posture --config` then adds the line `store-connector`, naming the uid and the
 gateway's group.
 
+### The store commands
+
+`gateway store migrate`, `retain`, `remove-scope`, `journal-reset`, `rotate-key` and `rotate` take
+their login by `--connection-file` or `--connection-env`. That login is held to the engine
+configuration `--config` names, as the start holds the run-time login (from v0.44.1). Its
+`engineVersion` decides whether the socket form is admitted, and its `connectorUser` and the users it
+holds apart decide who may own the socket, so each connect makes the checks above. A store whose
+logins have no password is therefore migrated with the configuration beside the migration login:
+
+```sh
+gateway store migrate --config /etc/gateway/engine.json \
+  --connection-env GATEWAY_MIGRATE_URL --owner gateway_owner --runtime gateway_runtime
+```
+
+`--config` is optional for `store migrate` and for `store remove-scope` given `--seed`. Without it,
+no version is stated, so the login is a host over TCP with a password, as before; the socket form
+is refused, saying to give `--config`. A configuration that names no PostgreSQL storage is refused.
+
 ## TLS
 
 `sslmode=verify-full` (the default) or `sslmode=disable` ("The connection string", above).

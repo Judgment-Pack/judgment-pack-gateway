@@ -181,6 +181,9 @@ func cmdStoreRotateAt(args []string, stdout, stderr io.Writer, stamp func() stri
 		if code != 0 {
 			return code
 		}
+		// the new store's login is held to the configuration --config
+		// named, as the other store commands hold theirs (#671)
+		spec.holdAs(o.storage)
 		target := pgRotationTarget{spec: spec, roles: pgRoles{owner: flags["--owner"], runtime: flags["--runtime"]}, timeout: timeout}
 		sealed, continuation, err = storeRotatePostgres(o, target, stamp, stderr)
 	} else {
