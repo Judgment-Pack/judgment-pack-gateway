@@ -110,23 +110,6 @@
         "go": "go version go1.26.11 linux/amd64"
       }
     },
-    "go-macos": {
-      "$comment": "The macOS leg: another OS and architecture than the release job's, so held to its pin.",
-      "platform": {
-        "RUNNER_OS": "macOS",
-        "RUNNER_ARCH": "ARM64"
-      },
-      "compare": "pins",
-      "tools": {
-        "go": [
-          "go",
-          "version"
-        ]
-      },
-      "pins": {
-        "go": "go version go1.26.11 darwin/arm64"
-      }
-    },
     "go-windows": {
       "$comment": "The Windows leg: another OS than the release job's, so held to its pin.",
       "platform": {
@@ -197,24 +180,6 @@
             "ubuntu-latest"
           ],
           "profile": "go-linux",
-          "checks": []
-        },
-        "go-macos-latest-1": {
-          "name": "macos-latest · Go 1.26 · shard 1 of 2",
-          "job_id": "go",
-          "labels": [
-            "macos-latest"
-          ],
-          "profile": "go-macos",
-          "checks": []
-        },
-        "go-macos-latest-2": {
-          "name": "macos-latest · Go 1.26 · shard 2 of 2",
-          "job_id": "go",
-          "labels": [
-            "macos-latest"
-          ],
-          "profile": "go-macos",
           "checks": []
         },
         "go-windows-latest-1": {

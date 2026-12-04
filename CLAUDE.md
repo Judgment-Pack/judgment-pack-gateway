@@ -66,10 +66,10 @@ summary block, and anything you stopped on or chose not to do.
   side by side, `check · go-tests` (the Go builds and tests of the core and the adapters, named in
   `.github/check_lanes.py`) and `check · rest` (every other check, a new one included), each
   skipping the other's checks; the required `check` job passes only when both lanes did. The `go`
-  job is a matrix (Linux, macOS, Windows) whose Linux and Windows leg names branch
-  protection requires; its legs run the core's Go steps natively and are the one place the list is
-  repeated in the workflow. The macOS legs run on a push to `main` and nightly, not on a pull
-  request or a merge group, and are not required. macOS and Windows each run the core's tests in
+  job is a matrix (Linux, Windows) whose leg names branch protection requires; its legs run the
+  core's Go steps natively and are the one place the list is repeated in the workflow. The same
+  steps on macOS are `ci-macos.yml`, on a push to `main` and nightly: not required, and not release
+  evidence, so a macOS runner never holds a release. macOS and Windows each run the core's tests in
   two shards, two legs (`.github/go_test_shard.py`: each top-level test in exactly one, by the
   length of its name), and the native sandbox boundary tests in the first. A core step added to `dev.json` is added to the matrix as well. The longer steps are
   scripts under `scripts/checks/`.

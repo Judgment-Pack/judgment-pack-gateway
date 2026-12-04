@@ -1,0 +1,72 @@
+name: CI macOS
+
+# The core's Go steps natively on macOS, in two shards side by side (.github/go_test_shard.py: each
+# top-level test in exactly one, and the native sandbox boundary tests in the first): ci.yml's go
+# matrix for macOS, moved here so that a macOS runner's slowness or a download it loses never holds
+# a release. Not required by branch protection, and not release evidence (.github/ci-evidence.json
+# names ci.yml alone); the release still builds the macOS archives and runs the arm64 one natively
+# (release.yml). It runs on a push to main and nightly; a failure here is read and fixed, not
+# waited on. A step of ci.yml's go matrix that runs on every leg is mirrored here.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-macos-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: macos-latest · Go ${{ matrix.go }} · shard ${{ matrix.shard }} of 2
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.26"]
+        shard: ["1", "2"]
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The toolchain release.yml names, as ci.yml's legs take it.
+      - name: Set up Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.26.11"
+      - name: Vet
+        run: go vet ./...
+      # Each top-level test of the core in exactly one shard, by the length of its name; the script
+      # refuses unless Go's selection of this shard is that, and the two shards together are the
+      # whole listing `go test -list` gives (.github/go_test_shard.py).
+      - name: Tests, one shard of two
+        shell: bash
+        working-directory: .
+        env:
+          PYTHON: python3
+          SHARD: ${{ matrix.shard }}
+        run: |
+          "${PYTHON}" .github/go_test_shard.py --dir go --shard "${SHARD}" --of 2
+      - name: Native sandbox boundary tests
+        if: matrix.shard == '1'
+        shell: bash
+        working-directory: adapters
+        env:
+          GOWORK: off
+        run: |
+          go test -count=1 -timeout 90s ./internal/sandbox
+          go test -count=1 -timeout 120s -run '^(TestWindowsCustomerSandboxUnavailable|TestCustomerExecutable.*|TestCustomerLoaderVariableRefused)$' ./mcp
+      - name: Build
+        run: go build -buildvcs=false -o gateway .
+      # The corpus is the arbiter: frozen data, not output regenerated from
+      # the code it checks.
+      - name: The implementation agrees with the frozen corpus
+        run: ./gateway conform

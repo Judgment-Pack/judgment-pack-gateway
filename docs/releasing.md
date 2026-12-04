@@ -83,9 +83,11 @@ pull request on top of main and of the groups ahead of it, and runs CI and `DCO`
 (`merge_group`) before main moves, so a pull request is no longer brought up to date with main
 by hand or by a workflow. The two check lanes on a merge group run the steps its changes map to, as
 on a pull request; the push to main that follows runs the whole list, and that run is the
-evidence a release takes. A pull request and a merge group run the `go` matrix without its two macOS
-legs, which branch protection does not require; the push to main that follows runs them, and so
-does a nightly run of main's tip. A new push to a pull request cancels that pull request's CI run in
+evidence a release takes. The core's Go steps on macOS are a workflow of their own, `ci-macos.yml`,
+in two shards, on a push to main and nightly: branch protection does not require them and a
+release does not take them, so a slow macOS runner or a download it loses never holds a release
+(the release still builds the macOS archives and runs the arm64 one natively). A failure there is
+read and fixed, not waited on. A new push to a pull request cancels that pull request's CI run in
 progress; a run of main or of a merge group is never cancelled.
 
 `DCO` is a workflow of this repository (`.github/workflows/dco.yml`): every commit of the pull
@@ -258,10 +260,9 @@ the evidence only when all of this holds, and refuses otherwise:
   before the gate reads it (`run-age`). This is a change of this repository's to the kit's gate,
   to be upstreamed to the kit;
 - every job and leg succeeded on a GitHub-hosted runner with its labels: `check`, `check ·
-  go-tests` and `check · rest`, `ubuntu-latest · Go 1.26`, `macos-latest · Go 1.26 · shard 1 of 2`,
-  `macos-latest · Go 1.26 · shard 2 of 2`, `windows-latest · Go 1.26 · shard 1 of 2` and
-  `windows-latest · Go 1.26 · shard 2 of 2`, the three operating systems each by legs of its
-  own (macOS and Windows run the core's tests in two shards each, each top-level test in exactly
+  go-tests` and `check · rest`, `ubuntu-latest · Go 1.26`, `windows-latest · Go 1.26 · shard 1 of 2` and
+  `windows-latest · Go 1.26 · shard 2 of 2`, the two operating systems each by legs of its
+  own (Windows runs the core's tests in two shards, each top-level test in exactly
   one, and the native sandbox boundary tests in the first; the script that splits them,
   `.github/go_test_shard.py`, refuses unless Go selects exactly that), and
   `postgresql · superuser` and `postgresql · non-superuser`, the PostgreSQL kind's two passes; none
@@ -270,7 +271,7 @@ the evidence only when all of this holds, and refuses otherwise:
 - each job's evidence names the commit and the inputs the release's checkout holds; the Go of each
   leg and of the check jobs is the one `release.yml` names (`1.26.11`); the Node and Python of the
   check jobs are the exact versions `dev.json` names (Node `22.23.4`, and Python's `exact`, `3.12.16`), held to the pins of
-  `.github/ci-evidence.json`; the Linux jobs ran on Linux `X64`, the macOS legs on macOS `ARM64` and the
+  `.github/ci-evidence.json`; the Linux jobs ran on Linux `X64` and the
   Windows legs on Windows `X64`. Every runner's image version is recorded and not compared: GitHub
   serves several builds of one image at once, so a release could not match it;
 - the tag is an annotated tag that names the commit, before and after the evidence is read.
@@ -279,7 +280,7 @@ What it reuses and what it still does at the release:
 
 | | On a push to `main` | At the release, before | At the release, now |
 | --- | --- | --- | --- |
-| `ubuntu-latest · Go 1.26`, the two `macos-latest · Go 1.26 · shard N of 2` and the two `windows-latest · Go 1.26 · shard N of 2` legs: the core's Go steps, natively | run, evidence recorded | run again | taken from each leg's evidence, never one leg for another |
+| `ubuntu-latest · Go 1.26` and the two `windows-latest · Go 1.26 · shard N of 2` legs: the core's Go steps, natively | run, evidence recorded | run again | taken from each leg's evidence, never one leg for another |
 | `check · go-tests` and `check · rest`, joined by `check`: the setup steps and every check of `dev.json`, the adapters, the release contents, the plugins, the second implementation, the image, the witness scenario, the agreement of the two paths | run, evidence recorded | run again | taken from its evidence |
 | The tag, `main`, the notes, the `production` reviewer rule; the notices with the release's toolchain, the packing, the checksums and the six archives read; the engine image built, its index held and each architecture's filesystem judged; the archives run on four platforms; the tag again and no release under it; the attestations; the draft; the approval; the draft held to the run's files; the image pushed and read back; the draft held again and the published release held to the run's files | not run | run | run, unchanged and in the same order |
 
@@ -308,8 +309,7 @@ depends on beyond the commit, and how the gate holds it:
   newer image or toolchain since `main`'s run is a refusal, and the fresh route below. While GitHub
   rolls a new image out, the two Linux jobs and the release's runner can land on different
   versions of it, and the route may have to wait until they do not;
-- the macOS and Windows images: recorded in the evidence, and not compared; their platform and
-  their Go are;
+- the Windows image: recorded in the evidence, and not compared; its platform and its Go are;
 - a known bound, pinned by nothing: the dependencies of the setup step's `jsonschema==4.23.0`,
   which `pip` resolves when the step runs. The gate cannot see them, and the checks that use them
   (the schema checks, which validate test fixtures; nothing released links them) are reused all
