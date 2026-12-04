@@ -489,7 +489,7 @@ func newGatewayServiceSigned(storeRoot string, seed []byte, sig signer, authorit
 	if err != nil {
 		return nil, err
 	}
-	if err := holdStoreUnderKey(st, reg, fsAdmissions(storeRoot)); err != nil {
+	if err := holdStoreUnderKey(st, reg, fsAdmissions(storeRoot), nil); err != nil {
 		return nil, err
 	}
 	return newServiceAround(st, reg, storeRoot, registryPath, authority, sources), nil
@@ -614,9 +614,10 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 		return nil, err
 	}
 	// the kind's admissions, read once for the rows of no scope and every
-	// scope's view: one instance's ring admits for them all (ADR-0068 §8)
+	// scope's view: one instance's ring admits for them all (ADR-0068 §8);
+	// a view the shared read refuses is judged again under a fresh read
 	admissions := kindAdmissions(kind)
-	if err := holdStoreUnderKey(st, reg, admissions); err != nil {
+	if err := holdStoreUnderKey(st, reg, admissions, kind); err != nil {
 		return nil, err
 	}
 	g := newServiceAround(st, reg, "", "", authority, sources)
@@ -637,7 +638,7 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 		// each scope's series are held to the key as the rows of no scope
 		// are: a view's receipts are its scope's alone (ADR-0050)
 		for _, scope := range slices.Sorted(maps.Keys(g.scoped)) {
-			if err := holdStoreUnderKey(g.scoped[scope], reg, admissions); err != nil {
+			if err := holdStoreUnderKey(g.scoped[scope], reg, admissions, kind); err != nil {
 				return nil, fmt.Errorf("scope %s: %w", scope, err)
 			}
 		}
@@ -837,9 +838,34 @@ func (g *gatewayService) bindLifetime(parent context.Context) {
 // registry's walk did not reach, whether a key service or the seed signs
 // (ADR-0050): a store a key service signed for, started under the seed, is
 // refused as the reverse is. A first receipt under a short-lived key is
-// held to admissions, the store's admissions by its kind (ADR-0068).
-func holdStoreUnderKey(st *store, reg *registryWriter, admissions admissionLoader) error {
-	return heldUnderAnotherKey(nil, reg.startKeys, st.signing.key().public, st.receipts, admissions)
+// held to admissions, the store's admissions by its kind (ADR-0068), and,
+// where kind is not nil, to a fresh read of kind's admissions before it is
+// refused (judgedAgainOnRefusal).
+func holdStoreUnderKey(st *store, reg *registryWriter, admissions admissionLoader, kind storeKind) error {
+	own := st.signing.key().public
+	return judgedAgainOnRefusal(func(a admissionLoader) error {
+		return heldUnderAnotherKey(nil, reg.startKeys, own, st.receipts, a)
+	}, admissions, kind)
+}
+
+// judgedAgainOnRefusal is judge under admissions, a loader read once and
+// shared by every view a start checks; where that refuses and kind is not
+// nil, judge once more under kindAdmissions(kind), read afresh, and that
+// judgment's answer. With several instances on one store (ADR-0035), one
+// may admit a key, and sign a session's first receipt under it, after this
+// instance's shared read, so a view checked later holds a receipt the
+// shared read cannot admit. The fresh read admits only what the kind's
+// loader admits, and a receipt it does not admit refuses as before.
+func judgedAgainOnRefusal(judge func(admissionLoader) error, admissions admissionLoader, kind storeKind) error {
+	err := judge(admissions)
+	if err == nil || kind == nil {
+		return err
+	}
+	fresh := kindAdmissions(kind)
+	if fresh == nil {
+		return err
+	}
+	return judge(fresh)
 }
 
 // envGroupAnchor and anchorArg together select the anchor mode of this

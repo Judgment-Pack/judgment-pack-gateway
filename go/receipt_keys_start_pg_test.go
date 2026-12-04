@@ -118,14 +118,74 @@ func TestThePostgresStartCheckReadsAFirstReceiptThroughItsAdmission(t *testing.T
 			if err := kind.settings(conn); err != nil {
 				t.Fatal(err)
 			}
-			inTx, err := pgAdmissionsTx(pgTx{conn})
-			if err != nil {
+			inTx, readErr := pgAdmissionsTx(pgTx{conn})
+			judgeAdmissionCase(t, c, keys, own, inTx)
+			if err := readErr(); err != nil {
 				t.Fatal(err)
 			}
-			judgeAdmissionCase(t, c, keys, own, inTx)
 			if _, err := conn.exec("ROLLBACK"); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// With several instances on one store, another instance admits a key, and
+// signs a session's first receipt under it, after this instance's shared
+// read: the shared read does not admit it, and the check judges it again
+// under a fresh read of the kind's admissions, which does. A key no
+// admission names is still refused with today's message.
+func TestPostgresAStartCheckReadsAgainAnAdmissionMadeAfterItsSharedRead(t *testing.T) {
+	kind, _ := pgTestKind(t, "", nil)
+	docs := kind.ofNoScope().documents()
+	keys, own, cases := admissionCases(t)
+	admitted, unknown := admissionCaseNamed(t, cases, "admitted"), admissionCaseNamed(t, cases, "naming another admittedKeyId")
+	shared := kindAdmissions(kind)
+	shared(keys) // the instance's one read, before the other instance admits
+	if _, err := docs.putDocument(pgAdmissionDocument+"after-the-shared-read", []byte(admitted.lines[0]), noRevision); err != nil {
+		t.Fatal(err)
+	}
+	judgeAgainOnRefusal(t, keys, own, shared, kind, admitted, unknown)
+}
+
+// An admission document kept in a scope, not in no scope, admits nothing:
+// the admissions are the documents of no scope alone (ADR-0068 §8), read
+// by the kind's loader and in a transaction.
+func TestPostgresAnAdmissionDocumentOfAScopeAdmitsNothing(t *testing.T) {
+	kind, _ := pgTestKind(t, "", nil)
+	view, err := kind.inScope("scope-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, own, cases := admissionCases(t)
+	c := admissionCaseNamed(t, cases, "admitted")
+	if _, err := view.documents().putDocument(pgAdmissionDocument+"in-a-scope", []byte(c.lines[0]), noRevision); err != nil {
+		t.Fatal(err)
+	}
+	firsts := []seriesFirst{{series: "s", data: c.receipts[len(c.receipts)-1]}}
+	refused := receiptKeyID(firsts[0].data)
+	if err := firstsUnderAnotherKey(firsts, keys, own, kindAdmissions(kind)); err == nil || err.Error() != underAnotherKeyMessage(refused, own) {
+		t.Fatalf("an admission of a scope admitted through the kind's loader: %v", err)
+	}
+	conn, err := kind.pool.acquire(time.Now().Add(5 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { conn.broken = true; kind.pool.release(conn) }()
+	if _, err := conn.exec(pgWriteCommitted.begin()); err != nil {
+		t.Fatal(err)
+	}
+	if err := kind.settings(conn); err != nil {
+		t.Fatal(err)
+	}
+	inTx, readErr := pgAdmissionsTx(pgTx{conn})
+	if err := firstsUnderAnotherKey(firsts, keys, own, inTx); err == nil || err.Error() != underAnotherKeyMessage(refused, own) {
+		t.Fatalf("an admission of a scope admitted in a transaction: %v", err)
+	}
+	if err := readErr(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -1278,7 +1278,8 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		scoped = maps.Clone(scoped)
 		kind, _ := g.kind.(*pgKind)
 		// the kind's admissions of no scope, which every scope's view
-		// shares (ADR-0068 §8), read once for every scope added
+		// shares (ADR-0068 §8), read once for every scope added, and afresh
+		// for a scope the shared read refuses
 		admissions := kindAdmissions(g.kind)
 		for _, key := range newKeys {
 			if key == unscopedMarker {
@@ -1299,7 +1300,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 			st := newStoreOnWith("", view.artifacts(), view.receipts(), g.store.seed, g.store.signing, g.authority)
 			st.receiptKeys = g.store.receiptKeys // the instance's one ring (ADR-0068 §8)
-			if err := holdStoreUnderKey(st, g.registry, admissions); err != nil {
+			if err := holdStoreUnderKey(st, g.registry, admissions, g.kind); err != nil {
 				discard()
 				return refusal(reasonSetup, fmt.Errorf("scope %s: %w", key, err))
 			}

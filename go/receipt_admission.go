@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,13 +261,34 @@ func keysFingerprint(keys []reachedKey) string {
 	return b.String()
 }
 
-// fsAdmissions is the loader of a store directory's key-admissions.jsonl:
-// a file that is not there, or cannot be read, admits nothing.
+// admissionsReadBound bounds the key-admissions.jsonl fsAdmissions reads,
+// a test lowers it. It is maxExportManifestBytes's 1 GiB, the bound the
+// gateway already sets on the largest store file it reads whole: the file
+// is never compacted and grows by one line per instance per window
+// (ADR-0068), so a bound near the other files' would refuse a store that
+// is its own at a later start. A file over it admits nothing.
+var admissionsReadBound int64 = 1 << 30
+
+// fsAdmissions is the loader of a store directory's key-admissions.jsonl,
+// opened inside the store directory and following no link
+// (openAdmissionsEntry), and read to admissionsReadBound bytes: a file that
+// is not there, cannot be read, is not a regular file or is larger admits
+// nothing.
 func fsAdmissions(storeRoot string) admissionLoader {
 	path := filepath.Join(storeRoot, admissionsFile)
 	return func(keys []reachedKey) *admissionSet {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		root, err := os.OpenRoot(storeRoot)
+		if err != nil {
+			return nil
+		}
+		defer root.Close()
+		f, err := openAdmissionsEntry(root, openNoFollow)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || info.Size() > admissionsReadBound {
 			return nil
 		}
 		fingerprint := keysFingerprint(keys)
@@ -276,14 +298,16 @@ func fsAdmissions(storeRoot string) admissionLoader {
 		if held && e.size == info.Size() && e.modTime.Equal(info.ModTime()) && e.keys == fingerprint {
 			return e.set
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
+		data, err := io.ReadAll(io.LimitReader(f, admissionsReadBound+1))
+		if err != nil || int64(len(data)) > admissionsReadBound {
 			return nil
 		}
 		set := loadAdmissions(data, keys)
-		fsAdmissionCache.Lock()
-		fsAdmissionCache.entries[path] = fsAdmissionEntry{size: info.Size(), modTime: info.ModTime(), keys: fingerprint, set: set}
-		fsAdmissionCache.Unlock()
+		if int64(len(data)) == info.Size() {
+			fsAdmissionCache.Lock()
+			fsAdmissionCache.entries[path] = fsAdmissionEntry{size: info.Size(), modTime: info.ModTime(), keys: fingerprint, set: set}
+			fsAdmissionCache.Unlock()
+		}
 		return set
 	}
 }

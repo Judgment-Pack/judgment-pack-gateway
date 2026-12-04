@@ -664,20 +664,27 @@ func pgAdmissions(docs documentSpace) admissionLoader {
 // pgAdmissionsTx is pgAdmissions read in tx, whose gateway.scope is no
 // scope: the documents key-admission.<admittedKeyId> of no scope, as the
 // kind's loader reads them, for a command that holds the store in one
-// transaction (gateway store rotate-key).
-func pgAdmissionsTx(tx pgTx) (admissionLoader, error) {
-	rows, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND name LIKE $2 ORDER BY name COLLATE "C"`,
-		pgNoScope, pgAdmissionDocument+"%")
-	if err != nil {
-		return nil, fmt.Errorf("the store's key admissions could not be read: %w", err)
-	}
-	var lines []byte
-	for _, r := range rows.rows {
-		if strings.HasPrefix(string(r[0]), pgAdmissionDocument) {
-			lines = append(append(lines, r[1]...), '\n')
+// transaction (gateway store rotate-key). They are read on the loader's
+// first call, so a store whose first receipts are all under keys the walk
+// reached reads none; readErr is that read's failure, nil until then. A
+// read that fails admits nothing.
+func pgAdmissionsTx(tx pgTx) (admissions admissionLoader, readErr func() error) {
+	var failed error
+	return onceAdmissions(func() []byte {
+		rows, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND name LIKE $2 ORDER BY name COLLATE "C"`,
+			pgNoScope, pgAdmissionDocument+"%")
+		if err != nil {
+			failed = fmt.Errorf("the store's key admissions could not be read: %w", err)
+			return nil
 		}
-	}
-	return onceAdmissions(func() []byte { return lines }), nil
+		var lines []byte
+		for _, r := range rows.rows {
+			if strings.HasPrefix(string(r[0]), pgAdmissionDocument) {
+				lines = append(append(lines, r[1]...), '\n')
+			}
+		}
+		return lines
+	}), func() error { return failed }
 }
 
 // kindAdmissions is the loader of the admissions kind keeps (ADR-0068 §4):

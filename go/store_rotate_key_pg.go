@@ -316,12 +316,13 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 		return failed(err)
 	}
 	// a first receipt under a short-lived key is held to the admissions of
-	// no scope, read in the same transaction (ADR-0068)
-	admissions, err := pgAdmissionsTx(tx)
-	if err != nil {
-		return failed(err)
-	}
+	// no scope, read in the same transaction (ADR-0068) on the first such
+	// receipt alone; a read that fails admits nothing, and is the refusal
+	admissions, readErr := pgAdmissionsTx(tx)
 	if err := firstsUnderAnotherKey(firsts, walk.keys, from.public, admissions); err != nil {
+		if readErr() != nil {
+			return failed(readErr())
+		}
 		return failed(err)
 	}
 	for _, f := range firsts {

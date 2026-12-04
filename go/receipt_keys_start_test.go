@@ -308,17 +308,134 @@ func TestTheStartCheckReadsAFirstReceiptThroughItsAdmissionOnTheFilesystem(t *te
 	}
 }
 
+// admissionCaseNamed is the case of cases named name.
+func admissionCaseNamed(t *testing.T, cases []admissionCase, name string) admissionCase {
+	t.Helper()
+	for _, c := range cases {
+		if c.name == name {
+			return c
+		}
+	}
+	t.Fatalf("no admission case %q", name)
+	return admissionCase{}
+}
+
+// judgeAgainOnRefusal holds the check to a shared loader read before
+// admitted's admission was made: alone it refuses admitted's last receipt;
+// judged again under kind's admissions it accepts it, and still refuses
+// unknown's with today's message; with no kind it is not judged again.
+func judgeAgainOnRefusal(t *testing.T, keys []reachedKey, own ed25519.PublicKey, shared admissionLoader, kind storeKind, admitted, unknown admissionCase) {
+	t.Helper()
+	judge := func(c admissionCase) func(admissionLoader) error {
+		firsts := []seriesFirst{{series: "s", data: c.receipts[len(c.receipts)-1]}}
+		return func(a admissionLoader) error { return firstsUnderAnotherKey(firsts, keys, own, a) }
+	}
+	refusedID := receiptKeyID(admitted.receipts[len(admitted.receipts)-1])
+	if err := judge(admitted)(shared); err == nil || err.Error() != underAnotherKeyMessage(refusedID, own) {
+		t.Fatalf("the shared read admitted a key admitted after it: %v", err)
+	}
+	if err := judgedAgainOnRefusal(judge(admitted), shared, nil); err == nil {
+		t.Fatal("with no kind, the check was judged again")
+	}
+	if err := judgedAgainOnRefusal(judge(admitted), shared, kind); err != nil {
+		t.Fatalf("a fresh read does not admit a key admitted after the shared read: %v", err)
+	}
+	if err := judgedAgainOnRefusal(judge(unknown), shared, kind); err == nil || err.Error() != underAnotherKeyMessage(unknown.refused, own) {
+		t.Fatalf("a key no admission names is not refused with today's message: %v", err)
+	}
+}
+
+// The check under a shared read of a filesystem store's admissions, made
+// before another admission is written, judges a refused receipt again
+// under the kind's own loader (the PostgreSQL kind: TestPostgresAStartCheck…).
+func TestAStartCheckReadsAgainAnAdmissionMadeAfterItsSharedRead(t *testing.T) {
+	keys, own, cases := admissionCases(t)
+	admitted, unknown := admissionCaseNamed(t, cases, "admitted"), admissionCaseNamed(t, cases, "naming another admittedKeyId")
+	root := t.TempDir()
+	shared := onceAdmissions(func() []byte {
+		data, _ := readAdmissionsFile(root)
+		return data
+	})
+	shared(keys) // the one read, before the admission is written
+	if err := os.WriteFile(filepath.Join(root, admissionsFile), []byte(admitted.lines[0]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	judgeAgainOnRefusal(t, keys, own, shared, newFsKind(fsLayout{store: root}), admitted, unknown)
+}
+
+// fsAdmissions reads key-admissions.jsonl to admissionsReadBound bytes: a
+// file over it admits nothing, and so does a link to a file that would.
+func TestTheFilesystemAdmissionsAreReadBoundedAndThroughNoLink(t *testing.T) {
+	keys, own, cases := admissionCases(t)
+	c := admissionCaseNamed(t, cases, "admitted")
+	data := []byte(c.lines[0] + "\n")
+	firsts := []seriesFirst{{series: "s", data: c.receipts[len(c.receipts)-1]}}
+	refusedID := receiptKeyID(firsts[0].data)
+	judge := func(root string) error { return firstsUnderAnotherKey(firsts, keys, own, fsAdmissions(root)) }
+
+	bound := admissionsReadBound
+	t.Cleanup(func() { admissionsReadBound = bound })
+	for _, limit := range []int64{int64(len(data)), int64(len(data)) - 1} {
+		admissionsReadBound = limit
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, admissionsFile), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := judge(root)
+		switch {
+		case limit == int64(len(data)) && err != nil:
+			t.Fatalf("a file at the bound admits nothing: %v", err)
+		case limit < int64(len(data)) && (err == nil || err.Error() != underAnotherKeyMessage(refusedID, own)):
+			t.Fatalf("a file over the bound is not refused with today's message: %v", err)
+		}
+	}
+	admissionsReadBound = bound
+
+	root := t.TempDir()
+	target := filepath.Join(root, "elsewhere.jsonl")
+	if err := os.WriteFile(target, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := judge(root); err == nil {
+		t.Fatal("no admissions file admitted a key")
+	}
+	// a link inside the store directory, which a root would follow
+	if err := os.Symlink(filepath.Base(target), filepath.Join(root, admissionsFile)); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	if err := judge(root); err == nil || err.Error() != underAnotherKeyMessage(refusedID, own) {
+		t.Fatalf("an admissions file read through a link admitted a key: %v", err)
+	}
+}
+
+// gateway store rotate-key reads the admissions in its transaction only
+// when a first receipt is under a key the walk did not reach: here none
+// is, and the transaction, which has no connection, is never read.
+func TestRotateKeyReadsTheAdmissionsOnlyForAFirstReceiptTheWalkDidNotReach(t *testing.T) {
+	keys, own, cases := admissionCases(t)
+	c := admissionCaseNamed(t, cases, "admitted")
+	admissions, readErr := pgAdmissionsTx(pgTx{})
+	if err := firstsUnderAnotherKey([]seriesFirst{{series: "s", data: c.receipts[0]}}, keys, own, admissions); err != nil {
+		t.Fatalf("a first receipt under the reached key: %v", err)
+	}
+	if err := readErr(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // receiptCallers are the calls that hold receipts to the walk, each reading
 // the store's admissions by its kind: every call of heldUnderAnotherKey
 // with receipts, of firstsUnderAnotherKey and of holdStoreUnderKey, by the
-// function that makes it, and the loader it passes.
+// function that makes it, and the loader it passes: a variable by the
+// statement in that function that sets it, and for holdStoreUnderKey the
+// kind it judges again under.
 var receiptCallers = map[string]string{
-	"serve.go newGatewayServiceSigned":                                  "fsAdmissions(storeRoot)",
-	"serve.go newGatewayServiceOnSigned":                                "admissions",
-	"serve.go newGatewayServiceOnSigned (a scope's view)":               "admissions",
+	"serve.go newGatewayServiceSigned":                                  "fsAdmissions(storeRoot), again under nil",
+	"serve.go newGatewayServiceOnSigned":                                "admissions := kindAdmissions(kind), again under kind",
+	"serve.go newGatewayServiceOnSigned (a scope's view)":               "admissions := kindAdmissions(kind), again under kind",
 	"key_service_signer.go heldUnderAnotherKey (firstsUnderAnotherKey)": "admissions",
-	"serve.go holdStoreUnderKey":                                        "admissions",
-	"platform_reread.go apply":                                          "admissions",
+	"serve.go holdStoreUnderKey":                                        "a",
+	"platform_reread.go apply":                                          "admissions := kindAdmissions(g.kind), again under g.kind",
 	"journal_reset.go journalReset":                                     "fsAdmissions(cfg.store)",
 	"retain.go retain":                                                  "fsAdmissions(cfg.store)",
 	"remove_scope.go removeScope":                                       "fsAdmissions(o.store)",
@@ -326,7 +443,7 @@ var receiptCallers = map[string]string{
 	"seal_open.go sealOpen":                                             "fsAdmissions(o.store)",
 	"store_rotate.go storeRotate":                                       "fsAdmissions(o.store)",
 	"store_rotate_pg.go storeRotatePostgres":                            "kindAdmissions(kind)",
-	"store_rotate_key_pg.go rotateKeyRows (firstsUnderAnotherKey)":      "admissions",
+	"store_rotate_key_pg.go rotateKeyRows (firstsUnderAnotherKey)":      "admissions, readErr := pgAdmissionsTx(tx)",
 }
 
 // registryOnlyCallers pass no receipts, and so no admissions: they read
@@ -355,11 +472,34 @@ func TestEveryCallerThatHoldsReceiptsToTheWalkReadsTheAdmissions(t *testing.T) {
 			t.Fatal(err)
 		}
 		src := readFile(t, name)
-		text := func(e ast.Expr) string { return src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset] }
+		text := func(e ast.Node) string { return src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset] }
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
+			}
+			// set is a variable's argument as the statement that sets it in
+			// fn reads, every such statement; the text alone where none does
+			set := func(e ast.Expr) string {
+				id, ok := e.(*ast.Ident)
+				if !ok || id.Name == "nil" {
+					return text(e)
+				}
+				var sets []string
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if as, ok := n.(*ast.AssignStmt); ok {
+						for _, lhs := range as.Lhs {
+							if l, ok := lhs.(*ast.Ident); ok && l.Name == id.Name {
+								sets = append(sets, text(as))
+							}
+						}
+					}
+					return true
+				})
+				if len(sets) == 0 {
+					return text(e)
+				}
+				return strings.Join(sets, "; ")
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
@@ -374,11 +514,11 @@ func TestEveryCallerThatHoldsReceiptsToTheWalkReadsTheAdmissions(t *testing.T) {
 				var receipts, admissions string
 				switch id.Name {
 				case "heldUnderAnotherKey":
-					receipts, admissions = text(call.Args[3]), text(call.Args[4])
+					receipts, admissions = text(call.Args[3]), set(call.Args[4])
 				case "firstsUnderAnotherKey":
-					receipts, admissions, key = text(call.Args[0]), text(call.Args[3]), key+" (firstsUnderAnotherKey)"
+					receipts, admissions, key = text(call.Args[0]), set(call.Args[3]), key+" (firstsUnderAnotherKey)"
 				case "holdStoreUnderKey":
-					receipts, admissions = text(call.Args[0]), text(call.Args[2])
+					receipts, admissions = text(call.Args[0]), set(call.Args[2])+", again under "+text(call.Args[3])
 					if strings.Contains(receipts, "scoped") {
 						key += " (a scope's view)"
 					}
