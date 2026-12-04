@@ -84,6 +84,14 @@ func TestAStoreCommandsConnectionIsHeldToItsConfiguration(t *testing.T) {
 	if _, said, _ := read(map[string]string{"--connection-env": storeSocketVariable, "--config": fileStore}); !strings.Contains(said, "names no PostgreSQL storage") {
 		t.Fatalf("a file store's configuration: %q", said)
 	}
+	// a command's own login over TCP with a password is admitted beside the
+	// configuration's connectorUser, as it was before --config held it
+	t.Setenv(storeSocketVariable, "postgresql://migrator:pw@127.0.0.1/store?sslmode=disable")
+	var tcp bytes.Buffer
+	byTCP, _ := storeConnectionSpec(map[string]string{"--connection-env": storeSocketVariable, "--config": storeSocketConfig(t, "53")}, "store migrate", &tcp)
+	if d, err := storageConnection(byTCP); err != nil || d.socket != nil || d.host != "127.0.0.1" {
+		t.Fatalf("a TCP login beside connectorUser: %v", err)
+	}
 	// a TCP login without a password stays refused, with --config too
 	t.Setenv(storeSocketVariable, "postgresql://migrator@127.0.0.1/store?sslmode=disable")
 	var stderr bytes.Buffer

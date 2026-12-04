@@ -656,4 +656,5 @@ func storeConfiguredStorage(path string) (*storageSpec, error) {
 // socket, as storageConnection reads them for the start.
 func (s *storageSpec) holdAs(configured *storageSpec) {
 	s.version, s.connectorUser, s.heldApart, s.groupMembers = configured.version, configured.connectorUser, configured.heldApart, configured.groupMembers
+	s.byCommand = true
 }

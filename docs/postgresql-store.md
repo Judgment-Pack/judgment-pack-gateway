@@ -233,6 +233,9 @@ gateway store migrate --config /etc/gateway/engine.json \
 `--config` is optional for `store migrate` and for `store remove-scope` given `--seed`. Without it,
 no version is stated, so the login is a host over TCP with a password, as before; the socket form
 is refused, saying to give `--config`. A configuration that names no PostgreSQL storage is refused.
+A command's own login over TCP with a password stays admitted beside the configuration's
+`connectorUser`, which is the run-time login's connector: a migration login may reach the database
+another way than the start does.
 
 ## TLS
 
