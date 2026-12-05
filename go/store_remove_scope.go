@@ -20,9 +20,12 @@ package main
 //
 // On this kind a session's receipts are of one scope (the foreign key of
 // gateway.entries to gateway.series names both), and nothing that cites a
-// receipt (/act, descriptor statements) is available, so no session is of
-// mixed scopes and no receipt of another scope cites one removed: what the
-// filesystem kind's command refuses cannot be here.
+// receipt (/act) is available, so no session is of mixed scopes and no
+// receipt of another scope cites one removed: what the filesystem kind's
+// command refuses cannot be here. A descriptor capture gateway connect
+// retained for a platform of the scope is among the scope's blobs and goes
+// with them (ADR-0071); a receipt carries the provenance of its own scope's
+// capture alone, since the gateway reads it from the source's scope's view.
 //
 // The records are the filesystem kind's, signed by the key in force (the
 // seed's, or a key service's given --config), which is the key the

@@ -256,7 +256,6 @@ place:
 |---|---|---|
 | `witness` | the configuration's load | its files are beside the registry on disk |
 | a platform's `write: true`; `/act` | the configuration's load; `/act` answers 501 | an action keeps its journal and evidence on disk |
-| a platform's `descriptorStatements`; descriptor provenance; a descriptor capture by `gateway connect` | the load; the start; `connect` before any adapter is asked | the signed snapshot is read from the store on disk (`gateway connect --no-descriptors` connects a platform without one) |
 | `/verify` | answers 501 | it verifies the store on disk: export the store and verify the export |
 | `gateway remove-artifact --config`, `gateway remove-scope --config` | the command | they keep removal records, and remove files, on disk; on this kind `gateway store remove-scope` removes a scope identifier's rows ("Removing one scope identifier's rows"), and `gateway store retain` an acknowledged session's ("Retention by acknowledgment") |
 | `gateway rotate-key` | the start refuses a rotation under way beside the seed | the rotation keeps the registry at a path; on this kind `gateway store rotate-key` rotates the key, every instance stopped ("Rotating the signing key") |
@@ -669,7 +668,8 @@ sealed is what `gateway verify` of an export observes `session-open` -- receipts
 which has ladder status `ok`, in sequence and chained. The payload step reads what the session's
 own scope holds and nothing else: a payload another scope holds under the same name does not stand
 in for one this scope lacks (`artifact-missing`) or holds with other bytes (`artifact-mismatch`).
-A receipt that names descriptor provenance, which this kind does not admit, is judged not whole. A
+A receipt that names descriptor provenance is judged against the capture in the session's own
+scope's rows ("Descriptor captures"): one missing there, or not verifying, is not whole. A
 session that is not whole is named with what verification finds of it and left open, and the rest
 are sealed (exit 1 for the command); a session that cannot be read stops the command, and the
 start, with nothing sealed. Seals are appended to the registry by its one serialised append, each
@@ -830,6 +830,46 @@ held on the registry's key makes every append wait and fail at the lock timeout;
 than read past the policy. Whoever holds the run-time login's password can do these; keep it to the
 gateway.
 
+## Descriptor captures
+
+A bindingVersion 2 or 3 MCP binding connected with its descriptors (SPEC.md §9) is served from the
+snapshot `gateway connect` captured, which a statement the gateway signs pins (ADR-0071). On this
+kind `gateway connect` retains the snapshot and the statement in the kind's blobs, under the names
+the filesystem kind gives its artifact files (`sha256:<hex>`), in the rows of the platform's scope:
+`scope:<id>` for a platform with `scope`, `none` for one without. The scope identifier is recorded
+first, as for any row of a scope. The run-time role cannot change or remove a blob row; the
+configuration names the pair by `operationDescriptors` and `descriptorStatements`, as on the
+filesystem kind. `gateway connect --no-descriptors` still connects a platform without one.
+
+- **At the start** every source with descriptor provenance is read from its scope's rows and
+  checked under the keys the registry's walk reached, before the gateway serves. The start is
+  refused, naming the source, with `descriptor-provenance-missing` where the snapshot or the
+  statement is not in those rows (one held in another scope's rows is not read) and with
+  `descriptor-provenance-mismatch` where the bytes are not their digest's or the statement is not
+  one this gateway signed for the source, its binding and its endpoint; each message names the
+  recapture, `gateway connect --replace` of the platform. A re-read that adds a platform is held
+  to the same check.
+- **Each acquisition** reads the capture again from the scope's rows, under the bounds the
+  filesystem kind reads it under, and is refused before the source runs where it is missing or
+  does not verify. The receipt names it in `descriptorProvenance`.
+- **`gateway seal-open`** judges a receipt's provenance in the session's scope's rows.
+- **An export** of the whole store carries the capture as `store/artifacts/`. An export by scope
+  carries only the artifacts its scope's receipts name: the capture once an acquisition's receipt
+  names it, and no other scope's. `gateway export --check` verifies the provenance from the
+  export. The export manifest is unchanged.
+- **`gateway store retain`** removes acknowledged sessions' result payloads. A payload whose bytes
+  are a capture's snapshot or statement, and which nothing else in the scope's rows names, goes
+  with them; the source then refuses until `gateway connect --replace` captures it again.
+  **`gateway store remove-scope`** removes it with the scope's other rows. **`gateway store
+  rotate`** begins an empty store, as on the filesystem kind, so a platform with descriptor
+  provenance is captured again (`gateway connect --replace`) before the next start.
+  **`gateway store rotate-key`** leaves it: the key that signed the statement stays reached by the
+  walk. **`gateway journal reset`** does not touch it.
+
+A platform with `operationDescriptors` and no `descriptorStatements`, as written before engine
+version 12, stays a historical state on this kind as on the other: it serves its snapshot, and its
+receipts name no descriptor provenance. No engine version is added for this section.
+
 ## Scope identifiers
 
 A platform fixed to a scope identifier (its `scope`, engine configuration version 20,
@@ -982,9 +1022,9 @@ seed's key, and a registry under a key service's key is refused.
 - **All or nothing.** The rows, the identifier's row and the records commit together or not at
   all. A second run finds nothing of the scope and keeps no record; a scope identifier recorded
   with no row is removed from the record, and no record is kept.
-- **What cannot arise here.** A session's receipts are of one scope on this kind, and nothing
-  that cites a receipt (`/act`, descriptor statements) is available with it, so the filesystem
-  kind's refusals of a session of mixed scopes and of a receipt that cites a removed one do not
+- **What cannot arise here.** A session's receipts are of one scope on this kind, a descriptor
+  capture is in its platform's scope's rows and goes with them, and `/act`, which cites a receipt,
+  is not available with it, so the filesystem kind's refusals of a session of mixed scopes and of a receipt that cites a removed one do not
   arise.
 - **What remains** is stated in README.md, "What a removal of a scope identifier leaves": on this
   kind, besides, the removed rows' bytes in the database's own files until the server's vacuum

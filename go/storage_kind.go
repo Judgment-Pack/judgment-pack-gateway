@@ -224,12 +224,11 @@ func storageRefusals(cfg *engineConfig) error {
 	}
 	// sealOpenAtStart is admitted: the start seals on the kind once it holds
 	// the start lease (seal_open_pg.go)
+	// a platform's descriptorStatements are admitted: the kind keeps the
+	// capture they pin in the rows of the platform's scope (ADR-0071)
 	for _, p := range cfg.platforms {
-		switch {
-		case p.write:
+		if p.write {
 			return storageUnsupported(fmt.Sprintf("platform %s's write: true, whose actions keep their journal and evidence on disk,", p.name))
-		case len(p.descriptorStatements) > 0:
-			return storageUnsupported(fmt.Sprintf("platform %s's descriptorStatements, whose snapshot is read from the store on disk,", p.name))
 		}
 	}
 	return nil
@@ -244,9 +243,6 @@ func refuseUnderPostgreSQL(cfg engineConfig, command string) error {
 	}
 	return storageUnsupported(command)
 }
-
-// connectCaptureUnsupported names a descriptor capture in its refusal.
-const connectCaptureUnsupported = "a descriptor capture, whose snapshot the store on disk keeps (gateway connect --no-descriptors connects a platform without one),"
 
 // storageConnection reads the connection string the member names and parses
 // it. Nothing of the string is in an error: a parse that fails says so in a

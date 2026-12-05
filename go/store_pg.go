@@ -573,6 +573,40 @@ func (b pgBlobs) getBlob(name string) ([]byte, error) {
 	return data, nil
 }
 
+// getBlobAtMost is getBlob of a blob of at most limit bytes
+// (boundedBlobSpace): the length is compared in the query, and the bytes of
+// a blob past limit are not selected.
+func (b pgBlobs) getBlobAtMost(name string, limit int) ([]byte, bool, error) {
+	if _, ok := blobHex(name); !ok {
+		return nil, false, pgRefused("get-blob", "not a blob's name")
+	}
+	if limit < 0 || limit > pgMaxValue {
+		return nil, false, pgRefused("get-blob", fmt.Sprintf("a bound of %d bytes is not within the kind's bound of %d", limit, pgMaxValue))
+	}
+	var data []byte
+	found, within := false, false
+	err := b.k.transact(pgRead, func(tx pgTx) error {
+		rows, err := tx.exec(`SELECT octet_length(data) <= $3,
+			CASE WHEN octet_length(data) <= $3 THEN data ELSE ''::bytea END
+			FROM gateway.blobs WHERE scope = $1 AND name = $2`, b.k.row, name, limit)
+		if err == nil && len(rows.rows) == 1 {
+			found = true
+			within = len(rows.rows[0][0]) == 1 && rows.rows[0][0][0] == 1
+			if within {
+				data = rows.rows[0][1]
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, false, pgFailure("get-blob", false, err)
+	}
+	if !found {
+		return nil, false, pgAbsent("get-blob")
+	}
+	return data, within, nil
+}
+
 func (b pgBlobs) listBlobs() ([]string, error) {
 	var names []string
 	err := b.k.transact(pgRead, func(tx pgTx) error {
