@@ -291,9 +291,9 @@ func TestPostgresACaptureIsHeldToItsScopesRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range []string{"scope-b", ""} {
-		where := "the rows of scope " + scope
+		where := "rows of scope " + scope
 		if scope == "" {
-			where = "the rows of no scope"
+			where = "rows of no scope"
 		}
 		if _, err := newGatewayServiceOn(kind, testSeed, "gateway:test", captureSource(p, scope)); err == nil ||
 			!strings.Contains(err.Error(), "descriptor-provenance-missing") || !strings.Contains(err.Error(), "is not in the store's "+where) {
@@ -372,7 +372,7 @@ func TestPostgresARereadAddingAScopedPlatformHoldsItsCaptureInItsScopesRows(t *t
 	}
 	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB), "alpha", "beta"))
 	said := h.reread()
-	if pinned == 0 || !strings.Contains(said, "descriptor-provenance-missing") || !strings.Contains(said, "is not in the store's the rows of scope "+callerScopeB) ||
+	if pinned == 0 || !strings.Contains(said, "descriptor-provenance-missing") || !strings.Contains(said, "is not in the store's rows of scope "+callerScopeB) ||
 		strings.Contains(said, "reread: applied") {
 		t.Fatalf("stderr: %q\n%s", said, h.said.String())
 	}
