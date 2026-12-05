@@ -88,6 +88,12 @@ func TestAPostgresTwoInstancesRacingOnALabelAgreeOnOneID(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
 	kinds := []*pgKind{db.open(t, nil), db.open(t, nil)}
+	// each instance records the scope, as its start does (scopeViews)
+	for _, k := range kinds {
+		if err := k.recordScopes([]string{"scope-a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const writers = 8
 	ids := make([]string, writers)
 	errs := make([]error, writers)

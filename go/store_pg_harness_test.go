@@ -282,11 +282,22 @@ func pgTestKind(t testing.TB, scope string, clock func() time.Time) (*pgKind, *p
 	if scope == "" {
 		return kind, db
 	}
+	return pgRecordedView(t, kind, scope), db
+}
+
+// pgRecordedView is kind's view of scope, its identifier recorded first, as
+// the gateway's start records it (scopeViews): a view writes only once its
+// identifier is recorded (inScope).
+func pgRecordedView(t testing.TB, kind *pgKind, scope string) *pgKind {
+	t.Helper()
+	if err := kind.recordScopes([]string{scope}); err != nil {
+		t.Fatal(err)
+	}
 	view, err := kind.inScope(scope)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return view, db
+	return view
 }
 
 // pgKindsUnderTest are the PostgreSQL kind's entries in the conformance

@@ -153,10 +153,7 @@ func TestPostgresAStartCheckReadsAgainAnAdmissionMadeAfterItsSharedRead(t *testi
 // by the kind's loader and in a transaction.
 func TestPostgresAnAdmissionDocumentOfAScopeAdmitsNothing(t *testing.T) {
 	kind, _ := pgTestKind(t, "", nil)
-	view, err := kind.inScope("scope-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	view := pgRecordedView(t, kind, "scope-a")
 	keys, own, cases := admissionCases(t)
 	c := admissionCaseNamed(t, cases, "admitted")
 	if _, err := view.documents().putDocument(pgAdmissionDocument+"in-a-scope", []byte(c.lines[0]), noRevision); err != nil {
