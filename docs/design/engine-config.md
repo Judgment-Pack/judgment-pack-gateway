@@ -108,7 +108,11 @@ or the one legacy `descriptors` operation. It is never filled from a source's
 response during acquisition. New `connect` captures write these pins before
 returning success; existing registrations gain them through explicit recapture.
 Acquisition receipts name the matching snapshot, statement and binding, and
-verification requires their retained evidence (SPEC.md §9).
+verification requires their retained evidence (SPEC.md §9). With `storage`
+naming the PostgreSQL kind the capture is retained in the kind's rows of the
+platform's scope rather than under the store directory, and a gateway over the
+kind checks it at the start as well as at each acquisition (ADR-0071;
+postgresql-store.md, "Descriptor captures").
 - `parameters`, in a version-8 file, fills the placeholders of the platform's remote binding
   ([ADR-0015](../adr/0015-a-remote-mcp-server-as-a-source-and-executor.md), question 1, amended
   2026-10-13; "Bindings" below) —
@@ -2294,9 +2298,10 @@ its environment holds the variable.
 
 Refused by name, `engine configuration: …`: `storage` in a file of version 23 or earlier; `store`
 or `registry` beside `storage`; and, with `storage`, what reads the store on disk, with the error
-`storage-kind-unsupported` naming it: `witness`, a platform's `write` and
-`descriptorStatements` (postgresql-store.md, "Not available with this kind yet", has the commands
-and routes refused besides). A platform's `scope` is taken with `storage`: the kind keeps each
+`storage-kind-unsupported` naming it: `witness` and a platform's `write` (postgresql-store.md,
+"Not available with this kind yet", has the commands and routes refused besides). A platform's
+`descriptorStatements` is taken with `storage`: the capture it pins is in the kind's rows of the
+platform's scope (ADR-0071; postgresql-store.md, "Descriptor captures"). A platform's `scope` is taken with `storage`: the kind keeps each
 scope identifier's rows apart, and a session's receipts are of one scope (postgresql-store.md,
 "Scope identifiers"; ADR-0033). No engine version is added for it: no member is added, and a
 gateway before it refuses `scope` beside `storage` by name, so it refuses such a file rather than

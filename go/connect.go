@@ -437,15 +437,12 @@ func connect(ctx context.Context, req connectRequest, host engineHost, check fun
 		return out, errors.New("V2 registration requires complete approved descriptors")
 	}
 	// With the PostgreSQL kind keeping the store, the configuration as it
-	// would be is held to what the kind cannot serve yet, and a capture,
-	// whose snapshot the store on disk keeps, is refused, before anything
-	// is asked (storage_kind.go).
+	// would be is held to what the kind cannot serve yet, before anything
+	// is asked (storage_kind.go). A capture is retained in the kind, in the
+	// rows of the platform's scope (ADR-0071).
 	if candidate.storage != nil {
 		if err := storageRefusals(&candidate); err != nil {
 			return out, err
-		}
-		if capturing || b.hasOwnerDeclarations() {
-			return out, storageUnsupported(connectCaptureUnsupported)
 		}
 	}
 	captureSource := req.platform + "/live"
@@ -557,7 +554,7 @@ func connect(ctx context.Context, req connectRequest, host engineHost, check fun
 		}
 		defer held.Close()
 		op := strings.TrimPrefix(captureSource, req.platform+"/")
-		provenance, err := retainConnectedCapture(candidate, captured.data, op)
+		provenance, err := retainConnectedCapture(candidate, entry.scope, captured.data, op)
 		if err != nil {
 			return out, err
 		}

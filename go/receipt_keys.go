@@ -638,27 +638,46 @@ func pgAdmissionWriter(docs documentSpace) func([]byte, string) error {
 	}
 }
 
-// pgAdmissions is the loader of a PostgreSQL kind's admissions: their
-// documents fetched once, and checked once under each set of keys, so that
-// a run that reads the store a session at a time shares one loader and
-// fetches and verifies each admission once, not once a session.
-func pgAdmissions(docs documentSpace) admissionLoader {
+// pgAdmissions is the loader of a PostgreSQL kind's admissions: the
+// documents key-admission.<admittedKeyId> of no scope, read by one
+// statement in one read transaction (pgAdmissionLines) and checked once
+// under each set of keys, so that a run that reads the store a session at
+// a time shares one loader and reads and verifies each admission once, not
+// once a session. The store keeps every admission (ADR-0068 §3), so a
+// read of one document at a time would grow a round trip per admission
+// with the store's age (#678). A read that fails admits nothing.
+func pgAdmissions(k *pgKind) admissionLoader {
+	view := k.ofNoScope()
 	return onceAdmissions(func() []byte {
-		names, err := docs.listDocuments()
+		var lines []byte
+		err := view.transact(pgRead, func(tx pgTx) error {
+			var err error
+			lines, err = pgAdmissionLines(tx)
+			return err
+		})
 		if err != nil {
 			return nil
 		}
-		var lines []byte
-		for _, name := range names {
-			if !strings.HasPrefix(name, pgAdmissionDocument) {
-				continue
-			}
-			if data, _, err := docs.getDocument(name); err == nil {
-				lines = append(append(lines, data...), '\n')
-			}
-		}
 		return lines
 	})
+}
+
+// pgAdmissionLines is every admission of no scope as tx reads it, one line
+// each in the order of their names: the one statement both PostgreSQL
+// loaders read the admissions by.
+func pgAdmissionLines(tx pgTx) ([]byte, error) {
+	rows, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND name LIKE $2 ORDER BY name COLLATE "C"`,
+		pgNoScope, pgAdmissionDocument+"%")
+	if err != nil {
+		return nil, err
+	}
+	var lines []byte
+	for _, r := range rows.rows {
+		if strings.HasPrefix(string(r[0]), pgAdmissionDocument) {
+			lines = append(append(lines, r[1]...), '\n')
+		}
+	}
+	return lines, nil
 }
 
 // pgAdmissionsTx is pgAdmissions read in tx, whose gateway.scope is no
@@ -671,17 +690,10 @@ func pgAdmissions(docs documentSpace) admissionLoader {
 func pgAdmissionsTx(tx pgTx) (admissions admissionLoader, readErr func() error) {
 	var failed error
 	return onceAdmissions(func() []byte {
-		rows, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND name LIKE $2 ORDER BY name COLLATE "C"`,
-			pgNoScope, pgAdmissionDocument+"%")
+		lines, err := pgAdmissionLines(tx)
 		if err != nil {
 			failed = fmt.Errorf("the store's key admissions could not be read: %w", err)
 			return nil
-		}
-		var lines []byte
-		for _, r := range rows.rows {
-			if strings.HasPrefix(string(r[0]), pgAdmissionDocument) {
-				lines = append(append(lines, r[1]...), '\n')
-			}
 		}
 		return lines
 	}), func() error { return failed }
@@ -695,7 +707,7 @@ func kindAdmissions(kind storeKind) admissionLoader {
 	switch k := kind.(type) {
 	case *pgKind:
 		if k != nil {
-			return pgAdmissions(k.ofNoScope().documents())
+			return pgAdmissions(k)
 		}
 	case *fsKind:
 		if k != nil && k.layout.store != "" {
