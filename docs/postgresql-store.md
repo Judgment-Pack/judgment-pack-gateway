@@ -853,10 +853,13 @@ filesystem kind. `gateway connect --no-descriptors` still connects a platform wi
   filesystem kind reads it under, and is refused before the source runs where it is missing or
   does not verify. The receipt names it in `descriptorProvenance`.
 - **`gateway seal-open`** judges a receipt's provenance in the session's scope's rows.
-- **An export** carries the capture as `store/artifacts/`, whole or by scope (a scope's export
-  carries its own scope's capture and no other's), and `gateway export --check` verifies the
-  provenance from the export. The export manifest is unchanged.
-- **`gateway store retain`** removes acknowledged sessions' result payloads only; a capture stays.
+- **An export** of the whole store carries the capture as `store/artifacts/`. An export by scope
+  carries only the artifacts its scope's receipts name: the capture once an acquisition's receipt
+  names it, and no other scope's. `gateway export --check` verifies the provenance from the
+  export. The export manifest is unchanged.
+- **`gateway store retain`** removes acknowledged sessions' result payloads. A payload whose bytes
+  are a capture's snapshot or statement, and which nothing else in the scope's rows names, goes
+  with them; the source then refuses until `gateway connect --replace` captures it again.
   **`gateway store remove-scope`** removes it with the scope's other rows. **`gateway store
   rotate`** begins an empty store, as on the filesystem kind, so a platform with descriptor
   provenance is captured again (`gateway connect --replace`) before the next start.

@@ -66,9 +66,15 @@ Chosen option: 1.
    statement and snapshot bounds hold) and refuses before the source runs, as on the filesystem
    kind. `gateway seal-open` judges a receipt's provenance against the session's scope's rows.
 
-4. **Lifecycle.** An export, whole or by scope, carries the capture as artifacts, and
-   `gateway export --check` verifies the provenance from them. `gateway store retain` removes only
-   the result payloads of acknowledged sessions, so a capture stays. `gateway store remove-scope`
+4. **Lifecycle.** An export of the whole store carries every blob the kind holds, the capture
+   among them, as artifacts. An export by scope carries only the artifacts its scope's receipts
+   name, so it carries the capture once an acquisition's receipt names it as its provenance, and
+   not a capture no acquisition has used yet. `gateway export --check` verifies the provenance from
+   the artifacts carried. `gateway store retain` removes the result payloads of acknowledged
+   sessions: a payload blob nothing else in the scope's rows names is deleted, and where its digest
+   is that of a capture's snapshot or statement (a result whose bytes are the capture's), the
+   capture goes with it. The outcome fails closed: the source then refuses, at the start or at the
+   next acquisition, until `gateway connect --replace` captures it again. `gateway store remove-scope`
    removes the capture with the scope's other rows; a platform of that scope left in the
    configuration then refuses the start until it is captured again. `gateway store rotate` begins an empty store on either kind and carries no
    capture: a source with provenance refuses until `gateway connect --replace` captures it again
@@ -86,7 +92,7 @@ Chosen option: 1.
   binding with its pinned snapshot and descriptor provenance, a passthrough binding (ADR-0070)
   included.
 - Good: one scope's capture is not readable from another's rows, and a scoped export carries its
-  own scope's capture only.
+  own scope's capture only, once a receipt of the scope names it.
 - Neutral: the capture is in the database's own files until the server's vacuum after a removal,
   as every removed row is (postgresql-store.md, "Removing one scope identifier's rows").
 - Bad: a store rotation still leaves the platform to be captured again, as it does on the
