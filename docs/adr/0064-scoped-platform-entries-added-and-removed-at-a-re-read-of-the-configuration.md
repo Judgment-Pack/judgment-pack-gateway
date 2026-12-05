@@ -31,9 +31,10 @@ deciders: maintainer
 >   `identity.keys` names beside the configuration file. A key file changed alone replaces the key
 >   set in force in one step, after its `identity-keys-reread` entry is durable; changed beside
 >   anything else, the re-read is refused.
-> - **`gateway mcp`** (the amendment of 2026-12-04, gateway #636): from 53 the MCP front re-reads its
->   file on the same triggers, under serve's diff and its own start's checks, swaps in the table a
->   start on the file builds, says the digest it serves on stderr, and refuses a key change.
+> - **`gateway mcp`** (the amendment of 2026-12-04, gateway #636): from 53 the MCP front re-reads
+>   its file on the same triggers, under serve's diff and its own start's checks, swaps in the
+>   table a start on the file builds, says the digest it serves on stderr, and refuses a key
+>   change.
 
 ## Amendment (2026-11-29): the caller identity key file
 
