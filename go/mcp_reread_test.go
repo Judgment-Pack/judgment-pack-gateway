@@ -137,7 +137,7 @@ func startMCPRereadFront(t *testing.T, h *rereadRig) *mcpRereadFront {
 		},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	t.Cleanup(func() { cancel(); server.reread.wait() })
 	server.installReread(ctx, newMCPReread(cfg, stubAccounts(h.users), host))
 	if server.reread == nil {
 		t.Fatal("no re-read at version 53")

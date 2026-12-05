@@ -110,7 +110,12 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	// from version 53, the file is read again at SIGHUP and when its digest
 	// changes, as serve reads its own, and the configuration in force is
 	// said (mcp_reread.go)
-	server.installReread(ctx, newMCPReread(cfg, host.account, reach))
+	// the re-read ends with the transport, and is joined before the
+	// diagnostics are flushed
+	rereadCtx, endReread := context.WithCancel(ctx)
+	reread := newMCPReread(cfg, host.account, reach)
+	defer func() { endReread(); reread.wait() }()
+	server.installReread(rereadCtx, reread)
 	if transport == "--stdio" {
 		if err := server.serveStdio(ctx, stdin, stdout, os.Getenv(mcpTokenEnv)); err != nil {
 			server.reports.controlf("mcp: %v", err)
@@ -120,7 +125,7 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 	// the diagnostics stream names no address: a host may forward it
 	// anywhere
-	server.reports.controlf("mcp: serving --http at the configured address (authority %s, %d tools)", cfg.authority, len(server.order))
+	server.reports.controlf("mcp: serving --http at the configured address (authority %s, %d tools)", cfg.authority, len(server.table().order))
 	if err := server.listenHTTP(ctx); err != nil {
 		server.reports.controlf("mcp: the transport ended: %s", transportErrorCategory(err))
 		return 1

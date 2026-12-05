@@ -50,6 +50,19 @@ type mcpReread struct {
 	// refused
 	inForce configInForce
 	seen    string
+
+	// running is the SIGHUP reader and the watcher installReread starts,
+	// joined by wait once their context ends
+	running sync.WaitGroup
+}
+
+// wait returns once the goroutines installReread started have returned,
+// after their context ended, and a re-read either ran with them; at once
+// where r is nil.
+func (r *mcpReread) wait() {
+	if r != nil {
+		r.running.Wait()
+	}
 }
 
 // newMCPReread is the front's re-read of cfg's file; nil below
@@ -80,8 +93,9 @@ func (r *mcpReread) inForceLine() string {
 }
 
 // installReread gives the front its re-read and runs it at each SIGHUP and
-// at each change of the file's digest the watcher reads, until ctx ends;
-// nothing where r is nil. The caller scopes a re-read swaps are given their
+// at each change of the file's digest the watcher reads, every
+// rereadWatchInterval as it is here, until ctx ends, which the caller then
+// joins with r.wait(); nothing where r is nil. The caller scopes a re-read swaps are given their
 // cell here, as serve's installReread gives its own.
 func (s *mcpServer) installReread(ctx context.Context, r *mcpReread) {
 	if r == nil {
@@ -92,9 +106,12 @@ func (s *mcpServer) installReread(ctx context.Context, r *mcpReread) {
 		s.identity.reread = new(atomic.Pointer[callerScopes])
 	}
 	s.reports.controlf("mcp: %s", r.inForceLine())
+	interval := rereadWatchInterval
 	hangups := make(chan os.Signal, 1)
 	signal.Notify(hangups, syscall.SIGHUP)
+	r.running.Add(2)
 	go func() {
+		defer r.running.Done()
 		defer signal.Stop(hangups)
 		for {
 			select {
@@ -105,15 +122,18 @@ func (s *mcpServer) installReread(ctx context.Context, r *mcpReread) {
 			}
 		}
 	}()
-	go s.watchConfiguration(ctx)
+	go func() {
+		defer r.running.Done()
+		s.watchConfiguration(ctx, interval)
+	}()
 }
 
-// watchConfiguration reads the file's digest every rereadWatchInterval and
+// watchConfiguration reads the file's digest every interval and
 // runs the re-read where it is not the digest the last re-read read: a
 // digest whose re-read was refused is not tried again until the file
 // changes again. A file that cannot be read is no change.
-func (s *mcpServer) watchConfiguration(ctx context.Context) {
-	ticker := time.NewTicker(rereadWatchInterval)
+func (s *mcpServer) watchConfiguration(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
