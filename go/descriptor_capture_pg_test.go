@@ -68,8 +68,10 @@ type v2Capture struct {
 // ("" for the filesystem kind), with passthroughHeaders on its live server
 // at engine version 54 where passthrough is set, and holds the
 // configuration written to name the capture by operationDescriptors and
-// descriptorStatements.
-func connectV2Capture(t *testing.T, bin string, passthrough bool, storage string) v2Capture {
+// descriptorStatements. connection is the storage's connection file, ""
+// for none: connect holds its way as the seed's (engine.go), so the
+// fixture's stub filesystem holds it as it holds the seed.
+func connectV2Capture(t *testing.T, bin string, passthrough bool, storage, connection string) v2Capture {
 	t.Helper()
 	live := newWriteStandIn(t, customerTools)
 	text, version, keys := customerBinding(live.URL, ""), "24", ""
@@ -82,6 +84,21 @@ func connectV2Capture(t *testing.T, bin string, passthrough bool, storage string
 	}
 	f, req, check, adapt := customerFixture(t, bin, text, false)
 	v2CaptureConfig(t, f, version, storage, keys)
+	for _, held := range []string{connection, keys} {
+		if held == "" {
+			continue
+		}
+		for dir := filepath.Dir(held); ; dir = filepath.Dir(dir) {
+			if _, known := f.fs[dir]; !known {
+				f.fs[dir] = fileOwnership{uid: 0, mode: 0o755, dir: true}
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+		f.fs[filepath.Dir(held)] = fileOwnership{uid: 1000, mode: 0o700, dir: true}
+		f.fs[held] = fileOwnership{uid: 1000, mode: 0o600}
+	}
 	// the built adapter is run as it is, as at engine version 12: the
 	// sandbox an engine version from 13 derives is not what is tested here
 	unsandboxed := func(ctx context.Context, spec sourceSpec) ([]byte, error) {
@@ -137,8 +154,8 @@ func acquireV2Capture(t *testing.T, g *gatewayService, c v2Capture, session stri
 // the capture in the store directory, served and carried by the receipt.
 func TestAV2CaptureConnectsAndServesOnTheFilesystemKind(t *testing.T) {
 	bin, _ := buildMCPStandIns(t, t.TempDir())
-	for _, passthrough := range []bool{false} {
-		c := connectV2Capture(t, bin, passthrough, "")
+	for _, passthrough := range []bool{false, true} {
+		c := connectV2Capture(t, bin, passthrough, "", "")
 		for _, pin := range []string{c.spec.descriptorProvenance.snapshot, c.spec.descriptorProvenance.statement} {
 			if _, err := os.Stat(filepath.Join(c.cfg.store, "artifacts", strings.TrimPrefix(pin, "sha256:"))); err != nil {
 				t.Fatalf("the store directory does not hold %s: %v", pin, err)
@@ -152,15 +169,15 @@ func TestAV2CaptureConnectsAndServesOnTheFilesystemKind(t *testing.T) {
 	}
 }
 
-// pgCaptureStorage is the storage member of a configuration on db, its
-// connection string in a file held as the seed's is.
-func pgCaptureStorage(t *testing.T, db *pgTestDB) string {
+// pgCaptureStorage is the storage member of a configuration on db, and its
+// connection string's file, held as the seed's is.
+func pgCaptureStorage(t *testing.T, db *pgTestDB) (string, string) {
 	t.Helper()
 	connection := filepath.Join(tempDirAt(t, 0o700), "connection")
 	if err := os.WriteFile(connection, []byte(pgTestURL(db.runtime)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return `{"kind":"postgresql","connection":{"file":"` + escapePath(connection) + `"},"connections":2}`
+	return `{"kind":"postgresql","connection":{"file":"` + escapePath(connection) + `"},"connections":2}`, connection
 }
 
 // pgExportConfig is a configuration of the kind on db, of authority, that
@@ -192,10 +209,11 @@ func pgExportConfig(t *testing.T, db *pgTestDB, authority string) (string, engin
 // the capture in it.
 func TestPostgresConnectRetainsAV2CaptureInTheKindAndServeVerifiesIt(t *testing.T) {
 	bin, _ := buildMCPStandIns(t, t.TempDir())
-	for _, passthrough := range []bool{false} {
+	for _, passthrough := range []bool{false, true} {
 		db := newPgTestDB(t)
 		db.migrate(t)
-		c := connectV2Capture(t, bin, passthrough, pgCaptureStorage(t, db))
+		storage, connection := pgCaptureStorage(t, db)
+		c := connectV2Capture(t, bin, passthrough, storage, connection)
 		kind := db.open(t, nil)
 		p := *c.spec.descriptorProvenance
 		for _, pin := range []string{p.snapshot, p.statement} {
@@ -237,7 +255,8 @@ func TestPostgresACaptureIsHeldToItsScopesRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.acquire("capture-a", "tickets/live", newObject(), nil); err != nil {
+	scopeA := requestedScope{value: "scope-a", named: true}
+	if _, err := g.acquireWithScope("capture-a", "tickets/live", "", scopeA, newObject(), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// a live source that passes a caller's header through (ADR-0070,
@@ -250,7 +269,7 @@ func TestPostgresACaptureIsHeldToItsScopesRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := passing.acquire("capture-pass", "tickets/live", newObject(), nil); err != nil {
+	if _, err := passing.acquireWithScope("capture-pass", "tickets/live", "", scopeA, newObject(), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, scope := range []string{"scope-b", ""} {
