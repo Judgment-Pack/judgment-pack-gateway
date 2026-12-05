@@ -126,6 +126,12 @@ since a session's name is one across scopes and a view sees only its own scope's
   writes anything, and refuses a view's write of an identifier it has not recorded (decision 2), so
   it writes no such row itself; rows written outside the gateway stay unseen, and nothing reports
   them.
+- Neutral, because `gateway.secrets` has no scope column and no row security by design (#447): it
+  holds each scope's refusal-journal key (ADR-0059), named by a digest of the journal's name, and
+  the run-time role may only SELECT and INSERT there, so it can make a key once and read it but can
+  neither replace nor remove one. A scope column with row security would separate nothing from the
+  run-time login, which may set any scope (above); the owner removes a scope's key in
+  `store remove-scope`.
 - Revisit when a login per scope identifier is chosen (ADR-0031, "More information"), when #442
   binds sessions or seals to a scope, or when condition h removes a scope's rows.
 

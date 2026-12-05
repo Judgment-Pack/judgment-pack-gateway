@@ -866,34 +866,6 @@ func TestAPostgresExportReadsEveryScopeInOneSnapshot(t *testing.T) {
 	}
 }
 
-// A gateway over the PostgreSQL kind refuses at its start a source whose
-// descriptor provenance it would read from a store on disk, naming the
-// source, before it makes the registry or records a scope identifier. #684
-// (not merged as this is written) replaces this refusal with a check of the
-// capture the kind retains, and this test with its own.
-func TestAPostgresStartRefusesASourceWithDescriptorProvenance(t *testing.T) {
-	kind, db := pgTestKind(t, "", nil)
-	pin := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
-	sources := map[string]sourceSpec{"tickets/live": {
-		argv: []string{filepath.Join(t.TempDir(), "no-such-source")}, shape: "mcp", scope: "scope-a",
-		descriptorProvenance: &descriptorProvenance{snapshot: pin("d"), statement: pin("e"), binding: "tickets@" + pin("a")},
-	}}
-	_, err := newGatewayServiceOn(kind, testSeed, "gateway:test", sources)
-	if !errors.Is(err, errStorageKindUnsupported) || !strings.HasPrefix(err.Error(), "source tickets/live: storage-kind-unsupported: descriptor provenance, whose snapshot is read from the store on disk,") {
-		t.Fatalf("a source with descriptor provenance at the start: %v", err)
-	}
-	cut, err := pgEveryScope{kind}.snapshot()
-	if err != nil || cut.logPresent || len(cut.series) != 0 {
-		t.Fatalf("the refused start left the registry %v and the series %v (%v)", cut.logPresent, cut.series, err)
-	}
-	c := db.runtimeConn(t)
-	pgInScopeOn(t, c, pgNoScope, func() {
-		if n := pgCount(t, c, `SELECT count(*)::int8 FROM gateway.scope_identifiers`); n != 0 {
-			t.Fatalf("the refused start recorded %d scope identifiers", n)
-		}
-	})
-}
-
 // An admission into a session the process does not hold, of the source's
 // own scope, costs the same statements with 200 scope identifiers recorded
 // as with one: the source's scope is asked first, and the others only for a
