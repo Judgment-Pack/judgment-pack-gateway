@@ -85,6 +85,23 @@ func connectV2Capture(t *testing.T, bin string, passthrough bool, storage, conne
 	}
 	f, req, check, adapt := customerFixture(t, bin, text, false)
 	v2CaptureConfig(t, f, version, storage, keys)
+	// The identity's key file is a real file, and connect holds it by its
+	// descriptor's fstat against the host's euid (readKeyFileHeld), so the
+	// fixture's signer is the uid running the test, whichever it is, and
+	// the platform's user a different one: the test does not depend on the
+	// uid it runs as.
+	euid := os.Geteuid()
+	users := map[string]int{}
+	for name, uid := range stubUsers {
+		users[name] = uid
+	}
+	if users["engine-warehouse"] == euid {
+		users["engine-warehouse"] = euid + 1
+	}
+	f.fs = goodFilesystem(f.seed, f.credentials, euid, users["engine-warehouse"])
+	f.host.euid = euid
+	f.host.account = stubAccounts(users)
+	f.host.switching = stubSwitching(users, &f.groupless)
 	for _, held := range []string{connection, keys} {
 		if held == "" {
 			continue
@@ -97,8 +114,8 @@ func connectV2Capture(t *testing.T, bin string, passthrough bool, storage, conne
 				break
 			}
 		}
-		f.fs[filepath.Dir(held)] = fileOwnership{uid: 1000, mode: 0o700, dir: true}
-		f.fs[held] = fileOwnership{uid: 1000, mode: 0o600}
+		f.fs[filepath.Dir(held)] = fileOwnership{uid: euid, mode: 0o700, dir: true}
+		f.fs[held] = fileOwnership{uid: euid, mode: 0o600}
 	}
 	// the built adapter is run as it is, as at engine version 12: the
 	// sandbox an engine version from 13 derives is not what is tested here
@@ -109,7 +126,7 @@ func connectV2Capture(t *testing.T, bin string, passthrough bool, storage, conne
 	if _, err := connect(context.Background(), req, f.host, unsandboxed); err != nil {
 		t.Fatal(err)
 	}
-	cfg, bindings, err := loadEngineConfig(f.config, stubAccounts(stubUsers))
+	cfg, bindings, err := loadEngineConfig(f.config, stubAccounts(users))
 	if err != nil {
 		t.Fatal(err)
 	}
