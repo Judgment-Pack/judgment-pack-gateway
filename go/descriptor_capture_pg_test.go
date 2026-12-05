@@ -363,3 +363,33 @@ func TestPostgresARereadAddingAScopedPlatformHoldsItsCaptureInItsScopesRows(t *t
 		t.Fatalf("B's caller on beta after a refused re-read: %d %s", code, out)
 	}
 }
+
+// The PostgreSQL kind holds a capture's read to its bound in the query: a
+// blob past the bound under a pinned name is answered past it with none of
+// its bytes, one within it is read whole, and a name not held is absent.
+func TestPostgresABlobDescriptorReaderHoldsTheBoundInTheQuery(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kind := db.open(t, nil)
+	bounded, ok := kind.artifacts().(boundedBlobSpace)
+	if !ok {
+		t.Fatal("the kind's blob space does not bound its read")
+	}
+	name, err := kind.artifacts().putBlob(bytes.Repeat([]byte("a"), maxDescriptorStatementBytes+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, within, err := bounded.getBlobAtMost(name, maxDescriptorStatementBytes); err != nil || within || data != nil {
+		t.Fatalf("a blob past its bound: %d bytes, within %v, %v", len(data), within, err)
+	}
+	read := blobDescriptorReader(kind.artifacts())
+	if _, err := read(name, maxDescriptorStatementBytes); err != errDescriptorArtifactBound {
+		t.Fatalf("a statement past its bound: %v", err)
+	}
+	if data, err := read(name, maxDescriptorStatementBytes+1); err != nil || len(data) != maxDescriptorStatementBytes+1 {
+		t.Fatalf("a statement at its bound: %d %v", len(data), err)
+	}
+	if _, err := read("sha256:"+strings.Repeat("0", 64), maxDescriptorStatementBytes); faultOf(err) != faultAbsent {
+		t.Fatalf("a name not held: %v", err)
+	}
+}

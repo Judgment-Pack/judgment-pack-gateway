@@ -106,11 +106,31 @@ func fsDescriptorReader(root string) descriptorReader {
 // errDescriptorArtifactBound is a retained artifact past its bound.
 var errDescriptorArtifactBound = errors.New("a retained descriptor artifact is past its bound")
 
+// boundedBlobSpace is a blob space that reads a blob only where it is at
+// most limit bytes: one past it is answered within false, its bytes never
+// read, and one not held faultAbsent, as getBlob answers it.
+type boundedBlobSpace interface {
+	getBlobAtMost(name string, limit int) (data []byte, within bool, err error)
+}
+
 // blobDescriptorReader reads blobs, a kind's blob space: on the PostgreSQL
 // kind the rows of gateway.blobs of the view's scope alone, which its forced
-// row security holds, so a capture another scope retained is not there.
+// row security holds, so a capture another scope retained is not there. A
+// space that bounds its read (the PostgreSQL kind's) is held to the bound
+// before the bytes are read, so a blob past it under a pinned name is
+// refused without its bytes leaving the database.
 func blobDescriptorReader(blobs blobSpace) descriptorReader {
 	return func(name string, limit int) ([]byte, error) {
+		if bounded, ok := blobs.(boundedBlobSpace); ok {
+			data, within, err := bounded.getBlobAtMost(name, limit)
+			if err != nil {
+				return nil, err
+			}
+			if !within {
+				return nil, errDescriptorArtifactBound
+			}
+			return data, nil
+		}
 		data, err := blobs.getBlob(name)
 		if err != nil {
 			return nil, err
