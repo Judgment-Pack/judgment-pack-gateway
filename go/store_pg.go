@@ -208,8 +208,9 @@ type pgKind struct {
 	schema   int
 	// heldToRecord is set on a view inScope makes: its writes are refused
 	// until its scope identifier is among those the kind recorded
-	// (pgPool.recorded), so no path writes a scope's rows that the export
-	// and the questions across scopes would not read (#447)
+	// (pgPool.recorded), so no path writes a scope's records that the export
+	// and the questions across scopes would not read (#447); a view ofRow
+	// makes (a shared limit's rates, which no export reads) is not held
 	heldToRecord bool
 }
 

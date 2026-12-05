@@ -59,7 +59,11 @@ since a session's name is one across scopes and a view sees only its own scope's
    view is added. A view of an identifier reads from the start and writes only once its process
    has recorded the identifier: a write through a view opened before the record (a platform
    re-read opens an added scope's view so) or by any other path is refused before its transaction
-   begins, and writes nothing (`inScope`; amended 2026-12-04, #447).
+   begins, and writes nothing (`inScope`; amended 2026-12-04, #447). This holds the scope's records
+   (sessions, receipts, documents, blobs, leases), which the export reads. A shared limit's rates
+   (`gateway.limit_rates`) are written through a view of the row itself (`ofRow`), which this
+   does not hold: a re-read that fails after preparing an added scope's limit can leave its rate
+   row with no record. The export does not read that table, and `store remove-scope` removes it.
 
 3. **Every scope's rows are read one scope at a time.** The export, the start's question whether
    the store holds a session before it makes an empty registry, and an acquisition's or a seal's
