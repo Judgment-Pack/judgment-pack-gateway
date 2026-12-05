@@ -200,8 +200,12 @@ gate nor serve.
 ### I. The swap and calls
 
 - One swap, under the table's lock: the tools, their order, the passthrough header names, the
-  listing, and the caller scopes (through the identity's re-read cell, as serve's). Each message
-  reads one table for its passthrough headers and its tool.
+  listing, and the caller scopes, which the table carries (`mcpTable.callers`). Each message reads
+  one table for its passthrough headers, its tool and what its caller reaches, so a scope
+  identifier a re-read removes and a later one grants again to another caller never reaches that
+  caller in the earlier table's tools. Over stdio the token is verified once, at start, and what
+  its caller reaches is read for each message from the table in force, as the signer reads each
+  forward's token.
 - A call admitted before the swap keeps the tool it was admitted to; its forward is the signer's to
   answer, under section 6. A call after the swap to a removed platform's tool is answered `unknown
   tool`, as for a tool the table never held, and nothing is forwarded.
@@ -220,6 +224,25 @@ gate nor serve.
   every source.
 - The front declares no `listChanged` in its `tools` capability, so it sends no
   `notifications/tools/list_changed`; a client lists again to see a change.
+
+### K. Where the front and serve may part
+
+- The front makes serve's diff and its own start's checks, not every check of serve's re-read,
+  which reads state the front does not hold: the caller identity key file changed beside the
+  configuration (D14), an added platform's user or scope held by a removal's teardown not yet
+  done, a user the store's socket admits, an added asset source's read-only check, and the
+  operator journal's append before the swap. A re-read serve refuses for one of them can be
+  applied by the front, and the front then lists tools serve does not serve. Nothing is admitted
+  by it: a call of such a tool is forwarded and refused by serve, as for a source serve was never
+  configured with.
+- The drift is seen in the digests. After each re-read, compare the front's stderr line `the
+  configuration in force has SHA-256 <digest>` with serve's `/posture` `configuration` line: where
+  they differ, serve refused what the front applied (or the reverse), and the file is put back, or
+  the refusal's cause is cleared and both read it again (SIGHUP to each).
+- The front does not track the identity key file's digest to refuse as serve does: it reads the
+  key file at its start alone (F) and cannot read whether serve has since applied a changed one,
+  so holding the file to its start's digest would refuse every later platform change after a key
+  file change serve applied alone, until the front is restarted.
 
 ## Context
 
@@ -537,7 +560,10 @@ tool`; a changed entry, a member outside platforms, the key with the platforms, 
 file cut short and an added platform whose credentials the front can open each refuse with nothing
 changed; a table swapped in equal to a start's on the same file, its passthrough header read and
 refused where absent, and a missing snapshot refused with the start's sentence; no re-read below
-53; and SIGHUP and the watcher each applying one.
+53; and SIGHUP and the watcher each applying one. `go/mcp_reread_reach_test.go` holds I's reach: a
+table read before a re-read that removes a scope identifier and one that grants it again to
+another caller is read under its own caller scopes, and a stdio token naming a scope identifier a
+re-read removed and took from its subject is listed no tool of the server's scope.
 
 `go/platform_reread_test.go` and `go/platform_reread_pg_test.go` hold: an add served, said on
 `/posture` and journaled; a removal answering as a source never configured, a call in flight
