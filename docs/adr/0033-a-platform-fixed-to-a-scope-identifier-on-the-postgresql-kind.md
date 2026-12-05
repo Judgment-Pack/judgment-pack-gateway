@@ -56,7 +56,10 @@ since a session's name is one across scopes and a view sees only its own scope's
    transaction of a scope identifier reads no identifier from it, another scope's or its own. The
    migration adds the table and copies nothing: a store at schema version 2 holds rows of no scope
    alone, since `scope` beside `storage` was refused until this version. No trigger, function or
-   view is added.
+   view is added. A view of an identifier reads from the start and writes only once its process
+   has recorded the identifier: a write through a view opened before the record (a platform
+   re-read opens an added scope's view so) or by any other path is refused before its transaction
+   begins, and writes nothing (`inScope`; amended 2026-12-04, #447).
 
 3. **Every scope's rows are read one scope at a time.** The export, the start's question whether
    the store holds a session before it makes an empty registry, and an acquisition's or a seal's
@@ -120,7 +123,9 @@ since a session's name is one across scopes and a view sees only its own scope's
   recorded: rows of a scope never recorded -- written outside the gateway, by the run-time login
   itself, or brought back by a partial restore -- are not read by any of them, and no login without
   BYPASSRLS can see that they are there (#447). The gateway records an identifier before its view
-  writes anything, so it writes no such row itself.
+  writes anything, and refuses a view's write of an identifier it has not recorded (decision 2), so
+  it writes no such row itself; rows written outside the gateway stay unseen, and nothing reports
+  them.
 - Revisit when a login per scope identifier is chosen (ADR-0031, "More information"), when #442
   binds sessions or seals to a scope, or when condition h removes a scope's rows.
 

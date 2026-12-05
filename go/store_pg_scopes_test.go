@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -74,6 +75,66 @@ func pgCount(t *testing.T, c *pgConn, query string, args ...any) int64 {
 	}
 	n, _ := pgInt8(rows.rows[0][0])
 	return n
+}
+
+// A view of a scope identifier the kind has not recorded reads, and writes
+// nothing -- no payload, session, document or label -- until the kind
+// records the identifier; then it writes, as does a view opened after the
+// record. A platform re-read opens an added scope's view before its record,
+// and every other path but the start's could open one with none: the
+// gateway writes no row of a scope the export and the questions across
+// scopes would not read (#447).
+func TestPostgresAViewOfAScopeNotRecordedWritesNothing(t *testing.T) {
+	kind, db := pgTestKind(t, "", nil)
+	before, err := kind.inScope("scope-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, err := before.receipts().listSeries(); err != nil || len(names) != 0 {
+		t.Fatalf("a view of a scope not recorded reads %v %v", names, err)
+	}
+	const minted = "0123456789abcdef0123456789abcdef"
+	writes := []struct {
+		name  string
+		write func(view *pgKind) error
+	}{
+		{"a payload", func(v *pgKind) error { _, err := v.artifacts().putBlob([]byte("a's")); return err }},
+		{"a session", func(v *pgKind) error { _, err := v.receipts().makeSeries("session-of-a"); return err }},
+		{"a document", func(v *pgKind) error {
+			_, err := v.documents().putDocument("doc-of-a", []byte("a's"), noRevision)
+			return err
+		}},
+		{"a label", func(v *pgKind) error {
+			_, err := pgLabels{v.ofNoScope()}.recordLabel("scope-a", "label-a", minted)
+			return err
+		}},
+	}
+	for _, w := range writes {
+		if err := w.write(before); !errors.Is(err, errScopeNotRecorded) {
+			t.Fatalf("%s through a view of a scope not recorded: %v", w.name, err)
+		}
+	}
+	c := db.runtimeConn(t)
+	pgInScopeOn(t, c, pgRowScope("scope-a"), func() {
+		if n := pgCount(t, c, pgScopedRowCount) + pgCount(t, c, `SELECT count(*)::int8 FROM gateway.session_labels`); n != 0 {
+			t.Fatalf("refused writes left %d rows of the scope", n)
+		}
+	})
+	if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := kind.inScope("scope-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range writes {
+		if err := w.write(before); err != nil {
+			t.Fatalf("%s through the view opened before the record, once it is made: %v", w.name, err)
+		}
+	}
+	if _, err := after.receipts().makeSeries("session-of-a-after"); err != nil {
+		t.Fatalf("a session through a view opened after the record: %v", err)
+	}
 }
 
 // The record of the scope identifiers is of no scope: the view of no scope

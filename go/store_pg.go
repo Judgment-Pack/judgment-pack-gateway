@@ -75,6 +75,36 @@ type pgPool struct {
 	mu    sync.Mutex
 	idle  []*pgConn
 	done  bool
+	// recorded is the scope identifiers the kind over this pool has
+	// recorded in gateway.scope_identifiers, shared by its every view
+	// (pgKind.recordScopeRows)
+	recorded pgRecorded
+}
+
+// pgRecorded is the scope identifiers, as the scoped tables' rows hold them
+// (pgRowScope), that a kind recorded in gateway.scope_identifiers, each
+// once its transaction committed. A view inScope makes writes only once its
+// identifier is among them (#447).
+type pgRecorded struct {
+	mu   sync.Mutex
+	rows map[string]bool
+}
+
+func (r *pgRecorded) add(rows []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rows == nil {
+		r.rows = map[string]bool{}
+	}
+	for _, row := range rows {
+		r.rows[row] = true
+	}
+}
+
+func (r *pgRecorded) holds(row string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rows[row]
 }
 
 func newPgPool(dsn pgDSN, size int) *pgPool {
@@ -176,6 +206,11 @@ type pgKind struct {
 	// version the kind was held to at its open, which the take reads again.
 	instance pgInstance
 	schema   int
+	// heldToRecord is set on a view inScope makes: its writes are refused
+	// until its scope identifier is among those the kind recorded
+	// (pgPool.recorded), so no path writes a scope's rows that the export
+	// and the questions across scopes would not read (#447)
+	heldToRecord bool
 }
 
 // pgRowScope is a scope as the rows of the scoped tables hold it, and as a
@@ -223,15 +258,26 @@ func openPgKind(o pgOptions) (*pgKind, error) {
 }
 
 // inScope is the view of the kind a scope identifier has: it writes rows of
-// that scope and reads only those.
+// that scope and reads only those. It reads from the start, and writes only
+// once the kind has recorded the identifier in gateway.scope_identifiers
+// (scopeViews, recordScopes), whether the record was made before the view or
+// after it: a write before then is refused before its transaction begins
+// (errScopeNotRecorded). So the gateway writes no row of a scope identifier
+// that the export, the start's question and an acquisition's would not read
+// (ADR-0033, decision 2; #447).
 func (k *pgKind) inScope(scope string) (*pgKind, error) {
 	if !isScopeIdentifier(scope) {
 		return nil, errors.New("store: a PostgreSQL store's scope is a scope identifier: " + scopeForm)
 	}
 	view := *k
 	view.row = pgRowScope(scope)
+	view.heldToRecord = true
 	return &view, nil
 }
+
+// errScopeNotRecorded refuses a write through a view of a scope identifier
+// the kind has not recorded (inScope).
+var errScopeNotRecorded = errors.New("store: a view of a scope identifier writes only once the gateway has recorded the identifier; nothing is written")
 
 func (k *pgKind) close() { k.pool.close() }
 
@@ -396,6 +442,9 @@ func (k *pgKind) settings(c *pgConn) error {
 // A write transaction of a kind that holds the start lease holds the lease
 // last, after fn's statements and just before the commit (holdFence).
 func (k *pgKind) transactOn(c *pgConn, deadline time.Time, mode pgMode, fn func(pgTx) error) error {
+	if mode.write && k.heldToRecord && !k.pool.recorded.holds(k.row) {
+		return errScopeNotRecorded
+	}
 	if err := c.conn.SetDeadline(deadline); err != nil {
 		c.broken = true
 		return pgTransport(err)

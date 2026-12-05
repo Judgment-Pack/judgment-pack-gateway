@@ -6,9 +6,10 @@ package main
 // and reads that scope's rows alone (pgKind.inScope); the gateway opens the
 // views of the scopes its platforms are fixed to through scopeViews, which
 // records each identifier in gateway.scope_identifiers before the view
-// writes anything. What must reach every scope's rows -- an export, the
-// start's question whether the store holds a session, a session's name --
-// reads that record and then each scope in its turn, within one transaction
+// writes anything, and a view writes nothing of an identifier not recorded.
+// What must reach every scope's rows -- an export, the start's question
+// whether the store holds a session, a session's name -- reads that record
+// and then each scope in its turn, within one transaction
 // whose every statement sees one scope's rows (everyScope; a session's name
 // is asked of its own scope first, ownScopeFirst): no statement is ever
 // admitted to the rows of two scopes, or of a scope and of none.
@@ -25,6 +26,7 @@ import (
 func (k *pgKind) ofNoScope() *pgKind {
 	view := *k
 	view.row = pgNoScope
+	view.heldToRecord = false
 	return &view
 }
 
@@ -34,12 +36,14 @@ func (k *pgKind) ofNoScope() *pgKind {
 func (k *pgKind) ofRow(row string) *pgKind {
 	view := *k
 	view.row = row
+	view.heldToRecord = false
 	return &view
 }
 
 // scopeViews records each scope identifier in gateway.scope_identifiers, in
 // one write transaction of no scope that keeps an identifier recorded
-// already as it is, and returns each one's view. A view is a copy of k, so
+// already as it is, and returns each one's view, which writes once that
+// transaction committed (inScope). A view is a copy of k, so
 // it holds the start lease's fence as k does: the views are opened once the
 // lease is taken, and every write of each is fenced (holdFence).
 func (k *pgKind) scopeViews(scopes []string) (map[string]storeKind, error) {
@@ -61,7 +65,8 @@ func (k *pgKind) scopeViews(scopes []string) (map[string]storeKind, error) {
 
 // scopeView is the view of scope, recording nothing: a platform re-read
 // opens an added scope's view, and holds it to the key, before the record
-// (platform_reread.go).
+// (platform_reread.go). The view reads; it writes only once recordScopes
+// has recorded its identifier (inScope).
 func (k *pgKind) scopeView(scope string) (storeKind, error) {
 	return k.inScope(scope)
 }
@@ -80,7 +85,9 @@ func (k *pgKind) recordScopes(scopes []string) error {
 }
 
 // recordScopeRows inserts the record of each row's scope identifier where
-// it is not there.
+// it is not there and, once the insert committed, lets the views of those
+// identifiers write (pgRecorded): a commit whose answer never came lets
+// none.
 func (k *pgKind) recordScopeRows(rows []string) error {
 	if len(rows) == 0 {
 		return nil
@@ -98,6 +105,7 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 	if err != nil {
 		return pgFailure("record-scopes", true, err)
 	}
+	k.pool.recorded.add(rows)
 	return nil
 }
 

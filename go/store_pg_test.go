@@ -361,14 +361,7 @@ func TestThePostgresRuntimeLoginIsRefusedDDLAndChanges(t *testing.T) {
 // alone. Nothing in the schema counts across scopes: it has no sequence.
 func TestPostgresRowSecurityKeepsEachScopeApart(t *testing.T) {
 	kind, db := pgTestKind(t, "", nil)
-	a, err := kind.inScope("scope-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := kind.inScope("scope-b")
-	if err != nil {
-		t.Fatal(err)
-	}
+	a, b := pgRecordedView(t, kind, "scope-a"), pgRecordedView(t, kind, "scope-b")
 	blob, err := a.artifacts().putBlob([]byte("a blob of scope a"))
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +522,7 @@ func TestAPostgresTransactionThatSetsNoScopeSeesNoRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer single.close()
-	a, _ := single.inScope("scope-a")
+	a := pgRecordedView(t, single, "scope-a")
 	if _, err := a.artifacts().putBlob([]byte("a blob of scope a")); err != nil {
 		t.Fatal(err)
 	}
@@ -1629,7 +1622,7 @@ func TestAPostgresStoreAtSchemaThreeMigratesItsLogAsOneChain(t *testing.T) {
 // scope.
 func TestAPostgresMigrationOfRowsFailsRatherThanChangingNone(t *testing.T) {
 	kind, db := pgTestKind(t, "", nil)
-	a, _ := kind.inScope("scope-a")
+	a := pgRecordedView(t, kind, "scope-a")
 	for _, view := range []*pgKind{kind, a} {
 		if _, err := view.documents().putDocument("doc", []byte("before"), noRevision); err != nil {
 			t.Fatal(err)
