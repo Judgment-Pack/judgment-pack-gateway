@@ -404,14 +404,22 @@ func platformsByName(platforms []platformConfig) map[string]platformConfig {
 
 // setView is /posture's view of the configuration in force with last.
 func (r *platformReread) setView(last rereadView) {
-	platforms, _ := r.inForce.doc.get("platforms")
+	last.digest = r.inForce.digest
+	last.platformsDigest, last.platforms = platformsDigestOf(r.inForce.doc)
+	last.keysDigest, last.keys = r.keysDigest, r.keysCount
+	r.view.Store(&last)
+}
+
+// platformsDigestOf is the SHA-256 of a configuration's canonical platforms
+// member, and the count of platforms it names: what /posture and the MCP
+// front's stderr (mcp_reread.go) say of the configuration in force.
+func platformsDigestOf(doc *vObject) (string, int) {
+	platforms, _ := doc.get("platforms")
 	n := 0
 	if obj, ok := platforms.(*vObject); ok {
 		n = len(obj.names)
 	}
-	last.digest, last.platformsDigest, last.platforms = r.inForce.digest, rereadDigest(canon(platforms)), n
-	last.keysDigest, last.keys = r.keysDigest, r.keysCount
-	r.view.Store(&last)
+	return rereadDigest(canon(platforms)), n
 }
 
 // installReread makes r the gateway's re-read, and gives its identity's

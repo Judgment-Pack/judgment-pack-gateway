@@ -244,24 +244,29 @@ func (s *mcpServer) callReach(sess *mcpSession, token string) func() scopeReach 
 // (heldListing.assemble), so it is the same whatever the platforms of a
 // scope identifier it does not reach hold (ADR-0041).
 func (s *mcpServer) toolList(sess *mcpSession, token string) []json.RawMessage {
+	t := s.table()
 	if !s.cfg.mcp.scoped() {
-		return s.listing
+		return t.listing
 	}
 	reach := s.callReach(sess, token)
 	names := []string{}
-	for _, name := range s.order {
-		if s.reachable(s.tools[name], reach) {
+	for _, name := range t.order {
+		if s.reachable(t.tools[name], reach) {
 			names = append(names, name)
 		}
 	}
-	return s.held.assemble(names)
+	return t.held.assemble(names)
 }
 
 // sealTakesScope is whether the seal tool takes a scope argument: in the
 // caller form, from labelsVersion, where a label is looked up in the
 // namespace the seal names (ADR-0051).
-func (s *mcpServer) sealTakesScope() bool {
-	return s.cfg.mcp.scopeFromCaller && versionAtLeast(s.cfg.version, labelsVersion)
+func (s *mcpServer) sealTakesScope() bool { return sealTakesScopeOf(s.cfg) }
+
+// sealTakesScopeOf is sealTakesScope of a configuration, for the table it
+// is built into (buildMCPTable).
+func sealTakesScopeOf(cfg engineConfig) bool {
+	return cfg.mcp.scopeFromCaller && versionAtLeast(cfg.version, labelsVersion)
 }
 
 // sealScopeArgument is the seal tool's scope argument: the scope identifier,
