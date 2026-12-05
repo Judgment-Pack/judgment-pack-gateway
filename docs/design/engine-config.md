@@ -3234,8 +3234,18 @@ re-read runs at a time.
 - **The watcher.** A digest whose re-read was refused is not tried again until the file's digest
   changes again. A file read part way written does not load and is refused; nothing is applied in
   part. Write the file whole, ideally by renaming a finished copy over it.
-- **Not re-read.** A running `gateway mcp` reads its configuration at start alone: restart it to
-  serve a change.
+- **`gateway mcp`.** From version 53 a running `gateway mcp` re-reads its own `--config` file on
+  the same triggers (its own SIGHUP, and its own watcher), under the same rules: a platform added
+  is listed and served, a removed one's tools are dropped and a call of one is answered `unknown
+  tool`, and anything else refuses the re-read with nothing changed. An added platform meets every
+  check the front's start makes: its credentials must be closed to the front, and its tools,
+  owners, pins, passthrough headers and snapshots are read and verified as at a start. A signing
+  key changed alone is refused by the front, which holds no key: restart it after a rotation,
+  before the next platform change. Its stderr says `mcp: reread: applied: ...` or `mcp: reread:
+  refused: ...; nothing was changed`, and, at start and after each re-read, the SHA-256 of the
+  configuration in force and of its platforms member, in the words of `/posture`'s line: compare
+  them with serve's to see that both processes serve the same file. Send SIGHUP to both processes,
+  or let each watcher see the file (ADR-0064's amendment of 2026-12-04).
 - **Several instances on PostgreSQL** each re-read their own file with no coordination; roll every
   change to every instance (docs/postgresql-store.md, "Several instances on one database").
 
@@ -3280,8 +3290,8 @@ copy over it.
   key file in force has SHA-256 <digest> and holds <n> keys`, or the refusal. `/posture`'s
   `configuration` line adds the key file in force's SHA-256 and key count, withheld as the rest of
   the line from a caller whose token does not reach every source.
-- **Not re-read.** A running `gateway mcp` reads the key file at its start alone, as its
-  configuration: restart it to verify against a changed key set. From 53 its start holds the file
+- **Not re-read.** A running `gateway mcp` reads the key file at its start alone (its re-read of
+  the configuration reads no key file): restart it to verify against a changed key set. From 53 its start holds the file
   to the same rule, as its own user: root's or the MCP front's own, so a key file both read is
   root's.
 
