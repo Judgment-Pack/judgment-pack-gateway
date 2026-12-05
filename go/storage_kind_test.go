@@ -222,11 +222,9 @@ func TestTheStorageMemberTakesItsInstancesFromVersion26(t *testing.T) {
 // configuration's load while the PostgreSQL kind keeps the store; each is
 // taken without storage, so the refusal is the kind's.
 func TestWhatReadsTheStoreOnDiskIsRefusedByNameWithThePostgreSQLKind(t *testing.T) {
-	statement := "sha256:" + strings.Repeat("a", 64)
 	for _, tc := range []struct{ name, extra, platform, want string }{
 		{"a witness", `,"witness":{}`, ``, "witness, which keeps its files beside the registry on disk,"},
 		{"a platform's writes", ``, `,"write":true`, "platform crm's write: true, whose actions keep their journal and evidence on disk,"},
-		{"a platform's descriptor statements", ``, `,"descriptorStatements":{"live":"` + statement + `"}`, "platform crm's descriptorStatements, whose snapshot is read from the store on disk,"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			platforms := ``
@@ -264,16 +262,25 @@ func TestAPlatformsScopeIsAdmittedWithThePostgreSQLKind(t *testing.T) {
 	if scopes["crm"] != "scope-a" || scopes["erp"] != "" {
 		t.Fatalf("the platforms' scopes: %v", scopes)
 	}
+}
+
+// A platform's descriptorStatements are admitted with the PostgreSQL kind,
+// of no scope and fixed to a scope identifier: the kind keeps the capture
+// they pin in the rows of the platform's scope (ADR-0071).
+func TestDescriptorStatementsAreAdmittedWithThePostgreSQLKind(t *testing.T) {
+	binding := "postgres@sha256:" + strings.Repeat("b", 64)
 	statement := "sha256:" + strings.Repeat("a", 64)
-	for _, tc := range []struct{ name, extra, platform, want string }{
-		{"a scoped platform's descriptor statements", ``, `,"scope":"scope-a","descriptorStatements":{"live":"` + statement + `"}`, "platform crm's descriptorStatements, whose snapshot is read from the store on disk,"},
+	for _, platform := range []string{
+		`,"descriptorStatements":{"live":"` + statement + `"}`,
+		`,"scope":"scope-a","descriptorStatements":{"live":"` + statement + `"}`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseEngineConfig([]byte(storageConfig(t, storageByFile(t), tc.extra, platformJSON(t, "crm", binding, "gw-crm", tc.platform))))
-			if !errors.Is(err, errStorageKindUnsupported) || !strings.Contains(err.Error(), "storage-kind-unsupported: "+tc.want+" is not available with the PostgreSQL storage kind yet") {
-				t.Fatalf("got %v", err)
-			}
-		})
+		cfg, err := parseEngineConfig([]byte(storageConfig(t, storageByFile(t), ``, platformJSON(t, "crm", binding, "gw-crm", platform))))
+		if err != nil {
+			t.Fatalf("%s: %v", platform, err)
+		}
+		if cfg.storage == nil || cfg.platforms[0].descriptorStatements["live"] != statement {
+			t.Fatalf("%s: %+v", platform, cfg.platforms[0])
+		}
 	}
 }
 
@@ -336,7 +343,8 @@ func TestCommandsThatReadTheStoreOnDiskRefuseThePostgreSQLKindByName(t *testing.
 		})
 	}
 	// A descriptor capture, which connect and the operation descriptors
-	// retain in the store on disk, is refused where it is retained.
+	// retain in the kind (ADR-0071), reaches for the kind's connection
+	// string, and never a directory "" names.
 	cfg, err := parseEngineConfig([]byte(storageConfig(t, storageByFile(t), ``, ``)))
 	if err != nil {
 		t.Fatal(err)
@@ -346,16 +354,20 @@ func TestCommandsThatReadTheStoreOnDiskRefuseThePostgreSQLKindByName(t *testing.
 		t.Fatal(err)
 	}
 	cfg.seed = seedPath
-	if _, err := retainConnectedCapture(cfg, []byte(`{}`), "live"); !errors.Is(err, errStorageKindUnsupported) || !strings.Contains(err.Error(), "a descriptor capture") {
-		t.Fatalf("a capture: %v", err)
+	for _, scope := range []string{"", "scope-a"} {
+		if _, err := retainConnectedCapture(cfg, scope, []byte(goodSnapshot), "live"); err == nil || !strings.Contains(err.Error(), "storage.connection.file") {
+			t.Fatalf("a capture of scope %q: %v", scope, err)
+		}
 	}
 	stillEmpty()
 }
 
 // gateway connect with a configuration whose store the PostgreSQL kind
-// keeps refuses a descriptor capture, which the store on disk keeps, before
-// any adapter is asked and with nothing written.
-func TestConnectRefusesADescriptorCaptureWithThePostgreSQLKindBeforeAskingAnything(t *testing.T) {
+// keeps retains its descriptor capture in the kind (ADR-0071): asked its
+// adapters, it reaches for the kind's connection string, and where that
+// cannot be read the connect fails with the configuration as it was and
+// nothing made on disk in the store's place.
+func TestConnectRetainsADescriptorCaptureInThePostgreSQLKindNotOnDisk(t *testing.T) {
 	stillEmpty := emptyWorkingDirectory(t)
 	f := newConnectFixture(t, restrictedBinding, ``)
 	text := f.fileText(t)
@@ -385,11 +397,11 @@ func TestConnectRefusesADescriptorCaptureWithThePostgreSQLKindBeforeAskingAnythi
 	}
 	before := f.fileText(t)
 	_, err = connect(context.Background(), f.request(), f.host, f.check)
-	if !errors.Is(err, errStorageKindUnsupported) || !strings.Contains(err.Error(), "a descriptor capture") {
+	if err == nil || !strings.Contains(err.Error(), "storage.connection.environment names GATEWAY_STORE_URL, which is not set") {
 		t.Fatalf("got %v", err)
 	}
-	if len(f.asked) != 0 {
-		t.Fatalf("an adapter was asked: %+v", f.asked)
+	if len(f.asked) == 0 {
+		t.Fatal("no adapter was asked: the capture was refused before it was made")
 	}
 	if f.fileText(t) != before {
 		t.Fatal("the configuration was written")

@@ -558,7 +558,7 @@ func TestAP256DescriptorStatementVerifiesByItsAlg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, statement, status := readDescriptorArtifacts(root, p)
+	_, statement, status := readDescriptorArtifacts(fsDescriptorReader(root), p)
 	if status != "" || !bytes.Contains(statement, []byte(`"alg":"ES256"`)) {
 		t.Fatalf("the P-256 descriptor statement does not name its alg (%s): %s", status, statement)
 	}

@@ -590,11 +590,6 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 	if err := holdSourceForms(sources); err != nil {
 		return nil, err
 	}
-	for name, spec := range sources {
-		if spec.descriptorProvenance != nil {
-			return nil, fmt.Errorf("source %s: %w", name, storageUnsupported("descriptor provenance, whose snapshot is read from the store on disk,"))
-		}
-	}
 	if len(seed) != seedBytes {
 		return nil, fmt.Errorf("an Ed25519 signing seed is %d bytes", seedBytes)
 	}
@@ -643,7 +638,68 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 			}
 		}
 	}
+	// each source's retained descriptor capture, read from its scope's
+	// view, held to every check an acquisition makes of it (ADR-0071)
+	if err := g.holdRetainedCaptures(sources, g.storeFor); err != nil {
+		return nil, err
+	}
 	return g, nil
+}
+
+// holdRetainedCaptures is the check, at the start of a gateway over a kind
+// other than the filesystem one at a path and at a re-read that adds a
+// platform, of the descriptor capture each source's descriptorStatements
+// pin (ADR-0071): read through storeOf from the view of the source's scope,
+// where gateway connect retained it, and held to every check an acquisition
+// makes of it again (checkDescriptorProvenanceIn). A capture or a statement
+// that is not there -- another scope's is not, since the view reads its own
+// scope's rows alone -- one whose bytes are not those of its digest, and a
+// statement that does not verify under a key the registry reached each
+// refuse, naming the source and saying to capture it again.
+func (g *gatewayService) holdRetainedCaptures(sources map[string]sourceSpec, storeOf func(scope string) (*store, error)) error {
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		spec := sources[name]
+		p := spec.descriptorProvenance
+		if p == nil {
+			continue
+		}
+		where := "the rows of no scope"
+		if spec.scope != "" {
+			where = "the rows of scope " + spec.scope
+		}
+		platform, _, _ := strings.Cut(name, "/")
+		st, err := storeOf(spec.scope)
+		if err != nil {
+			return fmt.Errorf("source %s: descriptor provenance: %w", name, err)
+		}
+		keys, err := g.provenanceKeys()
+		if err != nil {
+			return fmt.Errorf("source %s: descriptor provenance: the registry's keys could not be read: %w", name, err)
+		}
+		switch checkDescriptorProvenanceIn(blobDescriptorReader(st.artifacts), *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys) {
+		case "ok":
+		case "descriptor-provenance-missing":
+			return fmt.Errorf("source %s: descriptor-provenance-missing: the descriptor capture its descriptorStatements pin (snapshot %s, statement %s) is not in the store's %s, where gateway connect retains it; capture it again: gateway connect --replace of platform %s", name, p.snapshot, p.statement, where, platform)
+		default:
+			return fmt.Errorf("source %s: descriptor-provenance-mismatch: the descriptor capture its descriptorStatements pin (snapshot %s, statement %s), in the store's %s, does not verify: its bytes are not its digest's, or the statement is not one this gateway signed for the source, its binding and its endpoint; capture it again: gateway connect --replace of platform %s", name, p.snapshot, p.statement, where, platform)
+		}
+	}
+	return nil
+}
+
+// descriptorReaderFor reads the descriptor capture of a source of scope:
+// the store directory of the filesystem kind at its paths, as before; on
+// another kind the blobs of the view of the source's scope, where gateway
+// connect retained it (ADR-0071).
+func (g *gatewayService) descriptorReaderFor(scope string) (descriptorReader, error) {
+	if g.kind == nil {
+		return fsDescriptorReader(g.store.root), nil
+	}
+	st, err := g.storeFor(scope)
+	if err != nil {
+		return nil, err
+	}
+	return blobDescriptorReader(st.artifacts), nil
 }
 
 // oneLayout is a kind that keeps every scope's receipts in one layout, as
@@ -1495,7 +1551,11 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		if err != nil {
 			return nil, err
 		}
-		if status := checkDescriptorProvenance(g.store.root, *p, g.authority, source, spec.endpoint, spec.endpoint != "", keys); status != "ok" {
+		read, err := g.descriptorReaderFor(spec.scope)
+		if err != nil {
+			return nil, err
+		}
+		if status := checkDescriptorProvenanceIn(read, *p, g.authority, source, spec.endpoint, spec.endpoint != "", keys); status != "ok" {
 			return nil, errors.New(status)
 		}
 	}
@@ -1694,7 +1754,11 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 			if err != nil {
 				return nil, err
 			}
-			if status := checkDescriptorProvenance(g.store.root, *p, g.authority, source, endpoint, transport == "http", keys); status != "ok" {
+			read, err := g.descriptorReaderFor(spec.scope)
+			if err != nil {
+				return nil, err
+			}
+			if status := checkDescriptorProvenanceIn(read, *p, g.authority, source, endpoint, transport == "http", keys); status != "ok" {
 				return nil, errors.New(status)
 			}
 		}

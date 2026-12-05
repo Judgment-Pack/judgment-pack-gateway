@@ -157,6 +157,7 @@ func connectTaxonomyOperations(ctx context.Context, req connectRequest, file *co
 	}
 	sort.Strings(keys)
 	statementPins := map[string]string{}
+	var retainer *captureRetainer
 	for _, name := range keys {
 		captured, ok := captures[name]
 		if !ok || captured.data == nil {
@@ -189,7 +190,15 @@ func connectTaxonomyOperations(ctx context.Context, req connectRequest, file *co
 		}
 		held = append(held, root)
 		pins[name] = pin
-		provenance, err := retainConnectedCapture(cfg, captured.data, name)
+		if retainer == nil {
+			// opened once for every operation's capture: the PostgreSQL
+			// kind's connection string is read once (ADR-0071)
+			if retainer, err = openCaptureRetainer(cfg, entry.scope); err != nil {
+				return out, err
+			}
+			defer retainer.close()
+		}
+		provenance, err := retainer.retain(captured.data, name)
 		if err != nil {
 			return out, err
 		}

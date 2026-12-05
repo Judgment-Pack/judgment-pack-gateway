@@ -287,12 +287,12 @@ func TestDescriptorCaptureSignsThroughTheKeyService(t *testing.T) {
 	store, _, seedPath := ksCommandStore(t, one, false)
 	cfg := engineConfig{store: store, seed: seedPath, authority: "gateway:test", signingKeyVersion: ksVersion1,
 		signingPublicKey: hex.EncodeToString(ksKey("two").Public().(ed25519.PublicKey))}
-	if _, err := retainConnectedCapture(cfg, []byte(goodSnapshot), "live"); !errors.Is(err, errKeyServiceNotExpected) {
+	if _, err := retainConnectedCapture(cfg, "", []byte(goodSnapshot), "live"); !errors.Is(err, errKeyServiceNotExpected) {
 		t.Fatalf("a key version not signingPublicKey's: %v", err)
 	}
 	cfg.signingPublicKey = ""
 	asked := standIn.requests
-	if _, err := retainConnectedCapture(cfg, []byte(goodSnapshot), "live"); err != nil || standIn.requests <= asked+1 {
+	if _, err := retainConnectedCapture(cfg, "", []byte(goodSnapshot), "live"); err != nil || standIn.requests <= asked+1 {
 		t.Fatalf("the capture through the key service: %v, %d requests after %d", err, standIn.requests, asked)
 	}
 }
