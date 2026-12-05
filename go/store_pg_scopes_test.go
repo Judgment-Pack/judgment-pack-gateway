@@ -800,6 +800,100 @@ func (c *pgCountingConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+// pgHookedConn runs hook, once, before the first statement whose text holds
+// at is sent on the connection.
+type pgHookedConn struct {
+	net.Conn
+	at      string
+	hook    func()
+	pending []byte
+	ran     bool
+}
+
+func (c *pgHookedConn) Write(p []byte) (int, error) {
+	c.pending = append(c.pending, p...)
+	for len(c.pending) >= 5 {
+		n := 1 + int(binary.BigEndian.Uint32(c.pending[1:]))
+		if len(c.pending) < n {
+			break
+		}
+		if c.pending[0] == 'P' && !c.ran && bytes.Contains(c.pending[:n], []byte(c.at)) {
+			c.ran = true
+			c.hook()
+		}
+		c.pending = c.pending[n:]
+	}
+	return c.Conn.Write(p)
+}
+
+// The export reads every scope in its transaction's one snapshot
+// (REPEATABLE READ, ADR-0033 decision 3): a session a scope recorded
+// commits after the export read the rows of no scope and before it reads
+// that scope's is not in the cut, which a transaction that read each
+// statement's latest commit would hold, and is in the next export's.
+func TestAPostgresExportReadsEveryScopeInOneSnapshot(t *testing.T) {
+	kind, db := pgTestKind(t, "", nil)
+	a := pgRecordedView(t, kind, "scope-a")
+	if _, err := a.receipts().makeSeries("before-the-cut"); err != nil {
+		t.Fatal(err)
+	}
+	single, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer single.close()
+	if _, err := single.receipts().listSeries(); err != nil {
+		t.Fatal(err)
+	}
+	if len(single.pool.idle) != 1 {
+		t.Fatalf("the pool holds %d idle connections: the test hooks one", len(single.pool.idle))
+	}
+	var late error
+	// the series of no scope are read before any scope identifier's
+	single.pool.idle[0].conn = &pgHookedConn{Conn: single.pool.idle[0].conn, at: "SELECT name FROM gateway.series WHERE scope", hook: func() {
+		_, late = a.receipts().makeSeries("during-the-cut")
+	}}
+	cut, err := pgEveryScope{single}.snapshot()
+	if err != nil || late != nil {
+		t.Fatalf("the export: %v; the session made during it: %v", err, late)
+	}
+	if !slices.Equal(cut.series, []string{"before-the-cut"}) {
+		t.Fatalf("the cut holds the series %v: a session committed during the export is in it", cut.series)
+	}
+	next, err := pgEveryScope{kind}.snapshot()
+	if err != nil || !slices.Equal(next.series, []string{"before-the-cut", "during-the-cut"}) {
+		t.Fatalf("the next export holds the series %v (%v)", next.series, err)
+	}
+}
+
+// A gateway over the PostgreSQL kind refuses at its start a source whose
+// descriptor provenance it would read from a store on disk, naming the
+// source, before it makes the registry or records a scope identifier. #684
+// (not merged as this is written) replaces this refusal with a check of the
+// capture the kind retains, and this test with its own.
+func TestAPostgresStartRefusesASourceWithDescriptorProvenance(t *testing.T) {
+	kind, db := pgTestKind(t, "", nil)
+	pin := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	sources := map[string]sourceSpec{"tickets/live": {
+		argv: []string{filepath.Join(t.TempDir(), "no-such-source")}, shape: "mcp", scope: "scope-a",
+		descriptorProvenance: &descriptorProvenance{snapshot: pin("d"), statement: pin("e"), binding: "tickets@" + pin("a")},
+	}}
+	_, err := newGatewayServiceOn(kind, testSeed, "gateway:test", sources)
+	if !errors.Is(err, errStorageKindUnsupported) || !strings.HasPrefix(err.Error(), "source tickets/live: storage-kind-unsupported: descriptor provenance, whose snapshot is read from the store on disk,") {
+		t.Fatalf("a source with descriptor provenance at the start: %v", err)
+	}
+	cut, err := pgEveryScope{kind}.snapshot()
+	if err != nil || cut.logPresent || len(cut.series) != 0 {
+		t.Fatalf("the refused start left the registry %v and the series %v (%v)", cut.logPresent, cut.series, err)
+	}
+	c := db.runtimeConn(t)
+	pgInScopeOn(t, c, pgNoScope, func() {
+		if n := pgCount(t, c, `SELECT count(*)::int8 FROM gateway.scope_identifiers`); n != 0 {
+			t.Fatalf("the refused start recorded %d scope identifiers", n)
+		}
+	})
+}
+
 // An admission into a session the process does not hold, of the source's
 // own scope, costs the same statements with 200 scope identifiers recorded
 // as with one: the source's scope is asked first, and the others only for a
