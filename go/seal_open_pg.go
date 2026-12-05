@@ -109,7 +109,7 @@ const refusalSealHeldElsewhere = "session %s is held by another gateway instance
 // recorded and the removal records in a transaction of no scope, then each
 // scope's series in a transaction of that scope.
 func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
-	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k.ofNoScope().documents())}
+	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k)}
 	var recorded []string
 	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
 		var err error
