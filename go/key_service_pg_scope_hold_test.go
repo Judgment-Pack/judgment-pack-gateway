@@ -48,10 +48,7 @@ func TestAPostgresStartHoldsEachScopesSeriesToTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	unreached := keyIDFor(other.Public().(ed25519.PublicKey))
-	view, err := db.open(t, nil).inScope("scope-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	view := pgRecordedView(t, db.open(t, nil), "scope-a")
 	receipts := view.receipts()
 	entries, err := receipts.listEntries("ks-scoped")
 	if err != nil || len(entries) == 0 {

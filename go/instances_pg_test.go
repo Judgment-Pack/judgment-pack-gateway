@@ -333,6 +333,9 @@ func TestAPostgresClaimNoScopeAnswersIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a writer outside the gateway's record, as a partial restore is: the
+	// view is let write without the identifier's row of the record
+	a.pool.recorded.add([]string{unrecorded.row})
 	if made, err := (pgIndexed{unrecorded}).makeSeries("orphan-1"); err != nil || !made {
 		t.Fatalf("the series of a scope not recorded: %v %v", made, err)
 	}

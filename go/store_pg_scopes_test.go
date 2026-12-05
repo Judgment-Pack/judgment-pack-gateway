@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -74,6 +75,66 @@ func pgCount(t *testing.T, c *pgConn, query string, args ...any) int64 {
 	}
 	n, _ := pgInt8(rows.rows[0][0])
 	return n
+}
+
+// A view of a scope identifier the kind has not recorded reads, and writes
+// nothing -- no payload, session, document or label -- until the kind
+// records the identifier; then it writes, as does a view opened after the
+// record. A platform re-read opens an added scope's view before its record,
+// and every other path but the start's could open one with none: the
+// gateway writes no row of a scope the export and the questions across
+// scopes would not read (#447).
+func TestPostgresAViewOfAScopeNotRecordedWritesNothing(t *testing.T) {
+	kind, db := pgTestKind(t, "", nil)
+	before, err := kind.inScope("scope-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, err := before.receipts().listSeries(); err != nil || len(names) != 0 {
+		t.Fatalf("a view of a scope not recorded reads %v %v", names, err)
+	}
+	const minted = "0123456789abcdef0123456789abcdef"
+	writes := []struct {
+		name  string
+		write func(view *pgKind) error
+	}{
+		{"a payload", func(v *pgKind) error { _, err := v.artifacts().putBlob([]byte("a's")); return err }},
+		{"a session", func(v *pgKind) error { _, err := v.receipts().makeSeries("session-of-a"); return err }},
+		{"a document", func(v *pgKind) error {
+			_, err := v.documents().putDocument("doc-of-a", []byte("a's"), noRevision)
+			return err
+		}},
+		{"a label", func(v *pgKind) error {
+			_, err := pgLabels{v.ofNoScope()}.recordLabel("scope-a", "label-a", minted)
+			return err
+		}},
+	}
+	for _, w := range writes {
+		if err := w.write(before); !errors.Is(err, errScopeNotRecorded) {
+			t.Fatalf("%s through a view of a scope not recorded: %v", w.name, err)
+		}
+	}
+	c := db.runtimeConn(t)
+	pgInScopeOn(t, c, pgRowScope("scope-a"), func() {
+		if n := pgCount(t, c, pgScopedRowCount) + pgCount(t, c, `SELECT count(*)::int8 FROM gateway.session_labels`); n != 0 {
+			t.Fatalf("refused writes left %d rows of the scope", n)
+		}
+	})
+	if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := kind.inScope("scope-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range writes {
+		if err := w.write(before); err != nil {
+			t.Fatalf("%s through the view opened before the record, once it is made: %v", w.name, err)
+		}
+	}
+	if _, err := after.receipts().makeSeries("session-of-a-after"); err != nil {
+		t.Fatalf("a session through a view opened after the record: %v", err)
+	}
 }
 
 // The record of the scope identifiers is of no scope: the view of no scope
@@ -737,6 +798,72 @@ func (c *pgCountingConn) Write(p []byte) (int, error) {
 		c.pending = c.pending[n:]
 	}
 	return c.Conn.Write(p)
+}
+
+// pgHookedConn runs hook, once, before the first statement whose text holds
+// at is sent on the connection.
+type pgHookedConn struct {
+	net.Conn
+	at      string
+	hook    func()
+	pending []byte
+	ran     bool
+}
+
+func (c *pgHookedConn) Write(p []byte) (int, error) {
+	c.pending = append(c.pending, p...)
+	for len(c.pending) >= 5 {
+		n := 1 + int(binary.BigEndian.Uint32(c.pending[1:]))
+		if len(c.pending) < n {
+			break
+		}
+		if c.pending[0] == 'P' && !c.ran && bytes.Contains(c.pending[:n], []byte(c.at)) {
+			c.ran = true
+			c.hook()
+		}
+		c.pending = c.pending[n:]
+	}
+	return c.Conn.Write(p)
+}
+
+// The export reads every scope in its transaction's one snapshot
+// (REPEATABLE READ, ADR-0033 decision 3): a session a scope recorded
+// commits after the export read the rows of no scope and before it reads
+// that scope's is not in the cut, which a transaction that read each
+// statement's latest commit would hold, and is in the next export's.
+func TestAPostgresExportReadsEveryScopeInOneSnapshot(t *testing.T) {
+	kind, db := pgTestKind(t, "", nil)
+	a := pgRecordedView(t, kind, "scope-a")
+	if _, err := a.receipts().makeSeries("before-the-cut"); err != nil {
+		t.Fatal(err)
+	}
+	single, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer single.close()
+	if _, err := single.receipts().listSeries(); err != nil {
+		t.Fatal(err)
+	}
+	if len(single.pool.idle) != 1 {
+		t.Fatalf("the pool holds %d idle connections: the test hooks one", len(single.pool.idle))
+	}
+	var late error
+	// the series of no scope are read before any scope identifier's
+	single.pool.idle[0].conn = &pgHookedConn{Conn: single.pool.idle[0].conn, at: "SELECT name FROM gateway.series WHERE scope", hook: func() {
+		_, late = a.receipts().makeSeries("during-the-cut")
+	}}
+	cut, err := pgEveryScope{single}.snapshot()
+	if err != nil || late != nil {
+		t.Fatalf("the export: %v; the session made during it: %v", err, late)
+	}
+	if !slices.Equal(cut.series, []string{"before-the-cut"}) {
+		t.Fatalf("the cut holds the series %v: a session committed during the export is in it", cut.series)
+	}
+	next, err := pgEveryScope{kind}.snapshot()
+	if err != nil || !slices.Equal(next.series, []string{"before-the-cut", "during-the-cut"}) {
+		t.Fatalf("the next export holds the series %v (%v)", next.series, err)
+	}
 }
 
 // An admission into a session the process does not hold, of the source's
