@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,9 +283,10 @@ func TestPostgresACaptureIsHeldToItsScopesRows(t *testing.T) {
 			t.Fatalf("a source of %q: %v", scope, err)
 		}
 	}
-	// seal-open reads the receipt's provenance from the session's scope
+	// seal-open reads the receipt's provenance from the session's scope;
+	// capture-pass stays open for the changed statement below
 	var stdout, stderr bytes.Buffer
-	if code := cmdSealOpenAt([]string{"--config", config, "--all"}, &stdout, &stderr, nowStamp); code != 0 || stderr.Len() != 0 {
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", "capture-a"}, &stdout, &stderr, nowStamp); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("seal-open: exit %d: %s %s", code, stdout.String(), stderr.String())
 	}
 	exportRoundTrip(t, config, p)
@@ -302,9 +304,62 @@ func TestPostgresACaptureIsHeldToItsScopesRows(t *testing.T) {
 	if _, err := newGatewayServiceOn(kind, testSeed, "gateway:test", captureSource(p, "scope-a")); err == nil || !strings.Contains(err.Error(), "descriptor-provenance-mismatch") {
 		t.Fatalf("a changed statement: %v", err)
 	}
+	// and seal-open, reading the scope's rows, finds the receipts' provenance
+	// no longer verifies
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", "capture-pass"}, &stdout, &stderr, nowStamp); code == 0 ||
+		!strings.Contains(stdout.String()+stderr.String(), "descriptor-provenance-mismatch") {
+		t.Fatalf("seal-open over a changed statement: exit %d: %s %s", code, stdout.String(), stderr.String())
+	}
 	db.asOwner(t, "SELECT pg_catalog.set_config('gateway.scope', 'scope:scope-a', true)",
 		"DELETE FROM gateway.blobs WHERE scope = 'scope:scope-a' AND name = '"+p.snapshot+"'")
 	if _, err := newGatewayServiceOn(kind, testSeed, "gateway:test", captureSource(p, "scope-a")); err == nil || !strings.Contains(err.Error(), "descriptor-provenance-missing") {
 		t.Fatalf("a removed snapshot: %v", err)
+	}
+}
+
+// A re-read that adds a platform of a scope holds each added source's
+// retained capture as the start does (ADR-0071), in the rows of the added
+// scope's own view: a capture retained in the rows of no scope is not the
+// scope's, and the re-read is refused, naming the source and the rows, and
+// serves nothing of the platform it would have added.
+func TestPostgresARereadAddingAScopedPlatformHoldsItsCaptureInItsScopesRows(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA), "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := f.pgInstance(t, path)
+	cfg, _, err := loadEngineConfig(path, stubAccounts(f.users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := retainConnectedCapture(cfg, "", []byte(goodSnapshot), "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := 0
+	h.r.start = func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
+		sources := helperSources(deriveSources(*c, b))
+		for name, spec := range sources {
+			if strings.HasPrefix(name, "beta/") {
+				spec.shape, spec.descriptorProvenance = "mcp", &p
+				sources[name] = spec
+				pinned++
+			}
+		}
+		return sources, nil
+	}
+	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB), "alpha", "beta"))
+	said := h.reread()
+	if pinned == 0 || !strings.Contains(said, "descriptor-provenance-missing") || !strings.Contains(said, "is not in the store's the rows of scope "+callerScopeB) ||
+		strings.Contains(said, "reread: applied") {
+		t.Fatalf("stderr: %q\n%s", said, h.said.String())
+	}
+	if code, out := h.raw(http.MethodPost, "/acquire", acquireBodyFor("s-b", "beta/history", callerScopeB), "b"); code == http.StatusOK {
+		t.Fatalf("B's caller on beta after a refused re-read: %d %s", code, out)
 	}
 }
