@@ -1307,6 +1307,20 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			scoped[key] = st
 		}
 	}
+	// each added source's retained descriptor capture, read from its
+	// scope's view, as the start holds it on a kind (ADR-0071)
+	if g.kind != nil {
+		storeOf := func(scope string) (*store, error) {
+			if st := scoped[scope]; scope != "" && st != nil {
+				return st, nil
+			}
+			return g.storeFor(scope)
+		}
+		if err := g.holdRetainedCaptures(added, storeOf); err != nil {
+			discard()
+			return refusal(reasonChecks, err)
+		}
+	}
 	// the journal's entry, durably, before anything is swapped
 	body := rereadBody(rereadApplied, d.added, d.removed, digest, "")
 	if err := g.appendRereadEntry(body); err != nil {

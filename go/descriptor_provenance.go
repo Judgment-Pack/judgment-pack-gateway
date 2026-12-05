@@ -90,12 +90,44 @@ func (s *store) retainDescriptorCapture(data []byte, operation string) (descript
 	return p, err
 }
 
-func readDescriptorArtifacts(root string, p descriptorProvenance) ([]byte, []byte, string) {
+// descriptorReader reads a retained capture's snapshot or statement by its
+// digest's name, at most limit bytes: the filesystem kind's store directory
+// (fsDescriptorReader), or a kind's blob space, of the view of the scope
+// that retained it (blobDescriptorReader; ADR-0071).
+type descriptorReader func(name string, limit int) ([]byte, error)
+
+// fsDescriptorReader reads the artifacts directory of the store at root.
+func fsDescriptorReader(root string) descriptorReader {
+	return func(name string, limit int) ([]byte, error) {
+		return readBounded(filepath.Join(root, "artifacts", strings.TrimPrefix(name, "sha256:")), limit)
+	}
+}
+
+// errDescriptorArtifactBound is a retained artifact past its bound.
+var errDescriptorArtifactBound = errors.New("a retained descriptor artifact is past its bound")
+
+// blobDescriptorReader reads blobs, a kind's blob space: on the PostgreSQL
+// kind the rows of gateway.blobs of the view's scope alone, which its forced
+// row security holds, so a capture another scope retained is not there.
+func blobDescriptorReader(blobs blobSpace) descriptorReader {
+	return func(name string, limit int) ([]byte, error) {
+		data, err := blobs.getBlob(name)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > limit {
+			return nil, errDescriptorArtifactBound
+		}
+		return data, nil
+	}
+}
+
+func readDescriptorArtifacts(read descriptorReader, p descriptorProvenance) ([]byte, []byte, string) {
 	if _, err := descriptorProvenanceFrom(p.value()); err != nil {
 		return nil, nil, "descriptor-provenance-mismatch"
 	}
-	snapshot, e1 := readBounded(filepath.Join(root, "artifacts", strings.TrimPrefix(p.snapshot, "sha256:")), maxSnapshotBytes)
-	statement, e2 := readBounded(filepath.Join(root, "artifacts", strings.TrimPrefix(p.statement, "sha256:")), maxDescriptorStatementBytes)
+	snapshot, e1 := read(p.snapshot, maxSnapshotBytes)
+	statement, e2 := read(p.statement, maxDescriptorStatementBytes)
 	if e1 != nil || e2 != nil {
 		return nil, nil, "descriptor-provenance-missing"
 	}
@@ -106,7 +138,13 @@ func readDescriptorArtifacts(root string, p descriptorProvenance) ([]byte, []byt
 // "http"): its statement must then name that same, nonempty endpoint, and an
 // empty one -- a local capture -- does not cover it (SPEC.md §9).
 func checkDescriptorProvenance(root string, p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
-	snapshot, statement, status := readDescriptorArtifacts(root, p)
+	return checkDescriptorProvenanceIn(fsDescriptorReader(root), p, authority, source, endpoint, remote, keys)
+}
+
+// checkDescriptorProvenanceIn is checkDescriptorProvenance reading the
+// capture through read: every check the same, whichever kind keeps it.
+func checkDescriptorProvenanceIn(read descriptorReader, p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
+	snapshot, statement, status := readDescriptorArtifacts(read, p)
 	if status != "" {
 		return status
 	}
@@ -159,27 +197,79 @@ func checkDescriptorProvenance(root string, p descriptorProvenance, authority, s
 	return fail
 }
 
-func retainConnectedCapture(cfg engineConfig, data []byte, operation string) (descriptorProvenance, error) {
-	// the capture is retained in the store on disk, which another kind
-	// keeping the store has none of: never in a directory "" names
-	if err := refuseUnderPostgreSQL(cfg, connectCaptureUnsupported); err != nil {
-		return descriptorProvenance{}, err
-	}
+// captureRetainer is the store gateway connect retains a platform's
+// descriptor captures in: the filesystem kind's at the configuration's store,
+// or, where the PostgreSQL kind keeps the store, the kind's view of the
+// platform's scope -- its scope identifier's rows, or the rows of no scope
+// for a platform fixed to none -- whose blobs the start and every
+// acquisition read the capture from again (ADR-0071). Never a directory ""
+// names.
+type captureRetainer struct {
+	st   *store
+	kind *pgKind
+}
+
+// openCaptureRetainer opens the store a platform of scope ("" for none)
+// retains its captures in, signing through the key service's key version
+// where the configuration names one (ADR-0050), else the seed. The
+// PostgreSQL kind's connection string is read once, here: a connect that
+// retains several operations' captures opens it once.
+func openCaptureRetainer(cfg engineConfig, scope string) (*captureRetainer, error) {
 	seed, err := loadSeed(cfg.seed)
 	if err != nil {
-		return descriptorProvenance{}, err
+		return nil, err
 	}
-	// signed through the key service's key version where the configuration
-	// names one (ADR-0050), else the seed
 	sig, err := commandSigner(cfg.signingKeyVersion, cfg.signingPublicKey, cfg.signingKeyAlgorithm, seed)
 	if err != nil {
-		return descriptorProvenance{}, err
+		return nil, err
 	}
-	s, err := newStoreWith(cfg.store, seed, newSignerHolder(sig), cfg.authority)
+	if cfg.storage == nil {
+		s, err := newStoreWith(cfg.store, seed, newSignerHolder(sig), cfg.authority)
+		if err != nil {
+			return nil, err
+		}
+		return &captureRetainer{st: s}, nil
+	}
+	kind, err := openStorageKind(cfg.storage)
+	if err != nil {
+		return nil, err
+	}
+	view := kind
+	if scope != "" {
+		// the identifier recorded before any row of its scope is written,
+		// as the start records it, so an export, a scope's removal and the
+		// start's question of every scope reach the capture's rows
+		if err := kind.recordScopes([]string{scope}); err != nil {
+			kind.close()
+			return nil, err
+		}
+		if view, err = kind.inScope(scope); err != nil {
+			kind.close()
+			return nil, err
+		}
+	}
+	s := newStoreOnWith("", view.artifacts(), view.receipts(), seed, newSignerHolder(sig), cfg.authority)
+	return &captureRetainer{st: s, kind: kind}, nil
+}
+
+func (r *captureRetainer) retain(data []byte, operation string) (descriptorProvenance, error) {
+	return r.st.retainDescriptorCapture(data, operation)
+}
+
+func (r *captureRetainer) close() {
+	if r.kind != nil {
+		r.kind.close()
+	}
+}
+
+// retainConnectedCapture retains one capture of a platform of scope.
+func retainConnectedCapture(cfg engineConfig, scope string, data []byte, operation string) (descriptorProvenance, error) {
+	r, err := openCaptureRetainer(cfg, scope)
 	if err != nil {
 		return descriptorProvenance{}, err
 	}
-	return s.retainDescriptorCapture(data, operation)
+	defer r.close()
+	return r.retain(data, operation)
 }
 
 func platformProvenance(p platformConfig, b binding, operation string) *descriptorProvenance {

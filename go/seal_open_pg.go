@@ -282,11 +282,10 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 				}
 				return sum, true, false
 			},
-			// the kind refuses descriptor provenance at its start (its
-			// snapshot is read from a store on disk), so it makes no receipt
-			// that carries one; one found is judged not whole
-			provenance: func(descriptorProvenance, string, string, string, bool, []reachedKey) string {
-				return "descriptor-provenance-missing"
+			// descriptor provenance read from the blobs of the session's
+			// scope, where gateway connect retained the capture (ADR-0071)
+			provenance: func(p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
+				return checkDescriptorProvenanceIn(blobDescriptorReader(view.artifacts()), p, authority, source, endpoint, remote, keys)
 			},
 			// an earlier process's receipt keys, by their admissions (ADR-0068
 			// §6), fetched and checked once for the run
