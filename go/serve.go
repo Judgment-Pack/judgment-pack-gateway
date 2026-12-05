@@ -663,9 +663,9 @@ func (g *gatewayService) holdRetainedCaptures(sources map[string]sourceSpec, sto
 		if p == nil {
 			continue
 		}
-		where := "the rows of no scope"
+		where := "rows of no scope"
 		if spec.scope != "" {
-			where = "the rows of scope " + spec.scope
+			where = "rows of scope " + spec.scope
 		}
 		platform, _, _ := strings.Cut(name, "/")
 		st, err := storeOf(spec.scope)

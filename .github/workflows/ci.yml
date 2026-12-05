@@ -432,7 +432,7 @@ jobs:
           GATEWAY_TEST_POSTGRES_REQUIRED: "1"
         run: |
           set -o pipefail
-          go test -count=1 -timeout 20m -v -run '^(TestStoreKindsConform|TestPostgres.*|TestAPostgres.*|TestThePostgres.*|TestEveryCorpusStoreExportsFromThePostgresKindByteForByte|TestTheLoginHoldsTheServerToTheSCRAMExchange|TestAValueHoldingANULRoundTripsOnEveryKind)$' . | tee "${RUNNER_TEMP}/postgresql.log"
+          go test -count=1 -timeout 20m -v -run '^(TestStoreKindsConform|TestPostgres.*|TestAPostgres.*|TestThePostgres.*|TestEveryCorpusStoreExportsFromThePostgresKindByteForByte|TestTheLoginHoldsTheServerToTheSCRAMExchange|TestAValueHoldingANULRoundTripsOnEveryKind|TestTwoPostgresInstances.*|TestAKilledPostgresInstance.*|TestAStoppingPostgresInstance.*|TestJournalRecordsMigrationRefusesAnOlderGateway)$' . | tee "${RUNNER_TEMP}/postgresql.log"
           if grep -q -- '--- SKIP' "${RUNNER_TEMP}/postgresql.log"; then
             grep -- '--- SKIP' "${RUNNER_TEMP}/postgresql.log"
             echo "a PostgreSQL test skipped"
@@ -451,7 +451,7 @@ jobs:
           set -o pipefail
           docker exec "${POSTGRES_CONTAINER}" psql -v ON_ERROR_STOP=1 -U gateway_test_admin -d gateway_test_admin \
             -c "CREATE ROLE gateway_test_creator LOGIN CREATEROLE CREATEDB PASSWORD 'synthetic-ci-creator-password'"
-          go test -count=1 -timeout 20m -v -run '^(TestStoreKindsConform|TestPostgres.*|TestAPostgres.*|TestThePostgres.*|TestEveryCorpusStoreExportsFromThePostgresKindByteForByte|TestTheLoginHoldsTheServerToTheSCRAMExchange|TestAValueHoldingANULRoundTripsOnEveryKind)$' . | tee "${RUNNER_TEMP}/postgresql-creator.log"
+          go test -count=1 -timeout 20m -v -run '^(TestStoreKindsConform|TestPostgres.*|TestAPostgres.*|TestThePostgres.*|TestEveryCorpusStoreExportsFromThePostgresKindByteForByte|TestTheLoginHoldsTheServerToTheSCRAMExchange|TestAValueHoldingANULRoundTripsOnEveryKind|TestTwoPostgresInstances.*|TestAKilledPostgresInstance.*|TestAStoppingPostgresInstance.*|TestJournalRecordsMigrationRefusesAnOlderGateway)$' . | tee "${RUNNER_TEMP}/postgresql-creator.log"
           skipped=$(grep -c -- '--- SKIP' "${RUNNER_TEMP}/postgresql-creator.log" || true)
           explained=$(grep -c -- 'the admin login is no superuser and cannot set this case up; the run as a superuser holds it' "${RUNNER_TEMP}/postgresql-creator.log" || true)
           if [ "${skipped}" != 4 ] || [ "${explained}" != 4 ]; then

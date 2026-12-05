@@ -230,8 +230,9 @@ gate nor serve.
 - The front makes serve's diff and its own start's checks, not every check of serve's re-read,
   which reads state the front does not hold: the caller identity key file changed beside the
   configuration (D14), an added platform's user or scope held by a removal's teardown not yet
-  done, a user the store's socket admits, an added asset source's read-only check, and the
-  operator journal's append before the swap. A re-read serve refuses for one of them can be
+  done, a user the store's socket admits, an added asset source's read-only check, an added
+  platform's descriptor capture in the PostgreSQL kind's rows (ADR-0071), and the operator
+  journal's append before the swap. A re-read serve refuses for one of them can be
   applied by the front, and the front then lists tools serve does not serve. Nothing is admitted
   by it: a call of such a tool is forwarded and refused by serve, as for a source serve was never
   configured with.
