@@ -21,7 +21,6 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -95,16 +94,13 @@ func (r *mcpReread) inForceLine() string {
 // installReread gives the front its re-read and runs it at each SIGHUP and
 // at each change of the file's digest the watcher reads, every
 // rereadWatchInterval as it is here, until ctx ends, which the caller then
-// joins with r.wait(); nothing where r is nil. The caller scopes a re-read swaps are given their
-// cell here, as serve's installReread gives its own.
+// joins with r.wait(); nothing where r is nil. The caller scopes a re-read
+// swaps go in its table (mcpTable.callers).
 func (s *mcpServer) installReread(ctx context.Context, r *mcpReread) {
 	if r == nil {
 		return
 	}
 	s.reread = r
-	if s.identity != nil && s.identity.reread == nil {
-		s.identity.reread = new(atomic.Pointer[callerScopes])
-	}
 	s.reports.controlf("mcp: %s", r.inForceLine())
 	interval := rereadWatchInterval
 	hangups := make(chan os.Signal, 1)
@@ -210,16 +206,13 @@ func (s *mcpServer) rereadNow() {
 		s.rereadRefused(&rereadRefusal{reason: reasonChecks, detail: err.Error()})
 		return
 	}
-	// one swap: the table, and the caller scopes its listing and calls are
-	// held to. A call admitted before it keeps the tool it was admitted to,
-	// and its forward is the signer's to answer; a call after it to a
-	// removed platform's tool is answered as one the table never held.
+	// one swap: the table, with the caller scopes its listing and calls are
+	// held to inside it, so that a message reads both from one table. A
+	// call admitted before it keeps the tool it was admitted to, and its
+	// forward is the signer's to answer; a call after it to a removed
+	// platform's tool is answered as one the table never held.
 	s.tableMu.Lock()
 	s.mcpTable = table
-	if s.identity != nil && s.identity.reread != nil && cfg.identity != nil {
-		callers := cfg.identity.callers
-		s.identity.reread.Store(&callers)
-	}
 	s.tableMu.Unlock()
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
 	s.reports.controlf("mcp: reread: applied: %d platforms added%s, %d removed%s; %s",

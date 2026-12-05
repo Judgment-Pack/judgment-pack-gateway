@@ -187,18 +187,40 @@ func (s *mcpServer) forwardScope(tool mcpTool) (string, bool) {
 // otherwise the reach of the token engineToken verifies, or the refusal of a
 // token out of form or wider than its subject's entry, which the signer
 // answers 401 before any route.
-func (s *mcpServer) callerReach(token string) (scopeReach, error) {
-	if s.identity == nil {
-		return reachOf(nil, nil)
-	}
-	if token == "" {
-		return scopeReach{}, errNoBearerToken
-	}
-	who, err := engineToken(s.identity, s.witness, token, s.now())
+// It is read under the caller scopes of the table t (reachIn).
+func (s *mcpServer) callerReach(t mcpTable, token string) (scopeReach, error) {
+	who, err := s.verifyCaller(token)
 	if err != nil {
 		return scopeReach{}, err
 	}
-	return reachOf(s.identity, who)
+	return s.reachIn(t, who)
+}
+
+// verifyCaller is the caller a token proves, as engineToken verifies it:
+// nil with no identity configured, whatever the token.
+func (s *mcpServer) verifyCaller(token string) (*caller, error) {
+	if s.identity == nil {
+		return nil, nil
+	}
+	if token == "" {
+		return nil, errNoBearerToken
+	}
+	return engineToken(s.identity, s.witness, token, s.now())
+}
+
+// reachIn is what a verified caller reaches under the caller scopes the
+// table t was built with, the table a message reads its tools from: never
+// those of a later re-read's, which may grant a scope identifier the table
+// held for another caller. A table with no caller scopes of its own is
+// read under the identity's.
+func (s *mcpServer) reachIn(t mcpTable, who *caller) (scopeReach, error) {
+	id := s.identity
+	if id != nil && t.callers != nil {
+		c := *id
+		c.callers, c.reread = *t.callers, nil
+		id = &c
+	}
+	return reachOf(id, who)
 }
 
 // reachable is whether a caller under the token is served the tool: the seal
@@ -215,19 +237,23 @@ func (s *mcpServer) reachable(tool mcpTool, reach func() scopeReach) bool {
 	return reach().holds(tool.scope)
 }
 
-// callReach is the reach a message of the transport session is held to:
-// over stdio, the reach of the token given at start, read there once; over
-// HTTP, callerReach of the request's token, read on first use and once for
-// the message. What a refusal leaves is a reach of nothing.
-func (s *mcpServer) callReach(sess *mcpSession, token string) func() scopeReach {
-	if sess != nil && sess.reach != nil {
-		given := *sess.reach
-		return func() scopeReach { return given }
-	}
+// callReach is the reach a message of the transport session is held to,
+// read under the caller scopes of the table t the message reads its tools
+// from, on first use and once for the message: over stdio, the reach of
+// the caller the token given at start proved, verified there once; over
+// HTTP, callerReach of the request's token. What a refusal leaves is a
+// reach of nothing.
+func (s *mcpServer) callReach(t mcpTable, sess *mcpSession, token string) func() scopeReach {
 	var reach *scopeReach
 	return func() scopeReach {
 		if reach == nil {
-			r, err := s.callerReach(token)
+			var r scopeReach
+			var err error
+			if sess != nil && sess.stdio {
+				r, err = s.reachIn(t, sess.who)
+			} else {
+				r, err = s.callerReach(t, token)
+			}
 			if err != nil {
 				r = scopeReach{}
 			}
@@ -245,10 +271,14 @@ func (s *mcpServer) callReach(sess *mcpSession, token string) func() scopeReach 
 // scope identifier it does not reach hold (ADR-0041).
 func (s *mcpServer) toolList(sess *mcpSession, token string) []json.RawMessage {
 	t := s.table()
+	return s.listingFor(t, s.callReach(t, sess, token))
+}
+
+// listingFor is the listing of the table t to a caller of the given reach.
+func (s *mcpServer) listingFor(t mcpTable, reach func() scopeReach) []json.RawMessage {
 	if !s.cfg.mcp.scoped() {
 		return t.listing
 	}
-	reach := s.callReach(sess, token)
 	names := []string{}
 	for _, name := range t.order {
 		if s.reachable(t.tools[name], reach) {

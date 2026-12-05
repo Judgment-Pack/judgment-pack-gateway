@@ -109,10 +109,13 @@ type mcpSession struct {
 	windowStart    time.Time
 	windowCount    int
 	initialized    bool
-	// reach is, over stdio, what the token given at start reaches, read once
-	// there for the life of the process (mcp_scope.go); nil over HTTP, where
+	// stdio marks the stdio session, whose token was verified once, at
+	// start, for the life of the process: who is the caller it proved, nil
+	// where the engine has no identity. What that caller reaches is read
+	// for each message from the table in force (mcp_scope.go). Over HTTP
 	// each request carries its own token.
-	reach *scopeReach
+	stdio bool
+	who   *caller
 }
 
 // mcpTable is the tool table and what is read from it: the tools by name
@@ -134,6 +137,12 @@ type mcpTable struct {
 	listing []json.RawMessage
 	held    *heldListing
 	dropped []string
+	// callers is the identity's callerScopes of the configuration the
+	// table was built from, nil where it names no identity: a message
+	// reads what its caller reaches from the table it reads its tools
+	// from, so a re-read's tools and its grants are swapped as one
+	// (mcp_scope.go)
+	callers *callerScopes
 }
 
 // mcpServer is the server's state: the table, the identity, the signer's
@@ -262,6 +271,10 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 // start would hold it to.
 func buildMCPTable(cfg engineConfig, bindings map[string]binding, configPath string) (mcpTable, error) {
 	s := mcpTable{tools: map[string]mcpTool{}, passthroughNames: map[string]bool{}}
+	if cfg.identity != nil {
+		callers := cfg.identity.callers
+		s.callers = &callers
+	}
 	// The platforms served: those fixed to the server's scope identifier,
 	// where it is fixed to one (mcp_scope.go), and every one otherwise.
 	served, err := servedPlatforms(cfg)
@@ -996,17 +1009,18 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	// where the server names a scope identifier, the token is verified
 	// before the name is looked up, whatever the name, so a name the table
 	// holds and one it does not take the same work
-	reach := s.callReach(sess, token)
-	if s.cfg.mcp.scoped() {
-		reach()
-	}
 	// the table the message's request read its passthrough headers from,
 	// over HTTP, or the table in force: a re-read swaps a table whole, and
-	// a call is held to one (mcp_reread.go)
+	// a call is held to one, its tools and the caller scopes its reach is
+	// read under (mcp_reread.go)
 	table := delegation.table
 	if table == nil {
 		t := s.table()
 		table = &t
+	}
+	reach := s.callReach(*table, sess, token)
+	if s.cfg.mcp.scoped() {
+		reach()
 	}
 	tool, known := table.tools[name]
 	// a tool of a source the caller's token does not reach, where the server
@@ -1434,6 +1448,6 @@ func (s *mcpServer) metadataDocument() map[string]any {
 // scope_ids to its subject's entry among it (ADR-0037, decision 4); "" with
 // no identity configured is admitted with no caller.
 func (s *mcpServer) verifyBearer(token string) error {
-	_, err := s.callerReach(token)
+	_, err := s.callerReach(s.table(), token)
 	return err
 }
