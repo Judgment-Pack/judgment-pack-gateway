@@ -31,6 +31,10 @@ deciders: maintainer
 >   `identity.keys` names beside the configuration file. A key file changed alone replaces the key
 >   set in force in one step, after its `identity-keys-reread` entry is durable; changed beside
 >   anything else, the re-read is refused.
+> - **`gateway mcp`** (the amendment of 2026-12-04, gateway #636): from 53 the MCP front re-reads
+>   its file on the same triggers, under serve's diff and its own start's checks, swaps in the
+>   table a start on the file builds, says the digest it serves on stderr, and refuses a key
+>   change.
 
 ## Amendment (2026-11-29): the caller identity key file
 
@@ -129,8 +133,9 @@ fetches the issuer's key set and writes the file.
 ### F. As before
 
 - No key is fetched over the network.
-- `gateway mcp` reads the key file at its start alone, as it reads the configuration (section 2,
-  D11): a running `gateway mcp` verifies against the keys its start read until it is restarted.
+- `gateway mcp` reads the key file at its start alone (section 2, D11; its re-read of the
+  configuration, amendment G to J, reads no key file): a running `gateway mcp` verifies against the
+  keys its start read until it is restarted.
 - From 53 the start and each re-read hold the key file to the trusted-file rule the seed's way is
   held to (`holdKeyFile`, by `trustedFile`): every directory on its way root's or the signer's and
   written by its owner alone or sticky, every link on it root's or the signer's, and the file it
@@ -153,6 +158,91 @@ fetches the issuer's key set and writes the file.
   signer's, or sticky, so only they could swap a directory between the two.
 - The gate is engine version 53, `platformRereadVersion`; no version is added. Below 53 the key
   file is read once, at start, as before.
+
+## Amendment (2026-12-04): `gateway mcp` re-reads the configuration (gateway #636)
+
+Section 2 and D11 had a running `gateway mcp` read the configuration at its start alone, so it kept
+listing a removed platform's tools and listed no added one until restarted. Gateway #636 has it
+follow serve's re-read. This amends sections 2 and 9 and the Consequences, and changes neither the
+gate nor serve.
+
+### G. The triggers and the gate
+
+- From engine version 53 (`platformRereadVersion`), `gateway mcp` runs one serialized re-read of
+  the path given to `--config` at each SIGHUP and when the watcher sees a new SHA-256 of the file,
+  every `rereadWatchInterval` (5 seconds), as serve does (section 9). A digest whose re-read was
+  refused is not tried again until the file changes again. Below 53 nothing changes: the front
+  installs no SIGHUP handler and no watcher, as before. No version is added.
+
+### H. The classification and the checks
+
+- The file is loaded as the front's start loads it (`loadEngineConfigBytes`) and held to the
+  front's configuration in force by serve's own diff (`diffConfigurations`, section 4): a platform
+  added or removed; an entry that stays and differs refuses the whole re-read, naming it; outside
+  `platforms`, only an added or removed scope's `limits.scopes`, `identity.callerScopes` grants and
+  `delegation` `scopeIds` may differ, under section 4's rules. The signing key and the platforms
+  changed together refuse it, `one change per re-read`.
+- A signing key changed alone is the signer's rotation (ADR-0050), which changes no tool. The front
+  holds no seed and cannot read whether the signer made it (a rotation while serving may be
+  refused), so it refuses the re-read and keeps the key members it started with: every later
+  re-read while the file names another key is refused the same way, until the front is restarted.
+  Restart the front after a rotation, before the next platform change.
+- The re-read then makes the start's checks again on the whole file: `mcpReachCheck` (the front
+  can open neither the seed, nor the store, nor any platform's credentials, the added ones' among
+  them) and `buildMCPTable`, the function the start builds its table by: the served platforms,
+  `scopedLiveReads`, the listing's bound, `currentBindingOwners`, `operationPinsMatch`, tool-name
+  collisions, each passthrough header (ADR-0070), and every pinned snapshot read and verified
+  (descriptor provenance). The table a re-read swaps in is the one a start on the same file builds.
+  A failure refuses the re-read with `the added platforms did not pass the start's checks` and the
+  start's own sentence.
+- The key file is not read again by the front (amendment F): its key set is the one its start read.
+
+### I. The swap and calls
+
+- One swap, under the table's lock: the tools, their order, the passthrough header names, the
+  listing, and the caller scopes, which the table carries (`mcpTable.callers`). Each message reads
+  one table for its passthrough headers, its tool and what its caller reaches, so a scope
+  identifier a re-read removes and a later one grants again to another caller never reaches that
+  caller in the earlier table's tools. Over stdio the token is verified once, at start, and what
+  its caller reaches is read for each message from the table in force, as the signer reads each
+  forward's token.
+- A call admitted before the swap keeps the tool it was admitted to; its forward is the signer's to
+  answer, under section 6. A call after the swap to a removed platform's tool is answered `unknown
+  tool`, as for a tool the table never held, and nothing is forwarded.
+- A refused re-read changes nothing: the table, the caller scopes and the configuration in force
+  are the ones before it.
+
+### J. What it says
+
+- The front journals nothing and holds no records. Its stderr says, at start and after each
+  re-read, `the configuration in force has SHA-256 <digest>; its platforms member has SHA-256
+  <digest> and names <n> platforms`, the words of serve's `/posture` line, so the front's
+  configuration and serve's can be compared; for the same file the digests are equal. An applied
+  re-read says `mcp: reread: applied: <n> platforms added (<names>), <m> removed (<names>); ...`
+  and a refused one `mcp: reread: refused: <reason>: <why>; nothing was changed; ...`. The digest
+  is not given to MCP clients, as `/posture`'s line is not given to a caller that does not reach
+  every source.
+- The front declares no `listChanged` in its `tools` capability, so it sends no
+  `notifications/tools/list_changed`; a client lists again to see a change.
+
+### K. Where the front and serve may part
+
+- The front makes serve's diff and its own start's checks, not every check of serve's re-read,
+  which reads state the front does not hold: the caller identity key file changed beside the
+  configuration (D14), an added platform's user or scope held by a removal's teardown not yet
+  done, a user the store's socket admits, an added asset source's read-only check, and the
+  operator journal's append before the swap. A re-read serve refuses for one of them can be
+  applied by the front, and the front then lists tools serve does not serve. Nothing is admitted
+  by it: a call of such a tool is forwarded and refused by serve, as for a source serve was never
+  configured with.
+- The drift is seen in the digests. After each re-read, compare the front's stderr line `the
+  configuration in force has SHA-256 <digest>` with serve's `/posture` `configuration` line: where
+  they differ, serve refused what the front applied (or the reverse), and the file is put back, or
+  the refusal's cause is cleared and both read it again (SIGHUP to each).
+- The front does not track the identity key file's digest to refuse as serve does: it reads the
+  key file at its start alone (F) and cannot read whether serve has since applied a changed one,
+  so holding the file to its start's digest would refuse every later platform change after a key
+  file change serve applied alone, until the front is restarted.
 
 ## Context
 
@@ -185,7 +275,8 @@ surface and works with a mount that updates a file in place.
   start's other checks named in section 5.
 - A file that does not parse, a half-written one among them, refuses the re-read. Nothing is
   applied in part.
-- `gateway mcp` is its own process and reads the configuration only at its start (D11). A running
+- `gateway mcp` is its own process and reads the configuration only at its start (D11; amended
+  2026-12-04, G to J: from 53 it re-reads the file on the same triggers). A running
   `gateway mcp` sees no re-read. Its `tools/list` keeps a removed platform's tools until it is
   restarted, and a call to one reaches the signer, which answers it as for a source never
   configured (section 6). A platform added is not listed by a running `gateway mcp` until its
@@ -446,6 +537,8 @@ appended best effort as every refused re-read's entry is (section 8).
 - A change to an entry that stays is still a restart: the re-read refuses it by name.
 - The operator journal holds one entry for each re-read.
 - `gateway mcp` must be restarted to list added tools, or to stop listing removed ones (section 2).
+  As amended on 2026-12-04 (G to J), it re-reads the file itself from 53, and is restarted after a
+  signing key rotation alone.
 
 ## What is not established
 
@@ -459,6 +552,18 @@ appended best effort as every refused re-read's entry is (section 8).
   is refused, and read again once it changes.
 
 ## Tests
+
+`go/mcp_reread_test.go` holds the amendment of 2026-12-04: a running front given a re-read that adds
+a platform lists its tools to a caller granted its scope in the same re-read and serves a call, and
+says serve's digest; a call admitted before a removal completes, and one after it is `unknown
+tool`; a changed entry, a member outside platforms, the key with the platforms, the key alone, a
+file cut short and an added platform whose credentials the front can open each refuse with nothing
+changed; a table swapped in equal to a start's on the same file, its passthrough header read and
+refused where absent, and a missing snapshot refused with the start's sentence; no re-read below
+53; and SIGHUP and the watcher each applying one. `go/mcp_reread_reach_test.go` holds I's reach: a
+table read before a re-read that removes a scope identifier and one that grants it again to
+another caller is read under its own caller scopes, and a stdio token naming a scope identifier a
+re-read removed and took from its subject is listed no tool of the server's scope.
 
 `go/platform_reread_test.go` and `go/platform_reread_pg_test.go` hold: an add served, said on
 `/posture` and journaled; a removal answering as a source never configured, a call in flight

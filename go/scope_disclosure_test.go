@@ -180,7 +180,7 @@ func TestTheListingOfOneScopeIsTheSameWhateverAnotherScopeHolds(t *testing.T) {
 	}
 	listed := func(s *mcpServer, reach scopeReach) []byte {
 		t.Helper()
-		list := s.toolList(&mcpSession{reach: &reach}, "")
+		list := s.listingFor(s.table(), func() scopeReach { return reach })
 		if size, _ := listingSize(list); size > listingBound {
 			t.Fatalf("a listing of %d bytes, over %d", size, listingBound)
 		}
@@ -189,7 +189,8 @@ func TestTheListingOfOneScopeIsTheSameWhateverAnotherScopeHolds(t *testing.T) {
 	}
 	ofB := scopeReach{ids: map[string]bool{callerScopeB: true}}
 	ofBAndNone := scopeReach{none: true, ids: map[string]bool{callerScopeB: true}}
-	size, _ := listingSize(serve(b, plain).toolList(&mcpSession{reach: &ofBAndNone}, ""))
+	plainB := serve(b, plain)
+	size, _ := listingSize(plainB.listingFor(plainB.table(), func() scopeReach { return ofBAndNone }))
 	saved := listingBound
 	t.Cleanup(func() { listingBound = saved })
 	// a bound B's listing beside the platforms of none just fits, and that

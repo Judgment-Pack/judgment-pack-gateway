@@ -102,6 +102,9 @@ type mcpDelegation struct {
 	// passthrough is every value of each header a served binding passes
 	// through (ADR-0070), read from the same request; not a delegation's.
 	passthrough map[string][]string
+	// table is the table passthrough was read under, which the call is
+	// looked up in; nil over stdio, where the table in force is read
+	table *mcpTable
 }
 
 // delegationOf reads the three headers of one request.

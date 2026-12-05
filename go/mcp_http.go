@@ -169,7 +169,8 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	// a delegated call's headers are read from this request alone and go
 	// with its one message (mcp_delegation.go)
 	delegation := delegationOf(r.Header)
-	delegation.passthrough = passthroughGiven(r.Header, s.passthroughNames)
+	table := s.table()
+	delegation.passthrough, delegation.table = passthroughGiven(r.Header, table.passthroughNames), &table
 	outcome := s.handleWith(r.Context(), sess, token, delegation, body)
 	if initializing {
 		if outcome.initialized {

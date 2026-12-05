@@ -59,7 +59,14 @@ cannot prove:
 The process reads the configuration once at start, as metadata: the platforms' names, each
 binding's `live.tools`, the signer's `listen` address, the `identity` member and its own
 `mcp` member (below). It resolves each binding by its pin as the signer does and refuses to
-start on a mismatch. A configuration change is a restart of both processes; the note makes
+start on a mismatch. From engine version 53 it reads the file again at SIGHUP and when the
+file's digest changes, adding and removing platforms as the signer's re-read does (ADR-0064's
+amendment of 2026-12-04, and engine-config.md). The front makes serve's diff and its own
+start's checks, not every check serve's re-read makes, so it can apply a re-read serve refuses
+(ADR-0064 K): after a re-read, compare the front's stderr line `the configuration in force has
+SHA-256 <digest>` with serve's `/posture` `configuration` line; where they differ, a call of a
+tool serve does not serve is still refused by serve. Any other configuration change is a restart
+of both processes; the note makes
 no claim about two processes reading two snapshots, and a key-set change is the rotation
 below. The image starts only `serve`; the operator starts `engine-mcp` beside it, as the
 runtime and the verifier are started, which ADR-0001's follow-on records with the process's

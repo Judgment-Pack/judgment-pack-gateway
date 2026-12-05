@@ -46,16 +46,21 @@ func (s *mcpServer) serveStdio(ctx context.Context, in io.Reader, out io.Writer,
 		// whatever the environment held
 		token = ""
 	}
-	// the token is verified once, here, and what it reaches is read once with
-	// it, for the life of the process
-	reach, err := s.callerReach(token)
+	// the token is verified once, here, for the life of the process, and
+	// held here to its subject's entry; what its caller reaches is read for
+	// each message from the table in force, since a re-read may take a
+	// scope identifier away from it, or grant one to another caller
+	who, err := s.verifyCaller(token)
+	if err == nil {
+		_, err = s.reachIn(s.table(), who)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %v", mcpTokenEnv, err)
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	sess := s.newSession()
-	sess.reach = &reach
+	sess.stdio, sess.who = true, who
 	// answers are written one at a time; the first failure is kept apart
 	// from that lock, so ending never waits on a write stuck on the output
 	var writes, failures sync.Mutex

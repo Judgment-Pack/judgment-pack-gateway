@@ -109,33 +109,63 @@ type mcpSession struct {
 	windowStart    time.Time
 	windowCount    int
 	initialized    bool
-	// reach is, over stdio, what the token given at start reaches, read once
-	// there for the life of the process (mcp_scope.go); nil over HTTP, where
+	// stdio marks the stdio session, whose token was verified once, at
+	// start, for the life of the process: who is the caller it proved, nil
+	// where the engine has no identity. What that caller reaches is read
+	// for each message from the table in force (mcp_scope.go). Over HTTP
 	// each request carries its own token.
-	reach *scopeReach
+	stdio bool
+	who   *caller
+}
+
+// mcpTable is the tool table and what is read from it: the tools by name
+// and in name order, the headers their bindings pass through, and the
+// listing. It is built whole by buildMCPTable, at start and at each
+// re-read of the configuration (mcp_reread.go), and never changed after.
+type mcpTable struct {
+	tools map[string]mcpTool
+	order []string
+	// passthroughNames are the headers a served binding passes through
+	// (ADR-0070): the only headers of a request read for a call.
+	passthroughNames map[string]bool
+	// listing is what tools/list answers a caller listed every tool, each
+	// tool's entry serialized once from the table and its platform's
+	// verified snapshot; held is what it is assembled from, and a scoped
+	// server's caller's listing too (toolList); dropped names the
+	// platforms whose snapshots the listing's bound left out, each of its
+	// group (buildListing).
+	listing []json.RawMessage
+	held    *heldListing
+	dropped []string
+	// callers is the identity's callerScopes of the configuration the
+	// table was built from, nil where it names no identity: a message
+	// reads what its caller reaches from the table it reads its tools
+	// from, so a re-read's tools and its grants are swapped as one
+	// (mcp_scope.go)
+	callers *callerScopes
 }
 
 // mcpServer is the server's state: the table, the identity, the signer's
 // address, the bounds, the admission gate and the transport sessions.
 type mcpServer struct {
-	cfg      engineConfig
-	tools    map[string]mcpTool
-	order    []string
+	cfg engineConfig
+	// mcpTable is the table in force, read whole through table() and
+	// swapped whole by a re-read under tableMu
+	mcpTable
+	tableMu  sync.RWMutex
+	reread   *mcpReread
 	identity *identityConfig
 	// witness is the witness's configuration where this signer is one: a
 	// submitter's token is refused on this transport as on the HTTP
 	// endpoints (#214).
-	witness *witnessSpec
-	signer  string // http://listen
-	client  *http.Client
-	now     func() time.Time
-	newID   func() string
-	log     io.Writer // where diagnostics go: categories, never a token, never an address
-	// passthroughNames are the headers a served binding passes through
-	// (ADR-0070): the only headers of a request read for a call.
-	passthroughNames map[string]bool
-	forwards         chan struct{} // one token per forward in flight
-	queue            chan struct{} // one token per call waiting
+	witness  *witnessSpec
+	signer   string // http://listen
+	client   *http.Client
+	now      func() time.Time
+	newID    func() string
+	log      io.Writer     // where diagnostics go: categories, never a token, never an address
+	forwards chan struct{} // one token per forward in flight
+	queue    chan struct{} // one token per call waiting
 	// forwardTimeout bounds one forward, queueWait one wait for a slot,
 	// readTimeout the reading of one request, responseMargin what an
 	// answer may take past the two; the constants above unless a test
@@ -175,15 +205,15 @@ type mcpServer struct {
 	// reports is the diagnostics stream: one writer of its own, which no
 	// lock and no call waits for
 	reports *diagnosticStream
-	// listing is what tools/list answers a caller listed every tool, each
-	// tool's entry serialized once at start from the table and its
-	// platform's verified snapshot; held is what it is assembled from, and a
-	// scoped server's caller's listing too (toolList); dropped names the
-	// platforms whose snapshots the listing's bound left out, each of its
-	// group (buildListing).
-	listing []json.RawMessage
-	held    *heldListing
-	dropped []string
+}
+
+// table is the table in force, read once: a message is looked up, its
+// passthrough headers read and its listing made from one table, whatever a
+// re-read swaps in meanwhile.
+func (s *mcpServer) table() mcpTable {
+	s.tableMu.RLock()
+	defer s.tableMu.RUnlock()
+	return s.mcpTable
 }
 
 // newMCPServer builds the server from a resolved configuration and its
@@ -199,7 +229,6 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 	}
 	s := &mcpServer{
 		cfg:      cfg,
-		tools:    map[string]mcpTool{},
 		identity: identity,
 		witness:  cfg.witness,
 		// a loopback address: the configuration refuses mcp beside a
@@ -207,15 +236,14 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		signer: "http://" + cfg.listen,
 		// the one destination is the configured signer: a redirect is not
 		// followed, and is answered as the status it is
-		client:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		now:              time.Now,
-		newID:            randomSessionName,
-		log:              os.Stderr,
-		forwards:         make(chan struct{}, cfg.mcp.concurrency),
-		queue:            make(chan struct{}, cfg.mcp.concurrency),
-		sessions:         map[string]*mcpSession{},
-		passthroughNames: map[string]bool{},
-		gate:             newAdmissionGate(),
+		client:   &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		now:      time.Now,
+		newID:    randomSessionName,
+		log:      os.Stderr,
+		forwards: make(chan struct{}, cfg.mcp.concurrency),
+		queue:    make(chan struct{}, cfg.mcp.concurrency),
+		sessions: map[string]*mcpSession{},
+		gate:     newAdmissionGate(),
 
 		forwardTimeout: mcpForwardTimeout,
 		queueWait:      mcpQueueWait,
@@ -224,18 +252,41 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		stdioBacklog:   mcpStdioBacklog,
 	}
 	s.reports = newDiagnosticStream(func() io.Writer { return s.log })
+	table, err := buildMCPTable(cfg, bindings, configPath)
+	if err != nil {
+		return nil, err
+	}
+	s.mcpTable = table
+	return s, nil
+}
+
+// buildMCPTable is the table of a resolved configuration and its bindings:
+// every served platform's live tools (every platform, or those fixed to the
+// server's scope identifier), the seal tool beside them, a collision a
+// refusal, and the listing counted as it is made; and, from the
+// configuration's path, the listing, with each platform that pins a
+// snapshot described from it, read and verified here, once, in turn
+// (docs/design/tool-descriptors.md). A start and each re-read build the
+// table by it alone, so a platform added at a re-read meets every check a
+// start would hold it to.
+func buildMCPTable(cfg engineConfig, bindings map[string]binding, configPath string) (mcpTable, error) {
+	s := mcpTable{tools: map[string]mcpTool{}, passthroughNames: map[string]bool{}}
+	if cfg.identity != nil {
+		callers := cfg.identity.callers
+		s.callers = &callers
+	}
 	// The platforms served: those fixed to the server's scope identifier,
 	// where it is fixed to one (mcp_scope.go), and every one otherwise.
 	served, err := servedPlatforms(cfg)
 	if err != nil {
-		return nil, err
+		return mcpTable{}, err
 	}
 	// A server of either form serves live tools declared read-external
 	// alone, and so does every platform fixed to a scope identifier
 	// (ADR-0044, ADR-0046); before the owners' general check, so that a
 	// tool with no declaration is named.
 	if err := scopedLiveReads(cfg, bindings); err != nil {
-		return nil, err
+		return mcpTable{}, err
 	}
 	// The listing is counted as the table is made, and refused the moment
 	// it passes its bound: the table holds no more than a listing can.
@@ -247,14 +298,14 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 	}
 	count, err := newListingCount(of)
 	if err != nil {
-		return nil, err
+		return mcpTable{}, err
 	}
 	if err := currentBindingOwners(cfg, bindings); err != nil {
-		return nil, err
+		return mcpTable{}, err
 	}
 	for _, p := range cfg.platforms {
 		if err := operationPinsMatch(p, bindings[p.name]); err != nil {
-			return nil, err
+			return mcpTable{}, err
 		}
 	}
 	add := func(t mcpTool) error {
@@ -268,8 +319,8 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		s.order = append(s.order, t.name)
 		return nil
 	}
-	if err := add(mcpTool{name: mcpSealTool, seal: true, sealScope: s.sealTakesScope(), taxonomy: ToolTaxonomy{Operation: "act", Effect: "act"}}); err != nil {
-		return nil, err
+	if err := add(mcpTool{name: mcpSealTool, seal: true, sealScope: sealTakesScopeOf(cfg), taxonomy: ToolTaxonomy{Operation: "act", Effect: "act"}}); err != nil {
+		return mcpTable{}, err
 	}
 	for _, p := range served { // in name order
 		b, ok := bindings[p.name]
@@ -282,14 +333,14 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		for _, tool := range b.live.tools {
 			if err := add(mcpTool{name: p.name + "." + tool, platform: p.name, tool: tool, binding: p.binding, taxonomy: b.live.taxonomies[tool], scope: p.scope,
 				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool], passthrough: passthroughArray(b.live.passthrough), passthroughURL: passthroughURLOf(b.live)}); err != nil {
-				return nil, err
+				return mcpTable{}, err
 			}
 		}
 	}
 	sort.Strings(s.order)
 	dir, err := openServedDirectory(configPath, cfg)
 	if err != nil {
-		return nil, err
+		return mcpTable{}, err
 	}
 	defer dir.Close()
 	// A server that takes each caller's scope identifiers bounds each scope
@@ -300,7 +351,7 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		group = func(p platformConfig) string { return p.scope }
 	}
 	if s.held, s.dropped, err = buildListing(s.order, s.tools, count, served, bindings, dir, group); err != nil {
-		return nil, err
+		return mcpTable{}, err
 	}
 	s.listing = s.held.assemble(s.order)
 	return s, nil
@@ -958,11 +1009,20 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	// where the server names a scope identifier, the token is verified
 	// before the name is looked up, whatever the name, so a name the table
 	// holds and one it does not take the same work
-	reach := s.callReach(sess, token)
+	// the table the message's request read its passthrough headers from,
+	// over HTTP, or the table in force: a re-read swaps a table whole, and
+	// a call is held to one, its tools and the caller scopes its reach is
+	// read under (mcp_reread.go)
+	table := delegation.table
+	if table == nil {
+		t := s.table()
+		table = &t
+	}
+	reach := s.callReach(*table, sess, token)
 	if s.cfg.mcp.scoped() {
 		reach()
 	}
-	tool, known := s.tools[name]
+	tool, known := table.tools[name]
 	// a tool of a source the caller's token does not reach, where the server
 	// names a scope identifier, is answered as one the table does not hold,
 	// and nothing is forwarded (mcp_scope.go)
@@ -1388,6 +1448,6 @@ func (s *mcpServer) metadataDocument() map[string]any {
 // scope_ids to its subject's entry among it (ADR-0037, decision 4); "" with
 // no identity configured is admitted with no caller.
 func (s *mcpServer) verifyBearer(token string) error {
-	_, err := s.callerReach(token)
+	_, err := s.callerReach(s.table(), token)
 	return err
 }
