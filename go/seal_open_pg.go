@@ -105,9 +105,19 @@ type pgSealOpenStore struct {
 // instance holds.
 const refusalSealHeldElsewhere = "session %s is held by another gateway instance serving this database, whose start lease is live; it is not sealed"
 
+// sealOpenRecordsRead, where a test sets it, runs once seal-open has read
+// the removal records and the scope identifiers, before it lists each
+// scope's series: where gateway store retain, which runs beside it
+// (ADR-0072 §4), may commit a removal.
+var sealOpenRecordsRead func()
+
 // readPgSealOpenStore lists the kind's series: the scope identifiers
 // recorded and the removal records in a transaction of no scope, then each
-// scope's series in a transaction of that scope.
+// scope's series in a transaction of that scope. The records are read
+// before the series, and are compared with no row: seal-open takes from
+// them the artifact removals alone, which gateway store retain, the one
+// removal that runs beside it, never writes, and a session it removes is
+// sealed, never one seal-open judges (ADR-0072 §4).
 func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
 	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k)}
 	var recorded []string
@@ -122,6 +132,9 @@ func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
 	})
 	if err != nil {
 		return nil, pgFailure("list-series", false, err)
+	}
+	if sealOpenRecordsRead != nil {
+		sealOpenRecordsRead()
 	}
 	expired := map[string]bool{}
 	for _, row := range append([]string{pgNoScope}, recorded...) {

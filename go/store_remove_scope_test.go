@@ -557,7 +557,7 @@ func TestPostgresAnExportDuringAScopeRemovalRefusesOrHoldsTheCut(t *testing.T) {
 				t.Fatalf("no removal ran: %v", err)
 			}
 			if at != "records" {
-				if err == nil || !strings.Contains(err.Error(), "was removed while the export read it (gateway store remove-scope ran during the export)") {
+				if err == nil || !strings.Contains(err.Error(), "was removed while the export read it (gateway store remove-scope or gateway store retain ran during the export)") {
 					t.Fatalf("an export across the removal: %v", err)
 				}
 				if _, statErr := os.Lstat(filepath.Join(out, exportManifestName)); !os.IsNotExist(statErr) {

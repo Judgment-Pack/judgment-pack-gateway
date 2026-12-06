@@ -42,6 +42,15 @@ const (
 	// faultRefused: a name or an argument outside the contract, refused
 	// before anything is touched.
 	faultRefused storeFault = "refused"
+	// faultPayloadGone: the payload an entry names (heldNames.payload) was
+	// not there when the entry was written -- removed between its put and
+	// the entry's write -- and nothing was written (ADR-0072 §2). The
+	// writer retains the payload again and writes the entry again.
+	faultPayloadGone storeFault = "payload-gone"
+	// faultCitedGone: a session an entry cites (heldNames.cites) was not
+	// there when the entry was written -- removed while the call ran -- and
+	// nothing was written (ADR-0072 §2).
+	faultCitedGone storeFault = "cited-gone"
 )
 
 // storeError is every failure a kind reports.
@@ -94,6 +103,31 @@ type blobSpace interface {
 	listBlobs() ([]string, error)
 }
 
+// capturePinner is a blob space that pins the blobs of a descriptor
+// capture (ADR-0072 §2, #689): the PostgreSQL kind, whose
+// gateway.capture_pins rows hold them by a foreign key, so that gateway
+// store retain keeps a capture's snapshot and statement while a receipt's
+// payload of the same bytes goes. putPinned puts the blobs and pins them in
+// one transaction, answering their names in the order given; pin pins
+// blobs that are there, answering faultAbsent where one is not. Each pins
+// what it pins once: a pin there already is kept.
+type capturePinner interface {
+	putPinned(blobs ...[]byte) ([]string, error)
+	pin(names ...string) error
+}
+
+// heldNames are the names an entry's write holds in the store besides its
+// series (ADR-0072 §2): the payload the write retained, "" where it
+// retained none, and the sessions the entry cites, each once. A kind that
+// holds what a write names by its foreign keys (the PostgreSQL kind)
+// writes them with the entry, in its transaction, and refuses the entry
+// where one is gone (faultPayloadGone, faultCitedGone); the filesystem
+// kind takes them and keeps nothing of them.
+type heldNames struct {
+	payload string
+	cites   []string
+}
+
 // indexedSpace keeps entries made once at an index within a series: a
 // receipt at its callIndex within its session.
 type indexedSpace interface {
@@ -101,10 +135,11 @@ type indexedSpace interface {
 	// whether this call made it: a series another call made, at any moment
 	// before, is never this call's.
 	makeSeries(series string) (made bool, err error)
-	// createIndexed makes the entry at index, or refuses with faultTaken
-	// when one is there: an entry is never replaced. Into a series never
-	// made it writes nothing and answers faultAbsent.
-	createIndexed(series string, index int64, data []byte) error
+	// createIndexed makes the entry at index, holding what held names, or
+	// refuses with faultTaken when one is there: an entry is never
+	// replaced. Into a series never made it writes nothing and answers
+	// faultAbsent.
+	createIndexed(series string, index int64, data []byte, held heldNames) error
 	// listSeries names every series, sorted.
 	listSeries() ([]string, error)
 	// listEntries names a series' entries, sorted; createIndexed names the

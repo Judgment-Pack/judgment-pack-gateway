@@ -19,10 +19,12 @@ package main
 // a table but documents.
 //
 // On this kind a session's receipts are of one scope (the foreign key of
-// gateway.entries to gateway.series names both), and nothing that cites a
-// receipt (/act) is available, so no session is of mixed scopes and no
-// receipt of another scope cites one removed: what the filesystem kind's
-// command refuses cannot be here. A descriptor capture gateway connect
+// gateway.entries to gateway.series names both), so no session is of mixed
+// scopes. A citation may cross scopes in the schema -- a receipt of no
+// scope may cite a session of a scope identifier (gateway.entry_citations,
+// schema version 13) -- but the write that cites one (/act) is not served
+// on this kind, so no citation row exists yet: what the filesystem kind's
+// command refuses for a citation cannot be here today. A descriptor capture gateway connect
 // retained for a platform of the scope is among the scope's blobs and goes
 // with them (ADR-0071); a receipt carries the provenance of its own scope's
 // capture alone, since the gateway reads it from the source's scope's view.
@@ -258,6 +260,10 @@ type pgScopeRows struct {
 	// namespace (schema version 9, ADR-0051), removed with its sessions or,
 	// where it holds none, alone
 	labels int64
+	// citations are the rows of gateway.entry_citations of the scope's
+	// receipts, and pins those of gateway.capture_pins of its captures
+	// (schema version 13, ADR-0072), each removed before the rows it names
+	citations, pins int64
 }
 
 // none is whether the scope holds no session and no row of one; its labels
@@ -465,7 +471,7 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		for _, d := range []struct {
 			table string
 			want  int64
-		}{{"entries", held.entries}, {"series_holders", held.takeUps}, {"series", int64(len(held.series))}, {"blobs", held.blobs}, {"documents", held.documents}} {
+		}{{"entry_citations", held.citations}, {"entries", held.entries}, {"series_holders", held.takeUps}, {"series", int64(len(held.series))}, {"capture_pins", held.pins}, {"blobs", held.blobs}, {"documents", held.documents}} {
 			done, err := c.exec(`DELETE FROM gateway.`+d.table+` WHERE scope = $1`, row)
 			if err != nil {
 				return failed(err)
@@ -585,7 +591,8 @@ func pgSeriesSalt(tx pgTx, row, session string) (string, error) {
 }
 
 // pgScopeHeld reads, with gateway.scope set to row, the scope's series and
-// how many entries, blobs and documents it holds.
+// how many entries, blobs and documents it holds, and the rows of each that
+// go with them.
 func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 	var h pgScopeRows
 	series, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1 ORDER BY name`, row)
@@ -599,14 +606,16 @@ func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 		(SELECT count(*) FROM gateway.blobs WHERE scope = $1),
 		(SELECT count(*) FROM gateway.documents WHERE scope = $1),
 		(SELECT count(*) FROM gateway.series_holders WHERE scope = $1),
-		(SELECT count(*) FROM gateway.session_labels WHERE scope = $1)`, row)
+		(SELECT count(*) FROM gateway.session_labels WHERE scope = $1),
+		(SELECT count(*) FROM gateway.entry_citations WHERE scope = $1),
+		(SELECT count(*) FROM gateway.capture_pins WHERE scope = $1)`, row)
 	if err != nil {
 		return h, err
 	}
 	if len(counts.rows) != 1 {
 		return h, errors.New("store: the scope's rows did not count")
 	}
-	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels} {
+	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels, &h.citations, &h.pins} {
 		v, ok := pgInt8(counts.rows[0][i])
 		if !ok {
 			return h, errors.New("store: the scope's rows did not count")

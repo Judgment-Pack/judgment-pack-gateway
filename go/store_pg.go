@@ -23,6 +23,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -551,6 +553,81 @@ func (b pgBlobs) putBlob(data []byte) (string, error) {
 	return name, nil
 }
 
+// pinRetries is how many times a capture's pinning runs again where a
+// blob it pins was removed between its put and its pin, by gateway store
+// retain judging it in the last moments of its run: the next run puts it
+// again (ADR-0072 §2).
+const pinRetries = 2
+
+// putPinned puts the blobs and inserts their gateway.capture_pins rows in
+// one transaction, each ON CONFLICT DO NOTHING, in the blobs' name order;
+// each pin's foreign key holds its blob to the commit (capturePinner).
+func (b pgBlobs) putPinned(blobs ...[]byte) ([]string, error) {
+	names := make([]string, len(blobs))
+	byName := map[string][]byte{}
+	for i, data := range blobs {
+		if len(data) > pgMaxValue {
+			return nil, pgRefused("put-blob", fmt.Sprintf("a blob of %d bytes is past the kind's bound of %d", len(data), pgMaxValue))
+		}
+		sum := sha256.Sum256(data)
+		names[i] = "sha256:" + hex.EncodeToString(sum[:])
+		byName[names[i]] = data
+	}
+	sorted := slices.Sorted(maps.Keys(byName))
+	var err error
+	for range pinRetries + 1 {
+		err = b.k.transact(pgWriteCommitted, func(tx pgTx) error {
+			for _, name := range sorted {
+				if _, err := tx.exec(`INSERT INTO gateway.blobs (scope, name, data) VALUES ($1, $2, $3)
+					ON CONFLICT (scope, name) DO NOTHING`, b.k.row, name, byName[name]); err != nil {
+					return err
+				}
+			}
+			return pgInsertPins(tx, b.k.row, sorted)
+		})
+		if pgCode(err) != pgForeignKeyViolation || pgConstraint(err) != "capture_pins_scope_blob_fkey" {
+			break
+		}
+	}
+	if err != nil {
+		return nil, pgFailure("put-pinned", true, err)
+	}
+	return names, nil
+}
+
+// pin inserts the gateway.capture_pins rows of blobs that are there, in
+// one transaction; one that is not there is faultAbsent, and pins nothing.
+func (b pgBlobs) pin(names ...string) error {
+	for _, name := range names {
+		if _, ok := blobHex(name); !ok {
+			return pgRefused("pin", "not a blob's name")
+		}
+	}
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	err := b.k.transact(pgWriteCommitted, func(tx pgTx) error {
+		return pgInsertPins(tx, b.k.row, sorted)
+	})
+	switch {
+	case pgCode(err) == pgForeignKeyViolation && pgConstraint(err) == "capture_pins_scope_blob_fkey":
+		return pgAbsent("pin")
+	case err != nil:
+		return pgFailure("pin", true, err)
+	}
+	return nil
+}
+
+// pgInsertPins inserts a pin row for each name, in the order given.
+func pgInsertPins(tx pgTx, row string, names []string) error {
+	for _, name := range names {
+		if _, err := tx.exec(`INSERT INTO gateway.capture_pins (scope, blob) VALUES ($1, $2)
+			ON CONFLICT (scope, blob) DO NOTHING`, row, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b pgBlobs) getBlob(name string) ([]byte, error) {
 	if _, ok := blobHex(name); !ok {
 		return nil, pgRefused("get-blob", "not a blob's name")
@@ -645,34 +722,80 @@ func (x pgIndexed) makeSeries(series string) (bool, error) {
 	return made, nil
 }
 
-func (x pgIndexed) createIndexed(series string, index int64, data []byte) error {
+// errPgSeriesNotOfScope ends a create's transaction when its series is not
+// of the kind's scope, so the citation rows inserted before it go too.
+var errPgSeriesNotOfScope = errors.New("store: no series of this name in this scope")
+
+// createIndexed writes the entry and the names it holds in one
+// transaction (ADR-0072 §2): a row for each session it cites first, in the
+// sessions' name order, then the entry, naming the payload its write
+// retained. Each row's foreign key holds what it names (FOR KEY SHARE) to
+// the commit, so gateway store retain, which locks a session's row and a
+// payload's before it deletes them, either waits for the write or has
+// removed what it names -- and then the write is refused and nothing of it
+// is kept: faultCitedGone naming the session, or faultPayloadGone, which
+// the writer answers by retaining the payload again.
+func (x pgIndexed) createIndexed(series string, index int64, data []byte, held heldNames) error {
 	if !validStoreName(series) {
 		return pgRefused("create", "not a series' name")
 	}
 	if len(data) > pgMaxValue {
 		return pgRefused("create", fmt.Sprintf("an entry of %d bytes is past the kind's bound of %d", len(data), pgMaxValue))
 	}
+	if held.payload != "" {
+		if _, ok := blobHex(held.payload); !ok {
+			return pgRefused("create", "the payload held is not a blob's name")
+		}
+	}
+	cites := append([]string(nil), held.cites...)
+	sort.Strings(cites)
+	for i, cited := range cites {
+		if !validStoreName(cited) {
+			return pgRefused("create", "a session cited is not a series' name")
+		}
+		if i > 0 && cites[i-1] == cited {
+			return pgRefused("create", "a session is cited twice")
+		}
+	}
 	name := strconv.FormatInt(index, 10)
-	made := false
+	citing := ""
 	err := x.k.transact(pgWriteCommitted, func(tx pgTx) error {
-		rows, err := tx.exec(`INSERT INTO gateway.entries (scope, series, name, data)
-			SELECT s.scope, s.name, $3, $4 FROM gateway.series s WHERE s.scope = $1 AND s.name = $2
-			RETURNING name`, x.k.row, series, name, data)
-		made = err == nil && len(rows.rows) == 1
-		return err
+		for _, cited := range cites {
+			citing = cited
+			if _, err := tx.exec(`INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, $2, $3, $4)`,
+				x.k.row, series, name, cited); err != nil {
+				return err
+			}
+		}
+		citing = ""
+		rows, err := tx.exec(`INSERT INTO gateway.entries (scope, series, name, data, payload)
+			SELECT s.scope, s.name, $3, $4, NULLIF($5, '') FROM gateway.series s WHERE s.scope = $1 AND s.name = $2
+			RETURNING name`, x.k.row, series, name, data, held.payload)
+		if err != nil {
+			return err
+		}
+		if len(rows.rows) != 1 {
+			return errPgSeriesNotOfScope
+		}
+		return nil
 	})
 	switch {
-	case pgCode(err) == pgUniqueViolation:
-		return storeFailure(faultTaken, "create", fmt.Errorf("store: %s/%s is taken", series, name))
-	case pgCode(err) == pgForeignKeyViolation:
-		return pgAbsent("create")
-	case err != nil:
-		return pgFailure("create", true, err)
-	case !made:
+	case err == nil:
+		return nil
+	case errors.Is(err, errPgSeriesNotOfScope):
 		// no series of this name in this scope: nothing was written
 		return pgAbsent("create")
+	case pgCode(err) == pgUniqueViolation:
+		return storeFailure(faultTaken, "create", fmt.Errorf("store: %s/%s is taken", series, name))
+	case pgCode(err) == pgForeignKeyViolation && pgConstraint(err) == "entry_citations_cited_fkey" && citing != "":
+		return storeFailure(faultCitedGone, "create", fmt.Errorf("the cited session %s was removed while the call ran", citing))
+	case pgCode(err) == pgForeignKeyViolation && pgConstraint(err) == "entries_scope_payload_fkey":
+		return storeFailure(faultPayloadGone, "create", fmt.Errorf("store: the payload %s was removed while the call ran", held.payload))
+	case pgCode(err) == pgForeignKeyViolation:
+		return pgAbsent("create")
+	default:
+		return pgFailure("create", true, err)
 	}
-	return nil
 }
 
 func (x pgIndexed) listSeries() ([]string, error) {

@@ -52,6 +52,11 @@ var rereadJournalStuckAfter = refusalDrainWithin
 // instance.
 var rereadOrdinalLost func(attempt int) error
 
+// rereadJournalRead, where a test sets it, is called in each PostgreSQL
+// transaction of a re-read's entry once the journal is read, before the
+// registry and the removal records are, with the attempt's number from 1.
+var rereadJournalRead func(attempt int)
+
 // rereadAppendCut, where a test sets it, fails the operator journal's append
 // of a re-read's entry before anything is written.
 var rereadAppendCut func() error
@@ -1086,9 +1091,10 @@ func rereadBody(outcome string, added, removed []platformConfig, digest, reason 
 // durably, through the configured signer: on the filesystem kind by the
 // append every journaled command makes, and on PostgreSQL as seal-open's
 // entry is inserted, by the run-time login in a write transaction of its
-// own fenced on the start lease, the registry, the removal records and the
-// journal's end read in it. A transaction that loses the next ordinal to
-// another instance is tried again, at most twice more.
+// own fenced on the start lease, the journal's end, the registry and the
+// removal records read in it, in that order. A transaction that loses the
+// next ordinal to another instance, or finds the journal's end moved since
+// it read it, is tried again, at most twice more.
 func (g *gatewayService) appendRereadEntry(body *vObject) error {
 	if rereadAppendCut != nil {
 		if err := rereadAppendCut(); err != nil {
@@ -1127,6 +1133,18 @@ func (g *gatewayService) appendRereadEntry(body *vObject) error {
 					return err
 				}
 			}
+			// the journal first, then the registry and the removal
+			// records: an entry or a record another writer commits
+			// meanwhile -- gateway store retain runs beside the instances
+			// (ADR-0072 §4) -- is past what the journal read names, and the
+			// insert, finding the journal's end moved, refuses
+			journal, err := pgJournalFile(tx, operatorJournal)
+			if err != nil {
+				return err
+			}
+			if rereadJournalRead != nil {
+				rereadJournalRead(attempt + 1)
+			}
 			registry, _, err := pgLog{k: kind, name: "registry"}.readTx(tx, 0)
 			if err != nil {
 				return err
@@ -1139,13 +1157,10 @@ func (g *gatewayService) appendRereadEntry(body *vObject) error {
 			if err != nil {
 				return err
 			}
-			j, err := beginPgOperatorJournal(tx, platformRereadVersion, key, walk.keys, registry, removal, nowStamp)
-			if err != nil {
-				return err
-			}
+			j := beginPgOperatorJournalFrom(journal, platformRereadVersion, key, walk.keys, registry, removal, nowStamp)
 			return j.insert(tx, body)
 		})
-		if err == nil || pgCode(err) != pgUniqueViolation {
+		if err == nil || (pgCode(err) != pgUniqueViolation && !errors.Is(err, errJournalChanged)) {
 			break
 		}
 	}

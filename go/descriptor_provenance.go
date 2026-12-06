@@ -67,8 +67,14 @@ func (s *store) retainDescriptorCapture(data []byte, operation string) (descript
 		return descriptorProvenance{}, errors.New("descriptor operation mismatch")
 	}
 	p := descriptorProvenance{binding: snap.binding}
-	p.snapshot, err = s.retain(data)
-	if err != nil {
+	// A kind that pins a capture (capturePinner) puts the snapshot and the
+	// statement and pins them in one transaction, once the statement is
+	// signed (ADR-0072 §2): a capture there is one gateway store retain
+	// keeps. Another kind puts each as a payload is put.
+	pinner, pins := s.artifacts.(capturePinner)
+	if pins {
+		p.snapshot = "sha256:" + digestOfBytes(data)
+	} else if p.snapshot, err = s.retain(data); err != nil {
 		return p, err
 	}
 	key := s.signing.key()
@@ -85,6 +91,17 @@ func (s *store) retainDescriptorCapture(data []byte, operation string) (descript
 	raw := canon(o)
 	if len(raw) > maxDescriptorStatementBytes {
 		return p, errors.New("descriptor statement exceeds its bound")
+	}
+	if pins {
+		names, err := pinner.putPinned(data, raw)
+		if err != nil {
+			return p, err
+		}
+		if names[0] != p.snapshot {
+			return p, errors.New("the descriptor snapshot was kept under a digest other than the one its statement names")
+		}
+		p.statement = names[1]
+		return p, nil
 	}
 	p.statement, err = s.retain(raw)
 	return p, err

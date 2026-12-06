@@ -838,7 +838,25 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			scope: spec.scope, scopeSalt: scopeSalt, callRef: callRef,
 		})
 
-		stored, signature, err := g.store.stamp(core)
+		// The receipt's write holds the payload just retained and the
+		// sessions it cites (ADR-0072 §2): a payload removed between the
+		// put and the write is retained again; a cited session removed
+		// while the call ran fails the write.
+		cited := make([]string, 0, len(cites))
+		for _, c := range cites {
+			cited = append(cited, c.sessionID)
+		}
+		retainAgain := func() error {
+			again, err := g.store.retain(canon(result))
+			if err != nil {
+				return err
+			}
+			if again != resultDigest {
+				return errors.New("the payload was kept under a digest other than the one its receipt names")
+			}
+			return nil
+		}
+		stored, signature, err := g.store.stampHolding(core, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited})
 		if err != nil {
 			return nil, err
 		}

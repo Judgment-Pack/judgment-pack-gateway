@@ -3,10 +3,11 @@ package main
 // `gateway store retain` (ADR-0048, A1 and R1; gateway #535): retention by
 // signed acknowledgment on the PostgreSQL storage kind. It is gateway retain
 // (retain.go) over rows: run as the migration login acting as the owner role,
-// in one transaction that holds the migration's lock and the start lease, as
-// gateway store remove-scope is (store_remove_scope.go), so a gateway serving
-// the database refuses it. Each session it removes gets ADR-0034's
-// session-removal record, kept in the same transaction, and nothing else.
+// in one transaction that holds the migration's lock, beside the instances
+// serving the database (ADR-0072): what their writes name is held by the
+// schema's foreign keys (version 13), not by a hold of the start lease. Each
+// session it removes gets ADR-0034's session-removal record, kept in the same
+// transaction, and nothing else.
 
 import (
 	"bytes"
@@ -19,11 +20,11 @@ import (
 )
 
 const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--timeout <seconds>]
-Removes, the gateway stopped, the rows of each sealed session of a scope
-identifier whose seal an acknowledgment names exactly, once the configuration's
-retention.window has passed since the later of the seal's time and the
-acknowledgment's, as the migration login acting as the owner role, under the
-migration's lock and the start lease. A session-removal record for each is kept
+Removes, beside the instances serving the database, the rows of each sealed
+session of a scope identifier whose seal an acknowledgment names exactly, once
+the configuration's retention.window has passed since the later of the seal's
+time and the acknowledgment's, as the migration login acting as the owner role,
+under the migration's lock. A session-removal record for each is kept
 in the same transaction, signed by the key in force (signingKeyVersion, else the seed). It refuses as
 gateway retain does, and nothing is removed.`
 
@@ -104,7 +105,7 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	}
 	// the key in force signs the records: the key service's key version the
 	// configuration names, held to signingPublicKey, or else the seed's
-	// (ADR-0050); the instances are held before the registry is read
+	// (ADR-0050)
 	sig, err := commandSigner(cfg.signingKeyVersion, cfg.signingPublicKey, cfg.signingKeyAlgorithm, seed)
 	if err != nil {
 		return removalOutcome{}, err
@@ -112,7 +113,7 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	// the operator journal's entry names the acknowledgments and the
 	// configuration's version gates it (ADR-0056 §4, §7)
 	o.engineVersion, o.ackDigest = cfg.version, strings.TrimPrefix(sum, "sha256:")
-	out, err := retainRows(dsn, roles, o, cfg.retention, acks, newSigningKey(sig), timeout, stamp, now)
+	out, err := retainRows(dsn, roles, o, cfg.retention, retainCapturePins(cfg.platforms), acks, newSigningKey(sig), timeout, stamp, now)
 	if err == nil && len(out.refused) == 0 {
 		out.notes = append(out.notes, retentionSummary(out.removed, sum, cfg.retention.keyIDs))
 	}
@@ -157,7 +158,50 @@ func retainEachEntry(tx pgTx, row, series string, fn func(series string, data []
 	}
 }
 
-func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig, acks []retentionAck, priv *signingKey,
+// retainRuns is how many times gateway store retain runs its transaction in
+// all, where a run lost a race with an instance's write and rolled back
+// with nothing removed (ADR-0072 §3): a deadlock, the operator journal's
+// ordinal taken, or the journal changed while the run read it.
+const retainRuns = 3
+
+// retainRaced is whether a run's failure is one of those races.
+func retainRaced(err error) bool {
+	switch {
+	case pgCode(err) == pgDeadlock:
+		return true
+	case pgCode(err) == pgUniqueViolation && pgConstraint(err) == "journal_records_pkey":
+		return true
+	}
+	return errors.Is(err, errJournalChanged)
+}
+
+// retainCapturePins are the descriptor captures the configuration names
+// (operationDescriptors and descriptorStatements), each by its blob's
+// name in the rows of its platform's scope: a capture from before schema
+// version 13, which no gateway.capture_pins row names until a start pins
+// it, is kept by them (ADR-0072 §3).
+func retainCapturePins(platforms []platformConfig) map[[2]string]bool {
+	pins := map[[2]string]bool{}
+	for _, p := range platforms {
+		row := pgRowScope(p.scope)
+		for _, pin := range p.operationDescriptors {
+			pins[[2]string{row, pin}] = true
+		}
+		for _, pin := range p.descriptorStatements {
+			pins[[2]string{row, pin}] = true
+		}
+	}
+	return pins
+}
+
+// retainRows removes the sessions under acknowledgment beside the
+// instances serving the database, holding none of them (ADR-0072 §3): what
+// an instance's write names is held by the foreign keys of schema version
+// 13, and the run takes the rows it removes in the order those writes take
+// them. A run that lost a race with a write rolls back with nothing
+// removed and is run again, retainRuns times in all, each run reading the
+// registry, the removal records and the journal afresh.
+func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig, pins map[[2]string]bool, acks []retentionAck, priv *signingKey,
 	timeout time.Duration, stamp func() string, now time.Time) (out removalOutcome, err error) {
 	if !pgRoleName(roles.owner) || !pgRoleName(roles.runtime) {
 		return out, errors.New("store: a role's name is 1 to 63 bytes with no NUL and no double quote")
@@ -183,24 +227,61 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	if err := pgMigrationRolesHold(c, roles); err != nil {
 		return out, err
 	}
-	failed := func(err error) (removalOutcome, error) {
-		if !c.broken {
-			c.exec("ROLLBACK")
+	for run := 1; ; run++ {
+		var cause error
+		out, cause, err = retainRun(c, roles, o, cfg, pins, acks, priv, stamp, now)
+		if run == retainRuns || cause == nil || c.broken || !retainRaced(cause) {
+			return out, err
 		}
-		return removalOutcome{}, fmt.Errorf("%v; nothing was removed", err)
+		if retainRanAgain != nil {
+			retainRanAgain(run + 1)
+		}
 	}
-	refuse := func(notes, refused []string) (removalOutcome, error) {
+}
+
+// retainRanAgain, where a test sets it, is told each run of retainRows
+// after the first, by its number.
+var retainRanAgain func(run int)
+
+// Where a test sets them: retainSeriesHeld runs once the rows of the
+// sessions a run removes are held, before it reads the receipts that may
+// cite them; retainScanned once it has read them, before it removes
+// anything; retainPayloadsSifted once the payloads' first pass, which
+// holds none of them, is done, before the first is held;
+// retainPayloadHeld once a payload's row is held, before it is judged;
+// and retainPayloadJudged once a payload is judged named by nothing,
+// before it is removed.
+var (
+	retainSeriesHeld     func() error
+	retainScanned        func() error
+	retainPayloadsSifted func() error
+	retainPayloadHeld    func(row, digest string) error
+	retainPayloadJudged  func(row, digest string) error
+)
+
+// retainRun is one run of retainRows' transaction on c. cause is what
+// failed it, before the run's own words were put on it, so that retainRows
+// can tell a race from a refusal.
+func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, pins map[[2]string]bool, acks []retentionAck, priv *signingKey,
+	stamp func() string, now time.Time) (out removalOutcome, cause error, err error) {
+	failed := func(err error) (removalOutcome, error, error) {
 		if !c.broken {
 			c.exec("ROLLBACK")
 		}
-		return removalOutcome{notes: notes, refused: append(refused, "nothing was removed")}, nil
+		return removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+	}
+	refuse := func(notes, refused []string) (removalOutcome, error, error) {
+		if !c.broken {
+			c.exec("ROLLBACK")
+		}
+		return removalOutcome{notes: notes, refused: append(refused, "nothing was removed")}, nil, nil
 	}
 	inScope := func(row string) error {
 		_, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row)
 		return err
 	}
 	if _, err := c.exec("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"); err != nil {
-		return out, err
+		return out, err, err
 	}
 	if _, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
 		pg_catalog.set_config('search_path', 'pg_catalog', true),
@@ -219,15 +300,28 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	if len(recorded) != len(set.versions) {
 		return failed(fmt.Errorf("store: the database's schema is at version %d and this gateway's is %d; gateway store migrate raises it first", len(recorded), len(set.versions)))
 	}
-	if err := pgHoldEveryInstance(c, "retain"); err != nil {
-		return failed(err)
-	}
+	// No instance is held (ADR-0072 §3): the run takes neither the start
+	// lease's lock nor its rows, and runs beside the instances serving the
+	// database, in either instances mode. What their writes name is held
+	// by the schema's foreign keys, and the run takes the rows it removes
+	// in their order: the sessions' rows before the scan, the payloads'
+	// last.
+	//
 	// a database rotated away from takes nothing more: a removal appended
 	// to its registry would break the link the new store names (ADR-0048)
 	if err := pgRefuseRotated(c); err != nil {
 		return failed(err)
 	}
 	tx := pgTx{c}
+	// the operator journal first, then the registry and the removal
+	// records (ADR-0072 §4): an instance's entry committed meanwhile names
+	// bytes past those the journal read names, and the insert of this
+	// run's entry, finding the journal's end moved, refuses and the run
+	// is run again
+	journalRows, err := pgJournalFile(tx, operatorJournal)
+	if err != nil {
+		return failed(err)
+	}
 	data, present, err := pgLog{name: "registry"}.readTx(tx, 0)
 	if err != nil {
 		return failed(err)
@@ -251,10 +345,7 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 	// the operator journal, read in the transaction that inserts its entry
 	// with the records (ADR-0056 §5)
-	journal, err := beginPgOperatorJournal(tx, o.engineVersion, priv, walk.keys, data, file, stamp)
-	if err != nil {
-		return failed(err)
-	}
+	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk.keys, data, file, stamp)
 	loaded, _, _ := scanRecords(bytes.NewReader(file), walk.keys)
 	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions}
 
@@ -301,7 +392,7 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 			c.exec("ROLLBACK")
 		}
 		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")
-		return out, nil
+		return out, nil, nil
 	}
 	// gone is every session the call removes: those it records now, and
 	// those recorded already whose rows a run cut off left (finish)
@@ -318,10 +409,38 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 	sort.Strings(sessions)
 
+	// The sessions first (ADR-0072 §3): the row of each session the call
+	// removes, held to the commit, in name order -- the order a write
+	// citing several takes them in. A write citing one of them, or a
+	// take-up of one, waits from here and fails once the removal commits;
+	// a write that held one first committed before this hold was granted,
+	// so the scan below reads its receipt and refuses.
+	for _, session := range sessions {
+		row := seriesRow[session]
+		if err := inScope(row); err != nil {
+			return failed(err)
+		}
+		held, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1 AND name = $2 FOR UPDATE`, row, session)
+		if err != nil {
+			return failed(err)
+		}
+		if len(held.rows) != 1 {
+			return failed(errors.New("the session's rows changed while they were removed"))
+		}
+	}
+	if retainSeriesHeld != nil {
+		if err := retainSeriesHeld(); err != nil {
+			return failed(err)
+		}
+	}
+
 	// A receipt left in the store that names a session the call would
 	// remove may cite it: its citation would no longer resolve. Its bytes
-	// are judged by what they spell, which refuses where a citation would.
+	// are judged by what they spell, which refuses where a citation would;
+	// and the citations a write recorded (gateway.entry_citations, schema
+	// version 13) are read as well.
 	var refused []string
+	said := map[string]bool{}
 	names := make([][]byte, len(sessions))
 	for i, session := range sessions {
 		names[i] = append([]byte(`"sessionId":`), canon(vString(session))...)
@@ -336,20 +455,48 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 			}
 			for i, session := range sessions {
 				if bytes.Contains(data, names[i]) {
-					refused = append(refused, fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session))
+					msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
+					said[msg] = true
+					refused = append(refused, msg)
 					return
 				}
 			}
 		}); err != nil {
 			return failed(err)
 		}
+		cites, err := tx.exec(`SELECT series, cited FROM gateway.entry_citations
+			WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`, row, strings.Join(sessions, "\n"))
+		if err != nil {
+			return failed(err)
+		}
+		for _, r := range cites.rows {
+			series, session := string(r[0]), string(r[1])
+			if _, taken := gone[series]; taken {
+				continue
+			}
+			msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
+			if !said[msg] {
+				said[msg] = true
+				refused = append(refused, msg)
+			}
+		}
 	}
 	if len(refused) > 0 {
 		return refuse(out.notes, refused)
 	}
+	if retainScanned != nil {
+		if err := retainScanned(); err != nil {
+			return failed(err)
+		}
+	}
 
 	var lines [][]byte
 	var receipts, payloads int64
+	// the payloads the removed sessions' receipts name, each in its scope,
+	// judged and removed last
+	named := map[[2]string]bool{}
+	// the receipts each session holds, as read before its rows are removed
+	heldBy := map[string]int64{}
 	for _, session := range sessions {
 		s := walk.seals[session]
 		row := seriesRow[session]
@@ -373,15 +520,13 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 			out.appended = append(out.appended, record)
 		}
 
-		// the payloads only this session's receipts name, in its scope
-		digests := map[string]bool{}
 		var held int64
 		if err := retainEachEntry(tx, row, session, func(_ string, data []byte) {
 			held++
 			if v, err := parseJSON(data); err == nil {
 				if obj, ok := v.(*vObject); ok {
 					if d, ok := memberString(obj, "resultDigest"); ok && strings.HasPrefix(d, "sha256:") {
-						digests[d] = true
+						named[[2]string{row, d}] = true
 					}
 				}
 			}
@@ -399,14 +544,27 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 				return failed(err)
 			}
 		}
+		// the citations its receipts recorded go with them (schema
+		// version 13), every removed session's before any session's row:
+		// a removed session's receipt may cite another removed session
+		if _, err := c.exec(`DELETE FROM gateway.entry_citations WHERE scope = $1 AND series = $2`, row, session); err != nil {
+			return failed(err)
+		}
+		heldBy[session] = held
+	}
+	for _, session := range sessions {
+		row := seriesRow[session]
+		if err := inScope(row); err != nil {
+			return failed(err)
+		}
 		done, err := c.exec(`DELETE FROM gateway.entries WHERE scope = $1 AND series = $2`, row, session)
 		if err != nil {
 			return failed(err)
 		}
-		if done.tag != fmt.Sprintf("DELETE %d", held) {
+		if done.tag != fmt.Sprintf("DELETE %d", heldBy[session]) {
 			return failed(errors.New("the session's rows changed while they were removed"))
 		}
-		receipts += held
+		receipts += heldBy[session]
 		if _, err := c.exec(`DELETE FROM gateway.series_holders WHERE scope = $1 AND series = $2`, row, session); err != nil {
 			return failed(err)
 		}
@@ -416,44 +574,95 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 		if done.tag != "DELETE 1" {
 			return failed(errors.New("the session's rows changed while they were removed"))
 		}
-		payloadNames := make([]string, 0, len(digests))
-		for d := range digests {
-			payloadNames = append(payloadNames, d)
+	}
+
+	// The payloads last (ADR-0072 §3.3), after every session's rows, in
+	// two passes. The first holds no payload's row: a payload whose name
+	// the bytes of a receipt left in its scope spell is kept. A row from
+	// before schema version 13 does not change, and every write since that
+	// retains a payload names it in entries.payload, so the byte scan, the
+	// long read, holds no row while it reads. The second, in (scope, name)
+	// order, holds each payload's row left, then keeps it where anything
+	// left names it still -- a receipt of its scope by entries.payload, a
+	// capture's pin, a document of its scope, or the configuration's pin of
+	// a capture from before version 13 -- and only then removes it. A write
+	// naming it committed before the hold was granted and is read here; one
+	// after it fails on its foreign key, and retains the payload again.
+	payloadNames := make([][2]string, 0, len(named))
+	for p := range named {
+		payloadNames = append(payloadNames, p)
+	}
+	sort.Slice(payloadNames, func(i, j int) bool {
+		if payloadNames[i][0] != payloadNames[j][0] {
+			return payloadNames[i][0] < payloadNames[j][0]
 		}
-		sort.Strings(payloadNames)
-		for _, digest := range payloadNames {
-			hexSum := []byte(strings.TrimPrefix(digest, "sha256:"))
-			// a receipt of its scope left in the store that names it keeps
-			// it: one of a session the call keeps, or of one it removes
-			// later in this order, whose rows are not deleted yet; the
-			// sessions removed before this one name nothing now
-			other, err := tx.exec(`SELECT count(*)::int8 FROM gateway.entries WHERE scope = $1 AND series <> $2 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0`, row, session, string(hexSum))
-			if err != nil {
-				return failed(err)
-			}
-			n, ok := pgInt8(other.rows[0][0])
-			shared := !ok || n > 0
-			if !shared {
-				doc, err := tx.exec(`SELECT count(*)::int8 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($2, 'UTF8')) > 0`, row, string(hexSum))
-				if err != nil {
-					return failed(err)
-				}
-				if n, ok := pgInt8(doc.rows[0][0]); !ok || n > 0 {
-					shared = true
-				}
-			}
-			if shared {
-				continue
-			}
-			gone, err := c.exec(`DELETE FROM gateway.blobs WHERE scope = $1 AND name = $2`, row, digest)
-			if err != nil {
-				return failed(err)
-			}
-			if gone.tag == "DELETE 1" {
-				payloads++
-			}
+		return payloadNames[i][1] < payloadNames[j][1]
+	})
+	left := payloadNames[:0]
+	for _, p := range payloadNames {
+		row, digest := p[0], p[1]
+		if err := inScope(row); err != nil {
+			return failed(err)
+		}
+		spelled, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($2, 'UTF8')) > 0)`,
+			row, strings.TrimPrefix(digest, "sha256:"))
+		if err != nil {
+			return failed(err)
+		}
+		if shared, ok := pgBool(spelled.rows[0][0]); !ok || shared {
+			continue
+		}
+		left = append(left, p)
+	}
+	if retainPayloadsSifted != nil {
+		if err := retainPayloadsSifted(); err != nil {
+			return failed(err)
 		}
 	}
+	for _, p := range left {
+		row, digest := p[0], p[1]
+		if err := inScope(row); err != nil {
+			return failed(err)
+		}
+		there, err := tx.exec(`SELECT name FROM gateway.blobs WHERE scope = $1 AND name = $2 FOR UPDATE`, row, digest)
+		if err != nil {
+			return failed(err)
+		}
+		if len(there.rows) != 1 {
+			continue
+		}
+		if retainPayloadHeld != nil {
+			if err := retainPayloadHeld(row, digest); err != nil {
+				return failed(err)
+			}
+		}
+		if pins[p] {
+			continue
+		}
+		hexSum := strings.TrimPrefix(digest, "sha256:")
+		kept, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND payload = $2)
+			OR EXISTS (SELECT 1 FROM gateway.capture_pins WHERE scope = $1 AND blob = $2)
+			OR EXISTS (SELECT 1 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)`, row, digest, hexSum)
+		if err != nil {
+			return failed(err)
+		}
+		if shared, ok := pgBool(kept.rows[0][0]); !ok || shared {
+			continue
+		}
+		if retainPayloadJudged != nil {
+			if err := retainPayloadJudged(row, digest); err != nil {
+				return failed(err)
+			}
+		}
+		gone, err := c.exec(`DELETE FROM gateway.blobs WHERE scope = $1 AND name = $2`, row, digest)
+		if err != nil {
+			return failed(err)
+		}
+		if gone.tag == "DELETE 1" {
+			payloads++
+		}
+	}
+
 	if err := inScope(pgNoScope); err != nil {
 		return failed(err)
 	}
@@ -485,12 +694,12 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 	done, err := c.exec("COMMIT")
 	if err != nil {
-		return removalOutcome{}, fmt.Errorf("the commit's answer did not arrive, so whether the removal was made is not known: %v; a second run removes what is left", err)
+		return removalOutcome{}, nil, fmt.Errorf("the commit's answer did not arrive, so whether the removal was made is not known: %v; a second run removes what is left", err)
 	}
 	if done.tag != "COMMIT" {
-		return removalOutcome{}, errors.New("the database rolled the removal back; nothing was removed")
+		return removalOutcome{}, nil, errors.New("the database rolled the removal back; nothing was removed")
 	}
 	out.removed = len(sessions)
 	out.notes = append(out.notes, fmt.Sprintf("removed %d session(s), holding %d receipt(s), and %d payload(s)", out.removed, receipts, payloads))
-	return out, nil
+	return out, nil, nil
 }

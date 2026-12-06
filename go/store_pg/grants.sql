@@ -26,8 +26,13 @@
 -- with its seals; no row of one is changed or removed. The shared request
 -- rates (schema version 11) are SELECT, INSERT and UPDATE: an instance
 -- makes a scope's row and leases batches from it; the migration login,
--- acting as the owner, removes it with the scope's other rows. Nothing is
--- TRUNCATE, REFERENCES, TRIGGER or DDL.
+-- acting as the owner, removes it with the scope's other rows. A receipt's
+-- citations and the descriptor captures' pins (schema version 13) are
+-- SELECT and INSERT: a write inserts them, and the migration login, acting
+-- as the owner, removes them with the receipts and the scope they are of;
+-- the foreign keys that hold what they name are checked as the owner, so
+-- the role needs no privilege on the tables they name past its own. Nothing
+-- is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
 DECLARE
@@ -37,7 +42,7 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA gateway FROM %I', runtime);
     EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA gateway TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.schema_migrations TO %I', runtime);
-    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.scope_identifiers, gateway.series_holders, gateway.session_labels, gateway.journal_records TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.scope_identifiers, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON gateway.documents TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.start_lease TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.removal_records TO %I', runtime);

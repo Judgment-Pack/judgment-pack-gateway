@@ -140,14 +140,15 @@ func (k *pgKind) everyScope(mode pgMode, fn func(tx pgTx, row string) error) err
 
 // pgGoneSinceTheCut refuses an export that finds a row its cut listed gone
 // when it reads the row's bytes. An entry or a blob of this kind goes only
-// by gateway store remove-scope, which takes no lock an export holds: a
-// removal committed after the cut's snapshot took rows the cut listed, and
-// an export that went on would hold the receipts of a removed session
-// without their payloads and without the records that name them -- damage
-// to a verifier, where the store holds none. The export stops before its
-// manifest, so nothing is left as a finished export.
+// by gateway store remove-scope or gateway store retain, neither of which
+// takes a lock an export holds, and retain runs beside the instances
+// (ADR-0072 §4): a removal committed after the cut's snapshot took rows the
+// cut listed, and an export that went on would hold the receipts of a
+// removed session without their payloads and without the records that name
+// them -- damage to a verifier, where the store holds none. The export
+// stops before its manifest, so nothing is left as a finished export.
 func pgGoneSinceTheCut(op string) error {
-	return storeFailure(faultUnreadable, op, errors.New("store: a row the export's cut listed was removed while the export read it (gateway store remove-scope ran during the export); export again once the removal is done"))
+	return storeFailure(faultUnreadable, op, errors.New("store: a row the export's cut listed was removed while the export read it (gateway store remove-scope or gateway store retain ran during the export); export again once the removal is done"))
 }
 
 // holdsAnySeries is whether the kind holds a series of no scope or of any

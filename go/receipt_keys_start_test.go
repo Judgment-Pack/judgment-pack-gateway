@@ -431,7 +431,7 @@ var receiptCallers = map[string]string{
 // registryOnlyCallers pass no receipts, and so no admissions: they read
 // registry records alone, which an admitted key never signs.
 var registryOnlyCallers = []string{
-	"store.go newRegistryWriterOnWith", "store_retain.go retainRows",
+	"store.go newRegistryWriterOnWith", "store_retain.go retainRun",
 	"store_remove_scope.go beginPgOwnerRemoval", "store_rotate_key_pg.go rotateKeyRows",
 }
 

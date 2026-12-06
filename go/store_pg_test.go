@@ -329,6 +329,13 @@ func TestThePostgresRuntimeLoginIsRefusedDDLAndChanges(t *testing.T) {
 		"UPDATE gateway.removal_records SET line = 'x'",
 		"DELETE FROM gateway.removal_records",
 		"TRUNCATE gateway.removal_records",
+		"UPDATE gateway.entries SET payload = NULL",
+		"UPDATE gateway.entry_citations SET cited = cited",
+		"DELETE FROM gateway.entry_citations",
+		"TRUNCATE gateway.entry_citations",
+		"UPDATE gateway.capture_pins SET blob = blob",
+		"DELETE FROM gateway.capture_pins",
+		"TRUNCATE gateway.capture_pins",
 		"SET ROLE " + db.roles.owner,
 		"SET SESSION AUTHORIZATION " + db.roles.owner,
 		"ALTER ROLE " + db.roles.runtime + " BYPASSRLS",
@@ -369,7 +376,7 @@ func TestPostgresRowSecurityKeepsEachScopeApart(t *testing.T) {
 	if _, err := a.receipts().makeSeries("session-of-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n")); err != nil {
+	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n"), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	revision, err := a.documents().putDocument("doc-of-a", []byte("a's"), noRevision)
@@ -387,7 +394,7 @@ func TestPostgresRowSecurityKeepsEachScopeApart(t *testing.T) {
 	if _, err := b.receipts().listEntries("session-of-a"); faultOf(err) != faultAbsent {
 		t.Errorf("scope b listed scope a's series: %v", err)
 	}
-	requireFault(t, "scope b's create into scope a's series", b.receipts().createIndexed("session-of-a", 1, []byte("{}\n")), faultAbsent)
+	requireFault(t, "scope b's create into scope a's series", b.receipts().createIndexed("session-of-a", 1, []byte("{}\n"), heldNames{}), faultAbsent)
 	// a session's name is one across scopes, by a key row security does not
 	// narrow: scope b does not make a series scope a holds
 	if made, err := b.receipts().makeSeries("session-of-a"); err != nil || made {
@@ -1537,6 +1544,7 @@ func pgGrantsOfVersion(t *testing.T, grants []byte, version int) []byte {
 		{9, ", gateway.session_labels"},
 		{10, ", gateway.journal_records"},
 		{11, "\n    EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.limit_rates TO %I', runtime);"},
+		{13, ", gateway.entry_citations, gateway.capture_pins"},
 	} {
 		if version >= later.version {
 			continue
@@ -1718,7 +1726,7 @@ func TestAValueHoldingANULRoundTripsOnEveryKind(t *testing.T) {
 			if _, err := kind.receipts().makeSeries("session-nul"); err != nil {
 				t.Fatal(err)
 			}
-			if err := kind.receipts().createIndexed("session-nul", 0, value); err != nil {
+			if err := kind.receipts().createIndexed("session-nul", 0, value, heldNames{}); err != nil {
 				t.Fatal(err)
 			}
 			got, err = kind.receipts().getEntry("session-nul", "0")

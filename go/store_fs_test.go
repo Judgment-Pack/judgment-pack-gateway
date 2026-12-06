@@ -42,7 +42,7 @@ func TestTheStagingFileIsSyncedBeforeItsNameIsPut(t *testing.T) {
 			return err
 		}},
 		{"a receipt", filepath.Join(root, "store", "receipts", "session", "0.json"), receipt, func() error {
-			return kind.receipts().createIndexed("session", 0, receipt)
+			return kind.receipts().createIndexed("session", 0, receipt, heldNames{})
 		}},
 	}
 	defer func() { stagedSync = nil }()
@@ -111,7 +111,7 @@ func TestASeriesNeverEscapesTheReceiptsRoot(t *testing.T) {
 		if made {
 			t.Fatalf("a series made at %q is this call's", series)
 		}
-		requireFault(t, "an entry created in "+series, receipts.createIndexed(series, 0, []byte("{}\n")), faultRefused)
+		requireFault(t, "an entry created in "+series, receipts.createIndexed(series, 0, []byte("{}\n"), heldNames{}), faultRefused)
 		_, err = receipts.listEntries(series)
 		requireFault(t, "the entries listed in "+series, err, faultRefused)
 		_, err = receipts.getEntry(series, "0")

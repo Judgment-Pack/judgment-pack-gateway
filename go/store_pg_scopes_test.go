@@ -162,7 +162,7 @@ func TestPostgresScopeIdentifiersAreOfNoScopeAndTheOwnerIsHeld(t *testing.T) {
 	if _, err := a.receipts().makeSeries("session-of-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n")); err != nil {
+	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n"), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.documents().putDocument("doc-of-a", []byte("a's"), noRevision); err != nil {
@@ -392,7 +392,7 @@ func TestAPostgresExportRefusesTwoScopesThatDisagree(t *testing.T) {
 	if _, err := cut.blob(differ); faultOf(err) != faultUnreadable || !strings.Contains(err.Error(), "two scopes hold different bytes under one blob's name") {
 		t.Fatalf("a blob two scopes hold with different bytes: %v", err)
 	}
-	db.asOwner(t, "ALTER TABLE gateway.entries DROP CONSTRAINT entries_scope_series_fkey", "ALTER TABLE gateway.series DROP CONSTRAINT series_pkey")
+	db.asOwner(t, "ALTER TABLE gateway.entry_citations DROP CONSTRAINT entry_citations_cited_fkey", "ALTER TABLE gateway.entries DROP CONSTRAINT entries_scope_series_fkey", "ALTER TABLE gateway.series DROP CONSTRAINT series_pkey")
 	for _, row := range []string{pgRowScope("scope-a"), pgRowScope("scope-b")} {
 		write(row, `INSERT INTO gateway.series (scope, name) VALUES ($1, 'one-name')`, row)
 	}
@@ -603,7 +603,7 @@ func TestThePostgresKindServesScopedPlatformsAndExportsWhatTheFilesystemKindWoul
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := fsKind.receipts().createIndexed(series, index, data); err != nil {
+				if err := fsKind.receipts().createIndexed(series, index, data, heldNames{}); err != nil {
 					t.Fatal(err)
 				}
 			}

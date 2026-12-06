@@ -267,7 +267,7 @@ func TestAPostgresSessionWithNoReceiptIsTakenUpOnlyOnceItsHoldersRowExpired(t *t
 	claim(a, "empty-1", seriesHeldHere)
 	claim(b, "empty-1", seriesHeldElsewhere)
 	claim(a, "used-1", seriesHeldHere)
-	if err := (pgIndexed{a}).createIndexed("used-1", 0, []byte(`{}`)); err != nil {
+	if err := (pgIndexed{a}).createIndexed("used-1", 0, []byte(`{}`), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	claim(b, "used-1", seriesHeldElsewhere)

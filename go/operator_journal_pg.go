@@ -108,8 +108,20 @@ func beginPgOperatorJournal(tx pgTx, version string, key *signingKey, keys []rea
 	if err != nil {
 		return nil, err
 	}
+	return beginPgOperatorJournalFrom(data, version, key, keys, registry, removal, stamp), nil
+}
+
+// beginPgOperatorJournalFrom is beginPgOperatorJournal of the journal's
+// rows data, read before the registry and the removal records were: a
+// call that runs beside the instances serving the database, whose entries
+// and records may commit between its statements, reads the journal first,
+// so every entry it read names bytes of the registry and of the records
+// it reads after, and its own entry begins where they end (ADR-0072 §4).
+// An entry committed after the journal was read is found at the insert,
+// which refuses (errJournalChanged), and the call runs again.
+func beginPgOperatorJournalFrom(data []byte, version string, key *signingKey, keys []reachedKey, registry, removal []byte, stamp func() string) *pgOperatorJournalCall {
 	if !journaledStore(len(data) > 0, version) {
-		return nil, nil
+		return nil
 	}
 	j := &pgOperatorJournalCall{key: key, stamp: stamp, registryFrom: int64(len(registry)), removalFrom: int64(len(removal))}
 	lines, _ := journalLines(data)
@@ -118,8 +130,12 @@ func beginPgOperatorJournal(tx pgTx, version string, key *signingKey, keys []rea
 		j.previous = journalDigest(lines[len(lines)-1])
 	}
 	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true).unnamed
-	return j, nil
+	return j
 }
+
+// errJournalChanged is insert's refusal of a journal whose end is not the
+// one the call began at: a call that runs again reads it afresh.
+var errJournalChanged = errors.New("the operator journal changed while the call ran")
 
 // insert signs the entry of body and inserts it at the journal's end in
 // tx, reading the journal's last row there: a journal whose end is not the
@@ -139,7 +155,7 @@ func (j *pgOperatorJournalCall) insert(tx pgTx, body *vObject) error {
 		ordinal, previous = last+1, journalDigest(rows.rows[0][1])
 	}
 	if ordinal != j.ordinal || previous != j.previous {
-		return errors.New("the operator journal changed while the call ran")
+		return errJournalChanged
 	}
 	body.set("registryFrom", vInt(j.registryFrom))
 	body.set("removalFrom", vInt(j.removalFrom))

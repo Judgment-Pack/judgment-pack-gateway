@@ -286,7 +286,10 @@ func (x fsIndexed) makeSeries(series string) (bool, error) {
 	}
 }
 
-func (x fsIndexed) createIndexed(series string, index int64, data []byte) error {
+// createIndexed keeps the entry's bytes; the names it holds are not kept
+// (heldNames): a payload or a session on this kind is removed only with
+// the store's lock, which no write holds beside it.
+func (x fsIndexed) createIndexed(series string, index int64, data []byte, _ heldNames) error {
 	dir, err := x.seriesDir(series)
 	if err != nil {
 		return err

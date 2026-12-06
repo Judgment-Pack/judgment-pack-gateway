@@ -170,7 +170,7 @@ func TestAPostgresStoreRotateRefusesReceiptsUnderAnUnreachedKeyBeforeSealing(t *
 	if _, err := receipts.makeSeries("ks-foreign"); err != nil {
 		t.Fatal(err)
 	}
-	if err := receipts.createIndexed("ks-foreign", 0, foreign); err != nil {
+	if err := receipts.createIndexed("ks-foreign", 0, foreign, heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	before := pgRegistryOf(t, db)
