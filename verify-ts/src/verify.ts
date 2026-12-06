@@ -1980,6 +1980,10 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // an identity key re-read (ADR-0064's amendment): its outcome, the key ids
   // it added and removed, the key file's digest, and on a refusal its reason
   ["identity-keys-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["keyFile", true], ["reason", false]])],
+  // a repin (ADR-0073 section 8): its outcome, the platforms it repinned with
+  // the pair each moved from and to, the overlap in force, the file's
+  // digest, and on a refusal its reason
+  ["descriptor-repin", new Map([["outcome", true], ["repinned", true], ["overlapSeconds", true], ["config", true], ["reason", false]])],
 ]);
 
 // The fixed sentences a refused identity key re-read gives as its reason, as
@@ -2030,6 +2034,80 @@ const rereadReasons: ReadonlySet<string> = new Set([
   "an added scope's teardown has not ended",
   "the store's socket is not held apart from an added platform's users",
 ]);
+
+// The fixed sentences a refused repin gives as its reason, as the gateway
+// writes them (go/descriptor_repin.go).
+const repinReasons: ReadonlySet<string> = new Set([
+  "one change per re-read",
+  "a member outside platforms changed",
+  "the repinned platforms did not pass the start's checks",
+  "a repinned platform's binding differs past its live tools",
+  "a repinned platform's descriptor capture is missing or does not verify",
+  "a repinned platform's live descriptors carry no statement",
+  "the operator journal entry could not be appended",
+  "the entry would pass 4096 bytes: repin fewer platforms per re-read",
+]);
+
+// The bound of a repin's overlap, in seconds (descriptorOverlapSeconds).
+const maxDescriptorOverlap = 86400;
+
+// descriptorDigestForm is whether s is a digest as a receipt's
+// descriptorProvenance names one: sha256: and 64 lowercase hexadecimal
+// characters.
+function descriptorDigestForm(s: string): boolean {
+  return /^sha256:[0-9a-f]{64}$/.test(s);
+}
+
+// descriptorPairForm is whether v is of the form descriptorProvenance has in
+// a receipt: exactly snapshot, statement and binding, the first two digests
+// and the binding a name and a digest joined by @, the name not . or .. and
+// holding no /, \ or @.
+function descriptorPairForm(v: Value | undefined): boolean {
+  if (v === undefined || v.type !== "object" || v.members.length !== 3) {
+    return false;
+  }
+  const snapshot = member(v, "snapshot");
+  const statement = member(v, "statement");
+  const binding = member(v, "binding");
+  if (snapshot?.type !== "string" || statement?.type !== "string" || binding?.type !== "string") {
+    return false;
+  }
+  const at = binding.value.indexOf("@");
+  const name = at < 0 ? "" : binding.value.slice(0, at);
+  return descriptorDigestForm(snapshot.value) && descriptorDigestForm(statement.value) &&
+    name !== "" && name !== "." && name !== ".." && !/[/\\@]/.test(name) && descriptorDigestForm(binding.value.slice(at + 1));
+}
+
+// repinnedEntries is whether v is a descriptor-repin body's repinned: an
+// array of exactly {platform, scope, from, to} objects, each platform of the
+// form a re-read body names, each scope a scope identifier, from and to
+// each of descriptorProvenance's form, in platform byte order with no name
+// twice.
+function repinnedEntries(v: Value): boolean {
+  if (v.type !== "array") {
+    return false;
+  }
+  let previous: Buffer | undefined;
+  for (const item of v.items) {
+    if (item.type !== "object" || item.members.length !== 4 || !item.members.every((m) => ["platform", "scope", "from", "to"].includes(m.name))) {
+      return false;
+    }
+    const platform = member(item, "platform");
+    const scope = member(item, "scope");
+    if (platform?.type !== "string" || scope?.type !== "string" || !rereadPlatformForm(platform.value) || !isScopeIdentifier(scope.value)) {
+      return false;
+    }
+    if (!descriptorPairForm(member(item, "from")) || !descriptorPairForm(member(item, "to"))) {
+      return false;
+    }
+    const name = Buffer.from(platform.value, "utf8");
+    if (previous !== undefined && Buffer.compare(previous, name) >= 0) {
+      return false;
+    }
+    previous = name;
+  }
+  return true;
+}
 
 // rereadPlatformForm is the form a platform name has in a re-read body, as
 // gateway verify reads it: 1 to 256 bytes, no "/", "=" or character below
@@ -2360,8 +2438,16 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
       case "removed":
         holds = kind === "identity-keys-reread" ? rereadKeyIDs(m) : rereadPlatforms(m);
         break;
+      case "repinned":
+        holds = repinnedEntries(m);
+        break;
+      case "overlapSeconds": {
+        const n = countOf(m);
+        holds = n !== null && n <= maxDescriptorOverlap;
+        break;
+      }
       case "reason":
-        holds = m.type === "string" && (kind === "identity-keys-reread" ? identityRereadReasons : rereadReasons).has(m.value);
+        holds = m.type === "string" && (kind === "identity-keys-reread" ? identityRereadReasons : kind === "descriptor-repin" ? repinReasons : rereadReasons).has(m.value);
         break;
     }
     if (!holds) {
@@ -2369,7 +2455,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
     }
   }
   // a re-read gives its reason exactly where it was refused (ADR-0064 section 8)
-  if (kind === "platform-reread" || kind === "identity-keys-reread") {
+  if (kind === "platform-reread" || kind === "identity-keys-reread" || kind === "descriptor-repin") {
     const outcome = member(body, "outcome");
     const refused = outcome !== undefined && outcome.type === "string" && outcome.value === "refused";
     if ((member(body, "reason") !== undefined) !== refused) {
