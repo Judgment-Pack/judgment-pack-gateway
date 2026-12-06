@@ -134,6 +134,13 @@ func TestTheFrontHoldsACallToTheSnapshotItWasListedUnder(t *testing.T) {
 		t.Fatalf("before serve's swap, a session listed before: %+v", p)
 	}
 	toolRefusal(t, fr.tool(t, fr.open(t), "tickets.search", ""), mcpSnapshotNotTaken, "before serve's swap, a session of the new listing")
+	// the front holds its own overlap's tools: a tool the repin added, held
+	// to the earlier snapshot, is refused at the front, though serve has
+	// that snapshot in force still
+	toolRefusal(t, fr.tool(t, before, "tickets.open", ""), descriptorSnapshotNotServedText, "before serve's swap, the added tool under the earlier snapshot")
+	// serve takes the file 200 seconds after the front: its overlap ends
+	// 200 seconds after the front's
+	*h.clock = h.clock.Add(200 * time.Second)
 	if said := h.reread(); !strings.Contains(said, "1 platforms repinned (tickets)") {
 		t.Fatalf("serve: %s", said)
 	}
@@ -163,7 +170,15 @@ func TestTheFrontHoldsACallToTheSnapshotItWasListedUnder(t *testing.T) {
 		}
 	}
 
-	// after the overlap the earlier snapshot is no longer kept
+	// the front's overlap ended and serve's runs: the front refuses a call
+	// held to the earlier snapshot itself
+	*h.clock = h.clock.Add(101 * time.Second)
+	toolRefusal(t, fr.tool(t, fr.open(t), "tickets.search", first.snapshot), descriptorSnapshotNotServedText, "the earlier snapshot after the front's overlap")
+	if p, _ := h.served(h.call("s-serve", "search", first.snapshot, "a")); p != first {
+		t.Fatalf("serve's overlap after the front's: %+v", p)
+	}
+
+	// after both overlaps the earlier snapshot is no longer kept
 	*h.clock = h.clock.Add(301 * time.Second)
 	toolRefusal(t, fr.tool(t, fr.open(t), "tickets.search", first.snapshot), descriptorSnapshotNotServedText, "the earlier snapshot after the overlap")
 	if p := pairOf(t, fr.tool(t, fr.open(t), "tickets.search", "")); p != second {
