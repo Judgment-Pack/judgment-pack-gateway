@@ -2930,12 +2930,16 @@ func (g *gatewayService) routes() http.Handler {
 			if elsewhere.holder != "" {
 				w.Header().Set(instanceHeader, elsewhere.holder)
 			}
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": sessionHeldElsewhereCode})
 			return
 		}
 		var caller badRequest
 		if errors.As(err, &caller) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			body := map[string]any{"error": err.Error()}
+			if leftOpen(err.Error()) {
+				body["code"] = sessionLeftOpenCode
+			}
+			writeJSON(w, http.StatusBadRequest, body)
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

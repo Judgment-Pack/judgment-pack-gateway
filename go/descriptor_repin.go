@@ -214,12 +214,16 @@ type retiringSpec struct {
 	end  time.Time
 }
 
-// retiringOf is spec held to the tools allowed also allows: its list and its
-// adapter's allowlist the intersection, in its own order.
-func retiringOf(spec sourceSpec, allowed []string) sourceSpec {
+// retiringOf is spec held to the tools the pair in force also allows, each
+// under the effect it had: its list and its adapter's allowlist the
+// intersection, in its own order. A tool whose declared effect the repin
+// changed is not kept, so a delegation is never held to an effect the
+// binding in force no longer declares (ADR-0073 §4): the tool is refused
+// under the earlier snapshot at once, as a removed one is.
+func retiringOf(spec, inForce sourceSpec) sourceSpec {
 	var kept []string
 	for _, t := range spec.tools {
-		if contains(allowed, t) {
+		if contains(inForce.tools, t) && spec.effects[t] == inForce.effects[t] {
 			kept = append(kept, t)
 		}
 	}
@@ -443,7 +447,7 @@ func (r *platformReread) repin(g *gatewayService, cfg engineConfig, bindings map
 		delete(retiring, live)
 		repinned[live] = true
 		if cfg.descriptorOverlap > 0 && was.descriptorProvenance.snapshot != next[live].descriptorProvenance.snapshot {
-			retiring[live] = retiringSpec{spec: retiringOf(was, next[live].tools), end: at.Add(time.Duration(cfg.descriptorOverlap) * time.Second)}
+			retiring[live] = retiringSpec{spec: retiringOf(was, next[live]), end: at.Add(time.Duration(cfg.descriptorOverlap) * time.Second)}
 		}
 	}
 	swapped := &servedSet{sources: next, scoped: scoped, limits: limits, retiring: retiring, repinned: repinned}

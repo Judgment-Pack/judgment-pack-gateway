@@ -158,7 +158,7 @@ func TestTwoPostgresInstancesServeTheirOwnSessionsAndRefuseTheOthers(t *testing.
 		{serverA, "/seal", `{"session":"b-2"}`, "b-2"},
 	} {
 		code, got, headers := headed(t, tc.server, tc.path, tc.body, "", naming(tc.s))
-		if code != http.StatusConflict || got["error"] != fmt.Sprintf(refusalHeldElsewhere, tc.s) {
+		if code != http.StatusConflict || got["error"] != fmt.Sprintf(refusalHeldElsewhere, tc.s) || got["code"] != sessionHeldElsewhereCode {
 			t.Fatalf("%s %s on the other instance: %d %v", tc.path, tc.body, code, got)
 		}
 		if strings.Contains(fmt.Sprint(got["error"]), "instance-") {

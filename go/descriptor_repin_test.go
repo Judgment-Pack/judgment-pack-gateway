@@ -599,3 +599,44 @@ func TestTheDescriptorRepinBodyIsReadByItsForm(t *testing.T) {
 		}
 	}
 }
+
+// A retiring pair keeps a tool only under the effect it had: a tool whose
+// declared effect the repin changed is dropped from it, as a removed one is,
+// so a delegation is never held to the effect the earlier binding declared.
+func TestARetiringPairDropsAToolWhoseEffectChanged(t *testing.T) {
+	was := sourceSpec{
+		argv:    []string{"adapter", "--tools=search,read,open", "--", "--tools=kept"},
+		tools:   []string{"search", "read", "open"},
+		effects: map[string]string{"search": "read", "read": "read", "open": "write"},
+	}
+	inForce := sourceSpec{
+		tools:   []string{"search", "read", "new"},
+		effects: map[string]string{"search": "write", "read": "read", "new": "read"},
+	}
+	got := retiringOf(was, inForce)
+	if len(got.tools) != 1 || got.tools[0] != "read" {
+		t.Fatalf("retiring tools %v, want [read]: search changed its effect, open was removed", got.tools)
+	}
+	if got.argv[1] != "--tools=read" || got.argv[3] != "--tools=kept" {
+		t.Fatalf("retiring argv %v", got.argv)
+	}
+	if len(was.tools) != 3 || was.argv[1] != "--tools=search,read,open" {
+		t.Fatalf("the spec in force before was changed: %v %v", was.tools, was.argv)
+	}
+}
+
+// The two refusals a session meets when its instance is replaced carry a
+// code beside the sentence; the left-open one is told by its fixed words.
+func TestLeftOpenIsToldByItsFixedWords(t *testing.T) {
+	if !leftOpen(fmt.Sprintf(refusalLeftOpen, "run-1.a_b")) {
+		t.Fatal("the left-open refusal is not told")
+	}
+	for _, other := range []string{fmt.Sprintf(refusalHeldElsewhere, "s"), fmt.Sprintf(refusalOtherScope, "s"), fmt.Sprintf(refusalUnread, "s"), ""} {
+		if leftOpen(other) {
+			t.Fatalf("told as left open: %q", other)
+		}
+	}
+	if sessionHeldElsewhereCode != "session_held_elsewhere" || sessionLeftOpenCode != "session_left_open" || descriptorSnapshotNotServedCode != "descriptor-snapshot-not-served" {
+		t.Fatal("a refusal code a caller matches changed")
+	}
+}

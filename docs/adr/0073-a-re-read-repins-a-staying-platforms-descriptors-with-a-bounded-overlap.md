@@ -73,6 +73,16 @@ Any other difference is a changed entry, refused as before. A repin holds for a 
 scope as for one fixed to a scope identifier. The `write` operation's pins are not repinned: a
 change of them is a changed entry.
 
+The retiring pair keeps a tool only under the effect it had. A tool whose declared effect the
+repin changed is dropped from the retiring pair as a removed one is, so a delegation is never
+held to the effect the earlier binding declared: the tool is refused under the earlier snapshot
+at once.
+
+The refusal's code, `descriptor-snapshot-not-served`, is relayed by the front in its
+`tools/call` result, and the front's own refusal of a snapshot it no longer keeps carries it too.
+A transport session's listing moves with any `tools/list` on it; a caller that needs an exact
+hold names the snapshot in the call's `_meta`.
+
 A platform whose other operations carry the binding's digest (a write operation that names it in
 its approval or its arguments) cannot have its binding digest repinned: section 3 holds every
 other operation equal, and such an operation changes with the digest. The re-read is refused,

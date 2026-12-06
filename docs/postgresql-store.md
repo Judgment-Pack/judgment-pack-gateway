@@ -572,6 +572,9 @@ records itself as the session's holder when it admits the call, before the sourc
   interruption. Both refuse before the source runs: nothing was admitted, minted or run, so the
   call sent again in a new session is safe, whatever it does. Each of the two sessions verifies
   on its own.
+  Each refusal carries a `code` beside its sentence, in the answer's body and in the MCP front's
+  `tools/call` result: `session_held_elsewhere` and `session_left_open`. A caller matches the
+  code; the sentences may change.
 - **The registry** stays one chain: a seal is judged against the registry in the append's own
   transaction, under its lock, so no session is sealed twice. An instance keeps its walk of the
   registry from its start on, and a seal reads and walks there only what was appended since the

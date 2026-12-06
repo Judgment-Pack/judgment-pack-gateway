@@ -94,6 +94,15 @@ func toolRefusal(t *testing.T, body map[string]any, sentence, what string) {
 	if structured["status"] != float64(http.StatusConflict) || structured["error"] != sentence {
 		t.Fatalf("%s: %s, want 409 %q", what, answerText(body), sentence)
 	}
+	// the code a caller matches: the snapshot refusal's, the front's own and
+	// the signer's relayed alike; "send the call again" carries none
+	var code any
+	if sentence == descriptorSnapshotNotServedText {
+		code = descriptorSnapshotNotServedCode
+	}
+	if structured["code"] != code {
+		t.Fatalf("%s: code %v, want %v", what, structured["code"], code)
+	}
 }
 
 // The listing names the pair a call is served under; a session that listed
@@ -245,5 +254,22 @@ func TestBelowVersion55TheFrontNamesNoSnapshot(t *testing.T) {
 	held, served := s.heldSnapshot(mcpTable{provenance: map[string]string{}}, &mcpSession{}, tool, "")
 	if !served || held.digest != "" {
 		t.Fatalf("at 54 a call is held to %+v", held)
+	}
+}
+
+// The front relays the code of the three refusals a caller recovers from,
+// and no other code of the signer's.
+func TestTheFrontRelaysTheRecoverableRefusalCodes(t *testing.T) {
+	for answer, want := range map[string]string{
+		`{"error":"x","code":"session_held_elsewhere"}`:         "session_held_elsewhere",
+		`{"error":"x","code":"session_left_open"}`:              "session_left_open",
+		`{"error":"x","code":"descriptor-snapshot-not-served"}`: "descriptor-snapshot-not-served",
+		`{"error":"x","code":"receipt_not_forwarded"}`:          "",
+		`{"error":"x"}`: "",
+		`not json`:      "",
+	} {
+		if got := relayedCode([]byte(answer)); got != want {
+			t.Fatalf("%s: relayed %q, want %q", answer, got, want)
+		}
 	}
 }

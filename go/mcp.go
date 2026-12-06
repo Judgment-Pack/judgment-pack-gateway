@@ -1129,7 +1129,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	if !tool.seal {
 		var served bool
 		if held, served = s.heldSnapshot(*table, sess, tool, namedSnapshot); !served {
-			return mcpOutcome{response: rpcResult(req.id, toolError(map[string]any{"session": answerSession(session), "status": http.StatusConflict, "error": descriptorSnapshotNotServedText}))}
+			return mcpOutcome{response: rpcResult(req.id, toolError(map[string]any{"session": answerSession(session), "status": http.StatusConflict, "error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode}))}
 		}
 	}
 	// the gate: closed for maintenance, an acquisition is refused and a
@@ -1337,10 +1337,16 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		if nonce, ok := signerDPoPNonce(answer); ok && len(passed) > 0 {
 			refusal["code"], refusal["dpopNonce"] = sourceDPoPNonceCode, nonce
 		}
+		// the three refusals a caller recovers from by their code, relayed
+		// beside the sentence; no other code of the signer's is
+		if code := relayedCode(answer); code != "" {
+			refusal["code"] = code
+		}
 		// serve refusing the snapshot the front has in force: the two have
 		// not both taken the file yet, and nothing ran (ADR-0073 §6)
 		if status == http.StatusConflict && held.inForce && signerCode(answer) == descriptorSnapshotNotServedCode {
 			refusal["error"] = mcpSnapshotNotTaken
+			delete(refusal, "code")
 		}
 		return mcpOutcome{response: rpcResult(id, toolError(refusal))}
 	}
@@ -1508,6 +1514,17 @@ func signerCode(answer []byte) string {
 		return ""
 	}
 	return e.Code
+}
+
+// relayedCode is the code of a signer's refusal the front relays in a
+// tools/call result: one of the three a caller recovers from, "" for any
+// other answer.
+func relayedCode(answer []byte) string {
+	switch code := signerCode(answer); code {
+	case sessionHeldElsewhereCode, sessionLeftOpenCode, descriptorSnapshotNotServedCode:
+		return code
+	}
+	return ""
 }
 
 // mcpSnapshotNotTaken is the front's sentence where serve refuses the
