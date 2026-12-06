@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -144,6 +145,7 @@ func TestTheFrontListenerAdmitsTheFrontsTokenAlone(t *testing.T) {
 		{"a lifetime over an hour", []string{with(func(c map[string]any) {
 			c["iat"], c["exp"] = now.Add(-time.Minute).Unix(), now.Add(-time.Minute).Unix()+3601
 		})}, codeFrontIdentityRefused},
+		{"an iat so far below zero that exp less iat wraps", []string{with(func(c map[string]any) { c["iat"] = int64(math.MinInt64) })}, codeFrontIdentityRefused},
 		{"an audience array naming another too", []string{with(func(c map[string]any) { c["aud"] = []string{frontAudienceT, "gateway:acme"} })}, codeFrontIdentityRefused},
 		{"a lifetime of an hour", []string{with(func(c map[string]any) {
 			c["iat"], c["exp"] = now.Add(-time.Minute).Unix(), now.Add(-time.Minute).Unix()+3600

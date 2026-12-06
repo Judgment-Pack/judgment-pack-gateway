@@ -488,7 +488,9 @@ func (f *frontIdentity) admit(values []string, now time.Time) (missing bool, err
 		return false, errors.New("the token has no iat, or one that is not an integer")
 	case now.Add(tokenLeeway).Before(time.Unix(iat, 0)):
 		return false, errors.New("the token's iat is in the future")
-	case exp-iat > frontTokenLifetime:
+	case iat < 0 || exp < iat || exp-iat > frontTokenLifetime:
+		// an iat below zero is refused before the subtraction, which it
+		// could carry past the cap
 		return false, errors.New("the token's lifetime, exp less iat, is over an hour")
 	}
 	return false, nil
