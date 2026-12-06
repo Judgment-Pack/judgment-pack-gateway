@@ -329,7 +329,10 @@ func TestPostgresACaptureIsHeldToItsScopesRows(t *testing.T) {
 		!strings.Contains(stdout.String()+stderr.String(), "descriptor-provenance-mismatch") {
 		t.Fatalf("seal-open over a changed statement: exit %d: %s %s", code, stdout.String(), stderr.String())
 	}
+	// the snapshot taken away, its pin with it (ADR-0072): no command of
+	// the gateway removes a pinned capture but with its scope
 	db.asOwner(t, "SELECT pg_catalog.set_config('gateway.scope', 'scope:scope-a', true)",
+		"DELETE FROM gateway.capture_pins WHERE scope = 'scope:scope-a' AND blob = '"+p.snapshot+"'",
 		"DELETE FROM gateway.blobs WHERE scope = 'scope:scope-a' AND name = '"+p.snapshot+"'")
 	if _, err := newGatewayServiceOn(kind, testSeed, "gateway:test", captureSource(p, "scope-a")); err == nil || !strings.Contains(err.Error(), "descriptor-provenance-missing") {
 		t.Fatalf("a removed snapshot: %v", err)

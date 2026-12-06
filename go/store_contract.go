@@ -103,6 +103,19 @@ type blobSpace interface {
 	listBlobs() ([]string, error)
 }
 
+// capturePinner is a blob space that pins the blobs of a descriptor
+// capture (ADR-0072 §2, #689): the PostgreSQL kind, whose
+// gateway.capture_pins rows hold them by a foreign key, so that gateway
+// store retain keeps a capture's snapshot and statement while a receipt's
+// payload of the same bytes goes. putPinned puts the blobs and pins them in
+// one transaction, answering their names in the order given; pin pins
+// blobs that are there, answering faultAbsent where one is not. Each pins
+// what it pins once: a pin there already is kept.
+type capturePinner interface {
+	putPinned(blobs ...[]byte) ([]string, error)
+	pin(names ...string) error
+}
+
 // heldNames are the names an entry's write holds in the store besides its
 // series (ADR-0072 §2): the payload the write retained, "" where it
 // retained none, and the sessions the entry cites, each once. A kind that

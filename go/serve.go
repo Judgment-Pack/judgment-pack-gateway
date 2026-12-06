@@ -676,7 +676,18 @@ func (g *gatewayService) holdRetainedCaptures(sources map[string]sourceSpec, sto
 		if err != nil {
 			return fmt.Errorf("source %s: descriptor provenance: the registry's keys could not be read: %w", name, err)
 		}
-		switch checkDescriptorProvenanceIn(blobDescriptorReader(st.artifacts), *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys) {
+		verdict := checkDescriptorProvenanceIn(blobDescriptorReader(st.artifacts), *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys)
+		// a capture checked is pinned where it is not yet, a capture from
+		// before schema version 13 among them, so gateway store retain
+		// keeps it (ADR-0072 §2); one removed since the check is missing
+		if pinner, pins := st.artifacts.(capturePinner); pins && verdict == "ok" {
+			if err := pinner.pin(p.snapshot, p.statement); faultOf(err) == faultAbsent {
+				verdict = "descriptor-provenance-missing"
+			} else if err != nil {
+				return fmt.Errorf("source %s: descriptor provenance: the capture could not be pinned: %w", name, err)
+			}
+		}
+		switch verdict {
 		case "ok":
 		case "descriptor-provenance-missing":
 			return fmt.Errorf("source %s: descriptor-provenance-missing: the descriptor capture its descriptorStatements pin (snapshot %s, statement %s) is not in the store's %s, where gateway connect retains it; capture it again: gateway connect --replace of platform %s", name, p.snapshot, p.statement, where, platform)
