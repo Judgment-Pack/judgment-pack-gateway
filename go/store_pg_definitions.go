@@ -75,6 +75,7 @@ var pgDefinitions = []pgDefinition{
 	{"entry_citations", "constraint", "entry_citations_pkey", `PRIMARY KEY (series, name, cited)`},
 	{"entry_citations", "constraint", "entry_citations_scope_check", `CHECK (((scope = 'none'::text) OR ((substr(scope, 1, 6) = 'scope:'::text) AND ((octet_length(scope) >= 7) AND (octet_length(scope) <= 134)))))`},
 	{"entry_citations", "constraint", "entry_citations_series_name_fkey", `FOREIGN KEY (series, name) REFERENCES gateway.entries(series, name) DEFERRABLE INITIALLY DEFERRED`},
+	{"entry_citations", "index", "entry_citations_cited_idx", `CREATE INDEX entry_citations_cited_idx ON gateway.entry_citations USING btree (cited)`},
 	{"entry_citations", "index", "entry_citations_pkey", `CREATE UNIQUE INDEX entry_citations_pkey ON gateway.entry_citations USING btree (series, name, cited)`},
 	{"journal_records", "column", "follows", `bigint GENERATED ALWAYS AS (NULLIF(ordinal, 0) - 1) STORED`},
 	{"journal_records", "column", "journal", `text COLLATE pg_catalog."C" NOT NULL`},

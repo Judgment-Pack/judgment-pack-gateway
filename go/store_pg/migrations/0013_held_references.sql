@@ -24,7 +24,9 @@
 -- commit (DEFERRABLE INITIALLY DEFERRED), so the citation rows are inserted
 -- before the receipt they belong to, in the cited sessions' name order. The
 -- cited session is named by its name alone, which is one across scopes: a
--- receipt of no scope holds a session of a scope identifier it cites.
+-- receipt of no scope holds a session of a scope identifier it cites. The
+-- index on the cited session serves the key's check when a session's row
+-- is removed, and retain's question of whether a receipt cites it.
 --
 -- gateway.capture_pins holds the snapshot and the statement of each
 -- descriptor capture gateway connect retained (ADR-0071), each by its
@@ -68,6 +70,8 @@ CREATE TABLE gateway.entry_citations (
     FOREIGN KEY (series, name) REFERENCES gateway.entries (series, name) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (cited) REFERENCES gateway.series (name)
 );
+
+CREATE INDEX entry_citations_cited_idx ON gateway.entry_citations (cited);
 
 ALTER TABLE gateway.entry_citations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gateway.entry_citations FORCE ROW LEVEL SECURITY;
