@@ -715,6 +715,60 @@ func TestOperatorJournalStoreRotateBeginsTheNewStoreWithStoreContinued(t *testin
 	}
 }
 
+// A rotation cut off before its mark leaves the old store unmarked, and a
+// removal run there before the rerun appends to its journal (#693): the
+// rerun is refused by name, the old store unmarked and the new journal as
+// it was, and a rotation into a new store that is not there names the
+// journal with the removal's entry.
+func TestOperatorJournalStoreRotateRerunAfterTheOldJournalGrewIsRefusedByName(t *testing.T) {
+	g, config := journalStore(t)
+	run, _ := retainA1(t, g, config)
+	dir := t.TempDir()
+	rotateInto := func(newStore, newRegistry string) (int, string) {
+		var stdout, stderr bytes.Buffer
+		code := cmdStoreRotateAt([]string{"--config", config, "--new-store", newStore, "--new-registry", newRegistry}, &stdout, &stderr, fixedStamp(removalStamp))
+		return code, stderr.String()
+	}
+	newStore, newRegistry := filepath.Join(dir, "store"), filepath.Join(dir, "registry.jsonl")
+	if code, stderr := rotateInto(newStore, newRegistry); code != 0 {
+		t.Fatalf("store rotate: %d %q", code, stderr)
+	}
+	newJournal := filepath.Join(newStore, journalsDir, operatorJournal+".jsonl")
+	continued := readFile(t, newJournal)
+	// cut off before its mark
+	mark := rotatedMarkPath(g.regPath)
+	if err := os.Remove(mark); err != nil {
+		t.Fatal(err)
+	}
+	if code, stderr := run(); code != 0 {
+		t.Fatalf("retain on the old store: %d %q", code, stderr)
+	}
+	old := readFile(t, journalFile(g))
+	if code, stderr := rotateInto(newStore, newRegistry); code != 1 || stderr != "store rotate: "+storeRotateOldJournalChangedFs+"\n" {
+		t.Fatalf("the rerun after the retain: %d %q", code, stderr)
+	}
+	if _, err := os.Lstat(mark); !os.IsNotExist(err) {
+		t.Fatalf("a refused rerun marked the old store: %v", err)
+	}
+	if readFile(t, newJournal) != continued {
+		t.Fatal("a refused rerun changed the new journal")
+	}
+	again, againRegistry := filepath.Join(dir, "store-2"), filepath.Join(dir, "registry-2.jsonl")
+	if code, stderr := rotateInto(again, againRegistry); code != 0 {
+		t.Fatalf("store rotate into a new store: %d %q", code, stderr)
+	}
+	var e map[string]any
+	named := readFile(t, filepath.Join(again, journalsDir, operatorJournal+".jsonl"))
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(named, "\n")), &e); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := e["body"].(map[string]any)
+	if body["kind"] != "store-continued" || body["previousJournalBytes"] != float64(len(old)) || body["previousJournalDigest"] != sha256Hex([]byte(old)) ||
+		!strings.Contains(old, `"kind":"retain"`) {
+		t.Fatalf("the new journal does not name the old one with the removal: %v; the old one %q", e, old)
+	}
+}
+
 // A removal call that finds the removal file ending in an unterminated line
 // that loads as a record refuses, naming the file and how to mend it, and
 // changes nothing; one that finds a piece that loads as none begins its
