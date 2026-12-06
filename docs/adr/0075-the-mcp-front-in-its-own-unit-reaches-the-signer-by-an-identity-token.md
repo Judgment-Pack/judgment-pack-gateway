@@ -417,7 +417,8 @@ The rule is the same in both units, since both read the same file (section 5).
     is `http`, or `mcp.signer.listen` is not a loopback address. A bearer token over plain HTTP
     can be read and replayed on the network, as `listenerReachLine` (`go/posture.go`) says of the
     main listener off loopback with callers authenticated.
-  - `not-applicable` without `mcp.signer`.
+  - Without `mcp.signer` no `front-reach` line is written. (Amended with the front's side: the
+    record first said `not-applicable` there; the signer's side, as built, writes no line.)
 
 **The operator's duty.** Under TLS and under plain HTTP alike, a network policy under which only
 the front's unit reaches `mcp.signer.listen` (or its terminator). TLS keeps the tokens from being
