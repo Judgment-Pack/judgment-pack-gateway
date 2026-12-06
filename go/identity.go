@@ -41,6 +41,10 @@ type identityConfig struct {
 	// (identity_reread.go, ADR-0064's amendment); nil below
 	// platformRereadVersion and until a re-read swaps, and keys is read
 	keysNow *atomic.Pointer[keySet]
+	// front is the MCP front's identity, where mcp.signer is configured
+	// (front_listener.go, ADR-0075): admitted on mcp.signer.listen, and
+	// never a caller on either listener (engineToken). nil without it.
+	front *frontIdentity
 }
 
 // keySet is a key set in force: the keys by key id, and the SHA-256 of the

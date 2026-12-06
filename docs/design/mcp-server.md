@@ -205,7 +205,9 @@ call.
 The engine is **one protected resource** with two interfaces: the MCP endpoint, which the
 world reaches at `mcp.resource`, and the signer's HTTP surface, an internal component of that
 resource reachable on loopback alone — `/acquire` and `/seal` are not a second resource a
-client could be issued a token for, they are the inside of this one. The resource's
+client could be issued a token for, they are the inside of this one (from engine version 57,
+with `mcp.signer`, also on a second listener that admits the front's own identity token alone and
+never takes it as a caller's: "Where it lives", below). The resource's
 identifier is `mcp.resource`; its intended audience is the `audience` the `identity` member
 names, and the operator's authorization server — the `issuer` — maps that resource to that
 audience when it issues tokens (RFC 8707's resource indicator, or the server's own
@@ -639,6 +641,15 @@ session, the seal tool and its refusals, and the three refusal kinds; a bounds s
 of the four limits; the start-up check against fixtures that mount a readable seed, a readable credentials
 file, a readable store, and a missing seed path, each a refusal; and the image check's
 negative cases.
+
+**In a unit of its own (ADR-0075, engine version 57).** With `mcp.signer` the front may run in a
+unit apart from the signer's, and reaches it at `mcp.signer.url` in place of `http://<listen>`.
+The signer serves it there on a second listener, `mcp.signer.listen`, that admits a request only
+with the front's platform-issued identity token in `Gateway-Front-Authorization`, checked before
+the body is read, and serves `POST /acquire` and `POST /seal` alone; the caller's token still
+decides each call, and the front's identity is never a caller on either listener
+([engine-config.md](engine-config.md), "The MCP front in a unit of its own"). The signer's side is
+built first: until the front's side is, `gateway mcp` refuses a configuration with `mcp.signer`.
 
 ## Passthrough headers (ADR-0070)
 

@@ -81,6 +81,9 @@ const (
 	codeSnapshotNotTaken         = "snapshot_not_taken"
 	codeOutcomeUnknown           = "outcome_unknown"
 	codeSignerRefused            = "signer_refused"
+	codeFrontIdentityMissing     = "front_identity_missing"
+	codeFrontIdentityRefused     = "front_identity_refused"
+	codeFrontRouteNotServed      = "front_route_not_served"
 )
 
 // refusalCodeTable is the table in its order: the summary's order, and the
@@ -99,6 +102,7 @@ var refusalCodeTable = []string{
 	codeTransportSessionUnknown, codeNotAcceptable, codeSessionsFull, codeLifecycleRefused,
 	codeMethodNotFound, codeParamsInvalid, codeFrontFull, codeCallRateReached,
 	codeSnapshotNotTaken, codeOutcomeUnknown, codeSignerRefused,
+	codeFrontIdentityMissing, codeFrontIdentityRefused, codeFrontRouteNotServed,
 }
 
 var refusalCodes = func() map[string]bool {

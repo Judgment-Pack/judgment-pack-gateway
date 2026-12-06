@@ -163,6 +163,9 @@ type postureInput struct {
 	// configuration is the configuration line a serving gateway of
 	// platformRereadVersion or later adds (platform_reread.go); nil adds none
 	configuration []postureLine
+	// front is mcp.signer's reach (ADR-0075 §4), which adds the front-reach
+	// line after listener-reach; nil adds none
+	front *frontReach
 }
 
 // signingPosture is what posture reads of a key service's signer: the key
@@ -397,14 +400,25 @@ func hostPosture(in postureInput) postureReport {
 			programs[i].report.Protection.Reason = publicProgramReason(programs[i])
 		}
 	}
-	report := postureReport{platform: runtime.GOOS, programs: programs, lines: append([]postureLine{
+	lines := []postureLine{
 		sourceUserPosture(in, requireUserSwitching, sourceUserIsRoot),
 		descendantPosture(),
 		custodyPosture(in.public),
 		seedPosture(in),
 		programConfinementPosture(programs),
 		listenerPosture(in),
-	}, append(append(append(delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources)...), callerScopesLine(in.callerScopes, in.sources, in.reach != nil)...), append(append(append(readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources)...), signingKeyLines(in.signing)...), append(append(append(append(requestLimitsLines(in), refusalJournalLines(in)...), in.configuration...), rootDropLines(in.rootDrop)...), storeConnectorLines(in)...)...)...)...),
+	}
+	// front-reach, where mcp.signer is configured, beside listener-reach
+	// (ADR-0075 §4)
+	lines = append(lines, frontReachLines(in.front)...)
+	for _, more := range [][]postureLine{
+		delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources), callerScopesLine(in.callerScopes, in.sources, in.reach != nil),
+		readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources), signingKeyLines(in.signing),
+		requestLimitsLines(in), refusalJournalLines(in), in.configuration, rootDropLines(in.rootDrop), storeConnectorLines(in),
+	} {
+		lines = append(lines, more...)
+	}
+	report := postureReport{platform: runtime.GOOS, programs: programs, lines: lines,
 		readOnly: readOnlySourcePostures(in.sources)}
 	if in.limits != nil {
 		report.limits = limitsPosture(in)
@@ -674,6 +688,7 @@ func postureOfConfig(path string, account func(string) (int, string, error)) (po
 	in.engineUser = cfg.engineUser
 	in.limits = cfg.limits
 	in.refusalJournal = cfg.refusalJournal
+	in.front = frontReachOf(cfg.mcp)
 	if cfg.storage != nil {
 		in.storeConnector = cfg.storage.connectorUser
 		in.storeGroup = os.Getegid()

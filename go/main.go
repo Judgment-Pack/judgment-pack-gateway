@@ -510,6 +510,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 		service.refusalLog = newRefusalLogger(roleSigner, reportsWriter{service})
 	}
 	service.answerCodes = opts.answerCodes
+	service.frontReach = opts.frontReach
 	service.requireActionKey = opts.requireActionKey
 	service.dryRunApprovals = opts.dryRunApprovals
 	service.identity = opts.identity
@@ -666,6 +667,14 @@ func cmdServeEngine(args []string) int {
 		fmt.Fprintln(os.Stderr, "start:", err)
 		return 1
 	}
+	// the front's identity, where mcp.signer is configured (ADR-0075 §2):
+	// its issuer's keys read once, from the file alone
+	if cfg.mcp != nil {
+		if err := loadFrontIdentity(identity, cfg.mcp.signer); err != nil {
+			fmt.Fprintln(os.Stderr, "start:", err)
+			return 1
+		}
+	}
 	if line := callerScopesStartLine(identity, sources); line != "" {
 		fmt.Fprintln(os.Stderr, "start:", line)
 	}
@@ -801,7 +810,10 @@ type serveStop struct {
 	// listener is bound already (runOnKind), or nil: the service binds
 	// listen.
 	listener net.Listener
-	said     io.Writer
+	// frontListener is mcp.signer.listen bound already (runOnKind), or nil:
+	// the service binds it where mcp.signer is configured (ADR-0075 §8).
+	frontListener net.Listener
+	said          io.Writer
 }
 
 // serveUntilStopped serves the service until s says it stops, a loss keep
@@ -869,6 +881,25 @@ func serveUntilStopped(service *gatewayService, cfg engineConfig, delegation *de
 			endKeep()
 			<-keeping
 		}()
+	}
+	// mcp.signer.listen, bound where the main listener is, before the
+	// readiness line that names both (ADR-0075 §8)
+	if s.frontListener == nil && cfg.mcp != nil && cfg.mcp.signer != nil {
+		front, err := listenFront(cfg.mcp.signer.listen)
+		if err != nil {
+			if s.listener != nil {
+				s.listener.Close()
+			}
+			fmt.Fprintln(said, "serve:", err)
+			return 1
+		}
+		s.frontListener = front
+	}
+	if s.frontListener != nil {
+		service.frontListener = s.frontListener
+		// closed here where serving never took it, as where the main
+		// listener could not be bound; a second close is harmless
+		defer s.frontListener.Close()
 	}
 	var err error
 	if s.listener != nil {
@@ -1214,6 +1245,9 @@ type serveOptions struct {
 	// its code of the closed table (refusalLogVersion, ADR-0074 §7);
 	// false from flags
 	answerCodes bool
+	// frontReach is mcp.signer's reach (frontUnitVersion, ADR-0075 §4);
+	// nil without it, and from flags
+	frontReach *frontReach
 	// labels is whether the session a request names is a label in its
 	// scope (labelsVersion, ADR-0051)
 	labels bool

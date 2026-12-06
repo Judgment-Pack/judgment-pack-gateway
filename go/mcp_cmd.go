@@ -65,6 +65,12 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		fmt.Fprintln(stderr, "start: the configuration has no mcp member (docs/design/mcp-server.md)")
 		return 1
 	}
+	// mcp.signer is read by both units (ADR-0075): until the front's side
+	// is built, a front never reads it alone
+	if cfg.mcp.signer != nil {
+		fmt.Fprintln(stderr, "start: this gateway mcp does not yet reach a signer in another unit; run it with a configuration without mcp.signer")
+		return 1
+	}
 	if transport == "--http" {
 		// no unprotected HTTP mode: the resource and an identity are what
 		// the transport's authorization is made of

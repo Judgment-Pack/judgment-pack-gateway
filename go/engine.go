@@ -245,8 +245,14 @@ import (
 // refused request, after its answer, from one closed code table, and the
 // refusal answers that carried no code carry one (ADR-0074); false writes
 // no line. An earlier version refuses the member by name and writes and
-// answers as before.
-const engineVersion = refusalLogVersion
+// answers as before. Version 57 (frontUnitVersion; front_listener.go) adds
+// mcp.signer: serve binds a second listener, mcp.signer.listen, that admits
+// the MCP front by its platform-issued identity token and serves POST
+// /acquire and POST /seal alone, the front's identity is never a caller on
+// either listener, and acceptOtherHostsOverPlainHTTP acknowledges the
+// front's hop where it crosses hosts in plain HTTP (ADR-0075). An earlier
+// version refuses the member by name, and serves as before.
+const engineVersion = frontUnitVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -257,7 +263,7 @@ const engineVersion = refusalLogVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -399,12 +405,16 @@ type mcpConfig struct {
 	// (engineVersion 53, ADR-0069): /acquire accepts a delegated call's
 	// proof made for it as well as for its own URL; "" when not given.
 	publicURL string
+	// signer is mcp.signer (engineVersion 57, ADR-0075): the front reaches
+	// the signer at its url, and the signer listens for it at its listen;
+	// nil when not given, and the front reaches http://<listen>.
+	signer *mcpSignerConfig
 }
 
 var mcpMembers = map[string]bool{
 	"listen": true, "resource": false, "origins": false,
 	"sessions": false, "idleSeconds": false, "concurrency": false, "callsPerMinute": false,
-	"scope": false, "scopeFrom": false, "publicURL": false,
+	"scope": false, "scopeFrom": false, "publicURL": false, "signer": false,
 }
 
 // mcpBounds are the four bounds' defaults and ranges, in the note's order.
@@ -887,6 +897,12 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 			return engineConfig{}, errors.New("engine configuration: listen names port 0, which the MCP server cannot find the signer by; with mcp present the signer's port is explicit")
 		}
 		cfg.mcp = m
+		if m.signer != nil {
+			accept, _ := obj.get("acceptOtherHostsOverPlainHTTP")
+			if err := frontUnitRefusal(cfg, accept == vBool(true)); err != nil {
+				return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
+			}
+		}
 	}
 	platformsValue, _ := obj.get("platforms")
 	platforms, err := requireObject(platformsValue, "platforms")
@@ -1337,10 +1353,18 @@ func parseMCPConfig(v value, version string) (*mcpConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, present := obj.get("signer"); present && !versionAtLeast(version, frontUnitVersion) {
+		return nil, fmt.Errorf("mcp.signer is a version-%s member; engineVersion %s has no mcp.signer", frontUnitVersion, version)
+	}
 	if err := exactlyMembers(obj, mcpMembers, "mcp"); err != nil {
 		return nil, err
 	}
 	m := &mcpConfig{}
+	if v, present := obj.get("signer"); present {
+		if m.signer, err = parseMCPSigner(v); err != nil {
+			return nil, err
+		}
+	}
 	if err := parseMCPScope(obj, version, m); err != nil {
 		return nil, err
 	}
@@ -1539,7 +1563,9 @@ func engineListen(obj *vObject, listen, version string, cfg engineConfig) (strin
 		if err != nil {
 			return "", err
 		}
-		if accept {
+		// from frontUnitVersion the member may acknowledge the front's hop
+		// instead, which frontUnitRefusal decides once mcp.signer is read
+		if accept && !frontHopMayAcknowledge(obj, version) {
 			return "", fmt.Errorf("acceptOtherHostsOverPlainHTTP is true, and listen %s is a loopback address: the member acknowledges a listen that is not loopback, and is true only beside one", held)
 		}
 		return held, nil
@@ -2523,6 +2549,11 @@ func engineRefusals(cfg *engineConfig, host engineHost) ([]string, error) {
 		cfg.identity.keysNamed, cfg.identity.keys = cfg.identity.keys, resolved
 		cfg.identity.keysHeld, cfg.identity.keysEUID = true, host.euid
 	}
+	// The front's issuer's key file (ADR-0075 §2), held as identity.keys
+	// is, and read from the resolved path.
+	if err := holdFrontKeys(cfg, host); err != nil {
+		return nil, fmt.Errorf("mcp.signer.frontIdentity.keys: %v", err)
+	}
 	// The decision-record directory, whose records a write is held to: a
 	// record found there stands for one the runtime wrote only as far as
 	// nobody else could have written it there.
@@ -3178,7 +3209,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, answerCodes: versionAtLeast(cfg.version, refusalLogVersion)}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp)}
 }
 
 // maxKeySetBytes bounds the issuer's key file.

@@ -39,13 +39,21 @@ type limitPassKey struct{}
 // limitedHandler is next under the gateway-wide cap; next itself where no
 // limits are configured, so a gateway without them serves as it did.
 func (g *gatewayService) limitedHandler(next http.Handler) http.Handler {
+	return g.capHandler(next, true)
+}
+
+// capHandler is next under the gateway-wide cap, with the routes the cap
+// passes by their path (limitExempt, the admission route) passed where
+// byPath is true: the main listener's. mcp.signer.listen serves none of
+// them, and holds every request to the cap (ADR-0075 §2).
+func (g *gatewayService) capHandler(next http.Handler, byPath bool) http.Handler {
 	if g.limiter == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// the admission route is exempt as /publickey is, and only where a
 		// ring serves it: without one it is a 404 like any unknown path
-		if limitExempt[r.URL.Path] || (strings.HasPrefix(r.URL.Path, admissionRoute) && g.store != nil && g.store.receiptKeys != nil) {
+		if byPath && (limitExempt[r.URL.Path] || (strings.HasPrefix(r.URL.Path, admissionRoute) && g.store != nil && g.store.receiptKeys != nil)) {
 			next.ServeHTTP(w, r)
 			return
 		}

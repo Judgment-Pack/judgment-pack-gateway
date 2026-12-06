@@ -729,7 +729,7 @@ an IP literal and a port written as the gateway binds them, no name and no zone,
 family only when `0.0.0.0` or `[::]` is written out, bound in its own family. It is taken only where
 the configuration also has an `identity` and `acceptOtherHostsOverPlainHTTP: true`, and has neither
 a `witness` nor `mcp`; either member alone is refused at load, and so is the acknowledgement beside a
-loopback `listen`. Every endpoint of such a listener but `/registry`, `/publickey` and `/publickey/history` then holds its
+loopback `listen` (from version 57, unless the MCP front's hop crosses hosts in plain HTTP, below). Every endpoint of such a listener but `/registry`, `/publickey` and `/publickey/history` then holds its
 caller to a token, the start says on stderr that other hosts can reach the gateway over plain HTTP,
 and `/posture` reports its `listener-reach` line `partial`. What it does not give: the gateway
 terminates no TLS and cannot check that anything in front does, so on the network between a caller
@@ -747,6 +747,25 @@ any listener off loopback (above): a connection idle for a minute is closed, a r
 are bounded at 64 KiB, and each answer of the two open routes has 30 seconds to be written. A
 separate process on the same host can still reach the signer, over loopback where `listen` is
 `0.0.0.0` or `[::]`, and is held to a token like any caller.
+
+**From engine version 57 the signer may serve the MCP front on a second listener that admits the
+front's identity token and two routes alone**
+([ADR-0075](docs/adr/0075-the-mcp-front-in-its-own-unit-reaches-the-signer-by-an-identity-token.md);
+[docs/design/engine-config.md](docs/design/engine-config.md), "The MCP front in a unit of its own").
+With `mcp.signer`, which requires `identity` and is refused beside `witness`, `serve` binds
+`mcp.signer.listen` beside the main `listen`, which stays on loopback beside `mcp`. That listener
+holds every request under the gateway-wide cap with no route passed by its path, then checks
+`Gateway-Front-Authorization` before the method, the path or the body is read: a token of the
+configured issuer under keys read from a file, the front's audience alone, its subject, and a
+lifetime of at most an hour. A refusal is `401` with no challenge and the connection closed. Only
+`POST /acquire` and `POST /seal` are served there, and each is then held to its caller's token as
+on the main listener. The front's identity is never a caller, on either listener. The gateway
+serves no TLS: `url` is `https` to a terminator in the signer's unit, or the file acknowledges
+plain HTTP between hosts with `acceptOtherHostsOverPlainHTTP: true`, and `/posture` reports
+`front-reach` `partial`. What it does not give: the front's token is a bearer token bound to no
+connection or key, so a token taken from the network, or carried off by a taken-over front, works
+from any host that reaches the listener until it expires; a network policy under which only the
+front's unit reaches the listener is the operator's.
 
 **`writeRequesters` decides who may ask for a write, and nothing else.** A platform's member
 (engine configuration version 18; [`SPEC.md`](SPEC.md) §6, "Who may ask for a write") holds

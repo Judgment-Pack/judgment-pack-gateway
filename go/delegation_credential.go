@@ -456,6 +456,13 @@ func (d *delegationService) verifyProof(r *http.Request, token, jkt string, t ti
 	}
 	htu, _ := memberString(claims, "htu")
 	own := htu == "http://"+r.Host+r.URL.Path || htu == "https://"+r.Host+r.URL.Path
+	// on mcp.signer.listen the request's own URL is mcp.signer.url, the
+	// operator's, and never one the sender's Host names: there the Host is
+	// whatever the front or a terminator sends (ADR-0075, "The delegated
+	// proof's htu on the second listener")
+	if at, onFront := frontListenerURL(r); onFront {
+		own = htu == at+r.URL.Path
+	}
 	// the MCP server's URL, where one is configured, for /acquire alone:
 	// the request the server relays a delegated call's proof to (ADR-0069)
 	front := d.frontURL != "" && r.URL.Path == "/acquire" && htu == d.frontURL

@@ -353,4 +353,8 @@ yet, and that is a gap, not a claim.
   instead gets a listener on `127.0.0.1` inside the container, which its published port does
   not reach, unless `--listen` names another address; that form authenticates no caller, so an
   address that is not loopback takes `--accept-unauthenticated-callers` and an authenticating
-  proxy or a private network in front of it (README.md, SECURITY.md).
+  proxy or a private network in front of it (README.md, SECURITY.md). From version 57 a
+  configuration with `mcp.signer` adds one listener, `mcp.signer.listen`, which admits the MCP
+  front's identity token and `POST /acquire` and `POST /seal` alone, over TLS to a terminator in
+  the unit or under `acceptOtherHostsOverPlainHTTP: true` ([engine-config.md](engine-config.md),
+  "The MCP front in a unit of its own").
