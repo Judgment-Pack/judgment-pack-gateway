@@ -564,6 +564,17 @@ records itself as the session's holder when it admits the call, before the sourc
   instance's `503` says so: another instance serves the call sent again once this one has
   stopped, unless the call's session holds receipts already, which no other instance continues,
   so the caller acquires into a new session.
+- **What a caller does at a roll-out.** A session that spans several calls meets one of two
+  refusals when its instance is replaced. `409`, held by another instance: a live instance holds
+  the session, and `Gateway-Instance` names it; send the call there, or send it again in a new
+  session. `400`, left open by another process: the holder has stopped and the session holds
+  receipts; send the call again in a new session, and the old one is sealed after the
+  interruption. Both refuse before the source runs: nothing was admitted, minted or run, so the
+  call sent again in a new session is safe, whatever it does. Each of the two sessions verifies
+  on its own.
+  Each refusal carries a `code` beside its sentence, in the answer's body and in the MCP front's
+  `tools/call` result: `session_held_elsewhere` and `session_left_open`. A caller matches the
+  code; the sentences may change.
 - **The registry** stays one chain: a seal is judged against the registry in the append's own
   transaction, under its lock, so no session is sealed twice. An instance keeps its walk of the
   registry from its start on, and a seal reads and walks there only what was appended since the
@@ -895,6 +906,15 @@ filesystem kind. `gateway connect --no-descriptors` still connects a platform wi
   provenance is captured again (`gateway connect --replace`) before the next start.
   **`gateway store rotate-key`** leaves it: the key that signed the statement stays reached by the
   walk. **`gateway journal reset`** does not touch it.
+- **A capture beside serving instances.** `gateway connect` inserts the capture's rows and never
+  updates or removes one (`ON CONFLICT DO NOTHING`), takes no start lease and holds no instance: it
+  runs beside instances serving the database, in either `instances` mode, and changes nothing a
+  served platform pins. From engine version 55 a re-read repins a staying platform to a new capture
+  (engine-config.md, "A repin of a staying platform's live descriptors"), and the new pair is held
+  to the same check in its scope's rows before it is served. `gateway connect --replace` on the file
+  an instance serves is then a live change: to review first, connect on a copy of the configuration
+  naming the same database, and put the reviewed entry in place after. Each instance re-reads its own
+  file and counts its own overlap.
 - **`gateway verify-capture`** checks a capture kept as two files, a snapshot and a statement
   (exported, or about to be pinned), as the start checks the retained one, without starting the
   gateway (SPEC.md §9, "As a command"; #691): the digests the configuration pins for the source,

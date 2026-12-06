@@ -94,11 +94,15 @@ var rereadReasons = map[string]bool{reasonUnread: true, reasonOneChange: true, r
 var signingMembers = []string{"signingKeyVersion", "signingPublicKey", "signingKeyAlgorithm"}
 
 // servedSet is what a platform re-read swapped in: the sources, the stores
-// of the scopes' views and the limits in force.
+// of the scopes' views and the limits in force; and from
+// descriptorRepinVersion the retiring pairs of the sources a repin moved,
+// by source, and those sources (descriptor_repin.go, ADR-0073 §7).
 type servedSet struct {
-	sources map[string]sourceSpec
-	scoped  map[string]*store
-	limits  *limitsConfig
+	sources  map[string]sourceSpec
+	scoped   map[string]*store
+	limits   *limitsConfig
+	retiring map[string]retiringSpec
+	repinned map[string]bool
 }
 
 // sourcesNow is the sources in force: a re-read's, or the start's.
@@ -158,6 +162,23 @@ func (g *gatewayService) admittedSources(req *http.Request) map[string]sourceSpe
 	return a.set.sources
 }
 
+// admittedRetiring is the retiring pairs of the set the request was
+// admitted under (ADR-0073 §7): read once, with its sources; nil for the
+// start's set, which holds none.
+func (g *gatewayService) admittedRetiring(req *http.Request) map[string]retiringSpec {
+	a, admitted := req.Context().Value(admittedSetKey{}).(admittedSet)
+	switch {
+	case !admitted:
+		if s := g.served.Load(); s != nil {
+			return s.retiring
+		}
+		return nil
+	case a.set == nil:
+		return nil
+	}
+	return a.set.retiring
+}
+
 func (f *rereadFlights) leave() {
 	if f.n.Add(-1) == 0 && f.retired.Load() {
 		f.once.Do(func() { close(f.drained) })
@@ -182,11 +203,13 @@ func (f *rereadFlights) retire() {
 }
 
 // configInForce is the configuration a re-read is held to: the file as
-// parsed at start, with each re-read applied to it.
+// parsed at start, with each re-read applied to it; bindings are the
+// bindings it pins, as loaded, which a repin holds a new pin's to.
 type configInForce struct {
 	doc       *vObject
 	digest    string
 	platforms map[string]platformConfig
+	bindings  map[string]binding
 }
 
 // rereadView is what /posture reads: the configuration in force, the key
@@ -214,6 +237,10 @@ type platformReread struct {
 	start   func(cfg *engineConfig, bindings map[string]binding) (map[string]sourceSpec, error)
 	check   func(cfg engineConfig, added map[string]sourceSpec) error
 	stamp   func() string
+
+	// overlap is descriptorOverlapSeconds, which no re-read changes
+	// (ADR-0073 §4)
+	overlap int
 
 	// mu holds one re-read at a time, SIGHUP's and the watcher's
 	mu      sync.Mutex
@@ -374,7 +401,7 @@ func newPlatformReread(cfg engineConfig) *platformReread {
 		return nil
 	}
 	host := osEngineHost()
-	r := &platformReread{path: cfg.configPath, account: host.account, keysHost: host, stamp: nowStamp, ctx: context.Background(),
+	r := &platformReread{path: cfg.configPath, account: host.account, keysHost: host, stamp: nowStamp, ctx: context.Background(), overlap: cfg.descriptorOverlap,
 		start: func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
 			_, sources, err := engineStart(c, b, host)
 			return sources, err
@@ -387,7 +414,7 @@ func newPlatformReread(cfg engineConfig) *platformReread {
 			return err
 		},
 	}
-	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms)}
+	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms), bindings: cfg.bindings}
 	r.seen = r.inForce.digest
 	r.flights.Store(newRereadFlights(nil, nil))
 	r.setView(rereadView{})
@@ -542,13 +569,16 @@ func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.W
 
 // rereadRefusal is a re-read refused: its fixed reason and what stderr adds.
 // keys marks an identity key re-read's, whose digest is the key file's and
-// whose entry is an identity-keys-reread body with no key id.
+// whose entry is an identity-keys-reread body with no key id; repin marks a
+// repin's, whose entry is a descriptor-repin body with nothing repinned
+// (ADR-0073 §8).
 type rereadRefusal struct {
 	reason, detail   string
 	added, removed   []platformConfig
 	digest           string
 	journalAttempted bool
 	keys             bool
+	repin            bool
 }
 
 func (e *rereadRefusal) Error() string {
@@ -621,6 +651,17 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 		r.refused(g, said, refusal)
 		return false
 	}
+	// a repin, alone in its re-read (ADR-0073 §2)
+	if len(diff.repinned) > 0 {
+		if refusal := r.repin(g, cfg, bindings, doc, digest, diff, said); refusal != nil {
+			refusal.digest = digest
+			r.refused(g, said, refusal)
+			return false
+		}
+		fmt.Fprintf(said, "reread: applied: %d platforms repinned%s; the earlier descriptors are served to calls that name them for %d seconds\n",
+			len(diff.repinned), repinNamesOf(diff.repinned), cfg.descriptorOverlap)
+		return false
+	}
 	if refusal := r.apply(g, cfg, bindings, doc, digest, diff, said); refusal != nil {
 		refusal.digest = digest
 		r.refused(g, said, refusal)
@@ -629,6 +670,16 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	fmt.Fprintf(said, "reread: applied: %d platforms added%s, %d removed%s; the configuration in force has SHA-256 %s\n",
 		len(diff.added), platformNamesOf(diff.added), len(diff.removed), platformNamesOf(diff.removed), digest)
 	return false
+}
+
+// repinNamesOf is the names of the platforms repinned, as platformNamesOf
+// gives them.
+func repinNamesOf(pairs []repinPair) string {
+	platforms := make([]platformConfig, len(pairs))
+	for i, p := range pairs {
+		platforms[i] = p.to
+	}
+	return platformNamesOf(platforms)
 }
 
 func platformNamesOf(platforms []platformConfig) string {
@@ -689,8 +740,11 @@ func (r *platformReread) refused(g *gatewayService, said io.Writer, refusal *rer
 	at := r.stamp()
 	if refusal.digest != "" && !refusal.journalAttempted {
 		body := rereadBody(rereadRefused, refusal.added, refusal.removed, refusal.digest, refusal.reason)
-		if refusal.keys {
+		switch {
+		case refusal.keys:
 			body = identityRereadBody(rereadRefused, nil, nil, refusal.digest, refusal.reason)
+		case refusal.repin:
+			body = descriptorRepinBody(rereadRefused, nil, r.overlap, refusal.digest, refusal.reason)
 		}
 		if err := g.appendRereadEntry(body); err != nil {
 			fmt.Fprintf(said, "reread: the refused re-read's operator journal entry was not appended: %v\n", err)
@@ -724,6 +778,9 @@ type rereadDiff struct {
 	// call admitted before the swap still reaches its sources until its
 	// teardown and is held to the callers in force
 	removing map[string]bool
+	// repinned are the staying platforms repinned (ADR-0073 §2), in name
+	// order: from descriptorRepinVersion, alone in their re-read
+	repinned []repinPair
 }
 
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
@@ -754,16 +811,35 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 		default:
 			ov, _ := oldObj.get(name)
 			nv, _ := newObj.get(name)
-			if member := firstDifferingMember(ov, nv); member != "" {
+			member := firstDifferingMember(ov, nv)
+			repinned := false
+			if member != "" && versionAtLeast(cfg.version, descriptorRepinVersion) {
+				// a staying entry that differs in its live descriptors'
+				// pins and its binding's digest alone is repinned
+				// (ADR-0073 §2); past them it is changed, as before
+				b, bound := in.bindings[name]
+				if member = repinDifference(ov, nv, b, bound); member == "" {
+					repinned = true
+				}
+			}
+			if member != "" {
 				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in member %s; an entry that stays is changed by a restart", name, member)}
 			}
-			if old.binding != now.binding {
+			if !repinned && old.binding != now.binding {
 				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in member binding", name)}
 			}
 			if old.uid != now.uid {
 				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s: its user resolves to another user id", name)}
 			}
+			if repinned {
+				d.repinned = append(d.repinned, repinPair{from: old, to: now})
+			}
 		}
+	}
+	// one change kind per re-read (ADR-0064 §3, ADR-0073 §2)
+	if len(d.repinned) > 0 && (len(d.added) > 0 || len(d.removed) > 0) {
+		return d, &rereadRefusal{reason: reasonOneChange, repin: true,
+			detail: "platforms were repinned beside platforms added or removed; repin, re-read, then add or remove"}
 	}
 	inForceScopes, nextScopes := map[string]bool{}, map[string]bool{}
 	for _, p := range in.platforms {
@@ -797,6 +873,9 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 		ov, _ := in.doc.get(name)
 		nv, _ := doc.get(name)
 		if member := outsideDifference(name, ov, nv, d.changing, d.removing); member != "" {
+			if len(d.repinned) > 0 {
+				return d, &rereadRefusal{reason: reasonOutside, repin: true, detail: fmt.Sprintf("member %s changed; a re-read that repins changes nothing outside platforms", member)}
+			}
 			return d, &rereadRefusal{reason: reasonOutside, detail: fmt.Sprintf("member %s changed; outside platforms only limits.scopes, identity.callerScopes grants and delegation scopeIds of an added or removed scope may change", member)}
 		}
 	}
@@ -1378,8 +1457,11 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 		}
 	}
-	// the swap, under the service's lock; nothing after the record fails
+	// the swap, under the service's lock; nothing after the record fails.
+	// The retiring pairs of a repin run on, but a removed platform's,
+	// which are dropped with it (ADR-0073 §4)
 	set := &servedSet{sources: next, scoped: scoped, limits: g.limits}
+	set.retiring, set.repinned = retiringWithout(g.served.Load(), removedSources)
 	if g.limits != nil {
 		set.limits = cfg.limits
 	}
@@ -1419,7 +1501,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	replaced := r.flights.Load()
 	r.flights.Store(newRereadFlights(set, replaced))
 	g.mu.Unlock()
-	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
+	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms), bindings: bindings}
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
 	replaced.retire()
 	if len(removedSources) == 0 && len(goneKeys) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {

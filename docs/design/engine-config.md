@@ -3197,7 +3197,9 @@ re-read runs at a time.
 
 - **What may change.** A platform whose name is new in the file is added; one whose name is gone is
   removed. A platform that stays must keep its canonical bytes, its binding pin and the user id its
-  user resolves to. Outside `platforms` only these may differ, and only for a scope that is added
+  user resolves to; from version 55 it may instead be repinned, its live descriptors and its
+  binding's digest moved and nothing else ("A repin of a staying platform's live descriptors",
+  below). Outside `platforms` only these may differ, and only for a scope that is added
   (an added platform names it and none in force does) or removed (only removed platforms name it):
   its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
   removed), and its place in a delegation host's `scopeIds`. A removed scope's may be kept or taken away, never added (host by host):
@@ -3250,7 +3252,8 @@ re-read runs at a time.
   refused: ...; nothing was changed`, and, at start and after each re-read, the SHA-256 of the
   configuration in force and of its platforms member, in the words of `/posture`'s line: compare
   them with serve's to see that both processes serve the same file. Send SIGHUP to both processes,
-  or let each watcher see the file (ADR-0064's amendment of 2026-12-04).
+  or let each watcher see the file (ADR-0064's amendment of 2026-12-04). From version 55 it also
+  repins a staying platform as serve does (below).
 - **Several instances on PostgreSQL** each re-read their own file with no coordination; roll every
   change to every instance (docs/postgresql-store.md, "Several instances on one database").
 
@@ -3662,3 +3665,106 @@ else is refused before anything runs, and no refusal quotes the value. The value
 adapter's command line or in its environment. The signer hands it to adapter-mcp on stdin. It is
 in no receipt, journal, diagnostic or `/posture` line. The receipt of a call that carried values
 has the shape of one that carried none. An upstream answer that repeats a value is refused.
+
+## A repin of a staying platform's live descriptors (ADR-0073; engine version 55)
+
+From engine version 55 (`descriptorRepinVersion`), a re-read (ADR-0064, above) has a third kind of
+change beside an add and a removal: a **repin**. A platform that stays is repinned where its entry
+differs from the one in force in these members and no other:
+
+- `operationDescriptors.live` (or `descriptors`, where the entry pins by it) and
+  `descriptorStatements.live`;
+- the digest of `binding`, its name the same.
+
+Any other difference in a staying entry, the `write` operation's pins among them, is a changed
+entry and refuses the re-read, as before. A re-read repins, or adds, or removes, or re-reads the
+identity key file: a repin beside an add or a removal is refused `one change per re-read`, and
+nothing outside `platforms` may differ in a repin. A platform of no scope is repinned as one of a
+scope.
+
+**What a repin is held to.** Before anything is swapped:
+
+- where the binding's digest changed, the binding at the new pin, resolved with the entry's
+  parameters, must equal the one in force but for the live operation's `tools` and what is given
+  per tool of that list (taxonomies, tool versions, an owner's declarations of those tools). The
+  endpoint, the shape, the image and its arguments, the headers and passthrough headers, the
+  credentials, the probe and every other operation are the same. A write operation whose approval
+  or arguments name the binding's digest cannot be repinned, since its pins do not move with a
+  repin: change such a platform by a restart;
+- the new snapshot and statement are read and checked as a start checks them: in the store (on the
+  PostgreSQL kind, in the platform's scope's rows), their bytes their digests', the statement one
+  this gateway signed for the source, the new binding and the endpoint. The start's
+  `descriptor-provenance-missing` and `descriptor-provenance-mismatch` are the re-read's;
+- the new entry names a statement for the live operation;
+- `gateway mcp` makes its own start's checks on the snapshot file beside the configuration
+  (`<config>.descriptors/`): its owner and mode, its digest, the display policy, the grammar and
+  the limits, and that it holds no tool the new binding does not allow.
+
+A refused repin changes nothing: the pins in force, and any earlier snapshot still served, stay as
+they were.
+
+**The overlap.** A new top-level member, read from version 55:
+
+```json
+"descriptorOverlapSeconds": 300
+```
+
+an integer from 0 to 86400, 300 where it is absent. Below version 55 the member is refused. It may
+not change at a re-read. At a repin's swap the new pair is in force, and the pair that was in force
+is **retiring** for that many seconds, counted by the process's monotonic clock. A source has at
+most one retiring pair: a second repin drops the one retiring at once, and a repin back to the
+retiring pair puts it in force again and retires the other. With 0 nothing retires. A removal of
+the platform drops its retiring pair at the swap. The retiring pair is held in memory: a restart
+serves only the pair the file pins, and each of several instances counts the overlap from its own
+swap.
+
+A retiring pair is served with the binding it was captured under, less every tool the binding in
+force does not allow: a tool a repin removed is refused at once, under either pair, and a tool it
+added is served under the new pair alone. The set in force is swapped whole, as for an add; a
+repinned source keeps its user, scope, limits, credentials and cached tokens.
+
+**A call names its snapshot.** From version 55 `/acquire` takes an optional member
+`descriptorSnapshot`, a digest (`sha256:` and 64 lowercase hexadecimal characters), read after every
+check of the caller and its reach. `/act` takes none.
+
+- Absent, or the snapshot in force: the call runs under the pair in force.
+- The retiring snapshot, before its overlap ends, for a tool the retiring binding allows and the
+  binding in force still allows: the call runs under the retiring pair, and its receipt names that
+  pair in `descriptorProvenance`.
+- Anything else, a snapshot whose overlap ended among them, and any digest for a source with no
+  descriptor provenance, is refused `409` with the body
+  `{"code":"descriptor-snapshot-not-served","error":"the source is not served under the descriptor snapshot the request names: list the tools again"}`.
+  The answer names no digest; nothing runs and no receipt is written; the refusal is journaled as
+  any refusal of a call is.
+
+A call admitted under a pair completes under it. A session may hold receipts under both pairs;
+each names its own.
+
+**What it says.** stderr says `reread: applied: <n> platforms repinned (<names>); the earlier
+descriptors are served to calls that name them for <s> seconds`, or `reread: refused: <reason>;
+nothing was changed`. `/posture`, to a caller that reaches every source, adds the line
+`descriptors`: for each repinned source, the snapshot in force and, while one retires, the
+retiring snapshot and the seconds left.
+
+**The record.** A repin's operator journal entry has a body of its own, `descriptor-repin`:
+`outcome` (`applied` or `refused`); `repinned`, in platform-name byte order, each
+`{"platform", "scope", "from": {"snapshot", "statement", "binding"}, "to": {...}}` (a platform of
+no scope has the scope key `unscoped`); `overlapSeconds`; `config`, the file's SHA-256; and, exactly
+where it was refused, `reason`, one of: `one change per re-read`, `a member outside platforms
+changed`, `the repinned platforms did not pass the start's checks`, `a repinned platform's binding
+differs past its live tools`, `a repinned platform's descriptor capture is missing or does not
+verify`, `a repinned platform's live descriptors carry no statement`, `the operator journal entry
+could not be appended`, `the entry would pass 4096 bytes: repin fewer platforms per re-read`. An
+applied repin's entry is durable before the swap; a refused one's, with `repinned` empty, is
+appended best effort. The entry is at most 4096 bytes, about six platforms. `gateway verify` and
+verify-ts read the body; a verifier from before version 55 reads it as a kind it does not know.
+
+**`gateway connect` beside a serving gateway.** A capture is added, never changed: connect writes
+the snapshot and the statement under their digests (the store directory's files, or on the
+PostgreSQL kind rows it inserts and never updates), takes no start lease and holds no instance. A
+capture beside a serving gateway, in either `instances` mode, changes nothing a served platform
+pins. But `gateway connect --replace` writes the configuration file it is given: from version 55, a
+gateway serving that same file repins the platform at its watcher's next read, so the capture goes
+live in one step with no review between. To review first, run connect on a copy of the
+configuration that names the same store, review the entry it writes and its snapshot file, then put
+the entry and the file (`<config>.descriptors/<hex>.json`) in place of the served ones.

@@ -348,7 +348,7 @@ func (g *gatewayService) reconcileAction(sources map[string]sourceSpec, session,
 	// acquireWithScope skips the request check for it (reconciliation set)
 	// and still holds it to the source's scope and the caller's reach.
 	// of the set the action was admitted under (ADR-0064 §6)
-	read, err := g.acquireNamed(sources, session, "", platform+"/live", "", requestedScope{value: scope, named: scope != ""}, request, who, nil, r, nil)
+	read, err := g.acquireNamed(sources, session, "", platform+"/live", "", requestedScope{value: scope, named: scope != ""}, request, who, nil, r, nil, nil)
 	var refused *readBackRefused
 	if errors.As(err, &refused) {
 		if refused.grant {

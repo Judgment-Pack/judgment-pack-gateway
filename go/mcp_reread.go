@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"strings"
@@ -49,6 +50,12 @@ type mcpReread struct {
 	// refused
 	inForce configInForce
 	seen    string
+	// sources are the sources a start derives from the configuration in
+	// force (deriveSources), which a repin holds the file read again to
+	// as serve holds its own (repinHeld, ADR-0073 §3); overlap is its
+	// descriptorOverlapSeconds
+	sources map[string]sourceSpec
+	overlap int
 
 	// running is the SIGHUP reader and the watcher installReread starts,
 	// joined by wait once their context ends
@@ -76,8 +83,9 @@ func newMCPReread(cfg engineConfig, account func(name string) (int, string, erro
 	if err != nil || !isObject {
 		return nil
 	}
-	r := &mcpReread{path: cfg.configPath, account: account, reach: reach}
-	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms)}
+	r := &mcpReread{path: cfg.configPath, account: account, reach: reach, overlap: cfg.descriptorOverlap}
+	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms), bindings: cfg.bindings}
+	r.sources = deriveSources(cfg, cfg.bindings)
 	r.seen = r.inForce.digest
 	return r
 }
@@ -193,6 +201,16 @@ func (s *mcpServer) rereadNow() {
 		s.rereadRefused(refusal)
 		return
 	}
+	// a repin is held to what serve holds it to, but for the capture in the
+	// store, which the front does not read: the snapshot beside the
+	// configuration is read and verified with the table below (ADR-0073 §3)
+	sources := deriveSources(cfg, bindings)
+	for _, pair := range diff.repinned {
+		if refused := repinHeld(pair, r.inForce.bindings, bindings, r.sources, sources); refused != nil {
+			s.rereadRefused(refused)
+			return
+		}
+	}
 	// the start's checks of the file, made again on the whole of it: the
 	// reach check, which now names each added platform's credentials, and
 	// the table, every served platform's tools, owners, pins, passthrough
@@ -211,13 +229,59 @@ func (s *mcpServer) rereadNow() {
 	// call admitted before it keeps the tool it was admitted to, and its
 	// forward is the signer's to answer; a call after it to a removed
 	// platform's tool is answered as one the table never held.
+	//
+	// The table carries the earlier snapshots the front still serves
+	// (ADR-0073 §4, §6): a removed platform's dropped, and each repinned
+	// platform's earlier one retiring from now, less the tools the binding
+	// in force does not allow, a snapshot already retiring for it dropped.
 	s.tableMu.Lock()
+	table.retiring = retiringTools(s.mcpTable, table, diff, r.overlap)
 	s.mcpTable = table
 	s.tableMu.Unlock()
-	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms)}
-	s.reports.controlf("mcp: reread: applied: %d platforms added%s, %d removed%s; %s",
-		len(diff.added), platformNamesOf(diff.added), len(diff.removed), platformNamesOf(diff.removed), r.inForceLine())
+	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms), bindings: bindings}
+	r.sources = sources
+	if len(diff.repinned) > 0 {
+		s.reports.controlf("mcp: reread: applied: %d platforms repinned%s; the earlier descriptors are served to calls that name them for %d seconds; %s",
+			len(diff.repinned), repinNamesOf(diff.repinned), r.overlap, r.inForceLine())
+	} else {
+		s.reports.controlf("mcp: reread: applied: %d platforms added%s, %d removed%s; %s",
+			len(diff.added), platformNamesOf(diff.added), len(diff.removed), platformNamesOf(diff.removed), r.inForceLine())
+	}
 	s.sayDropped(table)
+}
+
+// retiringTools is the earlier snapshots the table swapped in serves, from
+// the table before it and the re-read's diff (ADR-0073 §4, §6).
+func retiringTools(before, after mcpTable, diff rereadDiff, overlap int) map[string]mcpRetiring {
+	retiring := maps.Clone(before.retiring)
+	if retiring == nil {
+		retiring = map[string]mcpRetiring{}
+	}
+	for _, p := range diff.removed {
+		delete(retiring, p.name)
+	}
+	at := descriptorClock()
+	for _, pair := range diff.repinned {
+		name := pair.to.name
+		delete(retiring, name)
+		earlier := before.provenance[name]
+		if overlap == 0 || earlier == "" || earlier == after.provenance[name] {
+			continue
+		}
+		tools := map[string]bool{}
+		for _, tool := range before.order {
+			if t := before.tools[tool]; t.platform == name && !t.seal {
+				if _, allowed := after.tools[tool]; allowed {
+					tools[tool] = true
+				}
+			}
+		}
+		retiring[name] = mcpRetiring{snapshot: earlier, tools: tools, end: at.Add(time.Duration(overlap) * time.Second)}
+	}
+	if len(retiring) == 0 {
+		return nil // as a start's table holds none
+	}
+	return retiring
 }
 
 // rereadRefused says a refused re-read, which changed nothing.

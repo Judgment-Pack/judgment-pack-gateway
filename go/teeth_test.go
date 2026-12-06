@@ -2395,6 +2395,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-journal-platform-reread-reason-applied", "v3-journal-platform-reread-out-of-order",
 		// an identity key re-read's entry (ADR-0064's amendment)
 		"v3-journal-identity-keys-reread", "v3-journal-identity-keys-reread-out-of-order",
+		// a repin's entry (ADR-0073 §8)
+		"v3-journal-descriptor-repin",
 	}
 	retentionStating = append(retentionStating, journal...)
 	retentionObserving = append(retentionObserving, journal...)
@@ -2480,8 +2482,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 354 {
-				t.Fatalf("%d store vectors read, want 354", count)
+			if count != 355 {
+				t.Fatalf("%d store vectors read, want 355", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2664,7 +2666,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{354, 93, 351, 3, 25, 75, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{355, 94, 352, 3, 25, 76, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

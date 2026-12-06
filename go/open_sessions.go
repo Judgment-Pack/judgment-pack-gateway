@@ -71,6 +71,24 @@ const (
 	refusalHeldElsewhere = "session %s is held by another gateway instance serving this database: a session is served by the instance that admitted its first call, so send its calls and its seal to that instance, or acquire into a new session"
 )
 
+// The codes of the two refusals a session meets when its instance is
+// replaced, one member beside the sentence, so a caller matches no sentence:
+// a live instance holds the session (409), or a stopped process left it open
+// with receipts (400). Both refuse before the source runs, so the call sent
+// again in a new session is safe.
+const (
+	sessionHeldElsewhereCode = "session_held_elsewhere"
+	sessionLeftOpenCode      = "session_left_open"
+)
+
+// leftOpen reports whether text is refusalLeftOpen for some session: its
+// fixed words before and after the session id, which is a session id's
+// characters alone and so cannot carry them.
+func leftOpen(text string) bool {
+	i := strings.Index(refusalLeftOpen, "%s")
+	return strings.HasPrefix(text, refusalLeftOpen[:i]) && strings.HasSuffix(text, refusalLeftOpen[i+2:])
+}
+
 // sessionHeldElsewhere is refusalHeldElsewhere: answered 409, before the
 // source runs, naming holder, the holding instance's row of the start lease,
 // in Gateway-Instance ("" names none: a holder that could not be read again

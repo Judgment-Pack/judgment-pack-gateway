@@ -65,8 +65,9 @@ amendment of 2026-12-04, and engine-config.md). The front makes serve's diff and
 start's checks, not every check serve's re-read makes, so it can apply a re-read serve refuses
 (ADR-0064 K): after a re-read, compare the front's stderr line `the configuration in force has
 SHA-256 <digest>` with serve's `/posture` `configuration` line; where they differ, a call of a
-tool serve does not serve is still refused by serve. Any other configuration change is a restart
-of both processes; the note makes
+tool serve does not serve is still refused by serve. From engine version 55 a re-read also
+repins a staying platform's live descriptors, as serve's does ("Descriptor snapshots across a
+repin", below). Any other configuration change is a restart of both processes; the note makes
 no claim about two processes reading two snapshots, and a key-set change is the rotation
 below. The image starts only `serve`; the operator starts `engine-mcp` beside it, as the
 runtime and the verifier are started, which ADR-0001's follow-on records with the process's
@@ -662,3 +663,47 @@ never replace. It relays each value byte for byte to `/acquire` as a header, and
   (ADR-0070, decision 11).
 - Over stdio there are no headers. A tool whose binding refuses a call without one cannot be called
   that way.
+
+## Descriptor snapshots across a repin (ADR-0073)
+
+From engine version 55 a re-read may repin a staying platform: move its live operation's snapshot
+and statement, and its binding's digest where only the live tools changed (engine-config.md, "A
+repin of a staying platform's live descriptors"). The front holds each call to the snapshot its
+client was listed under, so that a client that listed before the repin is not served descriptions
+it never saw.
+
+- **The listing names its snapshot.** In `tools/list`, each tool of a platform whose live operation
+  pins a snapshot carries in its `_meta`, beside `descriptorDigest`:
+  - `io.judgment-pack/descriptorSnapshot`: the snapshot's digest;
+  - `io.judgment-pack/descriptorStatement`: the statement's digest, where the entry names one.
+
+  They are the digests the signed statement names and a receipt's `descriptorProvenance` will
+  name; a client compares its pin with them and computes nothing. The seal tool names neither.
+- **What a call is held to.** A `tools/call` may name the snapshot it was listed under in
+  `params._meta["io.judgment-pack/descriptorSnapshot"]`, a digest (`sha256:` and 64 lowercase
+  hexadecimal characters; anything else is an invalid-params error). Without it, the call is held
+  to the snapshot the transport session last listed for the tool's platform; a session that has
+  listed nothing is held to the one in force. A `tools/list` answers the listing in force and moves
+  the session to it. The forward to `/acquire` names the snapshot in `descriptorSnapshot`, for
+  every platform with descriptor provenance.
+- **The front's overlap.** At its own re-read the front keeps, for each repinned platform, the
+  earlier snapshot's tools for `descriptorOverlapSeconds`, less the tools the new binding does not
+  allow. A call held to that snapshot is checked against those tools and forwarded. A tool neither
+  snapshot holds is `unknown tool`, as before.
+- **Refusals.** Both are tool errors of `{session, status: 409, error}`, and nothing ran:
+  - a call held to a snapshot the front no longer keeps (its overlap ended, a tool added by the
+    repin called under the earlier snapshot, a digest never served), and a forward serve refused
+    `descriptor-snapshot-not-served`: *the source is not served under the descriptor snapshot the
+    request names: list the tools again*;
+  - serve refusing the snapshot the front has in force, which means the two processes have not both
+    taken the file yet: *the engine has not taken this configuration yet; send the call again*.
+    Signal serve before the front to avoid it.
+- **stderr.** An applied repin says `mcp: reread: applied: <n> platforms repinned (<names>); the
+  earlier descriptors are served to calls that name them for <s> seconds`, then the digest of the
+  configuration in force. A refused one says `mcp: reread: refused: <reason>; nothing was changed`.
+- **No `listChanged`.** The front still declares no `listChanged` and sends no
+  `notifications/tools/list_changed`: a client lists again to see a change, and until it does it is
+  served the listing it has, for the overlap, then told to list the tools again.
+
+Below version 55 the listing names no snapshot, the forward names none, and a call's `_meta`
+member of that name is not read.

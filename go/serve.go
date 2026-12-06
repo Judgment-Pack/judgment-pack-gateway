@@ -361,6 +361,10 @@ type gatewayService struct {
 	// receiptVersion is what acquire mints: "3" unless the operator asked
 	// for "2" to keep a consumer not yet updated working (SPEC.md §1.2a).
 	receiptVersion string
+	// descriptorSnapshots is whether /acquire reads descriptorSnapshot,
+	// from descriptorRepinVersion (ADR-0073 §5); false otherwise, where the
+	// member is one /acquire does not know.
+	descriptorSnapshots bool
 	// forwarder delivers each receipt /acquire mints to the configured
 	// receipt sink before /acquire answers (ADR-0049); nil where none is
 	// configured, and the gateway is then as it was before.
@@ -1412,8 +1416,8 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // named is the session id the request's Gateway-Session header names, ""
 // for none (session_headers.go). sources is the set the request was admitted
 // under (admittedSources).
-func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, resolved)
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1443,13 +1447,13 @@ func (g *gatewayService) acquireWithReconciliation(sessionID, source, trail stri
 }
 
 func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireNamed(g.sourcesNow(), sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, resolved)
+	return g.acquireNamed(g.sourcesNow(), sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved)
 }
 
 // acquireNamed is acquireWithScope for a request whose Gateway-Session header
 // names named ("" for none), over the sources given: /acquire's are those of
 // the set its request was admitted under (admittedSources).
-func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
@@ -1487,6 +1491,18 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	if !acquisitionHeld(spec, scope, g.reachOf(who)) {
 		return nil, badRequest{errors.New(scopeRefusal)}
+	}
+	// The descriptor snapshot the request names (ADR-0073 §5), once every
+	// check of the caller and its reach holds, so its answer says nothing
+	// to a caller that does not reach the source: the pair in force, a
+	// retiring pair before its end, or a refusal before anything runs. The
+	// spec resolved here is the one the call runs and its receipt names.
+	if snapshot != nil {
+		held, err := snapshot.heldTo(source, spec, arguments)
+		if err != nil {
+			return nil, err
+		}
+		spec = held
 	}
 	// The passthrough header (ADR-0070), once the caller is known to reach
 	// the source and before anything is counted or run: one of this
@@ -2826,6 +2842,12 @@ func (g *gatewayService) routes() http.Handler {
 			refused(w, delegationRefused, "")
 			return
 		}
+		// a descriptor snapshot the source is not served under (ADR-0073
+		// §5): its code and its one sentence, naming no digest
+		if errors.As(err, new(snapshotNotServed)) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode})
+			return
+		}
 		var down unavailable
 		if errors.As(err, &down) {
 			// No Retry-After for maintenance: a closure for it lasts until
@@ -2908,12 +2930,16 @@ func (g *gatewayService) routes() http.Handler {
 			if elsewhere.holder != "" {
 				w.Header().Set(instanceHeader, elsewhere.holder)
 			}
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": sessionHeldElsewhereCode})
 			return
 		}
 		var caller badRequest
 		if errors.As(err, &caller) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			body := map[string]any{"error": err.Error()}
+			if leftOpen(err.Error()) {
+				body["code"] = sessionLeftOpenCode
+			}
+			writeJSON(w, http.StatusBadRequest, body)
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -3045,6 +3071,9 @@ func (g *gatewayService) routes() http.Handler {
 		if scopedNow(r) {
 			allowed = withMember(allowed, "scope")
 		}
+		if g.descriptorSnapshots {
+			allowed = withMember(allowed, "descriptorSnapshot")
+		}
 		body, err := requestMembers(r.Body, allowed)
 		if err != nil {
 			fail(w, badRequest{err})
@@ -3082,6 +3111,19 @@ func (g *gatewayService) routes() http.Handler {
 			fail(w, badRequest{err})
 			return
 		}
+		// the descriptor snapshot the call was listed under (ADR-0073 §5),
+		// held to the retiring pairs of the set it was admitted under
+		var snapshot *namedSnapshot
+		if g.descriptorSnapshots {
+			digest, err := requestSnapshot(body)
+			if err != nil {
+				fail(w, badRequest{err})
+				return
+			}
+			if digest != "" {
+				snapshot = &namedSnapshot{digest: digest, retiring: g.admittedRetiring(r)}
+			}
+		}
 		// a caller of several scopes, once the source's scope check would
 		// hold, and before it and everything after it: a request whose
 		// scope is not established is charged to no scope, and is refused
@@ -3093,7 +3135,7 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
+		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)
@@ -3595,6 +3637,9 @@ func (g *gatewayService) routes() http.Handler {
 		// from platformRereadVersion, the configuration in force and the
 		// last re-read (platform_reread.go)
 		in.configuration = g.reread.postureLines(in.reach == nil)
+		// from descriptorRepinVersion, the repinned sources' snapshots
+		// in force and retiring (descriptor_repin.go)
+		in.configuration = append(in.configuration, g.repinPostureLines(in.reach == nil)...)
 		report := hostPosture(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(report.canonical())
