@@ -895,6 +895,14 @@ filesystem kind. `gateway connect --no-descriptors` still connects a platform wi
   provenance is captured again (`gateway connect --replace`) before the next start.
   **`gateway store rotate-key`** leaves it: the key that signed the statement stays reached by the
   walk. **`gateway journal reset`** does not touch it.
+- **`gateway verify-capture`** checks a capture kept as two files, a snapshot and a statement
+  (exported, or about to be pinned), as the start checks the retained one, without starting the
+  gateway (SPEC.md §9, "As a command"; #691): the digests the configuration pins for the source,
+  then the statement under the keys the walk of the registry's rows reaches. On this kind it reads
+  the registry's rows alone, after the kind's check of its conditions, each in a read-only
+  transaction (`BEGIN ... READ ONLY`); it holds no lease and no lock, writes no row and adds no
+  journal entry, so it runs beside live instances. It reads no blob: the capture is the files given.
+  `--registry <file>`, an export's `registry`, reads the keys from that file and opens no connection.
 
 A platform with `operationDescriptors` and no `descriptorStatements`, as written before engine
 version 12, stays a historical state on this kind as on the other: it serves its snapshot, and its

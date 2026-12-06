@@ -4580,6 +4580,36 @@ This testifies to the descriptors reported at capture and the operator's pinned
 binding. It does not establish the server's honesty, the descriptors' truth,
 the capture clock's accuracy, or that the server's external state is unchanged.
 
+**As a command.** `gateway verify-capture --config <engine.json> --source <platform>/<operation>
+--snapshot <file> --statement <file> [--registry <file>] [--json]` holds a capture kept as two files
+to the check a gateway's start makes of a source's retained capture, without starting the gateway
+(#691). The source is one the configuration derives with a pinned statement (`descriptorStatements`);
+any other is refused as `source-not-pinned`. Then, in order, stopping at the first failure: each file
+is a regular file within its bound above (`snapshot-missing`, `statement-missing`); its exact-byte
+digest is the one the configuration pins for the source, `operationDescriptors` (or `descriptors`
+for a binding without owner declarations) and `descriptorStatements` (`snapshot-not-pinned`,
+`statement-not-pinned`); and the statement holds to the checks above, for the source, the
+configuration's authority, the binding the platform pins and the source's endpoint
+(`statement-form`, `statement-authority`, `statement-source`, `statement-binding`,
+`statement-snapshot`, `statement-endpoint`), under a key the registry's walk reaches from the
+configured key, `signingPublicKey` beside `signingKeyVersion` or else the seed's
+(`statement-signature`). The two `-missing` reasons are the start's `descriptor-provenance-missing`,
+the others but `source-not-pinned` its `descriptor-provenance-mismatch`. The registry is read from
+the configuration's store, the filesystem kind's file or the PostgreSQL kind's rows in read-only
+transactions holding no lease and no lock, or, given `--registry`, from that file (an export's
+`registry`), the store then not opened. The command writes nothing to the store, the registry, a
+journal or a file. A capture that verifies writes one line on standard output, `verified: source
+<source>, snapshot <digest>, statement <digest>`; a refusal writes one line on standard error naming
+the reason, the start's status and, where they differ, the digests compared, never a file's bytes.
+With `--json` standard output is instead, for either verdict, one canonical JSON object on one line
+with exactly the members `verdict` (`"verified"` or `"refused"`), `source`, `binding`, `snapshot`,
+`statement`, `reason` and `status`: `binding` and `snapshot` as the verified statement names them and
+`statement` the digest of its bytes, the form the configuration pins it in, each `null` for a
+refusal; `reason` and `status` the refusal's, `null` for a capture that verifies, `status` `null`
+too for `source-not-pinned`. The command exits 0 for a capture that verifies, 1 for a refusal, and 2,
+writing no object, for a usage error or a check it cannot make: the configuration, the seed or the
+registry unreadable, or a walk that does not end at the configured key.
+
 ## 10. Connection grants
 
 Spec RFC 0030 §5 (a Draft) proposes the connection grant: the standing provider authorization
