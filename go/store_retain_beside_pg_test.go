@@ -148,6 +148,14 @@ func (f *besideFixture) retain(t *testing.T, session string) (code int, stdout, 
 // of exportConfig.
 func pgRetainWith(t *testing.T, db *pgTestDB, exportConfig, retainConfig string, pub ed25519.PublicKey, session string) (code int, stdout, stderr string) {
 	t.Helper()
+	return pgRetainLater(t, db, exportConfig, retainConfig, pub, session)()
+}
+
+// pgRetainLater is pgRetainWith made ready, the export read and the
+// acknowledgment written: the call it answers runs the command alone, and
+// may run on another goroutine.
+func pgRetainLater(t *testing.T, db *pgTestDB, exportConfig, retainConfig string, pub ed25519.PublicKey, session string) func() (int, string, string) {
+	t.Helper()
 	seals := filepath.Join(t.TempDir(), "seals")
 	if _, err := exportEngine(exportConfig, seals, nil, ""); err != nil {
 		t.Fatalf("export: %v", err)
@@ -155,11 +163,14 @@ func pgRetainWith(t *testing.T, db *pgTestDB, exportConfig, retainConfig string,
 	s := sealOf(t, filepath.Join(seals, "registry"), pub, session)
 	now := sealTime(t, s).Add(31 * 24 * time.Hour)
 	acks := writeAcks(t, retentionAckLine(retentionAckKey, session, s.signature, s.finalCount, stampOf(sealTime(t, s).Add(time.Hour))))
-	var out, errs bytes.Buffer
-	code = cmdStoreRetainAt([]string{"--connection-file", writeConnection(t, db.migrator), "--owner", db.roles.owner, "--runtime", db.roles.runtime,
-		"--config", retainConfig, "--acknowledgments", acks, "--by", "operator-1", "--timeout", "60"},
-		&out, &errs, fixedStamp(removalStamp), func() time.Time { return now })
-	return code, out.String(), errs.String()
+	connection := writeConnection(t, db.migrator)
+	return func() (int, string, string) {
+		var out, errs bytes.Buffer
+		code := cmdStoreRetainAt([]string{"--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
+			"--config", retainConfig, "--acknowledgments", acks, "--by", "operator-1", "--timeout", "60"},
+			&out, &errs, fixedStamp(removalStamp), func() time.Time { return now })
+		return code, out.String(), errs.String()
+	}
 }
 
 // pgAwaitLockWait waits, for 30 seconds at most, until a session of db's

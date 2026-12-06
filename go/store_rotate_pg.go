@@ -29,6 +29,16 @@ package main
 // history: its registry's, with what was carried into it in its turn. The
 // run-time role is given what every migration gives it (grants.sql), and
 // nothing more: it reads the history and cannot change it.
+//
+// The old database is held, besides, under the migration's lock, taken at
+// session level on a connection of its own before the registry or the
+// operator journal is read there and kept to the run's end, and the mark
+// is committed on that connection (ADR-0072 §3.1): gateway store retain,
+// which runs beside the instances and holds no lease, takes that lock for
+// its transaction, so it commits before the rotation reads what the
+// continuation names, or takes the lock once the mark is committed and is
+// refused as rotated. A lock held by another command refuses the rotation
+// before anything is sealed.
 
 import (
 	"bytes"
@@ -72,12 +82,24 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 	// begins with store-continued in the migration's transaction that makes
 	// its registry (ADR-0056 §5)
 	var journal *pgOperatorJournalCall
+	// the migration's lock on the old database, held from before its
+	// registry and journal are read until the mark is committed
+	var lock *pgConn
+	defer func() {
+		if lock != nil {
+			lock.close()
+		}
+	}()
 	sealed, _, err := sealOpenPostgresHeld(o, stamp, said, pgLeaseCommand{as: "store rotate", verb: "rotate", alone: true,
 		// the key in force signs the seals and the continuation (ADR-0050):
 		// before anything is sealed, the registry walks to it, and neither
 		// the registry nor the store's receipts hold anything under a key
 		// the walk did not reach
 		before: func(kind *pgKind, key *signingKey) error {
+			var err error
+			if lock, err = pgHoldMigrationLock(kind); err != nil {
+				return err
+			}
 			data, err := pgRegistryUnderLease(kind)
 			if err != nil {
 				return err
@@ -165,7 +187,7 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 				if err != nil {
 					return fmt.Errorf("the new database: %v; nothing was changed in it, and the old one is not marked rotated", err)
 				}
-				if err := pgMarkRotated(kind, prior); err != nil {
+				if err := pgMarkRotated(kind, lock, prior); err != nil {
 					return fmt.Errorf("the new database holds the continuation, and the old one is not marked rotated: %v; rerun to mark it", err)
 				}
 				line = prior
@@ -215,8 +237,13 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 			if err != nil {
 				return fmt.Errorf("the new database: %v; the store is not rotated, and the seals appended stay in the old registry", err)
 			}
+			if rotateContinued != nil {
+				if err := rotateContinued(); err != nil {
+					return err
+				}
+			}
 			// the mark, last: a start on the old database is refused by name
-			if err := pgMarkRotated(kind, made); err != nil {
+			if err := pgMarkRotated(kind, lock, made); err != nil {
 				return fmt.Errorf("the new database holds the continuation, and the old one is not marked rotated: %v; rerun to mark it", err)
 			}
 			line = made
@@ -226,6 +253,47 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 		return sealed, nil, err
 	}
 	return sealed, line, nil
+}
+
+// rotateContinued, where a test sets it, runs once the new database holds
+// the continuation, before the old one is marked.
+var rotateContinued func() error
+
+// storeRotateMigrationLockHeld refuses a rotation while another command
+// holds the migration's lock on the old database.
+const storeRotateMigrationLockHeld = "the migration's lock on the database is held: gateway store migrate, retain, remove-scope or rotate-key is running there; wait for it to end, then rotate; nothing was sealed, written or marked"
+
+// pgHoldMigrationLock takes the migration's lock (pgMigrationLock) on the
+// database the kind keeps, at session level, on a connection of its own
+// that the caller keeps, and closes, to release it; a lock another holds
+// refuses at once.
+func pgHoldMigrationLock(k *pgKind) (*pgConn, error) {
+	deadline := time.Now().Add(k.operation)
+	c, err := pgConnect(k.pool.dsn, deadline)
+	if err != nil {
+		return nil, pgFailure("migration-lock", false, err)
+	}
+	if err := c.conn.SetDeadline(deadline); err != nil {
+		c.close()
+		return nil, pgFailure("migration-lock", false, pgTransport(err))
+	}
+	rows, err := c.exec(`SELECT pg_catalog.pg_try_advisory_lock($1)`, int64(pgMigrationLock))
+	if err == nil && c.conn.SetDeadline(time.Time{}) != nil {
+		err = errors.New("store: the connection's deadline was not cleared")
+	}
+	if err != nil {
+		c.close()
+		return nil, pgFailure("migration-lock", false, err)
+	}
+	if len(rows.rows) != 1 {
+		c.close()
+		return nil, pgFailure("migration-lock", false, errors.New("store: the migration's lock did not answer"))
+	}
+	if got, ok := pgBool(rows.rows[0][0]); !ok || !got {
+		c.close()
+		return nil, errors.New(storeRotateMigrationLockHeld)
+	}
+	return c, nil
 }
 
 // pgContinuedEntryOf is the store-continued entry of the database rotated
@@ -426,10 +494,12 @@ func pgCarryKeyHistory(tx pgTx, named string, made func() ([]byte, error)) error
 
 // pgMarkRotated writes the one row of gateway.rotated, as the run-time
 // login, fenced as every write is: the old store is marked rotated away from
-// to the continuation line.
-func pgMarkRotated(k *pgKind, line []byte) error {
+// to the continuation line. It is written on lock, the connection holding
+// the migration's lock, so a commit is made only while the lock is held:
+// one lost with its connection fails the mark.
+func pgMarkRotated(k *pgKind, lock *pgConn, line []byte) error {
 	mark := strings.TrimPrefix(rotatedMark(line), rotatedMarkPrefix)
-	err := k.transact(pgWriteCommitted, func(tx pgTx) error {
+	err := k.transactOn(lock, time.Now().Add(k.operation), pgWriteCommitted, func(tx pgTx) error {
 		_, err := tx.exec(`INSERT INTO gateway.rotated (continuation, rotated_at) VALUES ($1, pg_catalog.now())`, mark)
 		return err
 	})
