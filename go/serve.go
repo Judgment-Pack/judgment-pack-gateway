@@ -263,8 +263,9 @@ type gatewayService struct {
 	// way of dying there).
 	actionStep func(point string)
 	// provenanceKeyList is the registry walk's reached keys, taken once
-	// (provenanceKeys): they cannot change while the gateway runs, since
-	// rotate-key requires it stopped.
+	// (provenanceKeys) and dropped when a rotation while serving completes
+	// (rotateToConfigured, #688): rotate-key requires the gateway stopped,
+	// and the filesystem kind rotates at SIGHUP and at a re-read.
 	provenanceKeyMu   sync.Mutex
 	provenanceKeyList []reachedKey
 	// keyHistoryKept is the last answer to /publickey/history, and what it
@@ -701,7 +702,14 @@ func (g *gatewayService) holdRetainedCaptures(sources map[string]sourceSpec, sto
 		if err != nil {
 			return fmt.Errorf("source %s: descriptor provenance: the registry's keys could not be read: %w", name, err)
 		}
-		verdict := checkDescriptorProvenanceIn(blobDescriptorReader(st.artifacts), *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys)
+		read, fault := faultRecorder(blobDescriptorReader(st.artifacts))
+		verdict := checkDescriptorProvenanceIn(read, *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys)
+		if err := fault(); err != nil && verdict == "descriptor-provenance-missing" {
+			// a fault met reading it is not a capture that is not there
+			// (#688): the store could not answer, and nothing says to
+			// capture it again
+			return fmt.Errorf("source %s: descriptor provenance: the descriptor capture its descriptorStatements pin (snapshot %s, statement %s) could not be read from the store's %s: %w", name, p.snapshot, p.statement, where, err)
+		}
 		// a capture checked is pinned where it is not yet, a capture from
 		// before schema version 13 among them, so gateway store retain
 		// keeps it (ADR-0072 §2); one removed since the check is missing
@@ -832,8 +840,19 @@ func (g *gatewayService) kindRegistryWalk() (*registryWalk, error) {
 	return engineWalk(data, g.ownHeld())
 }
 
+// dropProvenanceKeys drops the reached keys kept, so the next use walks the
+// registry again: after a rotation while serving, whose new key a statement
+// gateway connect --replace signs after it is under (#688). A walk in
+// progress holds the lock, so it is over, and dropped, before this returns.
+func (g *gatewayService) dropProvenanceKeys() {
+	g.provenanceKeyMu.Lock()
+	defer g.provenanceKeyMu.Unlock()
+	g.provenanceKeyList = nil
+}
+
 // provenanceKeys is the registry's reached keys for descriptor provenance,
-// walked at start and kept; a walk that failed is tried again on next use.
+// walked at start and kept until a rotation while serving drops them; a
+// walk that failed is tried again on next use.
 func (g *gatewayService) provenanceKeys() ([]reachedKey, error) {
 	g.provenanceKeyMu.Lock()
 	defer g.provenanceKeyMu.Unlock()

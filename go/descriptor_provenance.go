@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
@@ -122,6 +123,24 @@ func fsDescriptorReader(root string) descriptorReader {
 
 // errDescriptorArtifactBound is a retained artifact past its bound.
 var errDescriptorArtifactBound = errors.New("a retained descriptor artifact is past its bound")
+
+// faultRecorder is read with the first fault it met kept: a read that failed
+// other than by the artifact's not being there or by bytes past its bound
+// -- a closed pool, a dropped connection, a file that cannot be read
+// (#688). The check's status is the same with it, so nothing is served
+// that was refused before; a caller that says what a missing capture is
+// says the fault instead, and no advice to capture it again.
+func faultRecorder(read descriptorReader) (descriptorReader, func() error) {
+	var fault error
+	return func(name string, limit int) ([]byte, error) {
+		data, err := read(name, limit)
+		var past pastBoundError
+		if err != nil && fault == nil && faultOf(err) != faultAbsent && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errDescriptorArtifactBound) && !errors.As(err, &past) {
+			fault = err
+		}
+		return data, err
+	}, func() error { return fault }
+}
 
 // boundedBlobSpace is a blob space that reads a blob only where it is at
 // most limit bytes: one past it is answered within false, its bytes never
