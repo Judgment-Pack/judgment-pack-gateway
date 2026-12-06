@@ -32,11 +32,15 @@ import (
 const mcpPublicURLVersion = "53"
 
 // wireFrontURL hands the delegation service the MCP server's URL, mcp.publicURL,
-// for a delegated call's proof (ADR-0069); the start calls it once, after the
-// delegation service is loaded.
+// for a delegated call's proof (ADR-0069), and mcp.signer.url, which a proof
+// names on the second listener alone (ADR-0075 §8a); the start calls it
+// once, after the delegation service is loaded.
 func wireFrontURL(d *delegationService, m *mcpConfig) {
 	if d != nil && m != nil {
 		d.frontURL = m.publicURL
+		if m.signer != nil {
+			d.signerURL = m.signer.url.text
+		}
 	}
 }
 

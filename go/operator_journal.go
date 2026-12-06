@@ -153,6 +153,9 @@ var operatorBodies = map[string]map[string]bool{
 	// ids it added and removed, the key file's digest, and on a refusal its
 	// reason
 	identityKeysRereadKind: {"outcome": true, "added": true, "removed": true, "keyFile": true, "reason": false},
+	// a re-read of the MCP front's key file (ADR-0075 §6): the shape of an
+	// identity key re-read's, its key ids the front's key set's
+	frontKeysRereadKind: {"outcome": true, "added": true, "removed": true, "keyFile": true, "reason": false},
 	// a repin (ADR-0073 §8): its outcome, the platforms it repinned with
 	// the pair each moved from and to, the overlap in force, the file's
 	// digest, and on a refusal its reason
@@ -351,7 +354,7 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			holds = overlapMember(body, name)
 		case "added", "removed":
 			v, _ := body.get(name)
-			if kind == identityKeysRereadKind {
+			if kind == identityKeysRereadKind || kind == frontKeysRereadKind {
 				holds = rereadKeyIDs(v)
 			} else {
 				holds = rereadPlatforms(v)
@@ -361,6 +364,8 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			switch kind {
 			case identityKeysRereadKind:
 				holds = identityRereadReasons[reason]
+			case frontKeysRereadKind:
+				holds = frontKeysRereadReasons[reason]
 			case descriptorRepinKind:
 				holds = repinReasons[reason]
 			default:
@@ -372,7 +377,7 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 		}
 	}
 	// a re-read gives its reason exactly where it was refused (ADR-0064 §8)
-	if kind == platformRereadKind || kind == identityKeysRereadKind || kind == descriptorRepinKind {
+	if kind == platformRereadKind || kind == identityKeysRereadKind || kind == frontKeysRereadKind || kind == descriptorRepinKind {
 		outcome, _ := memberString(body, "outcome")
 		if _, withReason := body.get("reason"); withReason != (outcome == rereadRefused) {
 			return false

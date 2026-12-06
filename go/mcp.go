@@ -1455,7 +1455,7 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 			refusal["code"] = codeSourceFailed
 		}
 		if status == http.StatusConflict && held.inForce && signerCode(answer) == descriptorSnapshotNotServedCode {
-			refusal["error"] = mcpSnapshotNotTaken
+			refusal["error"] = s.snapshotNotTaken()
 			delete(refusal, "code")
 			lineCode = codeSnapshotNotTaken
 		}
@@ -1594,6 +1594,11 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpR
 	// name (passthroughMatch)
 	if s.front != nil {
 		req.Header.Set(frontAuthorizationHeader, "Bearer "+frontToken)
+		// the digest of the configuration in force, which the signer
+		// compares with its own and admits nothing on (front_drift.go)
+		if c := s.frontConfigurationValue(); c != "" {
+			req.Header.Set(frontConfigurationHeader, c)
+		}
 	}
 	res, err := s.client.Do(req)
 	if err != nil {

@@ -664,6 +664,16 @@ challenge, and the token is let go. At start the front obtains a token and holds
 `aud`, `sub` and lifetime to the configuration, and does not start on a mismatch, naming the
 member and never the value.
 
+Each unit re-reads its own copy of the file. Every forward also carries
+`Gateway-Front-Configuration: sha256:<hex>`, the digest of the configuration the front has in
+force; the signer admits nothing on it, and says on its stderr and on `/posture`'s
+`front-configuration` line whether the front's last forward named the configuration in force
+there. The signer re-reads `mcp.signer.frontIdentity.keys` as it re-reads the caller identity's
+key file, journaled as a `front-keys-reread` entry; a refused re-read keeps the key set in force.
+A change to `mcp.signer` itself is refused at a re-read in both units. The deployment note,
+[mcp-front-in-its-own-unit.md](../mcp-front-in-its-own-unit.md), gives the order of a change
+across the two units.
+
 ## Passthrough headers (ADR-0070)
 
 A tool whose binding names `passthroughHeaders` (engine-config.md, engine version 54) takes those
@@ -721,7 +731,9 @@ it never saw.
     request names: list the tools again*;
   - serve refusing the snapshot the front has in force, which means the two processes have not both
     taken the file yet: *the engine has not taken this configuration yet; send the call again*.
-    Signal serve before the front to avoid it.
+    Signal serve before the front to avoid it. With `mcp.signer` (ADR-0075 §6), where either unit
+    may have taken the file first, the sentence is *the server and the engine have not both taken
+    this configuration yet; send the call again*.
 - **stderr.** An applied repin says `mcp: reread: applied: <n> platforms repinned (<names>); the
   earlier descriptors are served to calls that name them for <s> seconds`, then the digest of the
   configuration in force. A refused one says `mcp: reread: refused: <reason>; nothing was changed`.

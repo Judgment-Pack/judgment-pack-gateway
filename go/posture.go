@@ -164,8 +164,11 @@ type postureInput struct {
 	// platformRereadVersion or later adds (platform_reread.go); nil adds none
 	configuration []postureLine
 	// front is mcp.signer's reach (ADR-0075 §4), which adds the front-reach
-	// line after listener-reach; nil adds none
-	front *frontReach
+	// line after listener-reach; nil adds none. frontConfiguration is the
+	// front-configuration line a serving signer with mcp.signer adds after
+	// it (ADR-0075 §6, front_drift.go); nil adds none
+	front              *frontReach
+	frontConfiguration []postureLine
 }
 
 // signingPosture is what posture reads of a key service's signer: the key
@@ -411,6 +414,7 @@ func hostPosture(in postureInput) postureReport {
 	// front-reach, where mcp.signer is configured, beside listener-reach
 	// (ADR-0075 §4)
 	lines = append(lines, frontReachLines(in.front)...)
+	lines = append(lines, in.frontConfiguration...)
 	for _, more := range [][]postureLine{
 		delegationLines(in.delegation, in.sources, in.reach != nil), writeRequestersLines(in.sources), callerScopesLine(in.callerScopes, in.sources, in.reach != nil),
 		readOnlyCredentialsLines(in.sources), delegatedScopesLines(in.sources), signingKeyLines(in.signing),

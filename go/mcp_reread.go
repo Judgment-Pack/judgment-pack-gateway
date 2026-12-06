@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -50,6 +51,9 @@ type mcpReread struct {
 	// refused
 	inForce configInForce
 	seen    string
+	// digestNow is inForce's digest, which each forward of the front's
+	// hop reads without mu (Gateway-Front-Configuration, front_drift.go)
+	digestNow atomic.Pointer[string]
 	// sources are the sources a start derives from the configuration in
 	// force (deriveSources), which a repin holds the file read again to
 	// as serve holds its own (repinHeld, ADR-0073 §3); overlap is its
@@ -87,6 +91,8 @@ func newMCPReread(cfg engineConfig, account func(name string) (int, string, erro
 	r.inForce = configInForce{doc: doc, digest: rereadDigest(cfg.document), platforms: platformsByName(cfg.platforms), bindings: cfg.bindings}
 	r.sources = deriveSources(cfg, cfg.bindings)
 	r.seen = r.inForce.digest
+	digest := r.inForce.digest
+	r.digestNow.Store(&digest)
 	return r
 }
 
@@ -239,6 +245,7 @@ func (s *mcpServer) rereadNow() {
 	s.mcpTable = table
 	s.tableMu.Unlock()
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms), bindings: bindings}
+	r.digestNow.Store(&digest)
 	r.sources = sources
 	if len(diff.repinned) > 0 {
 		s.reports.controlf("mcp: reread: applied: %d platforms repinned%s; the earlier descriptors are served to calls that name them for %d seconds; %s",

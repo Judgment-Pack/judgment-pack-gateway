@@ -241,7 +241,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 280 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 282 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -275,7 +275,11 @@ platform byte order, each signed again (`journal-entry-forged`, at ordinal 1). T
 `v3-journal-identity-keys-reread*` vectors are `v3-journal-holds` with a second operator entry, an
 identity key re-read's (ADR-0064's amendment): one applied, adding one key id and removing another
 (no finding, `journal-from`); and the same entry with its `added` out of byte order, signed again
-(`journal-entry-forged`, at ordinal 1). The `v3-journal-descriptor-repin` vector is
+(`journal-entry-forged`, at ordinal 1). The two `v3-journal-front-keys-reread*` vectors are
+`v3-journal-holds` with a second operator entry, a re-read of the MCP front's key file (ADR-0075
+section 6): one applied, adding one key id and removing another (no finding, `journal-from`); and
+the same entry refused with the caller identity key file's reason, which is not of its own set,
+signed again (`journal-entry-forged`, at ordinal 1). The `v3-journal-descriptor-repin` vector is
 `v3-journal-holds` with a second operator entry, a repin's (ADR-0073 §8), its pairs written by
 hand: one platform repinned from one snapshot and statement to another under the same binding,
 with `overlapSeconds` 300 (no finding, `journal-from`). They cover: a valid sealed version 3 session; an action receipt whose

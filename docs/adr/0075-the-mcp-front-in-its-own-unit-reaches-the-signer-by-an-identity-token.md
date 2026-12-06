@@ -253,20 +253,27 @@ default caller entry, which reaches every source of no scope identifier (`reachO
      `listenerReadTimeout`);
    - `IdleTimeout` 60 s and 64 KiB of header (`offLoopbackIdleTimeout`, `offLoopbackMaxHeaderBytes`;
      `listenerServer`, `go/serve.go`).
-2. **The start lease, the re-read's hold and the cap.** While the instance waits for the start
-   lease, the waiting answer (`go/handover.go`, section 8). Then the re-read's hold (`heldHandler`,
-   `go/platform_reread.go`), then the gateway-wide cap (`limitedHandler`, `go/limits_serve.go`), as
-   on the main listener (`handler`, `go/serve.go`). Each comes before the front's token check.
-   - `limitedHandler` passes `/publickey`, the key history and the admission routes by their path,
-     before any check (`limitExempt`). The second listener's handler is built without those
-     exemptions, since those routes are not served there. Every request on it is under the cap.
-3. **The front's token**, before the method, the path or any byte of the body is read. The cap's
-   slot is held across this check, as it is across the caller's token check (ADR-0057, decision 2).
+2. **The start lease and the re-read's hold.** While the instance waits for the start lease, the
+   waiting answer (`go/handover.go`, section 8), served with the bounds of step 1. Then the
+   re-read's hold (`heldHandler`, `go/platform_reread.go`), as on the main listener (`handler`,
+   `go/serve.go`).
+3. **The front's token**, before the method, the path or any byte of the body is read. *Amended by
+   PR C:* the check holds a slot of the listener's own pool, `frontListenerSlots` (64, the largest
+   `mcp.concurrency`, `go/front_listener.go`), taken before it and given back after it. A full pool
+   is answered `429` `limit_reached`, limit `gateway-in-flight`, and counted as unauthenticated.
+   The pool is bounded with or without `limits`, and a flood of refused front tokens takes none of
+   the main listener's slots of the gateway-wide cap. Sixty-four is enough for a front at its
+   largest concurrency to have each of its calls checked at once; the check reads no body and
+   calls nothing, so a slot is held for microseconds.
 4. **The route.** `POST /acquire` and `POST /seal`, and nothing else. Every other method or path is
    `404` with one fixed sentence: `/act`, `/posture`, `/registry`, `/publickey` and the witness's
    routes among them.
-5. **The route as it is today.** The caller's token (`authenticate`, `authenticateCall`, `401`),
-   the one-scope charge, `Gateway-Session`'s form, the body, and the acquisition.
+5. **The cap, then the route as it is today.** The gateway-wide cap (`limitedHandler`,
+   `go/limits_serve.go`) for every request that passed the front's token, built without the main
+   listener's exemptions by path (`limitExempt`), since those routes are not served there. Then the
+   caller's token (`authenticate`, `authenticateCall`, `401`), under the cap's slot as on the main
+   listener (ADR-0057, decision 2), the one-scope charge, `Gateway-Session`'s form, the body, and
+   the acquisition.
 
 **The answer.** A refused front token is answered `401` with one fixed sentence. The sentence
 names the header and repeats nothing of the token. The connection is closed after the answer. No
@@ -485,6 +492,12 @@ under the same rule and hold as ADR-0064 D14's re-read of the identity key file.
   set in force is kept, and the refusal is journaled as `identity-keys-reread`'s is.
 - Where `frontIdentity.keys` and `identity.keys` name one file, one change makes two entries, one
   of each body.
+- As built (PR C): the front's key file is one change of its own, as the identity key file is. A
+  re-read where it changed beside the configuration file, or beside a changed identity key file
+  that is another file, is refused (`reasonOneChange`), journaled under the body of each file that
+  changed, and nothing is swapped. A front-keys-reread body gives its own two reasons for a file
+  that does not load or fails the rule, and shares the others with `identity-keys-reread`
+  (`go/front_keys_reread.go`).
 
 **Drift is seen at the signer.** On each forward the front sends
 `Gateway-Front-Configuration: sha256:<hex>`, the digest of its configuration in force. The signer
@@ -497,8 +510,13 @@ with its own, and reports the result in two places.
   - `enforced` where the last forward named the configuration in force;
   - `partial`, with the seconds it has differed, where it did not;
   - `not-applicable` before the first forward, or without `mcp.signer`.
+  - Without `mcp.signer` no `front-configuration` line is written. (Amended with PR C, as for
+    `front-reach` in section 4: the record first said `not-applicable` there; as built, `/posture`
+    without `mcp.signer` is as before.) The line names no digest.
 
-A value out of form is reported as such in both places, and the call is served as any other.
+A value out of form is reported as such in both places, and the call is served as any other. The
+header is compared after the front's token is admitted, so only the front's forwards move the
+line (`go/front_drift.go`).
 
 **ADR-0073's window across units.** On one host the front and serve take a new file within one
 watcher interval of each other. Across units the gap is the time between the file's two deliveries
@@ -603,7 +621,9 @@ replica holds only its own.
   second listener is not analysed here (*What is not established*).
 - **The readiness line and the start lease.** The start binds `mcp.signer.listen` where it binds
   the main listener (`serveOn`), and names it on its readiness line. While an instance waits for
-  the start lease, both listeners give the waiting answer (`go/handover.go`).
+  the start lease, both listeners give the waiting answer (`go/handover.go`); the second gives it
+  with its own bounds of section 2, step 1 (#708). Where either bind fails, the other listener is
+  closed before the start ends.
 - **The `listener-reach` line** judges the main listener alone, as today. `front-reach` judges the
   second listener (section 4).
 
@@ -621,7 +641,11 @@ path, the URL the front reaches the signer at, fixed by the operator, never read
 `mcp.publicURL` stays accepted for `/acquire` as ADR-0069 says, and a client of a front without
 `mcp.publicURL` makes its proof for the URL the front reaches, as ADR-0069 already says, which is
 now `mcp.signer.url`. The `jti` memory, `htm`, `iat`, `ath`, the thumbprint and the signature are
-unchanged. The main listener is unchanged.
+unchanged.
+
+On the main listener, a proof whose `htu` is `mcp.signer.url` followed by the path is refused
+(#708, PR C): that URL names the second listener, and the main listener's own URL is built from a
+`Host` its sender may set to the signer url's host. The main listener is otherwise unchanged.
 
 Why not refuse the request's own URL there outright: a client of a front without `mcp.publicURL`
 has no other URL to name. Why not the `Host`-based form: it binds nothing on a listener whose
@@ -672,9 +696,11 @@ admits its holder to `mcp.signer.listen` for at most an hour plus twice the leew
   bounds it.
 
 **A party that reaches `mcp.signer.listen` without a front token** learns that the listener
-exists, gets a `401`, and sees its two codes. The gateway-wide slot is taken after the request's
-headers are read, so the header timeout is no part of how long it is held. The party holds the
-slot for the token check alone.
+exists, gets a `401`, and sees its two codes. It holds a slot of the listener's own pool (section
+2, step 3) for the token check alone, taken after the request's headers are read, so the header
+timeout is no part of how long it is held. It never holds a slot of the gateway-wide cap, which the
+main listener's callers keep; at most it fills the second listener's pool, refusing the front's
+forwards `429` while the flood lasts.
 
 **One listener or two.** One listener with the front's check would refuse the operators and
 workflows inside the signer's unit. One listener without it would let every caller get past the
@@ -777,7 +803,9 @@ Its tests:
   hour;
 - a passthrough header named after either reserved name, refused at load.
 
-**PR C, re-read and drift** (about 400 lines). It adds:
+**PR C, re-read and drift** (about 400 lines). It adds, with #708's carried items (the waiting
+answer's bounds, the main listener's `htu` refusal, the bind tests, the listener's own pool, and
+a token's `kid` and `alg` kept off the refusal line):
 
 - `front-keys-reread`: the watcher, the body, `gateway verify`, verify-ts and a corpus vector;
 - `Gateway-Front-Configuration`, its stderr lines, and the `front-configuration` posture line;

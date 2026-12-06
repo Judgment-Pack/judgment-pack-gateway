@@ -139,7 +139,7 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 			bound, err := bindFront(signer.listen)
 			switch {
 			case err == nil:
-				frontHop = serveWaiting(bound, r.every, logger(), true)
+				frontHop = serveWaitingFront(bound, r.every, logger())
 				fmt.Fprintf(r.said, "start: listening for the MCP front on %s; until this instance serves, every request is answered 503 with Retry-After %d\n", bound.Addr(), retryAfterOf(r.every))
 			case addressInUse(err):
 				fmt.Fprintf(r.said, "start: %s, mcp.signer.listen, is in use, as it is by an instance on this host that serves the database; this instance binds it once it holds the start lease\n", signer.listen)
@@ -295,6 +295,17 @@ type waitingFront struct {
 // serveWaiting serves the waiting answer on l, which it keeps open for the
 // service (handOver).
 func serveWaiting(l net.Listener, every time.Duration, log *refusalLogger, coded bool) *waitingFront {
+	return startWaiting(l, every, log, coded, false)
+}
+
+// serveWaitingFront is serveWaiting on mcp.signer.listen: coded, and with
+// the idle and header bounds of a listener off loopback on loopback too, as
+// frontServer serves it once the instance serves (ADR-0075 §2, #708).
+func serveWaitingFront(l net.Listener, every time.Duration, log *refusalLogger) *waitingFront {
+	return startWaiting(l, every, log, true, true)
+}
+
+func startWaiting(l net.Listener, every time.Duration, log *refusalLogger, coded, front bool) *waitingFront {
 	h := newHandoverListener(l)
 	retry := strconv.Itoa(retryAfterOf(every))
 	body := waitingBody
@@ -312,6 +323,10 @@ func serveWaiting(l net.Listener, every time.Duration, log *refusalLogger, coded
 		_, _ = w.Write(body)
 	})))
 	server.WriteTimeout = openRouteWriteTimeout
+	if front {
+		server.IdleTimeout = offLoopbackIdleTimeout
+		server.MaxHeaderBytes = offLoopbackMaxHeaderBytes
+	}
 	f := &waitingFront{listener: h, server: server, served: make(chan struct{})}
 	view := h.view()
 	go func() {
