@@ -394,7 +394,11 @@ func TestThePostgresSealOpenJudgesEachSessionByItsOwnScopesPayloads(t *testing.T
 	db.asOwner(t, "SELECT pg_catalog.set_config('gateway.scope', 'scope:scope-b', true)",
 		"UPDATE gateway.blobs SET data = pg_catalog.convert_to('not the payload', 'UTF8') WHERE scope = 'scope:scope-b' AND name = 'sha256:"+damaged+"'",
 		"INSERT INTO gateway.series (scope, name) VALUES ('scope:scope-b', 'bad/name')")
+	// the payload taken away as from a row from before schema version 13,
+	// which names it by its bytes alone: a receipt's payload column holds
+	// it by a foreign key (ADR-0072)
 	db.asOwner(t, "SELECT pg_catalog.set_config('gateway.scope', 'none', true)",
+		"UPDATE gateway.entries SET payload = NULL WHERE scope = 'none' AND payload = 'sha256:"+missing+"'",
 		"DELETE FROM gateway.blobs WHERE scope = 'none' AND name = 'sha256:"+missing+"'",
 		"UPDATE gateway.entries SET data = pg_catalog.convert_to('{not json', 'UTF8') WHERE scope = 'none' AND series = 't-none' AND name = '0'")
 	heads := sealOpenPgHeads(t, db, map[string]string{"p-a": "scope-a", "p-a-other": "scope-a"})
