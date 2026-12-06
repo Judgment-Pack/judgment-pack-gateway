@@ -1153,15 +1153,37 @@ func storeContinuedEntry(key *signingKey, continuation, oldJournal []byte, at st
 // bytes: what a rerun of the rotation holds a journal it finds to (ADR-0056
 // §5, "A rerun of store rotate").
 func continuedJournalHolds(data, continuation, oldJournal []byte, keys []reachedKey) bool {
+	e := continuedEntryOf(data, continuation, keys)
+	return e != nil && e.previousJournalBytes == int64(len(oldJournal)) && e.previousJournalDigest == journalDigest(oldJournal)
+}
+
+// continuedJournalNamesEarlier is whether data is the store-continued entry
+// continuedJournalHolds holds it to be, but for the old journal it names:
+// fewer bytes than oldJournal holds now, the ones it begins with. The old
+// store's journal took an entry after the rotation named it and before its
+// mark: a rotation cut off there, and a removal, a seal or a re-read run on
+// the old store before the rerun (#693). An entry naming any other journal
+// is not this.
+func continuedJournalNamesEarlier(data, continuation, oldJournal []byte, keys []reachedKey) bool {
+	e := continuedEntryOf(data, continuation, keys)
+	return e != nil && e.previousJournalBytes >= 0 && e.previousJournalBytes < int64(len(oldJournal)) &&
+		e.previousJournalDigest == journalDigest(oldJournal[:e.previousJournalBytes])
+}
+
+// continuedEntryOf is data's one entry where data is a store-continued entry
+// alone, loading under keys and naming continuation; nil otherwise.
+func continuedEntryOf(data, continuation []byte, keys []reachedKey) *journalEntry {
 	lines, torn := journalLines(data)
 	if len(lines) != 1 || torn != 0 {
-		return false
+		return nil
 	}
 	e, ok := loadJournalEntry(lines[0], operatorJournal, keys)
-	return ok && e.kind == "store-continued" && e.ordinal == 0 && !e.hasPrevious &&
-		e.registryFrom == 0 && e.removalFrom == 0 &&
-		e.continuation == journalDigest(bytes.TrimSuffix(continuation, []byte{'\n'})) &&
-		e.previousJournalBytes == int64(len(oldJournal)) && e.previousJournalDigest == journalDigest(oldJournal)
+	if !ok || e.kind != "store-continued" || e.ordinal != 0 || e.hasPrevious ||
+		e.registryFrom != 0 || e.removalFrom != 0 ||
+		e.continuation != journalDigest(bytes.TrimSuffix(continuation, []byte{'\n'})) {
+		return nil
+	}
+	return e
 }
 
 // journaledStore is whether a command on a store writes the operator

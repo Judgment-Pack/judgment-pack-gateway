@@ -1159,8 +1159,33 @@ Until it is written the old database is not marked, so keep every instance stopp
 again has marked it. The mark fails to write when the lease is lost first. If an instance starts on
 the old database before the run again, its registry grows past the one the continuation names. The
 run again is then refused (`it holds a registry`), and the new database must be dropped by the
-operator and made again empty before a rotation into it. A
-start on the old database reads the row before the start lease's rows and is refused by name,
+operator and made again empty before a rotation into it.
+
+**A rotation cut off before its mark.** A run stopped after the new database's transaction
+committed and before the mark leaves the old database unmarked: it still serves, and any command
+may write there. Rerun the rotation, into the same database, before anything else writes to the
+old one, and pause scheduled `gateway store retain` runs for the length of a rotation: a retain
+waits for a running rotation's lock, but nothing holds it between a run cut off and its rerun.
+Where something wrote there in between, the rerun is refused, nothing is changed in the new
+database and the old one is left unmarked, and every rerun into that database is refused alike:
+
+- an instance's seal grows the old registry past the one the continuation names (*the new
+  database: it holds a registry; its continuation names another registry; rotate into another
+  database, one that holds no registry; ...*);
+- a removal, a seal or a platform re-read appends an entry to the old operator journal past the
+  one the new database's `store-continued` entry names (*the old database's operator journal
+  changed after this rotation was cut off before its mark: ...*). A `store-continued` entry that
+  is wrong otherwise is refused as before, *its operator journal is not the store-continued entry
+  of this rotation*.
+
+To recover, rotate into another database that holds no registry, or drop the new one and make it
+again empty: the continuation and the `store-continued` entry then name the registry and the
+journal as they are, the removal's entry among them. Where the store is not journaled, a removal in
+between leaves no journal entry, and the rerun writes the mark; its removal records stay in the old
+database, and nothing in the new store names them. Nothing in a new store names an old store's
+removal records where neither is journaled, whether the rotation was cut off or not.
+
+A start on the old database reads the row before the start lease's rows and is refused by name,
 *the store was rotated away from (store-rotated:...)*; so is every command that takes the lease,
 `seal-open` and a second `store rotate` among them. `gateway store remove-scope`, which holds the
 lease's rows without taking a row, is refused by the same sentence, since a removal appended to
