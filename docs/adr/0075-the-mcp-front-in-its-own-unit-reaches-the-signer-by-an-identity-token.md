@@ -123,7 +123,8 @@ member a version does not have.
   - It is written in one spelling: lower case, and no default port.
   - The host is never a loopback IP literal or `localhost`, and never the main `listen` address
     (the rules at load, below). A name is resolved when the front dials, and the front's dialer
-    refuses a loopback address the name resolves to (section 3).
+    refuses a loopback address the name resolves to, and an address of the front's own host
+    (section 3).
 
   The front sends to `url + "/acquire"` or `url + "/seal"` in place of `"http://" + listen`
   (`newMCPServer`).
@@ -351,8 +352,10 @@ standard library never proxies. Once the signer is elsewhere, it would send both
 
 **The forward's dialer.** A `url` names no loopback host (section 1), but a DNS name can resolve
 to one. The front's dialer refuses to connect to a loopback address, whatever name it was resolved
-from. The refusal comes at dial, before any byte is sent, so nothing is forwarded. The caller gets
-a tool error saying that nothing was forwarded and the call did not run. Today's answer to a
+from. It refuses in the same way an address that one of its own host's interfaces holds: a front
+that shares the signer's network namespace could otherwise reach the signer by the unit's own
+address, and pass as a unit of its own. The refusal comes at dial, before any byte is sent, so
+nothing is forwarded. The caller gets a tool error saying that nothing was forwarded and the call did not run. Today's answer to a
 forward that fails, "the engine's answer did not arrive; the call may have run" (`runCall`), would
 be untrue here. The front's stderr names the category and never the address.
 
@@ -735,8 +738,8 @@ Its tests:
 - no token to be had: nothing forwarded, the tool error given, the seal tool answered the same way;
 - a refused front token drops the held token;
 - a proxy variable set and not used for the signer's hop;
-- a `url` name that resolves to a loopback address: the dial refused, nothing forwarded, and the
-  tool error given;
+- a `url` name that resolves to a loopback address, and one that resolves to an address of the
+  front's own host: the dial refused, nothing forwarded, and the tool error given;
 - a redirect not followed;
 - the reach check with an absent seed, accepted with `mcp.signer` and refused without it, and with
   a readable seed, refused;
@@ -770,7 +773,8 @@ admitted and one under the refused set's new key is not.
 11. a forward sent without the header when no token can be had;
 12. the re-read's refusal of a change to `mcp.signer` removed;
 13. the refusal of a loopback `url` at load removed;
-14. the dialer's refusal of a loopback address removed;
+14. the dialer's refusal of a loopback address removed, and, apart from it, its refusal of an
+    address of the front's own host;
 15. the check that `url` does not name the main `listen` removed;
 16. the front-token check applied on the main listener as well;
 17. `mcp.signer`'s requirement of `identity` removed;
