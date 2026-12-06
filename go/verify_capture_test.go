@@ -15,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -453,5 +454,82 @@ func TestVerifyCaptureSaysItsVerdictAsJSON(t *testing.T) {
 	}
 	if code, stdout, stderr := runVerifyCapture(t, append(args, "--json", "--json")...); code != 2 || stdout != "" || !strings.Contains(stderr, "--json is given twice") {
 		t.Fatalf("--json twice: %d %q %q", code, stdout, stderr)
+	}
+}
+
+// A snapshot or statement file that is there but cannot be read as a
+// regular file -- a directory, a file this user may not read -- is no
+// verdict (#699): exit 2 and nothing on standard output, with or without
+// --json, so a script tells a path it cannot read from a capture refused.
+// A file that is not there, or past its bound, is still refused, exit 1.
+func TestVerifyCaptureSaysAFileItCannotReadIsNoVerdict(t *testing.T) {
+	f := newCaptureFixture(t)
+	config := f.pinned(t)
+	directory := filepath.Join(f.dir, "capture")
+	unreadable := ""
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		unreadable = f.write(t, "unreadable.json", f.statement)
+		if err := os.Chmod(unreadable, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, which, snapshot, statement string
+	}{
+		{"a directory as the snapshot", "snapshot", directory, f.statementFile},
+		{"a directory as the statement", "statement", f.snapshotFile, directory},
+		{"a statement this user may not read", "statement", f.snapshotFile, unreadable},
+	} {
+		if c.statement == "" {
+			continue
+		}
+		for _, asJSON := range []bool{false, true} {
+			args := []string{"--config", config, "--source", "tickets/live", "--snapshot", c.snapshot, "--statement", c.statement}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			code, stdout, stderr := runVerifyCapture(t, args...)
+			if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "gateway verify-capture: the "+c.which+" file could not be read: ") || strings.Count(stderr, "\n") != 1 {
+				t.Fatalf("%s, json %v: %d %q %q", c.name, asJSON, code, stdout, stderr)
+			}
+		}
+	}
+	gone := filepath.Join(f.dir, "capture", "gone.json")
+	if code, _, stderr := runVerifyCapture(t, "--config", config, "--source", "tickets/live", "--snapshot", gone, "--statement", f.statementFile); code != 1 || !strings.Contains(stderr, "refused, snapshot-missing") {
+		t.Fatalf("a snapshot that is not there: %d %q", code, stderr)
+	}
+}
+
+// The configured key is signingPublicKey where the configuration pins it
+// beside signingKeyVersion (ADR-0050), not the seed's (#699): a statement
+// it signed verifies, and the seed's own statement is refused as
+// statement-signature, with nothing asked of a key service.
+func TestVerifyCaptureHoldsTheStatementToAPinnedPublicKey(t *testing.T) {
+	f := newCaptureFixture(t)
+	one := ksKey("one")
+	signing := `"signingKeyVersion":"` + ksVersion1 + `","signingPublicKey":"` + hex.EncodeToString(one.Public().(ed25519.PublicKey)) + `",`
+	pinnedTo := func(statement []byte) string {
+		path := f.config(t, "", digestOf(string(f.snapshot)), digestOf(string(statement)))
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := strings.Replace(strings.Replace(string(text), `"engineVersion":"24"`, `"engineVersion":"`+keyServiceSignerVersion+`"`, 1), `"authority":"gateway:test",`, `"authority":"gateway:test",`+signing, 1)
+		if changed == string(text) || !strings.Contains(changed, signing) {
+			t.Fatal("the configuration was not changed")
+		}
+		if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	hand := f.handStatement(t, one, nil)
+	code, stdout, stderr := runVerifyCapture(t, "--config", pinnedTo(hand), "--source", "tickets/live", "--snapshot", f.snapshotFile, "--statement", f.write(t, "pinned-key.json", hand))
+	if code != 0 || stdout != "verified: source tickets/live, snapshot "+digestOf(string(f.snapshot))+", statement "+digestOf(string(hand))+"\n" || stderr != "" {
+		t.Fatalf("a statement the pinned key signed: %d %q %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = runVerifyCapture(t, "--config", pinnedTo(f.statement), "--source", "tickets/live", "--snapshot", f.snapshotFile, "--statement", f.statementFile)
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "gateway verify-capture: refused, statement-signature (descriptor-provenance-mismatch): ") {
+		t.Fatalf("the seed's statement under a pinned key: %d %q %q", code, stdout, stderr)
 	}
 }

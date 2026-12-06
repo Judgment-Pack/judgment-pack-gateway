@@ -3504,9 +3504,21 @@ func readBoundedFrom(file io.Reader, path string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > limit {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
+		return nil, pastBoundError{path: path, limit: limit}
 	}
 	return data, nil
+}
+
+// pastBoundError is readBounded's refusal of bytes past the bound asked,
+// told apart from a read that failed by its type alone: its text is the
+// one it has always been.
+type pastBoundError struct {
+	path  string
+	limit int
+}
+
+func (e pastBoundError) Error() string {
+	return fmt.Sprintf("%s is larger than %d bytes", e.path, e.limit)
 }
 
 // loaderVariable reports whether a dynamic loader honours the variable when
