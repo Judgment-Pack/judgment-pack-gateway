@@ -284,11 +284,13 @@ func TestTheMainListenerIgnoresTheFrontsHeader(t *testing.T) {
 	}
 }
 
-// The second listener holds every request to the gateway-wide cap: the
-// routes the main listener passes by their path are no exception there.
-// With the cap full they are answered 429 on it while the main listener
-// serves /publickey; with room, 401 with no front token, each counted as
-// unauthenticated.
+// The second listener holds every request it routes to the gateway-wide
+// cap, after the front's token: the routes the main listener passes by
+// their path are no exception there. With the cap full a forward with the
+// front's token is answered 429 on it while the main listener serves
+// /publickey; a request with no front token is answered 401 whatever the
+// cap, each counted as unauthenticated, its check under the listener's own
+// pool and never the cap's (#708).
 func TestTheFrontListenerHoldsEveryRequestUnderTheCap(t *testing.T) {
 	f := newFrontFixture(t, nil)
 	limiter, err := newRequestLimiter((&fakeLimitClock{}).clock(), 1, map[string]limitEntry{})
@@ -305,23 +307,113 @@ func TestTheFrontListenerHoldsEveryRequestUnderTheCap(t *testing.T) {
 	if refused != nil {
 		t.Fatal(refused)
 	}
-	for _, path := range paths {
-		if status, _, body := hopSend(t, front, http.MethodGet, path, nil, ""); status != http.StatusTooManyRequests {
-			t.Errorf("%s with the cap full: %d %v", path, status, body)
-		}
+	withFront := map[string][]string{frontAuthorizationHeader: {"Bearer " + f.frontToken}}
+	if status, _, body := hopSend(t, front, http.MethodPost, "/acquire", withFront, unknownSourceBody); status != http.StatusTooManyRequests || body["limit"] != limitGatewayInFlight {
+		t.Errorf("a forward with the cap full: %d %v", status, body)
 	}
 	if status, _, _ := hopSend(t, main, http.MethodGet, "/publickey", nil, ""); status != http.StatusOK {
 		t.Fatalf("the main listener's /publickey with the cap full: %d", status)
 	}
-	held.release()
 	before := limiter.unauthenticatedRefusals()
+	for _, path := range paths {
+		if status, _, body := hopSend(t, front, http.MethodGet, path, nil, ""); status != http.StatusUnauthorized || body["code"] != codeFrontIdentityMissing {
+			t.Errorf("%s with the cap full: %d %v", path, status, body)
+		}
+	}
+	held.release()
 	for _, path := range paths {
 		if status, _, body := hopSend(t, front, http.MethodGet, path, nil, ""); status != http.StatusUnauthorized || body["code"] != codeFrontIdentityMissing {
 			t.Errorf("%s: %d %v", path, status, body)
 		}
 	}
-	if got := limiter.unauthenticatedRefusals() - before; got != int64(len(paths)) {
+	if got := limiter.unauthenticatedRefusals() - before; got != int64(2*len(paths)) {
 		t.Fatalf("%d counted as unauthenticated", got)
+	}
+	if n := f.g.frontHeld.Load(); n != 0 {
+		t.Fatalf("%d of the listener's own slots still held", n)
+	}
+}
+
+// mcp.signer.listen holds each front-token check to a pool of its own
+// (#708): with it full a request there is answered 429 gateway-in-flight
+// and counted as unauthenticated, with no limits configured too, while the
+// main listener's callers keep every slot of the gateway-wide cap; a slot
+// is given back once the check ends, admitted or refused.
+func TestTheFrontListenersOwnPoolBoundsItsTokenChecks(t *testing.T) {
+	for _, limits := range []bool{false, true} {
+		f := newFrontFixture(t, nil)
+		if limits {
+			limiter, err := newRequestLimiter((&fakeLimitClock{}).clock(), 1, map[string]limitEntry{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.g.limiter = limiter
+		}
+		front := httptest.NewServer(f.g.frontHandler(f.g.routes()))
+		withFront := map[string][]string{frontAuthorizationHeader: {"Bearer " + f.frontToken}}
+		f.g.frontHeld.Store(frontListenerSlots)
+		before := f.g.limiter.unauthenticatedRefusals()
+		for _, headers := range []map[string][]string{nil, withFront} {
+			if status, _, body := hopSend(t, front, http.MethodPost, "/acquire", headers, unknownSourceBody); status != http.StatusTooManyRequests || body["limit"] != limitGatewayInFlight {
+				t.Errorf("limits %v: with the pool full: %d %v", limits, status, body)
+			}
+		}
+		if limits {
+			if got := f.g.limiter.unauthenticatedRefusals() - before; got != 2 {
+				t.Errorf("%d counted as unauthenticated", got)
+			}
+			// the gateway-wide cap's one slot is the main listener's
+			pass, refused := f.g.limiter.enter()
+			if refused != nil {
+				t.Fatalf("the pool full took the cap's slot: %v", refused)
+			}
+			pass.release()
+		}
+		f.g.frontHeld.Store(frontListenerSlots - 1)
+		if status, _, body := hopSend(t, front, http.MethodPost, "/acquire", nil, unknownSourceBody); status != http.StatusUnauthorized || body["code"] != codeFrontIdentityMissing {
+			t.Errorf("limits %v: with a slot free, no front token: %d %v", limits, status, body)
+		}
+		if status, _, body := hopSend(t, front, http.MethodPost, "/acquire", withFront, unknownSourceBody); status != http.StatusUnauthorized || body["code"] == codeFrontIdentityRefused || body["code"] == codeFrontIdentityMissing {
+			t.Errorf("limits %v: with a slot free, the front's token: %d %v", limits, status, body)
+		}
+		if n := f.g.frontHeld.Load(); n != frontListenerSlots-1 {
+			t.Errorf("limits %v: %d slots held after the checks", limits, n)
+		}
+		front.Close()
+	}
+}
+
+// The signer's line on a refused front token names a fixed category of
+// what failed and quotes nothing of the token: neither its kid nor its alg
+// (#708).
+func TestTheFrontTokenLineQuotesNothingOfTheToken(t *testing.T) {
+	f := newFrontFixture(t, nil)
+	said := &syncBuffer{}
+	f.g.reportsOut = said
+	now := time.Now()
+	for _, c := range []struct {
+		header map[string]any
+		says   string
+	}{
+		{map[string]any{"kid": "kid-quoted-nowhere"}, "the token's kid is not in the front's key set"},
+		{map[string]any{"alg": "RS512"}, "the token's alg is not its key's"},
+	} {
+		token := f.issuer.mint(t, "ec-1", c.header, frontClaims(now))
+		if status, _, _ := hopSend(t, f.front, http.MethodPost, "/acquire", map[string][]string{frontAuthorizationHeader: {"Bearer " + token}}, ""); status != http.StatusUnauthorized {
+			t.Fatalf("%v: %d", c.header, status)
+		}
+		if !f.g.reports.flush(5 * time.Second) {
+			t.Fatal("the diagnostics were not delivered")
+		}
+		line := said.String()
+		if !strings.Contains(line, "a request's front token refused ("+codeFrontIdentityRefused+"): "+c.says) {
+			t.Fatalf("%v: %q", c.header, line)
+		}
+		for _, quoted := range []string{"kid-quoted-nowhere", "RS512", "ec-1", "ES256"} {
+			if strings.Contains(line, quoted) {
+				t.Fatalf("the line quotes %s: %q", quoted, line)
+			}
+		}
 	}
 }
 
@@ -629,5 +721,48 @@ func TestTheMCPSignerLoadRules(t *testing.T) {
 		if _, err := parseEngineConfig([]byte(text)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// On the main listener a delegated proof whose htu is mcp.signer.url and
+// the route is refused, whatever Host its sender names (#708): that URL is
+// the second listener's. Without mcp.signer it is served as before, and
+// the main listener's own URL is served throughout.
+func TestTheMainListenerRefusesAProofForTheSignerURL(t *testing.T) {
+	h := newDelegationHarness(t, false)
+	cred := h.credential(t, statement(t, nil))
+	post := func(session string) int {
+		req, err := http.NewRequest(http.MethodPost, h.server.URL+"/acquire", strings.NewReader(h.acquireBody(session, "query")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = strings.TrimPrefix(signerURLT, "https://")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "DPoP "+cred)
+		req.Header.Set("DPoP", h.proof(t, "/acquire", cred, nil, map[string]any{"htu": signerURLT + "/acquire"}))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := post("u1"); status != http.StatusOK {
+		t.Fatalf("without mcp.signer: %d", status)
+	}
+	u, ok := parseSignerURL(signerURLT)
+	if !ok {
+		t.Fatal("the url does not parse")
+	}
+	wireFrontURL(h.g.delegation, &mcpConfig{publicURL: h.g.delegation.frontURL, signer: &mcpSignerConfig{url: u}})
+	started := h.g.started.Load()
+	if status := post("u2"); status != http.StatusUnauthorized {
+		t.Fatalf("mcp.signer.url on the main listener: %d", status)
+	}
+	if h.g.started.Load() != started {
+		t.Fatal("a refused proof started a source")
+	}
+	if status, _ := h.present(t, "/acquire", h.acquireBody("u3", "query"), cred); status != http.StatusOK {
+		t.Fatalf("the main listener's own URL: %d", status)
 	}
 }

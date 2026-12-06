@@ -64,6 +64,10 @@ type delegationService struct {
 	// /acquire's own URL, every other claim and the one jti memory
 	// unchanged; "" when none is configured.
 	frontURL string
+	// signerURL is mcp.signer.url (ADR-0075 §8a): a proof whose htu names
+	// it and the route is the second listener's, and is refused on the
+	// main listener whatever Host its sender names; "" without mcp.signer.
+	signerURL string
 
 	mu          sync.Mutex
 	credentials map[string]*boundCredential // by the digest of the token
@@ -462,6 +466,11 @@ func (d *delegationService) verifyProof(r *http.Request, token, jkt string, t ti
 	// proof's htu on the second listener")
 	if at, onFront := frontListenerURL(r); onFront {
 		own = htu == at+r.URL.Path
+	} else if d.signerURL != "" && htu == d.signerURL+r.URL.Path {
+		// on the main listener a proof made for the second listener's URL
+		// is not the request's own, though its sender set the Host to the
+		// url's host (#708)
+		own = false
 	}
 	// the MCP server's URL, where one is configured, for /acquire alone:
 	// the request the server relays a delegated call's proof to (ADR-0069)

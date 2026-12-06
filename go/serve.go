@@ -375,6 +375,9 @@ type gatewayService struct {
 	// nil without mcp.signer
 	frontReach    *frontReach
 	frontListener net.Listener
+	// frontHeld is mcp.signer.listen's own pool of slots in use, each
+	// across one front-token check (frontListenerSlots, #708)
+	frontHeld atomic.Int64
 	// answerCodes is whether a refusal of the call routes that carries no
 	// code is answered with its code of the closed table, from
 	// refusalLogVersion (ADR-0074 §7); off, every answer is byte for byte

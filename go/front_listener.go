@@ -474,7 +474,7 @@ func (f *frontIdentity) admit(values []string, now time.Time) (missing bool, err
 	}
 	who, err := verifyToken(token, f.verifier, now)
 	if err != nil {
-		return false, err
+		return false, errors.New(frontVerifyCategory(err))
 	}
 	if who.subject != f.subject {
 		return false, errors.New("the token's sub is not frontIdentity.subject")
@@ -494,6 +494,30 @@ func (f *frontIdentity) admit(values []string, now time.Time) (missing bool, err
 		return false, errors.New("the token's lifetime, exp less iat, is over an hour")
 	}
 	return false, nil
+}
+
+// frontVerifyCategory is the fixed category of a front token verifyToken
+// refused, for the signer's stderr alone (#708): it names the check that
+// failed and quotes nothing the token carries, its kid and alg among them.
+func frontVerifyCategory(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, "token is signed by key "):
+		return "the token's kid is not in the front's key set"
+	case strings.HasPrefix(msg, "token says alg "):
+		return "the token's alg is not its key's"
+	case msg == "token signature does not verify":
+		return "the token's signature does not verify"
+	case msg == "token is not from the configured issuer":
+		return "the token's iss is not frontIdentity.issuer"
+	case errors.Is(err, errNotEngineAudience):
+		return "the token's aud does not name the front's audience"
+	case msg == "token has expired":
+		return "the token has expired"
+	case msg == "token is not yet valid":
+		return "the token is not yet valid"
+	}
+	return "the token, its header or its claims are not of a token's form"
 }
 
 // frontTokenTimes is a verified token's iat, whether it is present as an
@@ -567,27 +591,45 @@ func frontHopRefusalRoute(r *http.Request) (string, bool) {
 	return "", true
 }
 
-// frontHandler is mcp.signer.listen's handler (ADR-0075 §2), in the order
-// of its checks: the re-read's hold and the gateway-wide cap, with no route
-// passed by its path, since none of those is served here; the front's
-// token, before the method, the path or any byte of the body is read; the
-// two routes; and then routes, as on the main listener. The refusal line
-// of each refusal is written outside them all.
+// frontHandler is mcp.signer.listen's handler (ADR-0075 §2, as amended
+// for #708), in the order of its checks: the re-read's hold; a slot of the
+// listener's own pool, held across the front's token check alone, which
+// comes before the method, the path or any byte of the body is read; the
+// two routes; the gateway-wide cap, with no route passed by its path,
+// since none of those is served here; and then routes, as on the main
+// listener. The refusal line of each refusal is written outside them all.
 func (g *gatewayService) frontHandler(routes http.Handler) http.Handler {
-	return refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.capHandler(g.frontAdmit(routes), false)))
+	return refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false))))
 }
 
-// frontAdmit is the front's token check and the allowlist of routes. A
-// refused token is counted as unauthenticated and journaled nowhere: it
-// comes before any caller and any scope. The gateway-wide slot is held
-// across it, as across a caller's token check.
+// frontListenerSlots is how many requests mcp.signer.listen holds in its
+// front-token check at once (#708): a pool of the listener's own, apart
+// from the gateway-wide cap, so that a flood of tokens refused there takes
+// none of the slots the main listener's callers use, and bounded whether
+// limits is configured or not. It is the largest mcp.concurrency, so one
+// front's forwards at their bound never fill it; a slot is held across the
+// token check alone, which reads no body and runs no source.
+const frontListenerSlots = 64
+
+// frontAdmit is the front's token check, under a slot of the listener's
+// own pool, and the allowlist of routes. A request the pool is full for is
+// refused 429 gateway-in-flight, and a refused token 401; each is counted
+// as unauthenticated and journaled nowhere: it comes before any caller and
+// any scope.
 func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 	var front *frontIdentity
 	if g.identity != nil {
 		front = g.identity.front
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if missing, err := front.admit(r.Header.Values(frontAuthorizationHeader), time.Now()); err != nil {
+		if !takeSlot(&g.frontHeld, frontListenerSlots) {
+			g.limiter.noteUnauthenticated()
+			writeLimitRefusal(w, limitFull(limitGatewayInFlight), "")
+			return
+		}
+		missing, err := front.admit(r.Header.Values(frontAuthorizationHeader), time.Now())
+		g.frontHeld.Add(-1)
+		if err != nil {
 			code := codeFrontIdentityRefused
 			if missing {
 				code = codeFrontIdentityMissing
