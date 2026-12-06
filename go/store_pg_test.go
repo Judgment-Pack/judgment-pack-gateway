@@ -1537,6 +1537,7 @@ func pgGrantsOfVersion(t *testing.T, grants []byte, version int) []byte {
 		{9, ", gateway.session_labels"},
 		{10, ", gateway.journal_records"},
 		{11, "\n    EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.limit_rates TO %I', runtime);"},
+		{13, ", gateway.entry_citations, gateway.capture_pins"},
 	} {
 		if version >= later.version {
 			continue

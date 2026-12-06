@@ -258,6 +258,10 @@ type pgScopeRows struct {
 	// namespace (schema version 9, ADR-0051), removed with its sessions or,
 	// where it holds none, alone
 	labels int64
+	// citations are the rows of gateway.entry_citations of the scope's
+	// receipts, and pins those of gateway.capture_pins of its captures
+	// (schema version 13, ADR-0072), each removed before the rows it names
+	citations, pins int64
 }
 
 // none is whether the scope holds no session and no row of one; its labels
@@ -465,7 +469,7 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		for _, d := range []struct {
 			table string
 			want  int64
-		}{{"entries", held.entries}, {"series_holders", held.takeUps}, {"series", int64(len(held.series))}, {"blobs", held.blobs}, {"documents", held.documents}} {
+		}{{"entry_citations", held.citations}, {"entries", held.entries}, {"series_holders", held.takeUps}, {"series", int64(len(held.series))}, {"capture_pins", held.pins}, {"blobs", held.blobs}, {"documents", held.documents}} {
 			done, err := c.exec(`DELETE FROM gateway.`+d.table+` WHERE scope = $1`, row)
 			if err != nil {
 				return failed(err)
@@ -585,7 +589,8 @@ func pgSeriesSalt(tx pgTx, row, session string) (string, error) {
 }
 
 // pgScopeHeld reads, with gateway.scope set to row, the scope's series and
-// how many entries, blobs and documents it holds.
+// how many entries, blobs and documents it holds, and the rows of each that
+// go with them.
 func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 	var h pgScopeRows
 	series, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1 ORDER BY name`, row)
@@ -599,14 +604,16 @@ func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 		(SELECT count(*) FROM gateway.blobs WHERE scope = $1),
 		(SELECT count(*) FROM gateway.documents WHERE scope = $1),
 		(SELECT count(*) FROM gateway.series_holders WHERE scope = $1),
-		(SELECT count(*) FROM gateway.session_labels WHERE scope = $1)`, row)
+		(SELECT count(*) FROM gateway.session_labels WHERE scope = $1),
+		(SELECT count(*) FROM gateway.entry_citations WHERE scope = $1),
+		(SELECT count(*) FROM gateway.capture_pins WHERE scope = $1)`, row)
 	if err != nil {
 		return h, err
 	}
 	if len(counts.rows) != 1 {
 		return h, errors.New("store: the scope's rows did not count")
 	}
-	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels} {
+	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels, &h.citations, &h.pins} {
 		v, ok := pgInt8(counts.rows[0][i])
 		if !ok {
 			return h, errors.New("store: the scope's rows did not count")
