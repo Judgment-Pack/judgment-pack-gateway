@@ -76,6 +76,8 @@ One migration, `0013_held_references.sql`:
   cites. The reference to the entry is checked at the commit, so the citation rows are inserted
   before the entry (§2). The reference is by the session's name alone, which is one across scopes, so an action of
   no scope holds a scoped session it cites; a foreign key's check is not subject to row security.
+  An index on `cited` serves the key's check when a session's row is removed, and retain's
+  question of whether a receipt cites a session it removes.
 - `gateway.capture_pins (scope, blob)`, primary key, and
   `FOREIGN KEY (scope, blob) REFERENCES gateway.blobs (scope, name)`: the snapshot and the
   statement of each descriptor capture.
@@ -121,20 +123,35 @@ refusals of `chooseRetained` and the records it signs. It changes in four places
 
 1. **No instance is held.** `pgHoldEveryInstance` and the start lease's lock are not taken. Retain
    runs whether or not a lease row is live, in both `instances` modes, and a start is not kept
-   waiting by it. `store remove-scope`, `store migrate` and the rotations are unchanged.
+   waiting by it. `store remove-scope`, `store migrate` and `store rotate-key` are unchanged.
+   `store rotate` holds the migration's lock on the old database for its run: at session level,
+   on a connection of its own, from before it reads the old registry and operator journal until
+   its mark is committed, which it commits on that connection; a lock another command holds
+   refuses it before anything is sealed. The start lease kept retain out of a rotation while
+   retain held every instance; it no longer does, and a removal committed between the
+   rotation's read and its mark would be in the old database past what the continuation and the
+   `store-continued` entry name. With the lock, a removal commits before the rotation reads, or
+   takes the lock once the mark is committed and is refused as rotated (`pgRefuseRotated`, which
+   each run of retain reads after it has the lock).
 2. **The sessions first.** Before the scan for citing receipts, it holds the `gateway.series` row
    of every session it removes, `FOR UPDATE`, in name order. A write citing one of them, or a
    take-up of one, waits from then on, and fails once the removal commits. A write that held one
    first is committed before retain's hold is granted, so the scan that follows reads its
    receipt and refuses, as today. The scan is unchanged, and reads `entry_citations` as well.
+   Every removed session's citation rows are deleted before any session's row, since a receipt
+   of one removed session may cite another.
 3. **The payloads last.** It collects the digests the removed sessions' receipts name, and removes
    the payloads after every session's rows, immediately before the journal's entry and the
-   commit, in `(scope, name)` order. For each it holds the blob's row `FOR UPDATE`, then keeps it
-   where any of these names it: a receipt left in its scope (`entries.payload`, and the bytes of
-   a row from before), a document of its scope, a `capture_pins` row, or, for a capture from
-   before version 13, `operationDescriptors` or `descriptorStatements` of the configuration it
-   was given. Only then is it deleted. A payload's row is held for the transaction's last
-   moments alone, so a write that names it waits briefly.
+   commit, in two passes. The first holds no payload's row: it keeps every payload whose name the
+   bytes of a receipt left in its scope spell. A row from before version 13 does not change, and
+   every write since that retains a payload names it in `entries.payload`, so what this pass
+   keeps stays kept, and the byte scan, the long read, holds nothing while it reads. The second,
+   in `(scope, name)` order, holds each payload's row left `FOR UPDATE`, then keeps it where any
+   of these names it still: a receipt left in its scope by `entries.payload` (indexed), a
+   `capture_pins` row, a document of its scope, or, for a capture from before version 13,
+   `operationDescriptors` or `descriptorStatements` of the configuration it was given. Only then
+   is it deleted. A payload's row is held for the transaction's last moments alone, so a write
+   that names it waits briefly.
 4. **A run that lost a race is run again.** A deadlock, a unique violation on the journal's
    ordinal, and `the operator journal changed while the call ran` roll the transaction back with
    nothing removed, and retain runs it again, three times in all, as a re-read's entry does.
@@ -173,6 +190,9 @@ after that read is `open` to this run and is refused by name; the next run takes
   the removal is refused instead, a write that waited past its own bound failed for nothing.
 - Bad, because `store retain` no longer refuses beside a live instance: an operator who relied on
   the refusal as a guard no longer has it.
+- Neutral, because `/act` is not served on this kind today (it answers 501): no
+  `entry_citations` row is written, and an action failing after its source ran for a removed
+  citation is not reachable, until it is served.
 - Revisit when an action failing after its source for a removed citation is seen in practice: a
   hold recorded before the source runs (a row naming the instance and the cited session, which
   retain refuses on) closes it, at the cost of a write before every citing action.
@@ -193,4 +213,10 @@ after that read is `open` to this run and is refused by name; the next run takes
   - a capture from before version 13 is kept by the configuration's pin, and pinned by the next
     start;
   - a journal entry inserted by an instance during the removal: retain runs again and succeeds;
+  - a removal started while a rotation is between its read and its mark waits and is refused as
+    rotated; a rotation started while a removal holds the lock is refused, and once the removal
+    commits, the rotation's `store-continued` entry names the journal with its entry;
+  - a payload named by a receipt committed between the two passes is kept by the held re-check
+    of `entries.payload`, in the one run;
+  - two sessions removed together, one citing the other, are removed;
   - each safeguard above removed in turn makes its test fail.

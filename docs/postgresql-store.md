@@ -329,7 +329,9 @@ instances ("Retention by acknowledgment"):
   receipt's scope, referencing `gateway.blobs`. A write whose source keeps no payload names none,
   and every row from before this version names none: no row is backfilled.
 - `gateway.entry_citations`, a row for each session a receipt cites, referencing the receipt
-  (checked at the commit) and the cited session's `gateway.series` row.
+  (checked at the commit) and the cited session's `gateway.series` row, indexed by the cited
+  session. `/act`, the write that cites, is not served on this kind yet, so no row is written
+  until it is.
 - `gateway.capture_pins`, a row for each blob of a descriptor capture ("Descriptor captures"),
   referencing it in its scope's rows.
 
@@ -1113,6 +1115,14 @@ It is refused, with exit status 1, by name:
 
 - while any instance's start lease on the old database is live (`start-lease-held: …; stop the
   gateway, then rotate`). Nothing is sealed, and the new database is not migrated.
+- while another command holds the migration's lock on the old database (*the migration's lock on
+  the database is held: gateway store migrate, retain, remove-scope or rotate-key is running
+  there; wait for it to end, then rotate*). `gateway store retain` runs beside the instances and
+  holds no lease, so the rotation takes that lock, at session level on a connection of its own,
+  before it reads the old registry and journal, and holds it until its mark is committed on that
+  connection: a removal then commits before the rotation reads, and the continuation and the
+  `store-continued` entry name it, or waits for the mark and is refused as rotated. Nothing is
+  sealed, and the new database is not migrated.
 - when the new database cannot be migrated, or holds a store: a registry (`it holds a registry`),
   a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded among
   them (`it holds rows of a store`). The old database itself, or a database a rotation already
@@ -1271,15 +1281,18 @@ writes take them:
   before retain's hold is granted, and retain reads its receipt, and its `gateway.entry_citations`
   rows, and refuses by name, as before.
 - **Then the rows.** For each session it deletes the session's label (schema version 9), first,
-  then its citation rows, its receipts, its holders and its row.
-- **The payloads last.** Immediately before its journal entry and its commit, in (scope, name)
-  order, it holds the row of each payload a removed receipt named, and removes it only where
-  nothing names it: no receipt left in its scope (by `gateway.entries.payload`, or by the bytes of
-  a row from before version 13), no document of its scope, no `gateway.capture_pins` row, and,
-  for a capture from before version 13, neither `operationDescriptors` nor `descriptorStatements`
-  of the configuration it was given ("Descriptor captures"). A receipt write naming a payload a
-  removal took fails its key's check, retains the payload again and is written again, twice at
-  most.
+  then its citation rows; once every removed session's citations are gone, its receipts, its
+  holders and its row, so a removed session may cite another removed with it.
+- **The payloads last.** Immediately before its journal entry and its commit, in two passes. The
+  first holds nothing, and keeps each payload a removed receipt named whose name the bytes of a
+  receipt left in its scope spell. The second, in (scope, name) order, holds the row of each
+  payload left and removes it only where nothing names it still: no receipt left in its scope by
+  `gateway.entries.payload`, no `gateway.capture_pins` row, no document of its scope, and, for a
+  capture from before version 13, neither `operationDescriptors` nor `descriptorStatements` of the
+  configuration it was given ("Descriptor captures"). A row from before version 13 does not
+  change, and every write since that retains a payload names it in `gateway.entries.payload`, so
+  the byte scan holds no row while it reads. A receipt write naming a payload a removal took fails
+  its key's check, retains the payload again and is written again, twice at most.
 - **A run that lost a race** -- a deadlock, the journal's next ordinal taken, or *the operator
   journal changed while the call ran* -- rolls back with nothing removed and runs again, three
   times in all, each run reading the journal, then the registry and the removal records, afresh.
@@ -1289,7 +1302,9 @@ removed only where the registry it read holds its seal; one sealed after is open
 refused by name. A session of no scope identifier is refused: it goes only with its whole
 database. A database rotated away from is refused by the rotation's sentence, *the store was
 rotated away from (store-rotated:...)*, since a removal appended to its registry would break the
-link the new store names. The run-time role's privileges do not change.
+link the new store names. A rotation holds the migration's lock on the old database for its
+run, so a removal commits before the rotation reads the old database, or waits and is refused so
+("Rotating the store"). The run-time role's privileges do not change.
 
 ## Session labels
 
