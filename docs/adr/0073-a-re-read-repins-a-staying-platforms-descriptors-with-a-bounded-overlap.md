@@ -226,7 +226,8 @@ either kind. An append that fails refuses the repin. A refused repin's entry is 
 effort with `repinned` empty. The entry is bounded at 4096 bytes: about six platforms; a larger
 one is refused `the entry would pass 4096 bytes: repin fewer platforms per re-read`.
 
-`gateway verify` and verify-ts read the body: its members, each of its form, and its order. It
+`gateway verify` and verify-ts read the body: its members, each of its form, and its order, and
+`repinned` empty exactly where `outcome` is `"refused"` (gateway #702). It
 names no record range, so it adds no finding. A corpus vector carries it. A verifier from before
 this version reads the kind as one it does not know, as it would have read `platform-reread`
 before version 53.

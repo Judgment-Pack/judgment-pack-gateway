@@ -538,7 +538,8 @@ func TestBelowVersion55NothingIsRepinned(t *testing.T) {
 }
 
 // The descriptor-repin body loads by its members, each of its form, and its
-// order; a reason given exactly where the repin was refused.
+// order; a reason given exactly where the repin was refused, and repinned
+// empty exactly there (#702).
 func TestTheDescriptorRepinBodyIsReadByItsForm(t *testing.T) {
 	from := descriptorProvenance{snapshot: "sha256:" + strings.Repeat("1", 64), statement: "sha256:" + strings.Repeat("2", 64), binding: "tickets@sha256:" + strings.Repeat("3", 64)}
 	to := descriptorProvenance{snapshot: "sha256:" + strings.Repeat("4", 64), statement: "sha256:" + strings.Repeat("5", 64), binding: from.binding}
@@ -563,6 +564,10 @@ func TestTheDescriptorRepinBodyIsReadByItsForm(t *testing.T) {
 			return descriptorRepinBody(rereadApplied, entry("a"), 300, digest, reasonRepinCapture)
 		}, false},
 		{"no reason on a refused repin", func() *vObject { return descriptorRepinBody(rereadRefused, nil, 300, digest, "") }, false},
+		{"a refused repin naming a platform", func() *vObject {
+			return descriptorRepinBody(rereadRefused, entry("a"), 300, digest, reasonRepinCapture)
+		}, false},
+		{"an applied repin naming none", func() *vObject { return descriptorRepinBody(rereadApplied, nil, 300, digest, "") }, false},
 		{"a reason not of the set", func() *vObject { return descriptorRepinBody(rereadRefused, nil, 300, digest, reasonChanged) }, false},
 		{"out of order", func() *vObject { return descriptorRepinBody(rereadApplied, entry("b", "a"), 300, digest, "") }, false},
 		{"a name twice", func() *vObject { return descriptorRepinBody(rereadApplied, entry("a", "a"), 300, digest, "") }, false},
