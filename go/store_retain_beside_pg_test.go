@@ -196,6 +196,51 @@ func setHook[F any](t *testing.T, hook *F, fn F) {
 	t.Cleanup(func() { var zero F; *hook = zero })
 }
 
+// Two sessions removed by one call, a receipt of the later in name order
+// citing the earlier: every removed session's citations go before any
+// session's row, so the removal commits, and no citation of either is
+// left.
+func TestAPostgresStoreRetainRemovesASessionCitingAnotherItRemoves(t *testing.T) {
+	f := newBesideFixture(t)
+	f.acquire(t, f.server, "s-b")
+	if code, got := post(t, f.server, "/seal", `{"session":"s-b"}`); code != http.StatusOK {
+		t.Fatalf("seal s-b: %d %v", code, got)
+	}
+	asOwnerIn(t, f.db, f.rowA, `INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, 's-b', '0', 's-a')`, f.rowA)
+	seals := filepath.Join(t.TempDir(), "seals")
+	if _, err := exportEngine(f.config, seals, nil, ""); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	var lines [][]byte
+	var last time.Time
+	for _, session := range []string{"s-a", "s-b"} {
+		s := sealOf(t, filepath.Join(seals, "registry"), f.pub, session)
+		lines = append(lines, retentionAckLine(retentionAckKey, session, s.signature, s.finalCount, stampOf(sealTime(t, s).Add(time.Hour))))
+		if sealTime(t, s).After(last) {
+			last = sealTime(t, s)
+		}
+	}
+	acks := writeAcks(t, lines...)
+	var out, errs bytes.Buffer
+	code := cmdStoreRetainAt([]string{"--connection-file", writeConnection(t, f.db.migrator), "--owner", f.db.roles.owner, "--runtime", f.db.roles.runtime,
+		"--config", f.retainConfig, "--acknowledgments", acks, "--by", "operator-1", "--timeout", "60"},
+		&out, &errs, fixedStamp(removalStamp), func() time.Time { return last.Add(31 * 24 * time.Hour) })
+	if code != 0 || !strings.Contains(errs.String(), "removed 2 session(s)") {
+		t.Fatalf("the removal of a session and the one it cites: %d %q %q", code, out.String(), errs.String())
+	}
+	for _, session := range []string{"s-a", "s-b"} {
+		if held, _ := f.held(t, session); held {
+			t.Fatalf("after the removal, %s is held", session)
+		}
+	}
+	c := f.db.runtimeConn(t)
+	pgInScopeOn(t, c, f.rowA, func() {
+		if n := pgCount(t, c, `SELECT count(*)::int8 FROM gateway.entry_citations`); n != 0 {
+			t.Fatalf("%d citation(s) left after the removal", n)
+		}
+	})
+}
+
 // A removal beside an instance that keeps acquiring: the instance is not
 // refused, nor the removal; the acknowledged session goes, and every receipt
 // written before, during and after it names a payload the store holds,

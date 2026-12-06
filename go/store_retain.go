@@ -495,6 +495,8 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// the payloads the removed sessions' receipts name, each in its scope,
 	// judged and removed last
 	named := map[[2]string]bool{}
+	// the receipts each session holds, as read before its rows are removed
+	heldBy := map[string]int64{}
 	for _, session := range sessions {
 		s := walk.seals[session]
 		row := seriesRow[session]
@@ -543,18 +545,26 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 			}
 		}
 		// the citations its receipts recorded go with them (schema
-		// version 13)
+		// version 13), every removed session's before any session's row:
+		// a removed session's receipt may cite another removed session
 		if _, err := c.exec(`DELETE FROM gateway.entry_citations WHERE scope = $1 AND series = $2`, row, session); err != nil {
+			return failed(err)
+		}
+		heldBy[session] = held
+	}
+	for _, session := range sessions {
+		row := seriesRow[session]
+		if err := inScope(row); err != nil {
 			return failed(err)
 		}
 		done, err := c.exec(`DELETE FROM gateway.entries WHERE scope = $1 AND series = $2`, row, session)
 		if err != nil {
 			return failed(err)
 		}
-		if done.tag != fmt.Sprintf("DELETE %d", held) {
+		if done.tag != fmt.Sprintf("DELETE %d", heldBy[session]) {
 			return failed(errors.New("the session's rows changed while they were removed"))
 		}
-		receipts += held
+		receipts += heldBy[session]
 		if _, err := c.exec(`DELETE FROM gateway.series_holders WHERE scope = $1 AND series = $2`, row, session); err != nil {
 			return failed(err)
 		}
