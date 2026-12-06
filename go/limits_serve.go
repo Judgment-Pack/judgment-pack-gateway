@@ -82,7 +82,8 @@ func (p *limitPass) noteUnauthenticated() { p.l.noteUnauthenticated() }
 
 // writeLimitRefusal is the 429 of a limiter refusal: Retry-After from the
 // refusing state alone, and the fixed body, with refusedAt on /act. Nothing
-// else is written: no stderr line, no receipt, no journal entry. The answer
+// else is written on its path: no receipt, no journal entry; from
+// refusalLogVersion its line is written after it (ADR-0074). The answer
 // has its own write deadline (#620): a refusal never reaches a handler that
 // sets one, and boundOpenWrites clears the deadline of every route that is
 // not open, so a client that never read it would otherwise hold the

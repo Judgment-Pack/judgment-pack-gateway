@@ -95,17 +95,19 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 		}()
 	}
 	var front *waitingFront
+	// waitingLog is the waiting answer's logger, and the service's from the
+	// hand-over on: one bound for the process (ADR-0074 §6)
+	var waitingLog *refusalLogger
 	if cfg.storage.startWait > 0 {
 		bound, err := r.bind(cfg.listen, r.said)
 		switch {
 		case err == nil:
 			// from refusalLogVersion each refusal of a call route writes
-			// its line (ADR-0074), the waiting answer's under its own bound
-			var log *refusalLogger
+			// its line (ADR-0074)
 			if cfg.refusalLog {
-				log = newRefusalLogger(roleSigner, os.Stderr)
+				waitingLog = newRefusalLogger(roleSigner, os.Stderr)
 			}
-			front = serveWaiting(bound, r.every, log, versionAtLeast(cfg.version, refusalLogVersion))
+			front = serveWaiting(bound, r.every, waitingLog, versionAtLeast(cfg.version, refusalLogVersion))
 			fmt.Fprintf(r.said, "start: listening on %s; until this instance serves, every request is answered 503 with Retry-After %d\n", bound.Addr(), retryAfterOf(r.every))
 		case addressInUse(err):
 			// the instance it takes over from, on this host and address:
@@ -136,6 +138,7 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 		return 1
 	}
 	defer started.stop(r.said)
+	shareRefusalLog(started.service, waitingLog)
 	if listener == nil {
 		// as before the member, or where the address was in use: bound
 		// once the start holds the lease
@@ -423,4 +426,13 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	case <-g.ctx.Done():
 	}
 	g.cancel()
+}
+
+// shareRefusalLog gives the service the waiting answer's logger where there
+// is one, before the service's handler is built: the lines of one process
+// are held to one bound across the hand-over (ADR-0074 §6).
+func shareRefusalLog(service *gatewayService, waiting *refusalLogger) {
+	if waiting != nil && service.refusalLog != nil {
+		service.refusalLog = waiting
+	}
 }

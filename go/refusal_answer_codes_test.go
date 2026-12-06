@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -238,5 +239,47 @@ func TestTheFrontAnswersAndRelaysTheCodesFrom56(t *testing.T) {
 	delete(closedBefore, "session")
 	if !reflect.DeepEqual(closed, closedBefore) {
 		t.Fatalf("admission closed: %v, below 56 %v", closed, closedBefore)
+	}
+}
+
+// From 56 a call of a tool the caller's token does not reach is refused as
+// it is below 56, a JSON-RPC error, and the front goes on serving: the
+// line's source and scope are read with no result to carry a code.
+func TestAFrontAt56RefusesAnUnreachedToolAndServesOn(t *testing.T) {
+	for _, version := range []string{"", refusalLogVersion} {
+		f := scopedMCPFixtureAt(t, mcpConfig{scopeFromCaller: true}, version)
+		tokenA := tokenFor(t, f.issuer, subjectA, []any{callerScopeA})
+		params, _ := json.Marshal(map[string]any{"name": "b.lookup", "arguments": map[string]any{}})
+		for range 2 {
+			out := f.server.admitCall(f.server.newSession(), tokenA, mcpDelegation{}, mcpRequest{id: json.RawMessage("1"), method: "tools/call", params: params})
+			if out.run != nil || !strings.Contains(string(out.response), "unknown tool: b.lookup") {
+				t.Fatalf("version %q: %s", version, out.response)
+			}
+			if version == refusalLogVersion && (out.refusal == nil || out.refusal.code != codeScopeRefused || out.refusal.source != "b/live" || out.refusal.scope != callerScopeB) {
+				t.Fatalf("the line of an unreached tool: %+v", out.refusal)
+			}
+		}
+	}
+}
+
+// The waiting answer's logger is the service's from the hand-over on, so
+// one bound holds the process's lines; a service that writes no lines
+// takes none.
+func TestTheServiceTakesTheWaitingAnswersLogger(t *testing.T) {
+	waiting := newRefusalLogger(roleSigner, io.Discard)
+	writes := &gatewayService{refusalLog: newRefusalLogger(roleSigner, io.Discard)}
+	shareRefusalLog(writes, waiting)
+	if writes.refusalLog != waiting {
+		t.Fatal("the service kept a logger of its own beside the waiting answer's")
+	}
+	quiet := &gatewayService{}
+	shareRefusalLog(quiet, waiting)
+	if quiet.refusalLog != nil {
+		t.Fatal("a service that writes no lines took the waiting answer's logger")
+	}
+	kept := writes.refusalLog
+	shareRefusalLog(writes, nil)
+	if writes.refusalLog != kept {
+		t.Fatal("with no waiting answer the service's logger changed")
 	}
 }

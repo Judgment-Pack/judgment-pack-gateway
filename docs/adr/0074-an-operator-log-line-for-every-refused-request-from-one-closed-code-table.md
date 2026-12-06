@@ -180,8 +180,8 @@ that counted any ends, one summary line is written:
 
 with the codes in the table's order. A summary that does not fit in the queue is kept and added
 to the next one. An instance that waits for the database's start lease answers `not_serving`
-under a bound of its own, which ends when it serves; for the minute after, the process may write
-one bound's lines from each. At most 300 lines and one summary per minute: at the longest line (about 200
+through the logger the service then takes, so the bound is one for the process across the
+hand-over. At most 300 lines and one summary per minute: at the longest line (about 200
 bytes), about 60 KB a minute per process.
 
 With several scopes the bound is the process's, not a scope's: a flood under one scope can move

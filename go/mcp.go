@@ -873,7 +873,7 @@ func (s *mcpServer) refusedCall(id json.RawMessage, tool mcpTool, code string, s
 	// from refusalLogVersion a result that carries no code carries the
 	// line's: the signer's code of the table where it is relayed, the
 	// front's own otherwise (ADR-0074 §7)
-	if _, has := structured["code"]; s.answerCodes() && !has {
+	if _, has := structured["code"]; structured != nil && s.answerCodes() && !has {
 		structured["code"] = code
 	}
 	return mcpOutcome{response: rpcResult(id, toolError(structured)), refusal: line}
@@ -1181,7 +1181,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 		if unreached && invalidCode == codeScopeRefused {
 			// the configured source and scope of a tool the caller does
 			// not reach, for the operator alone
-			line := s.refusedCall(req.id, tool, invalidCode, nil).refusal
+			line := s.refusedCall(req.id, tool, invalidCode, map[string]any{}).refusal
 			outcome.refusal.source, outcome.refusal.scope = line.source, line.scope
 		}
 		return outcome
@@ -1410,6 +1410,12 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		// the line's code: the signer's where it is one of the table
 		// (ADR-0074 §3)
 		lineCode := relayedRefusalCode(answer)
+		// a nonce challenge's code is answered beside its nonce alone, as
+		// before refusalLogVersion: without the nonce a caller cannot act
+		// on it, and the line keeps the code
+		if _, nonced := refusal["dpopNonce"]; !nonced && lineCode == sourceDPoPNonceCode && s.answerCodes() {
+			refusal["code"] = codeSourceFailed
+		}
 		if status == http.StatusConflict && held.inForce && signerCode(answer) == descriptorSnapshotNotServedCode {
 			refusal["error"] = mcpSnapshotNotTaken
 			delete(refusal, "code")
