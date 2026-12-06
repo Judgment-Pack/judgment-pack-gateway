@@ -43,6 +43,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -94,7 +95,13 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 		bound, err := r.bind(cfg.listen, r.said)
 		switch {
 		case err == nil:
-			front = serveWaiting(bound, r.every)
+			// from refusalLogVersion each refusal of a call route writes
+			// its line (ADR-0074), the waiting answer's under its own bound
+			var log *refusalLogger
+			if cfg.refusalLog {
+				log = newRefusalLogger(roleSigner, os.Stderr)
+			}
+			front = serveWaiting(bound, r.every, log)
 			fmt.Fprintf(r.said, "start: listening on %s; until this instance serves, every request is answered 503 with Retry-After %d\n", bound.Addr(), retryAfterOf(r.every))
 		case addressInUse(err):
 			// the instance it takes over from, on this host and address:
@@ -233,10 +240,11 @@ type waitingFront struct {
 
 // serveWaiting serves the waiting answer on l, which it keeps open for the
 // service (handOver).
-func serveWaiting(l net.Listener, every time.Duration) *waitingFront {
+func serveWaiting(l net.Listener, every time.Duration, log *refusalLogger) *waitingFront {
 	h := newHandoverListener(l)
 	retry := strconv.Itoa(retryAfterOf(every))
-	server := listenerServer(l.Addr(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := listenerServer(l.Addr(), refusalLogHandler(log, signerRefusalRoute, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		noteRefusalCode(w, codeNotServing)
 		w.Header().Set("Retry-After", retry)
 		w.Header().Set("Content-Type", "application/json")
 		// no connection outlives the waiting answer, so none is closed
@@ -244,7 +252,7 @@ func serveWaiting(l net.Listener, every time.Duration) *waitingFront {
 		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write(waitingBody)
-	}))
+	})))
 	server.WriteTimeout = openRouteWriteTimeout
 	f := &waitingFront{listener: h, server: server, served: make(chan struct{})}
 	view := h.view()

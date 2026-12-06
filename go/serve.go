@@ -365,6 +365,10 @@ type gatewayService struct {
 	// from descriptorRepinVersion (ADR-0073 §5); false otherwise, where the
 	// member is one /acquire does not know.
 	descriptorSnapshots bool
+	// refusalLog writes the line of each refused request of the call
+	// routes, after its answer (refusalLogVersion, ADR-0074); nil writes
+	// none, as before the version
+	refusalLog *refusalLogger
 	// forwarder delivers each receipt /acquire mints to the configured
 	// receipt sink before /acquire answers (ADR-0049); nil where none is
 	// configured, and the gateway is then as it was before.
@@ -1184,10 +1188,18 @@ func limitBody(w http.ResponseWriter, r *http.Request) {
 // limitBodyTo caps r.Body in place at limit bytes.
 func limitBodyTo(w http.ResponseWriter, r *http.Request, limit int64) {
 	inner := w
-	if a, ok := w.(*refusalAnswer); ok {
+	for {
 		// the server's own response, so a body past the cap closes the
-		// connection as it does without the journal
-		inner = a.ResponseWriter
+		// connection as it does without the journal or the refusal line
+		if a, ok := inner.(*refusalAnswer); ok {
+			inner = a.ResponseWriter
+			continue
+		}
+		if a, ok := inner.(*refusalLogAnswer); ok {
+			inner = a.ResponseWriter
+			continue
+		}
+		break
 	}
 	r.Body = http.MaxBytesReader(inner, r.Body, limit)
 	teeBody(w, r)
@@ -2784,7 +2796,9 @@ func (g *gatewayService) handler() http.Handler {
 	// from platformRereadVersion every request is counted against the set
 	// it was admitted under, so a removal's teardown waits for it
 	// (platform_reread.go); below it, as before
-	return g.reread.heldHandler(g.limitedHandler(g.routes()))
+	// from refusalLogVersion the line of a refused request is written
+	// after its answer, outside everything that may answer it (ADR-0074)
+	return refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes())))
 }
 
 func (g *gatewayService) routes() http.Handler {
@@ -2805,6 +2819,13 @@ func (g *gatewayService) routes() http.Handler {
 		w.WriteHeader(code)
 		_, _ = w.Write(payload)
 	}
+	// refuseAs answers a refusal of a call route with its code from the
+	// closed table (ADR-0074 §3), noted for the operator's line first;
+	// every refusal of the routes below is answered through it
+	refuseAs := func(w http.ResponseWriter, status int, code string, body map[string]any) {
+		noteRefusalCode(w, code)
+		writeJSON(w, status, body)
+	}
 	// refused answers a delegation refusal (SPEC.md §11.5): 401 with a DPoP
 	// challenge for a credential that does not hold, 403 otherwise; nothing
 	// was dispatched, retained or minted.
@@ -2823,20 +2844,23 @@ func (g *gatewayService) routes() http.Handler {
 				body["refusedAt"] = r.at
 			}
 		}
+		code := delegationRefusalCode(r)
 		if r.name == refusalCredentialMismatch {
 			w.Header().Set("WWW-Authenticate", "DPoP")
-			writeJSON(w, http.StatusUnauthorized, body)
+			refuseAs(w, http.StatusUnauthorized, code, body)
 			return
 		}
 		// What the key's state answers, not who is asking (SPEC.md §1.2b).
 		switch r.name {
 		case refusalKeyNotDispatched, refusalKeyClosed, refusalKeyOutcomeUnknown:
-			writeJSON(w, http.StatusConflict, body)
+			refuseAs(w, http.StatusConflict, code, body)
 			return
 		}
-		writeJSON(w, http.StatusForbidden, body)
+		refuseAs(w, http.StatusForbidden, code, body)
 	}
-	fail := func(w http.ResponseWriter, err error) {
+	// failAs answers err by its class; fallback is the code of a 400 whose
+	// class the closed table names no other code for (ADR-0074 §3)
+	failAs := func(w http.ResponseWriter, err error, fallback string) {
 		var delegationRefused *delegationRefusal
 		if errors.As(err, &delegationRefused) {
 			refused(w, delegationRefused, "")
@@ -2845,7 +2869,7 @@ func (g *gatewayService) routes() http.Handler {
 		// a descriptor snapshot the source is not served under (ADR-0073
 		// §5): its code and its one sentence, naming no digest
 		if errors.As(err, new(snapshotNotServed)) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode})
+			refuseAs(w, http.StatusConflict, codeSnapshotNotServed, map[string]any{"error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode})
 			return
 		}
 		var down unavailable
@@ -2854,10 +2878,12 @@ func (g *gatewayService) routes() http.Handler {
 			// its operator reopens admission, which the gateway cannot know.
 			// A closure for the instance's stop ends with the stop, and the
 			// instance that takes over serves the call sent again.
+			code := codeAdmissionClosed
 			if stopped, ok := down.error.(gateStopped); ok {
 				w.Header().Set("Retry-After", strconv.Itoa(stopped.retryAfter))
+				code = codeInstanceStopping
 			}
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+			refuseAs(w, http.StatusServiceUnavailable, code, map[string]any{"error": err.Error()})
 			return
 		}
 		// A source whose endpoint answered 429 or 503 (source_throttled.go):
@@ -2868,7 +2894,7 @@ func (g *gatewayService) routes() http.Handler {
 			if throttled.retryAfter >= 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(throttled.retryAfter))
 			}
-			writeJSON(w, throttled.status, map[string]any{"error": throttled.Error()})
+			refuseAs(w, throttled.status, codeSourceThrottled, map[string]any{"error": throttled.Error()})
 			return
 		}
 		// A source whose endpoint answered 410 (source_reference_expired.go):
@@ -2881,24 +2907,24 @@ func (g *gatewayService) routes() http.Handler {
 		// action's own sentence, since its write has happened.
 		var actionUnforwarded actionReceiptNotForwarded
 		if errors.As(err, &actionUnforwarded) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": actionUnforwarded.Error(), "code": receiptNotForwardedCode})
+			refuseAs(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": actionUnforwarded.Error(), "code": receiptNotForwardedCode})
 			return
 		}
 		var unforwarded receiptNotForwarded
 		if errors.As(err, &unforwarded) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": unforwarded.Error(), "code": receiptNotForwardedCode})
+			refuseAs(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": unforwarded.Error(), "code": receiptNotForwardedCode})
 			return
 		}
 		// A seal the sink did not acknowledge (seal_sink.go): the same
 		// status and code, and the seal's own sentence.
 		var sealUnforwarded sealNotForwarded
 		if errors.As(err, &sealUnforwarded) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": sealUnforwarded.Error(), "code": receiptNotForwardedCode})
+			refuseAs(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": sealUnforwarded.Error(), "code": receiptNotForwardedCode})
 			return
 		}
 		var expired *sourceReferenceExpired
 		if errors.As(err, &expired) {
-			writeJSON(w, http.StatusGone, map[string]any{"error": expired.Error(), "code": sourceReferenceExpiredCode})
+			refuseAs(w, http.StatusGone, codeSourceReferenceExpired, map[string]any{"error": expired.Error(), "code": sourceReferenceExpiredCode})
 			return
 		}
 		// A source whose endpoint answered 401 or 403
@@ -2912,12 +2938,12 @@ func (g *gatewayService) routes() http.Handler {
 		// with the nonce, and the nonce in its own member.
 		var nonce *sourceDPoPNonce
 		if errors.As(err, &nonce) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": nonce.Error(), "code": sourceDPoPNonceCode, "dpopNonce": nonce.nonce})
+			refuseAs(w, http.StatusBadRequest, codeDPoPNonceRequired, map[string]any{"error": nonce.Error(), "code": sourceDPoPNonceCode, "dpopNonce": nonce.nonce})
 			return
 		}
 		var refused *sourceAccessRefused
 		if errors.As(err, &refused) {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": refused.Error(), "code": sourceAccessRefusedCode,
+			refuseAs(w, http.StatusForbidden, codeSourceAccessRefused, map[string]any{"error": refused.Error(), "code": sourceAccessRefusedCode,
 				"endpointStatus": refused.status, "endpointCode": refused.code})
 			return
 		}
@@ -2930,7 +2956,7 @@ func (g *gatewayService) routes() http.Handler {
 			if elsewhere.holder != "" {
 				w.Header().Set(instanceHeader, elsewhere.holder)
 			}
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": sessionHeldElsewhereCode})
+			refuseAs(w, http.StatusConflict, codeSessionHeldElsewhere, map[string]any{"error": err.Error(), "code": sessionHeldElsewhereCode})
 			return
 		}
 		var caller badRequest
@@ -2939,11 +2965,13 @@ func (g *gatewayService) routes() http.Handler {
 			if leftOpen(err.Error()) {
 				body["code"] = sessionLeftOpenCode
 			}
-			writeJSON(w, http.StatusBadRequest, body)
+			refuseAs(w, http.StatusBadRequest, refusedErrorCode(err, fallback), body)
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		refuseAs(w, http.StatusBadRequest, refusedErrorCode(err, fallback), map[string]any{"error": err.Error()})
 	}
+	// fail answers err, a 400 of no class being request_refused
+	fail := func(w http.ResponseWriter, err error) { failAs(w, err, codeRequestRefused) }
 
 	// authenticate holds a request to the configured identity: a bearer
 	// token the issuer signed, naming this engine, or 401 with why -- one
@@ -2968,7 +2996,7 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
+			refuseAs(w, http.StatusUnauthorized, codeUnauthenticated, map[string]any{"error": err.Error()})
 			return nil, false
 		}
 		return who, true
@@ -3038,7 +3066,7 @@ func (g *gatewayService) routes() http.Handler {
 
 	mux.HandleFunc("/acquire", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			refuseAs(w, http.StatusNotFound, codeMethodNotAllowed, map[string]any{"error": "not found"})
 			return
 		}
 		who, ok := authenticateCall(w, r)
@@ -3062,7 +3090,7 @@ func (g *gatewayService) routes() http.Handler {
 		named, err := requestSessionHeader(r)
 		if err != nil {
 			noteRefusal(w, "session")
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeSessionRefused)
 			return
 		}
 		limitBodyTo(w, r, g.maxRequest)
@@ -3076,7 +3104,7 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		body, err := requestMembers(r.Body, allowed)
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
 		if !presented(w, who, body["delegation"]) {
@@ -3084,40 +3112,42 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		session, err := memberText(body, "session")
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
 		source, err := memberText(body, "source")
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
+		noteRefusalTarget(w, sources, source, "")
 		arguments := value(newObject())
 		if len(body["arguments"]) > 0 {
 			parsed, err := parseJSONWithin(body["arguments"], maxArgumentValues)
 			if err != nil {
-				fail(w, badRequest{err})
+				failAs(w, badRequest{err}, codeRequestMalformed)
 				return
 			}
 			arguments = parsed
 		}
 		trail, err := requestTrail(body)
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
 		scope, err := requestScope(body)
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
+		noteRefusalTarget(w, sources, "", scope.value)
 		// the descriptor snapshot the call was listed under (ADR-0073 §5),
 		// held to the retiring pairs of the set it was admitted under
 		var snapshot *namedSnapshot
 		if g.descriptorSnapshots {
 			digest, err := requestSnapshot(body)
 			if err != nil {
-				fail(w, badRequest{err})
+				failAs(w, badRequest{err}, codeRequestMalformed)
 				return
 			}
 			if digest != "" {
@@ -3161,7 +3191,7 @@ func (g *gatewayService) routes() http.Handler {
 			// again, however the request is put, gets the same answer.
 			status = http.StatusForbidden
 		}
-		writeJSON(w, status, map[string]any{"error": refusal.reason, "refusedAt": refusal.step})
+		refuseAs(w, status, actStepCode(refusal.step), map[string]any{"error": refusal.reason, "refusedAt": refusal.step})
 	}
 
 	// An action (docs/design/executor.md): the same boundary as /acquire,
@@ -3169,7 +3199,7 @@ func (g *gatewayService) routes() http.Handler {
 	// any executor runs. A refusal names the step of the ladder it fell at.
 	mux.HandleFunc("/act", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			refuseAs(w, http.StatusNotFound, codeMethodNotAllowed, map[string]any{"error": "not found"})
 			return
 		}
 		who, ok := authenticateCall(w, r)
@@ -3181,7 +3211,7 @@ func (g *gatewayService) routes() http.Handler {
 			// not read -- the ladder's first step, answered before the second
 			// byte of the request.
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": errNoRequester.Error() + "; this engine has no identity configured", "refusedAt": "requester"})
+			refuseAs(w, http.StatusUnauthorized, codeUnauthenticated, map[string]any{"error": errNoRequester.Error() + "; this engine has no identity configured", "refusedAt": "requester"})
 			return
 		}
 		// A write source and an action receipt are of no scope identifier
@@ -3193,14 +3223,14 @@ func (g *gatewayService) routes() http.Handler {
 		// set, as /acquire's are (ADR-0064 §6)
 		sources := g.admittedSources(r)
 		if refusal := g.writeReachRefusal(sources, who); refusal != "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
+			refuseAs(w, http.StatusForbidden, codeScopeRefused, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
 			return
 		}
 		// An action reads its session, its journal and its evidence on
 		// disk (act.go): with another kind keeping the store, it is refused
 		// before the body is read, never answered from an empty directory.
 		if g.kind != nil {
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": storageUnsupported("/act, whose session, journal and evidence are on disk,").Error(), "refusedAt": "storage"})
+			refuseAs(w, http.StatusNotImplemented, codeRouteUnsupported, map[string]any{"error": storageUnsupported("/act, whose session, journal and evidence are on disk,").Error(), "refusedAt": "storage"})
 			return
 		}
 		// step 3a (ADR-0057): a caller of one scope is charged to it here,
@@ -3244,15 +3274,24 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		body, err := requestMembers(r.Body, allowed)
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
+		// the write source and the scope the body names, where the
+		// configuration holds them, for the operator's line (ADR-0074 §4)
+		var namedPlatform, namedScope string
+		_ = json.Unmarshal(body["platform"], &namedPlatform)
+		_ = json.Unmarshal(body["scope"], &namedScope)
+		if namedPlatform != "" {
+			namedPlatform += "/write"
+		}
+		noteRefusalTarget(w, sources, namedPlatform, namedScope)
 		// The dry-run step (ADR-0054, step 5): after the members, before the
 		// credential is presented or a reservation authenticated.
 		_, dryRun := body["dryRun"]
 		if dryRun {
 			if refusal := g.dryRunRefusal(body); refusal != "" {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": refusal, "refusedAt": "dry-run"})
+				refuseAs(w, http.StatusBadRequest, codeRequestMalformed, map[string]any{"error": refusal, "refusedAt": "dry-run"})
 				return
 			}
 		}
@@ -3269,7 +3308,7 @@ func (g *gatewayService) routes() http.Handler {
 				scope, ok = parseReservationScope(v)
 			}
 			if !ok {
-				fail(w, badRequest{errors.New("reservation must be {sub, rootActor, host}: a principal reference, an opaque identifier and a flat token")})
+				failAs(w, badRequest{errors.New("reservation must be {sub, rootActor, host}: a principal reference, an opaque identifier and a flat token")}, codeRequestMalformed)
 				return
 			}
 			if who.delegated != nil {
@@ -3305,7 +3344,7 @@ func (g *gatewayService) routes() http.Handler {
 			// the action is the delegation subject's now, held as a
 			// delegated request is (ADR-0037, decision 5)
 			if refusal := g.writeReachRefusal(sources, who); refusal != "" {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
+				refuseAs(w, http.StatusForbidden, codeScopeRefused, map[string]any{"error": refusal, "refusedAt": "scope-identifier"})
 				return
 			}
 		}
@@ -3319,7 +3358,7 @@ func (g *gatewayService) routes() http.Handler {
 			}
 			var uncertain *actionUncertain
 			if errors.As(err, &uncertain) {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": uncertain.reason, "action": uncertain.action})
+				refuseAs(w, http.StatusConflict, codeActionUncertain, map[string]any{"error": uncertain.reason, "action": uncertain.action})
 				return
 			}
 			var delegationRefused *delegationRefusal
@@ -3378,7 +3417,7 @@ func (g *gatewayService) routes() http.Handler {
 
 	mux.HandleFunc("/seal", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			refuseAs(w, http.StatusNotFound, codeMethodNotAllowed, map[string]any{"error": "not found"})
 			return
 		}
 		who, ok := authenticate(w, r)
@@ -3397,7 +3436,7 @@ func (g *gatewayService) routes() http.Handler {
 		named, err := requestSessionHeader(r)
 		if err != nil {
 			noteRefusal(w, "session")
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeSessionRefused)
 			return
 		}
 		limitBody(w, r)
@@ -3410,12 +3449,12 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		body, err := requestMembers(r.Body, allowed)
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
 		session, err := memberText(body, "session")
 		if err != nil {
-			fail(w, badRequest{err})
+			failAs(w, badRequest{err}, codeRequestMalformed)
 			return
 		}
 		// before labelsVersion the body's session is its id, held to the
@@ -3424,15 +3463,16 @@ func (g *gatewayService) routes() http.Handler {
 		if g.labels == nil {
 			if err := sessionHeaderHeld(named, session); err != nil {
 				noteRefusal(w, "session")
-				fail(w, badRequest{err})
+				failAs(w, badRequest{err}, codeSessionRefused)
 				return
 			}
 		}
 		asked, err := requestScope(body)
 		if err != nil {
-			fail(w, badRequest{errors.New("scope must be a string, the scope identifier of the session to seal")})
+			failAs(w, badRequest{errors.New("scope must be a string, the scope identifier of the session to seal")}, codeRequestMalformed)
 			return
 		}
+		noteRefusalTarget(w, g.admittedSources(r), "", asked.value)
 		if !one {
 			// a caller of several scopes: the scope the request names,
 			// held to the reach; with labels, the namespace the label is

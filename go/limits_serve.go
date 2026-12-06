@@ -89,6 +89,7 @@ func (p *limitPass) noteUnauthenticated() { p.l.noteUnauthenticated() }
 // connection. The next request on the connection sets its own deadline.
 func writeLimitRefusal(w http.ResponseWriter, refused *limitRefusal, refusedAt string) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(limitRefusalWriteTimeout))
+	noteRefusalCode(w, codeLimitReached)
 	body := refused.body()
 	if refusedAt != "" {
 		body["refusedAt"] = refusedAt
@@ -116,6 +117,7 @@ func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string) {
 		writeLimitRefusal(w, refused, refusedAt)
 		return
 	}
+	noteRefusalCode(w, codeLimitUncounted)
 	body := map[string]any{"error": errLimitUncounted}
 	if refusedAt != "" {
 		body["refusedAt"] = refusedAt

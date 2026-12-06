@@ -236,6 +236,9 @@ type mcpServer struct {
 	// reports is the diagnostics stream: one writer of its own, which no
 	// lock and no call waits for
 	reports *diagnosticStream
+	// refusalLog writes each refusal's line on log after its answer
+	// (refusalLogVersion, ADR-0074); nil writes none
+	refusalLog *refusalLogger
 }
 
 // table is the table in force, read once: a message is looked up, its
@@ -283,6 +286,9 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		stdioBacklog:   mcpStdioBacklog,
 	}
 	s.reports = newDiagnosticStream(func() io.Writer { return s.log })
+	if cfg.refusalLog {
+		s.refusalLog = newRefusalLogger(roleFront, frontLogWriter{s})
+	}
 	table, err := buildMCPTable(cfg, bindings, configPath)
 	if err != nil {
 		return nil, err
@@ -837,6 +843,34 @@ type mcpOutcome struct {
 	// has an error it cannot attribute)
 	rejected  bool
 	rejection []byte
+	// refusal is the line of a refused message (ADR-0074), nil for an
+	// answer that refuses nothing
+	refusal *refusalLine
+}
+
+// refusedRPC is a message refused with a JSON-RPC error, and its line's
+// code from the closed table (ADR-0074 §3); method is named in the line
+// only where it is one the front answers.
+func refusedRPC(id json.RawMessage, method, code string, e jsonrpcError) mcpOutcome {
+	return mcpOutcome{response: rpcFailure(id, e), refusal: &refusalLine{route: frontRefusalMethod(method), rpc: e.Code, hasRPC: true, code: code}}
+}
+
+// refusedCall is a tools/call refused with a tool result carrying isError,
+// and its line: the code, the answer's retryAfterSeconds, and the source
+// and the scope the configuration derives for the tool, where it holds one
+// (ADR-0074 §4).
+func (s *mcpServer) refusedCall(id json.RawMessage, tool mcpTool, code string, structured map[string]any) mcpOutcome {
+	line := &refusalLine{route: "tools/call", code: code}
+	if n, ok := structured["retryAfterSeconds"].(int); ok {
+		line.retryAfter, line.hasRetry = n, true
+	}
+	if tool.platform != "" && !tool.seal {
+		line.source = tool.platform + "/live"
+	}
+	if scope, named := s.forwardScope(tool); named && tool.platform != "" {
+		line.scope = scope
+	}
+	return mcpOutcome{response: rpcResult(id, toolError(structured)), refusal: line}
 }
 
 // mcpTransportRefusal is a refusal the HTTP transport answers with a
@@ -899,9 +933,11 @@ func (s *mcpServer) admitWith(sess *mcpSession, token string, delegation mcpDele
 	req, perr := parseMCPMessage(data)
 	if perr != nil {
 		if !req.isRequest() {
-			return mcpOutcome{response: rpcFailure(nil, *perr), rejected: true, rejection: rpcRejection(*perr)}
+			outcome := refusedRPC(nil, "", codeMessageMalformed, *perr)
+			outcome.rejected, outcome.rejection = true, rpcRejection(*perr)
+			return outcome
 		}
-		return mcpOutcome{response: rpcFailure(req.id, *perr)}
+		return refusedRPC(req.id, req.method, codeMessageMalformed, *perr)
 	}
 	if req.isResponse {
 		return mcpOutcome{}
@@ -920,7 +956,7 @@ func (s *mcpServer) admitWith(sess *mcpSession, token string, delegation mcpDele
 	initialized := sess.initialized
 	s.mu.Unlock()
 	if !initialized {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidRequest, "initialize first"})}
+		return refusedRPC(req.id, req.method, codeLifecycleRefused, jsonrpcError{rpcInvalidRequest, "initialize first"})
 	}
 	switch req.method {
 	case "tools/list":
@@ -928,7 +964,7 @@ func (s *mcpServer) admitWith(sess *mcpSession, token string, delegation mcpDele
 	case "tools/call":
 		return s.admitCall(sess, token, delegation, req)
 	default:
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcMethodNotFound, "method not supported: " + requestText(req.method)})}
+		return refusedRPC(req.id, req.method, codeMethodNotFound, jsonrpcError{rpcMethodNotFound, "method not supported: " + requestText(req.method)})
 	}
 }
 
@@ -939,28 +975,28 @@ func (s *mcpServer) admitWith(sess *mcpSession, token string, delegation mcpDele
 func (s *mcpServer) initialize(sess *mcpSession, req mcpRequest) mcpOutcome {
 	params, perr := members(req.params, "initialize params", map[string]bool{"protocolVersion": true, "capabilities": true, "clientInfo": true, "_meta": true})
 	if perr != nil {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidParams, perr.Message})}
+		return refusedRPC(req.id, req.method, codeParamsInvalid, jsonrpcError{rpcInvalidParams, perr.Message})
 	}
 	var proposed string
 	if raw, ok := params["protocolVersion"]; !ok || !isString(raw) || json.Unmarshal(raw, &proposed) != nil || proposed == "" {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidParams, "initialize names a protocolVersion"})}
+		return refusedRPC(req.id, req.method, codeParamsInvalid, jsonrpcError{rpcInvalidParams, "initialize names a protocolVersion"})
 	}
 	if raw, ok := params["capabilities"]; !ok || !isObject(raw) {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidParams, "initialize carries capabilities, an object"})}
+		return refusedRPC(req.id, req.method, codeParamsInvalid, jsonrpcError{rpcInvalidParams, "initialize carries capabilities, an object"})
 	}
 	clientInfo, perr := members(params["clientInfo"], "clientInfo", map[string]bool{"name": true, "version": true, "title": true, "websiteUrl": true})
 	if perr != nil {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidParams, "initialize carries clientInfo, an object of name and version"})}
+		return refusedRPC(req.id, req.method, codeParamsInvalid, jsonrpcError{rpcInvalidParams, "initialize carries clientInfo, an object of name and version"})
 	}
 	if !isString(clientInfo["name"]) || !isString(clientInfo["version"]) {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidParams, "clientInfo names name and version, strings"})}
+		return refusedRPC(req.id, req.method, codeParamsInvalid, jsonrpcError{rpcInvalidParams, "clientInfo names name and version, strings"})
 	}
 	s.mu.Lock()
 	already := sess.initialized
 	sess.initialized = true
 	s.mu.Unlock()
 	if already {
-		return mcpOutcome{response: rpcFailure(req.id, jsonrpcError{rpcInvalidRequest, "the session is initialized already"})}
+		return refusedRPC(req.id, req.method, codeLifecycleRefused, jsonrpcError{rpcInvalidRequest, "the session is initialized already"})
 	}
 	return mcpOutcome{initialized: true, response: rpcResult(req.id, map[string]any{
 		"protocolVersion": mcpProtocolVersion,
@@ -1007,8 +1043,10 @@ func answerSession(session string) string {
 	return session
 }
 
+// overload is an overload's structured object, which refusedCall answers
+// as a tool error.
 func overload(session, reason string) map[string]any {
-	return toolError(map[string]any{"session": answerSession(session), "outcome": "overload", "error": reason})
+	return map[string]any{"session": answerSession(session), "outcome": "overload", "error": reason}
 }
 
 // admitCall does the arrival-order part of tools/call: the session it
@@ -1067,14 +1105,22 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 		reach()
 	}
 	tool, known := table.tools[name]
+	// the code of an invalid call's line (ADR-0074 §3)
+	invalidCode := codeParamsInvalid
 	// a tool of a source the caller's token does not reach, where the server
 	// names a scope identifier, is answered as one the table does not hold,
-	// and nothing is forwarded (mcp_scope.go)
+	// and nothing is forwarded (mcp_scope.go); the operator's line says
+	// which it was
+	unreached := false
 	if known && !s.reachable(tool, reach) {
-		known = false
+		known, unreached = false, true
 	}
 	if invalid == nil && !known {
 		invalid = &jsonrpcError{rpcInvalidParams, "unknown tool: " + requestText(name)}
+		invalidCode = codeUnknownTool
+		if unreached {
+			invalidCode = codeScopeRefused
+		}
 	}
 	if invalid == nil && tool.seal {
 		// the seal tool's arguments are this server's own: read exactly,
@@ -1117,10 +1163,17 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	}
 	// the window: counted at arrival, whatever becomes of the call
 	if refusal := s.countCall(sess, session); refusal != nil {
-		return mcpOutcome{response: rpcResult(req.id, refusal)}
+		return s.refusedCall(req.id, tool, codeCallRateReached, refusal)
 	}
 	if invalid != nil {
-		return mcpOutcome{response: rpcFailure(req.id, *invalid)}
+		outcome := refusedRPC(req.id, req.method, invalidCode, *invalid)
+		if unreached && invalidCode == codeScopeRefused {
+			// the configured source and scope of a tool the caller does
+			// not reach, for the operator alone
+			line := s.refusedCall(req.id, tool, invalidCode, nil).refusal
+			outcome.refusal.source, outcome.refusal.scope = line.source, line.scope
+		}
+		return outcome
 	}
 	// the snapshot the call is held to (ADR-0073 §6), read after the
 	// caller's reach: a call held to one the front no longer keeps is
@@ -1129,7 +1182,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	if !tool.seal {
 		var served bool
 		if held, served = s.heldSnapshot(*table, sess, tool, namedSnapshot); !served {
-			return mcpOutcome{response: rpcResult(req.id, toolError(map[string]any{"session": answerSession(session), "status": http.StatusConflict, "error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode}))}
+			return s.refusedCall(req.id, tool, codeSnapshotNotServed, map[string]any{"session": answerSession(session), "status": http.StatusConflict, "error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode})
 		}
 	}
 	// the gate: closed for maintenance, an acquisition is refused and a
@@ -1137,7 +1190,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	// the wait and the slot below
 	closed, wake, generation := s.admission()
 	if closed && !tool.seal {
-		return mcpOutcome{response: rpcResult(req.id, overload(session, "admission is closed for maintenance; nothing was forwarded"))}
+		return s.refusedCall(req.id, tool, codeAdmissionClosed, overload(session, "admission is closed for maintenance; nothing was forwarded"))
 	}
 	if tool.seal {
 		wake = nil // a seal is woken by no closure
@@ -1147,7 +1200,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	select {
 	case s.queue <- struct{}{}:
 	default:
-		return mcpOutcome{response: rpcResult(req.id, overload(session, "the engine's front is full; nothing was forwarded"))}
+		return s.refusedCall(req.id, tool, codeFrontFull, overload(session, "the engine's front is full; nothing was forwarded"))
 	}
 	deadline := time.Now().Add(s.queueWait)
 	return mcpOutcome{run: func(ctx context.Context) mcpOutcome {
@@ -1204,7 +1257,7 @@ func (s *mcpServer) heldSnapshot(t mcpTable, sess *mcpSession, tool mcpTool, nam
 // is woken by nothing (a nil channel never fires).
 func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, passed []passedHeader, id json.RawMessage, tool mcpTool, held heldSnapshot, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
 	closedMeanwhile := func() mcpOutcome {
-		return mcpOutcome{response: rpcResult(id, overload(session, "admission closed for maintenance while the call waited; nothing was forwarded"))}
+		return s.refusedCall(id, tool, codeAdmissionClosed, overload(session, "admission closed for maintenance while the call waited; nothing was forwarded"))
 	}
 	if !tool.seal {
 		if closed, _, now := s.admission(); closed || now != generation {
@@ -1213,7 +1266,7 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		}
 	}
 	queueExpired := func() mcpOutcome {
-		return mcpOutcome{response: rpcResult(id, overload(session, "no forward slot within "+s.queueWait.String()+"; nothing was forwarded"))}
+		return s.refusedCall(id, tool, codeFrontFull, overload(session, "no forward slot within "+s.queueWait.String()+"; nothing was forwarded"))
 	}
 	// a call whose wait ran out before it waited is an overload, whatever
 	// slot is free now
@@ -1237,7 +1290,7 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 	case <-ctx.Done():
 		waited.Stop()
 		<-s.queue
-		return mcpOutcome{response: rpcResult(id, overload(session, "the call ended before a forward slot was free; nothing was forwarded"))}
+		return s.refusedCall(id, tool, codeFrontFull, overload(session, "the call ended before a forward slot was free; nothing was forwarded"))
 	}
 	defer func() { <-s.forwards }()
 	// a slot taken after the wait ran out -- the two ready together -- is
@@ -1318,17 +1371,16 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		// the category stays here, token-free and address-free; the
 		// client learns only that the answer did not arrive
 		s.diag("mcp: forward to %s did not answer: %s", path, transportErrorCategory(err))
-		return mcpOutcome{response: rpcResult(id, toolError(map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer did not arrive; the call may have run and minted a receipt"}))}
+		return s.refusedCall(id, tool, codeOutcomeUnknown, map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer did not arrive; the call may have run and minted a receipt"})
 	}
 	// a delegated call's 401 refuses the credential or its proof, not the
 	// bearer the transport admitted, so it is the call's refusal, answered
 	// as any other the signer gives, and not the transport's
 	if status == http.StatusUnauthorized && relay == nil {
 		reason := signerReason(answer)
-		return mcpOutcome{
-			response:  rpcResult(id, toolError(map[string]any{"session": answerSession(session), "status": status, "error": reason})),
-			transport: &mcpTransportRefusal{status: status, reason: reason},
-		}
+		outcome := s.refusedCall(id, tool, codeUnauthenticated, map[string]any{"session": answerSession(session), "status": status, "error": reason})
+		outcome.transport = &mcpTransportRefusal{status: status, reason: reason}
+		return outcome
 	}
 	if status < 200 || status >= 300 {
 		refusal := map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)}
@@ -1344,16 +1396,20 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		}
 		// serve refusing the snapshot the front has in force: the two have
 		// not both taken the file yet, and nothing ran (ADR-0073 §6)
+		// the line's code: the signer's where it is one of the table
+		// (ADR-0074 §3)
+		lineCode := relayedRefusalCode(answer)
 		if status == http.StatusConflict && held.inForce && signerCode(answer) == descriptorSnapshotNotServedCode {
 			refusal["error"] = mcpSnapshotNotTaken
 			delete(refusal, "code")
+			lineCode = codeSnapshotNotTaken
 		}
-		return mcpOutcome{response: rpcResult(id, toolError(refusal))}
+		return s.refusedCall(id, tool, lineCode, refusal)
 	}
 	if tool.seal {
 		var record map[string]json.RawMessage
 		if json.Unmarshal(answer, &record) != nil || record == nil {
-			return mcpOutcome{response: rpcResult(id, toolError(map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's seal answer was not an object; the seal may have been written"}))}
+			return s.refusedCall(id, tool, codeOutcomeUnknown, map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's seal answer was not an object; the seal may have been written"})
 		}
 		return mcpOutcome{response: rpcResult(id, toolSuccess(record))}
 	}
@@ -1363,7 +1419,7 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		Salts   json.RawMessage `json:"salts"`
 	}
 	if json.Unmarshal(answer, &acquired) != nil || len(acquired.Receipt) == 0 {
-		return mcpOutcome{response: rpcResult(id, toolError(map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer was not an acquisition; a receipt may have been minted"}))}
+		return s.refusedCall(id, tool, codeOutcomeUnknown, map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer was not an acquisition; a receipt may have been minted"})
 	}
 	return mcpOutcome{response: rpcResult(id, toolSuccess(map[string]any{"session": answerSession(session), "result": acquired.Result, "receipt": acquired.Receipt, "salts": acquired.Salts}))}
 }
@@ -1432,7 +1488,7 @@ func (s *mcpServer) countCall(sess *mcpSession, session string) map[string]any {
 	sess.windowCount++
 	if sess.windowCount > s.cfg.mcp.callsPerMinute {
 		wait := time.Minute - arrived.Sub(sess.windowStart)
-		return toolError(map[string]any{"session": answerSession(session), "outcome": "overload", "error": fmt.Sprintf("%d calls in this window already; nothing was forwarded", s.cfg.mcp.callsPerMinute), "retryAfterSeconds": int(math.Ceil(wait.Seconds()))})
+		return map[string]any{"session": answerSession(session), "outcome": "overload", "error": fmt.Sprintf("%d calls in this window already; nothing was forwarded", s.cfg.mcp.callsPerMinute), "retryAfterSeconds": int(math.Ceil(wait.Seconds()))}
 	}
 	return nil
 }
