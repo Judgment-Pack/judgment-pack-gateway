@@ -4078,3 +4078,22 @@ every forward carries `Gateway-Front-Authorization: Bearer <the front's token>` 
 
 Below version 57, and at 57 without `mcp.signer`, every answer and every line on stderr is as
 before.
+
+### The seal tool left out of the listing (engine version 57)
+
+At version 57 `mcp` also takes an optional `sealTool`, `true` or `false` (gateway #695). With
+`false` the MCP server's `tools/list` holds no `engine.seal`, to any caller, and a `tools/call`
+of it is answered `unknown tool: engine.seal` (JSON-RPC `-32602`, line code `unknown_tool`), as a
+name the table does not hold, and nothing is forwarded. It is for a host whose model must never be
+offered the seal: sessions are then sealed by the host at `/seal` or by `gateway seal-open`. The
+name stays held, so a platform `engine` with a tool `seal` is still refused at start, and the
+`initialize` instructions say the server offers no seal. It does not take `mcp.signer`: the member
+is read by whichever unit serves the MCP server. A re-read that changes it is refused, as for any
+member of `mcp`.
+
+```json
+"mcp": { "listen": "127.0.0.1:8788", "sealTool": false }
+```
+
+Without the member, and with `true`, nothing changes. Below version 57 the member is refused by
+name: `mcp.sealTool is a version-57 member; engineVersion 56 has no mcp.sealTool`.

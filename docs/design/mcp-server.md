@@ -453,6 +453,13 @@ exiting seals nothing, and a client that wants a verdict seals first. What the s
   as `structuredContent`; a refusal — an acquisition still in flight, an unknown session, a
   session the signer no longer holds after a restart — is the signer's, as `isError: true`
   with the session named.
+  From engine version 57, `mcp.sealTool: false` leaves `engine.seal` out of `tools/list`, to
+  every caller, and answers a call of it as one of a name the table does not hold
+  (`unknown tool: engine.seal`, code `unknown_tool`), forwarding nothing: for a host whose model
+  is never to be offered the seal. Sessions are then sealed by the host at `/seal` or by
+  `gateway seal-open`. The name stays held, so a platform `engine` with a tool `seal` is refused
+  as before, and the `initialize` instructions say the server offers no seal. Without the
+  member, and with `true`, nothing changes; below version 57 the member is refused by name.
 
 What a crash means is what it means today. If this server dies, its sessions are known to
 the signer and any authenticated caller who knows the name can seal them by `/seal`. If the
