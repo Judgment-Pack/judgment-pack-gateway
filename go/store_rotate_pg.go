@@ -161,7 +161,7 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 				// this registry as it ends, and the old one is marked
 				named, err := continuesRegistry(prior, data, key.held())
 				if err != nil {
-					return fmt.Errorf("the new database: it holds a registry; %v; a rotation starts a new store in a database that holds none", err)
+					return fmt.Errorf("the new database: it holds a registry; %v; rotate into another database, one that holds no registry; nothing was changed in it, and the old one is not marked rotated and still serves", err)
 				}
 				// the history commits with the continuation: one there is
 				// held to the bytes it names, and one lost is carried again
@@ -183,6 +183,9 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 				}, true)
 				if errors.Is(err, errPgCommitUncertain) {
 					return fmt.Errorf("the new database: %v; its key history may have been written; rerun to check", err)
+				}
+				if errors.Is(err, errPgOldJournalChanged) {
+					return err
 				}
 				if err != nil {
 					return fmt.Errorf("the new database: %v; nothing was changed in it, and the old one is not marked rotated", err)
@@ -254,6 +257,16 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 	}
 	return sealed, line, nil
 }
+
+// storeRotateOldJournalChanged refuses the rerun of a rotation cut off
+// between its continuation and its mark (#693) when the store-continued
+// entry in the new database names the old journal as it was, and the old
+// database's journal has grown since: a command or an instance wrote there
+// while it was unmarked. Every rerun into that database is refused alike;
+// a rotation into an empty one names the journal as it is.
+const storeRotateOldJournalChanged = "the old database's operator journal changed after this rotation was cut off before its mark: a removal, a seal or a re-read wrote there since, and the store-continued entry in the new database names the journal as it was; rotate into another database, one that holds no registry; nothing was changed in the new database, and the old one is not marked rotated and still serves"
+
+var errPgOldJournalChanged = errors.New(storeRotateOldJournalChanged)
 
 // rotateContinued, where a test sets it, runs once the new database holds
 // the continuation, before the old one is marked.

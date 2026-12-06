@@ -181,42 +181,92 @@ func checkDescriptorProvenance(root string, p descriptorProvenance, authority, s
 // checkDescriptorProvenanceIn is checkDescriptorProvenance reading the
 // capture through read: every check the same, whichever kind keeps it.
 func checkDescriptorProvenanceIn(read descriptorReader, p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
+	status, _ := descriptorProvenanceFinding(read, p, authority, source, endpoint, remote, keys)
+	return status
+}
+
+// The parts of descriptorProvenanceFinding's check, each the reason it
+// names where that part refuses a capture: gateway verify-capture says it
+// (#691); every other caller reads the status alone, which is the same
+// whichever part refused.
+const (
+	// the pinned reference is not of its form; status mismatch
+	captureReasonProvenanceForm = "provenance-form"
+	// either artifact could not be read within its bound; status missing
+	captureReasonArtifactMissing = "artifact-missing"
+	// either artifact's bytes are not its pinned digest's; status mismatch
+	captureReasonArtifactDigest = "artifact-digest"
+	// the statement is not canonical, or not of §9's members and forms
+	captureReasonStatementForm = "statement-form"
+	// the statement names another authority, source, binding, snapshot or
+	// endpoint than the start holds it to
+	captureReasonStatementAuthority = "statement-authority"
+	captureReasonStatementSource    = "statement-source"
+	captureReasonStatementBinding   = "statement-binding"
+	captureReasonStatementSnapshot  = "statement-snapshot"
+	captureReasonStatementEndpoint  = "statement-endpoint"
+	// no key the registry's walk reached verifies the statement's signature
+	captureReasonStatementSignature = "statement-signature"
+)
+
+// descriptorProvenanceFinding is the check of checkDescriptorProvenanceIn:
+// its status, "ok", "descriptor-provenance-missing" or
+// "descriptor-provenance-mismatch", and, where it is not "ok", the reason
+// (captureReason*) naming the first part of the check that refused. The
+// parts are judged in this order: the reference, the artifacts read, their
+// digests, the statement's form, then the authority, the source, the
+// binding, the snapshot and the endpoint it names, and last its signature.
+func descriptorProvenanceFinding(read descriptorReader, p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) (string, string) {
 	snapshot, statement, status := readDescriptorArtifacts(read, p)
-	if status != "" {
-		return status
+	switch status {
+	case "":
+	case "descriptor-provenance-missing":
+		return status, captureReasonArtifactMissing
+	default:
+		return status, captureReasonProvenanceForm
 	}
 	fail := "descriptor-provenance-mismatch"
 	if descriptorDigestBytes(snapshot) != p.snapshot || descriptorDigestBytes(statement) != p.statement {
-		return fail
+		return fail, captureReasonArtifactDigest
 	}
 	v, err := parseJSON(statement)
 	if err != nil || !bytes.Equal(canon(v), statement) {
-		return fail
+		return fail, captureReasonStatementForm
 	}
 	o, ok := v.(*vObject)
 	if !ok || exactlyMembers(o, membersWithAlg(map[string]bool{"statementVersion": true, "authority": true, "keyId": true, "source": true, "binding": true, "snapshot": true, "endpoint": true, "capturedAt": true, "signature": true}, o), "descriptor statement") != nil {
-		return fail
+		return fail, captureReasonStatementForm
 	}
 	alg, okAlg := recordAlg(o, "alg")
 	if !okAlg {
-		return fail
+		return fail, captureReasonStatementForm
 	}
 	fields := map[string]string{}
 	for _, name := range o.names {
 		s, ok := memberString(o, name)
 		if !ok {
-			return fail
+			return fail, captureReasonStatementForm
 		}
 		fields[name] = s
 	}
-	if fields["statementVersion"] != "1" || fields["authority"] != authority || fields["source"] != source || fields["binding"] != p.binding || fields["snapshot"] != p.snapshot || !isLowerHexOfLen(fields["keyId"], 32) || !isSignature3(fields["signature"]) || !capturedAtForm.MatchString(fields["capturedAt"]) {
-		return fail
+	if fields["statementVersion"] != "1" || !isLowerHexOfLen(fields["keyId"], 32) || !isSignature3(fields["signature"]) || !capturedAtForm.MatchString(fields["capturedAt"]) {
+		return fail, captureReasonStatementForm
 	}
 	if _, err := time.Parse(time.RFC3339, fields["capturedAt"]); err != nil {
-		return fail
+		return fail, captureReasonStatementForm
+	}
+	for _, claim := range []struct{ member, held, reason string }{
+		{"authority", authority, captureReasonStatementAuthority},
+		{"source", source, captureReasonStatementSource},
+		{"binding", p.binding, captureReasonStatementBinding},
+		{"snapshot", p.snapshot, captureReasonStatementSnapshot},
+	} {
+		if fields[claim.member] != claim.held {
+			return fail, claim.reason
+		}
 	}
 	if ep := fields["endpoint"]; (ep != "" || remote) && (!isRemoteEndpoint(ep) || ep != endpoint) {
-		return fail
+		return fail, captureReasonStatementEndpoint
 	}
 	core := newObject()
 	for _, name := range o.names {
@@ -228,10 +278,10 @@ func checkDescriptorProvenanceIn(read descriptorReader, p descriptorProvenance, 
 	sig, _ := hex.DecodeString(fields["signature"])
 	for _, key := range keys {
 		if key.keyID == fields["keyId"] && key.alg == alg && verifyByAlgorithm(alg, key.held(), append([]byte(descriptorStatementContext), canon(core)...), sig) {
-			return "ok"
+			return "ok", ""
 		}
 	}
-	return fail
+	return fail, captureReasonStatementSignature
 }
 
 // captureRetainer is the store gateway connect retains a platform's

@@ -277,8 +277,10 @@ func pgOperatorJournalOf(kind *pgKind) ([]byte, error) {
 // pgWriteContinuedEntry writes, or on a rerun holds, the store-continued
 // entry of the database rotated to, in the migration's transaction that
 // makes its registry: a journal there already must be that entry alone,
-// naming the continuation and the old journal, or the rotation is refused;
-// one not there is written. keys are the new registry's walk's.
+// naming the continuation and the old journal, or the rotation is refused,
+// by its own sentence where the entry names the old journal as it was
+// before it grew (errPgOldJournalChanged); one not there is written. keys
+// are the new registry's walk's.
 func pgWriteContinuedEntry(tx pgTx, key *signingKey, keys []reachedKey, continuation, oldJournal []byte, at string) error {
 	there, err := pgJournalFile(tx, operatorJournal)
 	if err != nil {
@@ -286,6 +288,9 @@ func pgWriteContinuedEntry(tx pgTx, key *signingKey, keys []reachedKey, continua
 	}
 	if len(there) > 0 {
 		if !continuedJournalHolds(there, continuation, oldJournal, keys) {
+			if continuedJournalNamesEarlier(there, continuation, oldJournal, keys) {
+				return errPgOldJournalChanged
+			}
 			return errors.New("its operator journal is not the store-continued entry of this rotation")
 		}
 		return nil

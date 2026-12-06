@@ -7,6 +7,7 @@ package main
 //
 //	gateway canon                                    < value.json
 //	gateway verify [--public-key-alg ES256] [--ordinary-seals-only] [--artifacts <dir>] <store-root> <registry> <auth> [<decision-records>]  < publickey.raw (or the 66 hex of a P-256 point under --public-key-alg ES256)
+//	gateway verify-capture --config <engine.json> --source <platform>/<operation> --snapshot <file> --statement <file> [--registry <file>] [--json]
 //	gateway export --config <engine.json> --out <dir> [--observations <file>]...
 //	gateway export --check <dir>
 //	gateway conform [--impl CMD] [--corpus DIR]
@@ -48,7 +49,7 @@ func main() {
 		os.Exit(2)
 	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: gateway canon | verify | verify-dry-run | verify-key-history | export | conform | adapter-conform | witness | serve | connect | publishers | keygen | rotate-key | seal-open | remove-artifact | remove-scope | retain | sessions | journal | store | mcp | posture | version")
+		fmt.Fprintln(os.Stderr, "usage: gateway canon | verify | verify-dry-run | verify-key-history | verify-capture | export | conform | adapter-conform | witness | serve | connect | publishers | keygen | rotate-key | seal-open | remove-artifact | remove-scope | retain | sessions | journal | store | mcp | posture | version")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -60,6 +61,8 @@ func main() {
 		os.Exit(cmdVerifyDryRun(os.Args[2:], os.Stdout, os.Stderr))
 	case "verify-key-history":
 		os.Exit(cmdVerifyKeyHistory(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "verify-capture":
+		os.Exit(cmdVerifyCapture(os.Args[2:], os.Stdout, os.Stderr))
 	case "export":
 		os.Exit(cmdExport(os.Args[2:], os.Stdout, os.Stderr))
 	case "conform":

@@ -642,6 +642,17 @@ Registrations made before this extension remain readable without a provenance
 claim; explicit recapture upgrades them. This extension keeps receipt version 3,
 so an older verifier that ignores the new member cannot establish this property.
 
+`gateway verify-capture` (SPEC.md §9, "As a command"; #691) runs the start's
+check of a source's capture on a snapshot and a statement held as two files,
+an exported pair or one about to be pinned, without starting the gateway. It
+holds each file's digest to the configuration's pins for the source, then the
+statement under the keys the registry's walk reaches, and names the first part
+that fails by a reason of its own beside the start's status. On the filesystem
+kind it reads the registry file the configuration names and opens nothing for
+writing: no artifact, no registry line, no journal entry, no lock file. Its
+`--json` form says the verdict, the binding and the snapshot's digest the
+verified statement names, and the statement's digest, as one object.
+
 ## Customer command snapshot version 4
 
 A customer binding whose server is a local `command` uses `snapshotVersion: "4"`:

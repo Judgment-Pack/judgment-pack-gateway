@@ -73,6 +73,12 @@ Any other difference is a changed entry, refused as before. A repin holds for a 
 scope as for one fixed to a scope identifier. The `write` operation's pins are not repinned: a
 change of them is a changed entry.
 
+A platform whose other operations carry the binding's digest (a write operation that names it in
+its approval or its arguments) cannot have its binding digest repinned: section 3 holds every
+other operation equal, and such an operation changes with the digest. The re-read is refused,
+naming the platform and `binding`, and that platform's tool list changes by a restart. Its
+snapshot and statement are still repinned where the binding's digest stays (as built).
+
 One change kind per re-read (ADR-0064 §3 and B) stands: a re-read adds platforms, or removes
 them, or repins them, or re-reads the identity key file. A re-read that repins and also adds or
 removes is refused `one change per re-read`. Nothing outside `platforms` may differ in a repin.
@@ -166,7 +172,9 @@ each receipt to the pair its run was started under (the agent library's pin does
   the transport session last listed for the tool's source; a session that has listed nothing is
   held to the one in force. A `tools/list` always answers the listing in force and moves the
   session to it.
-- **The forward** names that snapshot in `descriptorSnapshot`, always, from version 55.
+- **The forward** names that snapshot in `descriptorSnapshot`, from version 55, for a tool whose
+  live source carries descriptor provenance (a statement). For any other tool it names none, as
+  serve refuses a named snapshot for a source with no provenance (section 5).
 - **The front's overlap** is its own: at its re-read it keeps, for each repinned source, the
   earlier snapshot's tools until its swap's time plus the overlap, less the tools the new binding
   does not allow. A call held to that snapshot is checked against those tools and forwarded.
