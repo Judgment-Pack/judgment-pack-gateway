@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -145,6 +146,62 @@ func TestAPostgresARotationBesideARetainIsRefusedAndThenNamesItsRemoval(t *testi
 		t.Fatalf("the old journal: %q", old)
 	}
 	_, continued := journalBodiesOf(t, pgRowsFile(t, target, "journal_records"))
+	if len(continued) != 1 || continued[0]["kind"] != "store-continued" ||
+		continued[0]["previousJournalBytes"] != float64(len(old)) || continued[0]["previousJournalDigest"] != sha256Hex([]byte(old)) {
+		t.Fatalf("the new journal does not name the old one with the removal: %v", continued)
+	}
+}
+
+// A rotation cut off between its continuation and its mark leaves the old
+// database unmarked, and a retain run there before the rerun commits its
+// removal and its journal entry (#693). The rerun is refused by name, the
+// old database left unmarked and nothing changed in the new one; a
+// rotation into an empty database then names the old journal with the
+// retain's entry.
+func TestAPostgresARerunAfterARetainOnTheOldDatabaseIsRefusedByName(t *testing.T) {
+	f := newBesideFixture(t)
+	retain := pgRetainLater(t, f.db, f.config, f.retainConfig, f.pub, "s-a")
+	var said bytes.Buffer
+	f.started.stop(&said)
+	f.server.Close()
+	target := pgTestDBBeside(t, f.db)
+
+	setHook(t, &rotateContinued, func() error { return errors.New("cut off before the mark") })
+	if code, stdout, stderr := rotatePg(t, f.retainConfig, target, f.dir); code != 1 || !strings.Contains(stderr, "cut off before the mark") {
+		t.Fatalf("the rotation cut off: %d %q %q", code, stdout, stderr)
+	}
+	setHook(t, &rotateContinued, nil)
+	if rcode, rout, rerr := retain(); rcode != 0 || !strings.Contains(rerr, "removed 1 session(s)") {
+		t.Fatalf("the retain on the old database: %d %q %q", rcode, rout, rerr)
+	}
+	newState := func() string {
+		t.Helper()
+		history := asOwnerIn(t, target, pgNoScope, `SELECT pg_catalog.encode(history, 'hex') FROM gateway.key_history`)
+		return pgRegistryOf(t, target) + "|" + pgRowsFile(t, target, "journal_records") + "|" + fmt.Sprint(history.rows)
+	}
+	before := newState()
+
+	code, stdout, stderr := rotatePg(t, f.retainConfig, target, f.dir)
+	if code != 1 || stdout != "" || stderr != "store rotate: "+storeRotateOldJournalChanged+"\n" {
+		t.Fatalf("the rerun after the retain: %d %q %q", code, stdout, stderr)
+	}
+	if n := pgTestQuery(t, f.db.runtime, `SELECT continuation FROM gateway.rotated`); len(n.rows) != 0 {
+		t.Fatalf("the refused rerun marked the old database: %v", n.rows)
+	}
+	if after := newState(); after != before {
+		t.Fatalf("the refused rerun changed the new database:\n%s\n%s", before, after)
+	}
+
+	empty := pgTestDBBeside(t, f.db)
+	if code, stdout, stderr := rotatePg(t, f.retainConfig, empty, f.dir); code != 0 {
+		t.Fatalf("store rotate into an empty database: %d %q %q", code, stdout, stderr)
+	}
+	old := pgRowsFile(t, f.db, "journal_records")
+	_, bodies := journalBodiesOf(t, old)
+	if len(bodies) == 0 || bodies[len(bodies)-1]["kind"] != "retain" {
+		t.Fatalf("the old journal does not end with the retain's entry: %q", old)
+	}
+	_, continued := journalBodiesOf(t, pgRowsFile(t, empty, "journal_records"))
 	if len(continued) != 1 || continued[0]["kind"] != "store-continued" ||
 		continued[0]["previousJournalBytes"] != float64(len(old)) || continued[0]["previousJournalDigest"] != sha256Hex([]byte(old)) {
 		t.Fatalf("the new journal does not name the old one with the removal: %v", continued)

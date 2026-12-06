@@ -460,6 +460,11 @@ func writeNewJournal(storeRoot string, line []byte) error {
 	return writeNewRegistry(filepath.Join(dir, operatorJournal+".jsonl"), line)
 }
 
+// storeRotateOldJournalChangedFs is storeRotateOldJournalChanged on the
+// filesystem kind: with the old store unmarked, a removal, or a gateway
+// started on it, can append to its journal before the rerun (#693).
+const storeRotateOldJournalChangedFs = "the old store's operator journal changed after this rotation was cut off before its mark: a removal, a seal or a re-read wrote there since, and the store-continued entry in the new store names the journal as it was; rotate again with a --new-store and --new-registry that are not there; nothing was changed, and the old store is not marked rotated and still serves"
+
 // carryContinuedJournal is a rerun's store-continued entry, the new
 // registry made already: a journal in the new store is held to be that
 // entry alone, naming the new registry's first line and the old journal,
@@ -481,6 +486,9 @@ func carryContinuedJournal(oldStore, newStore, version string, made []byte, key 
 			return err
 		}
 		if !continuedJournalHolds(there, made, old, walk.keys) {
+			if continuedJournalNamesEarlier(there, made, old, walk.keys) {
+				return errors.New(storeRotateOldJournalChangedFs)
+			}
 			return errors.New("the new store's operator journal is not the store-continued entry of this rotation; nothing was changed")
 		}
 		return nil
