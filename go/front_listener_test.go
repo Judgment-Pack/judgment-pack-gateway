@@ -636,7 +636,7 @@ func TestTheMCPSignerLoadRules(t *testing.T) {
 		"an IPv4 literal":                                frontConfigText(t, frontUnitVersion, withURL("https://192.0.2.10:8443"), ``),
 		"an IPv6 literal":                                frontConfigText(t, frontUnitVersion, withURL("https://[2001:db8::1]"), ``),
 		"a name of one label":                            frontConfigText(t, frontUnitVersion, withURL("https://signer"), ``),
-		"the file kind":                                  frontConfigText(t, frontUnitVersion, withToken(`{"kind":"file","audience":"a","path":"/run/front/token.jwt"}`), ``),
+		"the file kind":                                  frontConfigText(t, frontUnitVersion, withToken(`{"kind":"file","audience":"a","path":"`+abs(t, t.TempDir(), "token.jwt")+`"}`), ``),
 	} {
 		if _, err := parseEngineConfig([]byte(text)); err != nil {
 			t.Errorf("%s: %v", name, err)
