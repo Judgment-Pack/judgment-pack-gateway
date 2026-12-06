@@ -369,6 +369,12 @@ type gatewayService struct {
 	// routes, after its answer (refusalLogVersion, ADR-0074); nil writes
 	// none, as before the version
 	refusalLog *refusalLogger
+	// frontReach is mcp.signer's reach, for /posture's front-reach line,
+	// and frontListener mcp.signer.listen as it is bound, which serveOn
+	// serves beside the main listener (frontUnitVersion, ADR-0075); both
+	// nil without mcp.signer
+	frontReach    *frontReach
+	frontListener net.Listener
 	// answerCodes is whether a refusal of the call routes that carries no
 	// code is answered with its code of the closed table, from
 	// refusalLogVersion (ADR-0074 §7); off, every answer is byte for byte
@@ -3653,7 +3659,7 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		in := postureInput{configured: true, seed: g.seedPath, sources: g.sourcesNow(), public: true,
 			listener:     listenerReach{loopback: boundToLoopback(g.listening), authenticated: g.identity != nil},
-			callerScopes: callerScopesMode(g.identity)}
+			callerScopes: callerScopesMode(g.identity), front: g.frontReach}
 		// With caller scopes checked, the report is of the sources the
 		// caller reaches alone, every line judged over them (ADR-0037,
 		// ADR-0041); the installation's caller, "unchecked" and no identity
@@ -3731,6 +3737,12 @@ func engineToken(id *identityConfig, witness *witnessSpec, token string, now tim
 	// two sets (ADR-0064's amendment)
 	pin := id.pinned()
 	who, err := verifyToken(token, pin, now)
+	// the front's identity is never a caller, on either listener (ADR-0075
+	// §2): a token naming the front's audience, or of the front's issuer
+	// and subject, is refused as a submitter's is
+	if err == nil && pin.front.isFront(&who) {
+		return nil, errFrontIdentityHere
+	}
 	if witness == nil {
 		if err != nil {
 			return nil, err
@@ -3820,6 +3832,10 @@ func (g *gatewayService) announceAndServe(listener net.Listener) error {
 // force as it is written (ownKeyID), never the key at start, since a
 // rotation on SIGHUP may switch it before the line is written.
 func (g *gatewayService) readinessLine(addr net.Addr) string {
+	if g.frontListener != nil {
+		// mcp.signer.listen, bound beside it (ADR-0075 §8)
+		return fmt.Sprintf("gateway on http://%s (authority %s, key %s), and for the MCP front on http://%s\n", addr, g.authority, g.ownKeyID(), g.frontListener.Addr())
+	}
 	return fmt.Sprintf("gateway on http://%s (authority %s, key %s)\n", addr, g.authority, g.ownKeyID())
 }
 
@@ -3909,6 +3925,21 @@ func boundOpenWrites(next http.Handler, within time.Duration) http.Handler {
 // error returned says so.
 func (g *gatewayService) serveOn(listener net.Listener) error {
 	server := g.httpServer(listener.Addr())
+	// mcp.signer.listen, where it is bound, is served beside listener for
+	// the same lifetime (ADR-0075 §8): a failure of either ends both, and
+	// the stop waits for the requests of both
+	servers := []*http.Server{server}
+	var frontDone chan error
+	if g.frontListener != nil {
+		front := g.frontServer(g.frontListener.Addr())
+		servers = append(servers, front)
+		frontDone = make(chan error, 1)
+		go func() {
+			err := front.Serve(g.frontListener)
+			g.cancel()
+			frontDone <- err
+		}()
+	}
 	if g.refusals != nil {
 		// the writer stops once every request is answered, with its drain
 		g.refusals.start()
@@ -3920,9 +3951,20 @@ func (g *gatewayService) serveOn(listener net.Listener) error {
 		grace := g.waitDelay + 10*time.Second
 		graceCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		err := server.Shutdown(graceCtx)
+		errs := make(chan error, len(servers))
+		for _, s := range servers {
+			go func() { errs <- s.Shutdown(graceCtx) }()
+		}
+		var err error
+		for range servers {
+			if e := <-errs; e != nil && err == nil {
+				err = e
+			}
+		}
 		if err != nil {
-			_ = server.Close()
+			for _, s := range servers {
+				_ = s.Close()
+			}
 			err = fmt.Errorf("shutdown: the %s grace expired with requests still open, and they were aborted: %w", grace, err)
 		}
 		shutdown <- err
@@ -3930,6 +3972,11 @@ func (g *gatewayService) serveOn(listener net.Listener) error {
 	serveErr := server.Serve(listener)
 	g.cancel()
 	shutdownErr := <-shutdown
+	if frontDone != nil {
+		if frontErr := <-frontDone; !errors.Is(frontErr, http.ErrServerClosed) && errors.Is(serveErr, http.ErrServerClosed) {
+			serveErr = fmt.Errorf("mcp.signer.listen: %w", frontErr)
+		}
+	}
 	if !errors.Is(serveErr, http.ErrServerClosed) {
 		return serveErr
 	}

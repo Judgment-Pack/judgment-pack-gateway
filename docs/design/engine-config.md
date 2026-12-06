@@ -1750,7 +1750,10 @@ acknowledges that those tokens cross plain HTTP unless TLS terminates in front o
 - Without both, the file is refused, the refusal naming both members and saying which is missing:
   an `identity` alone is not enough, nor the member alone. The member `true` beside a loopback
   `listen` is refused, since it would acknowledge nothing; `false` is taken anywhere and changes
-  nothing.
+  nothing. From version 57 the member also acknowledges the MCP front's hop to the signer, and
+  beside a loopback `listen` it is taken where `mcp.signer` crosses hosts in plain HTTP and
+  refused where it does not ("The MCP front in a unit of its own (ADR-0075; engine version 57)",
+  below).
 - Beside `witness` such a `listen` is refused: a witness's two reads are open to anyone, and its
   signer listens on a loopback address, behind a front that passes other parties the
   submission, the two reads and `/publickey` alone (SPEC.md §6, "Witness endpoints"). Beside
@@ -3881,6 +3884,9 @@ version 56 every answer is the bytes it was.
 | `snapshot_not_taken` | front | serve and the front have not both taken the file |
 | `outcome_unknown` | front | the signer's answer did not arrive or did not read |
 | `signer_refused` | front | a signer refusal with no code of this table |
+| `front_identity_missing` | signer | on `mcp.signer.listen`, no single front token header (401) |
+| `front_identity_refused` | signer | on `mcp.signer.listen`, a front token that is not the front's (401) |
+| `front_route_not_served` | signer | on `mcp.signer.listen`, a method or path other than `POST /acquire` and `POST /seal` (404) |
 
 **An example alert.** A source that is throttled for more than a few minutes is worth a page; a
 single 429 is not. With the lines collected as JSON, alert on the count of one code per source in a
@@ -3894,3 +3900,93 @@ event = "refusal" AND role = "signer" AND code = "source_throttled"
 
 Add the summary's counts where they exist (`notWritten.source_throttled`), since past 300 lines a
 minute a refusal is counted there and not written.
+
+## The MCP front in a unit of its own (ADR-0075; engine version 57)
+
+From version 57 (`frontUnitVersion` in `go/front_listener.go`), `mcp` takes an optional `signer`
+([ADR-0075](../adr/0075-the-mcp-front-in-its-own-unit-reaches-the-signer-by-an-identity-token.md),
+gateway #700): the MCP front may run in a unit of its own, and the signer serves it on a second
+listener that admits the front's platform-issued identity token and two routes alone.
+
+```json
+"engineVersion": "57",
+"listen": "127.0.0.1:8790",
+"identity": { "issuer": "https://callers.example.internal", "audience": "https://engine.example.internal", "keys": "/etc/engine/callers.jwks.json" },
+"mcp": {
+  "listen": "127.0.0.1:8792",
+  "resource": "https://mcp.example.internal/mcp",
+  "signer": {
+    "url": "https://signer.example.internal:8443",
+    "listen": "127.0.0.1:8791",
+    "frontIdentity": {
+      "token": { "kind": "metadata", "audience": "https://signer.example.internal/front" },
+      "issuer": "https://issuer.example.internal",
+      "subject": "front-unit-0001",
+      "keys": "/etc/engine/front-issuer.jwks.json"
+    }
+  }
+}
+```
+
+`mcp.signer` is an object of exactly `url`, `listen` and `frontIdentity`:
+
+- `url` is where the front sends `/acquire` and `/seal`: `https://` or `http://` and a host, a DNS
+  name of lower-case letters, digits, `-` and `.` whose last label begins with a letter, or an IP
+  literal (IPv6 in brackets, compressed and lower case, no zone), with an optional port from 1 to
+  65535 that is not the scheme's default, and nothing else: no path, user information, query or
+  fragment. A loopback IP literal, the unspecified address, `localhost` and a name under
+  `localhost` are refused (a front that reaches the signer there shares its network namespace and
+  is configured without `mcp.signer`), and so is a `url` that names the main `listen`.
+- `listen` is the second listener's address: an IP address and a port, held to the loopback rule
+  of `mcp.listen` where it is loopback and to the rule above ("Listening off loopback") where it
+  is not. Port 0 is refused, and so is the main `listen`'s port.
+- `frontIdentity.token` is `{"kind": "metadata", "audience": …}` or `{"kind": "file", "audience":
+  …, "path": …}`, a clean absolute path; the front reads it. `audience` may not be
+  `identity.audience` or `mcp.resource`. `issuer` and `subject` are non-empty strings, and `keys`
+  a clean absolute path to the issuer's key set, held at start to the trusted-file rule
+  `identity.keys` is held to. Nothing is fetched.
+
+The configuration is refused where `mcp.signer` stands without `identity` (with none, every
+request is admitted), beside `witness`, or below version 57 (`mcp.signer is a version-57 member;
+engineVersion 56 has no mcp.signer`). Each refusal names the member and repeats no value.
+
+**TLS or the acknowledgement.** The gateway serves no TLS. Where `url` is `https` and `listen` a
+loopback address, a terminator in the signer's unit ends TLS and passes the request on, and
+nothing is acknowledged. Where `url` is `http`, or `listen` is not a loopback address, both
+tokens cross the network in the clear, and the file says so with
+`acceptOtherHostsOverPlainHTTP: true`; the member is refused where nothing crosses hosts in plain
+HTTP. `/posture` gains the line `front-reach`, after `listener-reach`: `enforced` for `https` to a
+loopback listener, `partial` otherwise. Without `mcp.signer` there is no such line.
+
+**The second listener.** Its order of checks:
+
+1. the re-read's hold and the gateway-wide cap, with no route passed by its path: `/publickey`,
+   the key history and the admission routes are held under the cap there, and not served;
+2. the front's token in `Gateway-Front-Authorization: Bearer …`, before the method, the path or any
+   byte of the body is read: one header, a token of at most 8 KiB that verifies under the key file
+   for `frontIdentity.issuer` and `token.audience`, whose `sub` is `frontIdentity.subject`, whose
+   `aud` names that audience alone, and whose `iat` is present, not in the future beyond the
+   leeway, and at most an hour before its `exp`. A refusal is `401` with one fixed sentence, the
+   code `front_identity_missing` (no single header, an empty one, another scheme, over the bound)
+   or `front_identity_refused` (anything else), no `WWW-Authenticate`, and the connection closed.
+   The signer's stderr says which check failed; the answer never does. It is counted as
+   unauthenticated and journaled nowhere;
+3. `POST /acquire` and `POST /seal` alone: every other method or path is `404` with the code
+   `front_route_not_served`;
+4. the route as on the main listener: the caller's token decides the call.
+
+The second listener has the bounds of a listener off loopback, on loopback too. The main
+listener never reads the front's header. On both listeners a caller token naming the front's
+audience, among others or alone, or of the front's issuer and subject, is refused as the caller's
+`401`: the front's identity is never a caller. From version 57 no passthrough header of a remote
+MCP binding takes the name `Gateway-Front-Authorization` or `Gateway-Front-Configuration`, in any
+case. The start binds the second listener beside the main one and names it on the readiness line
+(`gateway on http://… (authority …, key …), and for the MCP front on http://…`); while an instance
+waits for the start lease, both give the waiting answer.
+
+A delegated call's proof on the second listener names `mcp.signer.url` and the route, or
+`mcp.publicURL` for `/acquire` as before; the request's own `Host` is not read there.
+
+Until the front's side is built, `gateway mcp` refuses a configuration with `mcp.signer`
+(`this gateway mcp does not yet reach a signer in another unit`). Below version 57, and at 57
+without `mcp.signer`, every answer and every line on stderr is as before.

@@ -72,7 +72,10 @@ type kindRun struct {
 	stopped       context.Context
 	restore       func()
 	bind          func(listen string, said io.Writer) (net.Listener, error)
-	said          io.Writer
+	// bindFront binds mcp.signer.listen (ADR-0075 §8); nil binds it by
+	// listenFront
+	bindFront func(listen string) (net.Listener, error)
+	said      io.Writer
 	// signer, where it is not nil, signs in place of the seed's key: the key
 	// service's key version (ADR-0050)
 	signer signer
@@ -94,20 +97,31 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 			r.restore()
 		}()
 	}
-	var front *waitingFront
+	var front, frontHop *waitingFront
 	// waitingLog is the waiting answer's logger, and the service's from the
 	// hand-over on: one bound for the process (ADR-0074 §6)
 	var waitingLog *refusalLogger
+	logger := func() *refusalLogger {
+		// from refusalLogVersion each refusal of a call route writes its
+		// line (ADR-0074)
+		if waitingLog == nil && cfg.refusalLog {
+			waitingLog = newRefusalLogger(roleSigner, os.Stderr)
+		}
+		return waitingLog
+	}
+	bindFront := r.bindFront
+	if bindFront == nil {
+		bindFront = listenFront
+	}
+	var signer *mcpSignerConfig
+	if cfg.mcp != nil {
+		signer = cfg.mcp.signer
+	}
 	if cfg.storage.startWait > 0 {
 		bound, err := r.bind(cfg.listen, r.said)
 		switch {
 		case err == nil:
-			// from refusalLogVersion each refusal of a call route writes
-			// its line (ADR-0074)
-			if cfg.refusalLog {
-				waitingLog = newRefusalLogger(roleSigner, os.Stderr)
-			}
-			front = serveWaiting(bound, r.every, waitingLog, versionAtLeast(cfg.version, refusalLogVersion))
+			front = serveWaiting(bound, r.every, logger(), versionAtLeast(cfg.version, refusalLogVersion))
 			fmt.Fprintf(r.said, "start: listening on %s; until this instance serves, every request is answered 503 with Retry-After %d\n", bound.Addr(), retryAfterOf(r.every))
 		case addressInUse(err):
 			// the instance it takes over from, on this host and address:
@@ -120,13 +134,36 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 			fmt.Fprintln(r.said, "start:", err)
 			return 1
 		}
+		// mcp.signer.listen gives the waiting answer too (ADR-0075 §8)
+		if signer != nil {
+			bound, err := bindFront(signer.listen)
+			switch {
+			case err == nil:
+				frontHop = serveWaiting(bound, r.every, logger(), true)
+				fmt.Fprintf(r.said, "start: listening for the MCP front on %s; until this instance serves, every request is answered 503 with Retry-After %d\n", bound.Addr(), retryAfterOf(r.every))
+			case addressInUse(err):
+				fmt.Fprintf(r.said, "start: %s, mcp.signer.listen, is in use, as it is by an instance on this host that serves the database; this instance binds it once it holds the start lease\n", signer.listen)
+			default:
+				if front != nil {
+					front.handOver().Close()
+				}
+				fmt.Fprintln(r.said, "start: mcp.signer.listen:", err)
+				return 1
+			}
+		}
 	}
 	started, err := startOnKind(cfg, seed, sources, identity, r)
-	var listener net.Listener
+	var listener, frontListener net.Listener
 	if front != nil {
 		listener = front.handOver()
 		if err != nil {
 			listener.Close()
+		}
+	}
+	if frontHop != nil {
+		frontListener = frontHop.handOver()
+		if err != nil {
+			frontListener.Close()
 		}
 	}
 	if errors.Is(err, errStoppedWaiting) {
@@ -143,13 +180,23 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 		// as before the member, or where the address was in use: bound
 		// once the start holds the lease
 		if listener, err = r.bind(cfg.listen, r.said); err != nil {
+			if frontListener != nil {
+				frontListener.Close()
+			}
 			fmt.Fprintln(r.said, "serve:", err)
+			return 1
+		}
+	}
+	if frontListener == nil && signer != nil {
+		if frontListener, err = bindFront(signer.listen); err != nil {
+			listener.Close()
+			fmt.Fprintln(r.said, "serve: mcp.signer.listen:", err)
 			return 1
 		}
 	}
 	return serveUntilStopped(started.service, cfg, delegation, started.keep, serveStop{
 		stopped: r.stopped, restore: r.restore, drain: cfg.storage.operation,
-		retryAfter: retryAfterOf(r.every), listener: listener, said: r.said,
+		retryAfter: retryAfterOf(r.every), listener: listener, frontListener: frontListener, said: r.said,
 	})
 }
 

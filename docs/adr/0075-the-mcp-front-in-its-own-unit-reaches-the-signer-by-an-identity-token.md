@@ -597,6 +597,26 @@ replica holds only its own.
 - **The `listener-reach` line** judges the main listener alone, as today. `front-reach` judges the
   second listener (section 4).
 
+### 8a. The delegated proof's htu on the second listener
+
+Settled by PR A. `/acquire` accepts a proof whose `htu` is the request's own URL, built from its
+`Host` (`"http://"+r.Host+r.URL.Path`, or `https://`). On the main listener, on loopback, that
+names an address on the signer's host. On `mcp.signer.listen` the `Host` is whatever the front or
+a terminator sends, so the comparison would hold the proof to its path alone: a proof made for any
+host, the request's own `Host` set to match, would pass, and the URL binding a DPoP proof gives
+(RFC 9449 §4.3) would be lost on the listener that faces another unit.
+
+The decision: on the second listener the request's own URL is `mcp.signer.url` followed by the
+path, the URL the front reaches the signer at, fixed by the operator, never read from the request.
+`mcp.publicURL` stays accepted for `/acquire` as ADR-0069 says, and a client of a front without
+`mcp.publicURL` makes its proof for the URL the front reaches, as ADR-0069 already says, which is
+now `mcp.signer.url`. The `jti` memory, `htm`, `iat`, `ath`, the thumbprint and the signature are
+unchanged. The main listener is unchanged.
+
+Why not refuse the request's own URL there outright: a client of a front without `mcp.publicURL`
+has no other URL to name. Why not the `Host`-based form: it binds nothing on a listener whose
+`Host` the sender chooses.
+
 ### 9. Threat notes
 
 **A front that is taken over** runs as `engine-mcp` in its own unit, under its own platform
@@ -826,7 +846,7 @@ admitted and one under the refused set's new key is not.
 - A delegated call's proof may name the request's own URL, which `/acquire` builds from the
   request's `Host` (`go/delegation_credential.go`: `"http://"+r.Host+r.URL.Path`). What that
   admits on the second listener, where the `Host` is whatever the front or a terminator sends, is
-  not analysed here. The first build pull request (PR A) settles it.
+  not analysed here. The first build pull request (PR A) settles it: section 8a.
 - Several instances get no routing, and front replicas share no state. (#694 asks what a session
   becomes when its instance is gone.)
 - A process inside the signer's unit can still reach the main listener and get past the front's
