@@ -59,6 +59,10 @@ var errStoppedWaiting = errors.New("stopped while waiting for the start lease; t
 // waitingBody is the one answer of an instance that waits for the lease.
 var waitingBody = []byte(`{"error":"this gateway instance is not serving yet: it serves once it holds the database's start lease, which another instance holds; send the request again"}`)
 
+// waitingBodyCoded is waitingBody with its code of the closed table, from
+// refusalLogVersion (ADR-0074 §7).
+var waitingBodyCoded = []byte(`{"code":"not_serving","error":"this gateway instance is not serving yet: it serves once it holds the database's start lease, which another instance holds; send the request again"}`)
+
 // kindRun is how serve --config runs on the PostgreSQL kind: the lease's
 // periods, the stop signal and what gives the signals back their default,
 // how the listener is bound, and where the start says what it does. A test
@@ -101,7 +105,7 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 			if cfg.refusalLog {
 				log = newRefusalLogger(roleSigner, os.Stderr)
 			}
-			front = serveWaiting(bound, r.every, log)
+			front = serveWaiting(bound, r.every, log, versionAtLeast(cfg.version, refusalLogVersion))
 			fmt.Fprintf(r.said, "start: listening on %s; until this instance serves, every request is answered 503 with Retry-After %d\n", bound.Addr(), retryAfterOf(r.every))
 		case addressInUse(err):
 			// the instance it takes over from, on this host and address:
@@ -240,9 +244,13 @@ type waitingFront struct {
 
 // serveWaiting serves the waiting answer on l, which it keeps open for the
 // service (handOver).
-func serveWaiting(l net.Listener, every time.Duration, log *refusalLogger) *waitingFront {
+func serveWaiting(l net.Listener, every time.Duration, log *refusalLogger, coded bool) *waitingFront {
 	h := newHandoverListener(l)
 	retry := strconv.Itoa(retryAfterOf(every))
+	body := waitingBody
+	if coded {
+		body = waitingBodyCoded
+	}
 	server := listenerServer(l.Addr(), refusalLogHandler(log, signerRefusalRoute, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		noteRefusalCode(w, codeNotServing)
 		w.Header().Set("Retry-After", retry)
@@ -251,7 +259,7 @@ func serveWaiting(l net.Listener, every time.Duration, log *refusalLogger) *wait
 		// under a caller when the service takes the listener over
 		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write(waitingBody)
+		_, _ = w.Write(body)
 	})))
 	server.WriteTimeout = openRouteWriteTimeout
 	f := &waitingFront{listener: h, server: server, served: make(chan struct{})}

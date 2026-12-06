@@ -110,8 +110,9 @@ const errLimitUncounted = "limit: the request could not be counted"
 const limitRefusalWriteTimeout = 5 * time.Second
 
 // writeLimitFailure answers a charge's error: the 429 of a refusal, or 500
-// for a request that could not be counted.
-func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string) {
+// for a request that could not be counted, its code limit_uncounted where
+// coded (refusalLogVersion, ADR-0074 §7).
+func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string, coded bool) {
 	var refused *limitRefusal
 	if errors.As(err, &refused) {
 		writeLimitRefusal(w, refused, refusedAt)
@@ -121,6 +122,9 @@ func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string) {
 	body := map[string]any{"error": errLimitUncounted}
 	if refusedAt != "" {
 		body["refusedAt"] = refusedAt
+	}
+	if coded {
+		body["code"] = codeLimitUncounted
 	}
 	payload, _ := json.Marshal(body)
 	w.Header().Set("Content-Type", "application/json")

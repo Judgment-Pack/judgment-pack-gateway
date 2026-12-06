@@ -643,9 +643,13 @@ func frontRefusalRoute(*http.Request) (string, bool) { return "", true }
 
 // frontRefuse answers a refusal of the front's HTTP transport with its code
 // from the closed table (ADR-0074 §3), noted for the operator's line first;
-// every refusal of the transport is answered through it.
-func frontRefuse(w http.ResponseWriter, status int, code string, body any) {
+// every refusal of the transport is answered through it, and from
+// refusalLogVersion its body carries the code (§7).
+func (s *mcpServer) frontRefuse(w http.ResponseWriter, status int, code string, body map[string]any) {
 	noteFrontRefusal(w, refusalLine{code: code})
+	if _, has := body["code"]; s.answerCodes() && !has {
+		body["code"] = code
+	}
 	mcpWriteJSON(w, status, body)
 }
 

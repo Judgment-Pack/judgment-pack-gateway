@@ -45,8 +45,9 @@ sent, must not slow or change an answer, and must stay bounded under a flood.
 
 Engine configuration version `56` (`refusalLogVersion`) adds the top-level member
 `refusalLog`, `true` or `false`, read by `gateway serve` and by `gateway mcp`. From 56 it is
-`true` where absent: the line is on by default. `false` turns it off, and then nothing of this
-record is written. Below 56 the member is refused by name ("refusalLog is a version-56 member;
+`true` where absent: the line is on by default. `false` turns the lines off, and then no line or
+summary of this record is written; the answer codes of section 7 follow the version alone, so a
+caller sees the same answers whatever the member says. Below 56 the member is refused by name ("refusalLog is a version-56 member;
 engineVersion N has no refusalLog"), and nothing new is written. `gateway serve` run from flags,
 with no configuration, writes no line.
 
@@ -205,7 +206,10 @@ passed a proof).
   in the line alone.
 - The answer that refuses a snapshot the front has in force, which before 56 carries no code
   so that no caller re-lists on it (ADR-0073 §6), carries `snapshot_not_taken` from 56.
-- The waiting answer of an instance that waits for the start lease gains `not_serving` from 56.
+- The waiting answer of an instance that waits for the start lease gains `not_serving` from 56,
+  and the limiter's 500 for a request it could not count gains `limit_uncounted`. The limiter's
+  429 already carries `limit_reached`.
+- At the front, the signer's 401 answered as the transport's carries `unauthenticated`.
 
 The member is gated on the version, so a configuration on an earlier version is answered byte
 for byte as before; an answer body gaining a member is an upgrade note of the release.

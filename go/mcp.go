@@ -870,8 +870,19 @@ func (s *mcpServer) refusedCall(id json.RawMessage, tool mcpTool, code string, s
 	if scope, named := s.forwardScope(tool); named && tool.platform != "" {
 		line.scope = scope
 	}
+	// from refusalLogVersion a result that carries no code carries the
+	// line's: the signer's code of the table where it is relayed, the
+	// front's own otherwise (ADR-0074 §7)
+	if _, has := structured["code"]; s.answerCodes() && !has {
+		structured["code"] = code
+	}
 	return mcpOutcome{response: rpcResult(id, toolError(structured)), refusal: line}
 }
+
+// answerCodes is whether the front's refusal answers carry their code of
+// the closed table, from refusalLogVersion (ADR-0074 §7); a JSON-RPC
+// error's bytes are the same at every version.
+func (s *mcpServer) answerCodes() bool { return versionAtLeast(s.cfg.version, refusalLogVersion) }
 
 // mcpTransportRefusal is a refusal the HTTP transport answers with a
 // status of its own rather than a JSON-RPC message: the signer's 401.

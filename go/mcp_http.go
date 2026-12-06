@@ -37,7 +37,7 @@ func (s *mcpServer) httpHandler() http.Handler {
 		mux.HandleFunc(metadataPath(s.cfg.mcp.resource), func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET")
-				frontRefuse(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, map[string]any{"error": "method not allowed"})
+				s.frontRefuse(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, map[string]any{"error": "method not allowed"})
 				return
 			}
 			mcpWriteJSON(w, http.StatusOK, s.metadataDocument())
@@ -63,9 +63,9 @@ func (s *mcpServer) challenge(w http.ResponseWriter) {
 // refuseUnread answers a request refused before its body is read, and
 // closes the connection after it: the body is not waited for, and a body
 // never read cannot be mistaken for the next request.
-func refuseUnread(w http.ResponseWriter, status int, code string, body any) {
+func (s *mcpServer) refuseUnread(w http.ResponseWriter, status int, code string, body map[string]any) {
 	w.Header().Set("Connection", "close")
-	frontRefuse(w, status, code, body)
+	s.frontRefuse(w, status, code, body)
 }
 
 // serveMCP answers one request under the ordered checks.
@@ -75,27 +75,27 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	// present twice, or present and empty, is not an origin this server
 	// admits either -- only the header's absence says "no browser"
 	if origins := r.Header.Values("Origin"); len(origins) > 0 && (len(origins) != 1 || !s.originAllowed(origins[0])) {
-		refuseUnread(w, http.StatusForbidden, codeOriginRefused, map[string]any{"error": "origin not admitted"})
+		s.refuseUnread(w, http.StatusForbidden, codeOriginRefused, map[string]any{"error": "origin not admitted"})
 		return
 	}
 	// 2. Authorization: refused at the transport, with the challenge
 	token := bearerToken(r.Header.Get("Authorization"))
 	if err := s.verifyBearer(token); err != nil {
 		s.challenge(w)
-		refuseUnread(w, http.StatusUnauthorized, codeUnauthenticated, map[string]any{"error": err.Error()})
+		s.refuseUnread(w, http.StatusUnauthorized, codeUnauthenticated, map[string]any{"error": err.Error()})
 		return
 	}
 	// 3. the protocol version, when named: named once, and as the one
 	// this server speaks -- present and empty, or named twice, is no
 	// version this server speaks
 	if versions := r.Header.Values("MCP-Protocol-Version"); len(versions) > 0 && (len(versions) != 1 || versions[0] != mcpProtocolVersion) {
-		refuseUnread(w, http.StatusBadRequest, codeProtocolVersionRefused, map[string]any{"error": "the protocol version named is not the one this server speaks, " + mcpProtocolVersion})
+		s.refuseUnread(w, http.StatusBadRequest, codeProtocolVersionRefused, map[string]any{"error": "the protocol version named is not the one this server speaks, " + mcpProtocolVersion})
 		return
 	}
 	// 4. the body bound, on every method: what is over it is refused
 	// whether or not the method reads it
 	if r.ContentLength > mcpMaxMessageBytes {
-		refuseUnread(w, http.StatusRequestEntityTooLarge, codeMessageTooLarge, map[string]any{"error": "the message exceeds the bound"})
+		s.refuseUnread(w, http.StatusRequestEntityTooLarge, codeMessageTooLarge, map[string]any{"error": "the message exceeds the bound"})
 		return
 	}
 	if s.beforeBody != nil {
@@ -103,11 +103,11 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, mcpMaxMessageBytes+1))
 	if err != nil {
-		frontRefuse(w, http.StatusBadRequest, codeMessageUnreadable, map[string]any{"error": "the body could not be read"})
+		s.frontRefuse(w, http.StatusBadRequest, codeMessageUnreadable, map[string]any{"error": "the body could not be read"})
 		return
 	}
 	if len(body) > mcpMaxMessageBytes {
-		frontRefuse(w, http.StatusRequestEntityTooLarge, codeMessageTooLarge, map[string]any{"error": "the message exceeds the bound"})
+		s.frontRefuse(w, http.StatusRequestEntityTooLarge, codeMessageTooLarge, map[string]any{"error": "the message exceeds the bound"})
 		return
 	}
 	// the request is read: from here the answer has the queue's wait, the
@@ -126,13 +126,13 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	var sess *mcpSession
 	if sid == "" && !initializing {
-		frontRefuse(w, http.StatusBadRequest, codeTransportSessionRequired, map[string]any{"error": "Mcp-Session-Id is required"})
+		s.frontRefuse(w, http.StatusBadRequest, codeTransportSessionRequired, map[string]any{"error": "Mcp-Session-Id is required"})
 		return
 	}
 	if sid != "" {
 		sess = s.lookupSession(sid)
 		if sess == nil {
-			frontRefuse(w, http.StatusNotFound, codeTransportSessionUnknown, map[string]any{"error": "no such session"})
+			s.frontRefuse(w, http.StatusNotFound, codeTransportSessionUnknown, map[string]any{"error": "no such session"})
 			return
 		}
 	}
@@ -140,7 +140,7 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		// 7. no stream is offered
 		w.Header().Set("Allow", "POST, DELETE")
-		frontRefuse(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, map[string]any{"error": "this server answers POST with JSON and offers no stream"})
+		s.frontRefuse(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, map[string]any{"error": "this server answers POST with JSON and offers no stream"})
 		return
 	case http.MethodDelete:
 		// 8. the transport session ends; no receipt session is sealed by it
@@ -150,12 +150,12 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 	default:
 		w.Header().Set("Allow", "POST, DELETE")
-		frontRefuse(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		s.frontRefuse(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
 	// 9. JSON must be acceptable
 	if !acceptsJSON(r.Header.Values("Accept")) {
-		frontRefuse(w, http.StatusNotAcceptable, codeNotAcceptable, map[string]any{"error": "this server answers application/json"})
+		s.frontRefuse(w, http.StatusNotAcceptable, codeNotAcceptable, map[string]any{"error": "this server answers application/json"})
 		return
 	}
 	// 10. initialize opens a session, unless the sessions are all open or
@@ -164,7 +164,7 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	if initializing {
 		sess = s.openSession()
 		if sess == nil {
-			frontRefuse(w, http.StatusServiceUnavailable, codeSessionsFull, map[string]any{"error": "every transport session is open, or admission is closed; try again later"})
+			s.frontRefuse(w, http.StatusServiceUnavailable, codeSessionsFull, map[string]any{"error": "every transport session is open, or admission is closed; try again later"})
 			return
 		}
 	}
@@ -190,7 +190,11 @@ func (s *mcpServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 		// the signer's refusal of the token is the transport's refusal,
 		// with this server's challenge
 		s.challenge(w)
-		mcpWriteJSON(w, outcome.transport.status, map[string]any{"error": outcome.transport.reason})
+		body := map[string]any{"error": outcome.transport.reason}
+		if s.answerCodes() {
+			body["code"] = codeUnauthenticated
+		}
+		mcpWriteJSON(w, outcome.transport.status, body)
 		return
 	}
 	if outcome.rejected {

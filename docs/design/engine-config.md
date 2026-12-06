@@ -3816,6 +3816,18 @@ own bound until it serves.
 **The codes.** The closed list; a relayed signer refusal is logged at the front under the signer's
 code where the signer's answer carries one, and `signer_refused` otherwise.
 
+**The same codes in the answers.** From version 56 a refusal answer that carried no `code` carries
+its code of the table: every refusal of `/acquire`, `/act` and `/seal` (a throttled source's
+`source_throttled`, the 401's `unauthenticated`, the scope refusal's `scope_refused`, an unknown
+source's `unknown_source` among them), the limiter's 500 (`limit_uncounted`), the waiting answer
+(`not_serving`), the front's transport refusals and its tool results with `isError`. The front
+relays the signer's code in a tool result. A code an answer already carried keeps its string; a
+JSON-RPC error keeps its bytes, its `code` the JSON-RPC number. Two distinctions are the line's
+alone: a request for a source the caller does not reach, or a scope identifier no platform is
+fixed to, is answered `scope_refused` (ADR-0037), and only an answer whose sentence says
+`unknown source` carries `unknown_source`. The codes follow the version, not `refusalLog`. Below
+version 56 every answer is the bytes it was.
+
 | code | role | what was refused |
 |---|---|---|
 | `unauthenticated` | both | the bearer or caller token (401); `/act` with no identity configured |

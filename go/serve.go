@@ -369,6 +369,11 @@ type gatewayService struct {
 	// routes, after its answer (refusalLogVersion, ADR-0074); nil writes
 	// none, as before the version
 	refusalLog *refusalLogger
+	// answerCodes is whether a refusal of the call routes that carries no
+	// code is answered with its code of the closed table, from
+	// refusalLogVersion (ADR-0074 §7); off, every answer is byte for byte
+	// an earlier version's
+	answerCodes bool
 	// forwarder delivers each receipt /acquire mints to the configured
 	// receipt sink before /acquire answers (ADR-0049); nil where none is
 	// configured, and the gateway is then as it was before.
@@ -2821,9 +2826,15 @@ func (g *gatewayService) routes() http.Handler {
 	}
 	// refuseAs answers a refusal of a call route with its code from the
 	// closed table (ADR-0074 §3), noted for the operator's line first;
-	// every refusal of the routes below is answered through it
+	// every refusal of the routes below is answered through it. From
+	// refusalLogVersion an answer that carries no code carries this one
+	// (§7): never unknown_scope, which is the line's alone, and an
+	// unknown source only where the sentence says so.
 	refuseAs := func(w http.ResponseWriter, status int, code string, body map[string]any) {
 		noteRefusalCode(w, code)
+		if _, has := body["code"]; g.answerCodes && !has {
+			body["code"] = code
+		}
 		writeJSON(w, status, body)
 	}
 	// refused answers a delegation refusal (SPEC.md §11.5): 401 with a DPoP
@@ -3081,7 +3092,7 @@ func (g *gatewayService) routes() http.Handler {
 		oneScope, one := g.oneScopeOf(who)
 		if one {
 			if err := chargeRequest(r, who, oneScope); err != nil {
-				writeLimitFailure(w, err, "")
+				writeLimitFailure(w, err, "", g.answerCodes)
 				return
 			}
 		}
@@ -3161,7 +3172,7 @@ func (g *gatewayService) routes() http.Handler {
 		if spec, known := sources[source]; !one && known && !strings.HasSuffix(source, "/write") &&
 			requireSession(session) == nil && acquisitionHeld(spec, scope, g.reachOf(who)) {
 			if err := chargeRequest(r, who, limitScopeKey(spec.scope)); err != nil {
-				writeLimitFailure(w, err, "")
+				writeLimitFailure(w, err, "", g.answerCodes)
 				return
 			}
 		}
@@ -3240,7 +3251,7 @@ func (g *gatewayService) routes() http.Handler {
 		var limit func(requestedScope, *caller) error
 		if oneScope, one := g.oneScopeOf(who); one {
 			if err := chargeRequest(r, who, oneScope); err != nil {
-				writeLimitFailure(w, err, "limit")
+				writeLimitFailure(w, err, "limit", g.answerCodes)
 				return
 			}
 		} else {
@@ -3353,7 +3364,7 @@ func (g *gatewayService) routes() http.Handler {
 		if err != nil {
 			var limited *limitRefusal
 			if errors.As(err, &limited) || errors.Is(err, errLimitCharged) {
-				writeLimitFailure(w, err, "limit")
+				writeLimitFailure(w, err, "limit", g.answerCodes)
 				return
 			}
 			var uncertain *actionUncertain
@@ -3427,7 +3438,7 @@ func (g *gatewayService) routes() http.Handler {
 		oneScope, one := g.oneScopeOf(who)
 		if one {
 			if err := chargeRequest(r, who, oneScope); err != nil {
-				writeLimitFailure(w, err, "")
+				writeLimitFailure(w, err, "", g.answerCodes)
 				return
 			}
 		}
@@ -3493,7 +3504,7 @@ func (g *gatewayService) routes() http.Handler {
 			}
 			if established {
 				if err := chargeRequest(r, who, limitScopeKey(scope)); err != nil {
-					writeLimitFailure(w, err, "")
+					writeLimitFailure(w, err, "", g.answerCodes)
 					return
 				}
 			} else if refused := limitPassOf(r).holdBefore(); refused != nil {
@@ -3547,7 +3558,7 @@ func (g *gatewayService) routes() http.Handler {
 		// charged to every scope the caller reaches, all or nothing, before
 		// the store is read (ADR-0057, the maintainer's ruling)
 		if err := chargeRequest(r, who, g.reachedScopeKeys(reach)...); err != nil {
-			writeLimitFailure(w, err, "")
+			writeLimitFailure(w, err, "", g.answerCodes)
 			return
 		}
 		rep, err := g.verifyReport()
