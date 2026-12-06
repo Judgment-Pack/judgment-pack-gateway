@@ -80,6 +80,7 @@ NOT_PULLED = {
     'adapters/mcp/descriptors_test.go': 'a placeholder binding in a descriptor test',
     'adapters/mcp/testdata/stdio-golden/check-descriptors.json': 'a recorded descriptor, compared as bytes',
     'adapters/testdata/adapter-conform/conform_test.go': 'a placeholder image in a conformance fixture',
+    'corpus/v3/stores/v3-journal-descriptor-repin.json': 'a corpus vector naming a placeholder image, read as data',
     'go/catalog_test.go': 'the catalog read as data, never started',
     'go/descriptors_test.go': 'a placeholder binding in a descriptor test',
     'go/taxonomy_producer_test.go': 'a placeholder binding in a taxonomy fixture',
