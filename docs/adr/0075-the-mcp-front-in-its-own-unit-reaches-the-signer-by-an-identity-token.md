@@ -121,9 +121,17 @@ member a version does not have.
   - A port from 1 to 65535 is optional.
   - There is nothing else: no path, user information, query or fragment.
   - It is written in one spelling: lower case, and no default port.
+  - The host is never a loopback IP literal or `localhost`, and never the main `listen` address
+    (the rules at load, below). A name is resolved when the front dials, and the front's dialer
+    refuses a loopback address the name resolves to (section 3).
 
   The front sends to `url + "/acquire"` or `url + "/seal"` in place of `"http://" + listen`
   (`newMCPServer`).
+
+  Decided by the maintainer: DNS names are allowed in `url`, under `https` or the acknowledgement
+  (section 4), with the loopback rules of this section. Over `https`, the certificate binds the
+  name. Over plain HTTP, a resolver the operator does not control could send both tokens
+  elsewhere, and the acknowledgement already makes the network the operator's.
 - **`listen`** is read by the signer. It is a second listener, for the front alone (section 2).
   - It is an IP address and a port, never a name.
   - A loopback address is held to `loopbackAddress`'s rule, and any other address to
@@ -139,6 +147,14 @@ The rules at load all apply from version 57. Each refusal names the member and r
   identity the signer admits every request (`authenticate`, `go/serve.go`: "With no identity
   configured every request is admitted"). This holds on both transports. A stdio front with
   `mcp.signer` forwards the token it was given at start (`ENGINE_TOKEN`), as today.
+- A `url` whose host is a loopback IP literal or `localhost` is refused, naming
+  `mcp.signer.url`. The relaxed start checks of section 5 are for a front in a unit of its own. A
+  front that reaches the signer on its loopback shares the signer's network namespace, the case
+  this record exists to end. It uses the configuration without `mcp.signer`, with today's checks.
+- A `url` that names the main `listen` address is refused. Beside `mcp` the main `listen` is a
+  loopback address (rule 5, below), so the loopback refusal already meets a literal one. This
+  check is its own all the same, so that keeping the front off the main listener does not rest on
+  rule 5 alone. The main listener ignores the front's header (section 2).
 - `mcp.signer` beside `witness` is refused (section 8).
 - `frontIdentity.token.audience` may not equal `identity.audience`, the witness's audience, or
   `mcp.resource`.
@@ -187,7 +203,11 @@ Then come three checks of the front token's own, since `verifyTokenFor` makes no
   token that also named the callers' audience would serve as both.
 - **`iat` is present and bounds the token's life.** It is an integer, no later than now plus the
   leeway, and `exp − iat` is at most 3600 seconds. This bounds what a token taken from the network
-  is worth, whatever lifetime the platform would grant. (Open for the maintainer, 4.)
+  is worth, whatever lifetime the platform would grant.
+
+Decided by the maintainer: the one-hour cap stays. It matches the hour for which ADR-0067's
+adapters hold a fetched token (`identitytoken.MaxLifetime`). A platform whose tokens live longer
+is refused, at the front's start (section 3).
 
 **Key discovery.** Keys come from the `keys` file alone, and nothing is fetched.
 
@@ -200,14 +220,17 @@ Then come three checks of the front token's own, since `verifyTokenFor` makes no
   `identity.keys` today.
 - Where the front's issuer is the callers', the file may be the same one `identity.keys` names.
 
-(Open for the maintainer, 1.)
+Decided by the maintainer: the issuer's keys are a file in v0.47.0. A key set fetched off the
+request path is its own later record, for both `identity` and `frontIdentity`.
 
 **Clock skew.** `tokenLeeway`, 30 seconds, as for a caller's token.
 
 **Replay.** There is no `jti` memory. The front presents one token on every forward for the
 token's life (section 3), so a one-time check would refuse the front's own second call. A token
-taken from the network can serve another party for the token's life: at most an hour plus the
-leeway. Even then, it serves only beside a caller's token that party also holds (section 9).
+taken from the network can serve another party for the token's life: at most an hour plus twice
+the leeway, 3660 seconds. A token is accepted from `iat` minus the leeway (the lifetime check
+above) to `exp` plus the leeway (`verifyTokenFor`). Even then, it serves only beside a caller's
+token that party also holds (section 9).
 
 **The front's identity is never a caller.** At every endpoint that authenticates a caller, on
 either listener, a verified caller token is refused `401` where:
@@ -229,9 +252,13 @@ default caller entry, which reaches every source of no scope identifier (`reachO
      `listenerReadTimeout`);
    - `IdleTimeout` 60 s and 64 KiB of header (`offLoopbackIdleTimeout`, `offLoopbackMaxHeaderBytes`;
      `listenerServer`, `go/serve.go`).
-2. **The re-read's hold and the cap.** The re-read's hold (`heldHandler`,
+2. **The start lease, the re-read's hold and the cap.** While the instance waits for the start
+   lease, the waiting answer (`go/handover.go`, section 8). Then the re-read's hold (`heldHandler`,
    `go/platform_reread.go`), then the gateway-wide cap (`limitedHandler`, `go/limits_serve.go`), as
-   on the main listener (`handler`, `go/serve.go`).
+   on the main listener (`handler`, `go/serve.go`). Each comes before the front's token check.
+   - `limitedHandler` passes `/publickey`, the key history and the admission routes by their path,
+     before any check (`limitExempt`). The second listener's handler is built without those
+     exemptions, since those routes are not served there. Every request on it is under the cap.
 3. **The front's token**, before the method, the path or any byte of the body is read. The cap's
    slot is held across this check, as it is across the caller's token check (ADR-0057, decision 2).
 4. **The route.** `POST /acquire` and `POST /seal`, and nothing else. Every other method or path is
@@ -300,8 +327,10 @@ A third kind would be a later version's member, not a new string in the configur
 
 **At start.** The front obtains one token before it serves. It reads the token's claims without
 verifying them, since it holds no key set for them. If `iss`, `aud` or `sub` is not the
-configuration's, the front does not start, and the refusal names the member, not the value. A
-front that cannot obtain a token at start does not start.
+configuration's, or `iat` is absent or more than an hour before `exp` (section 2), the front does
+not start, and the refusal names the member, not the value. So a source that issues longer-lived
+tokens fails the start, not every call. A front that cannot obtain a token at start does not
+start.
 
 **When no token can be had.** The call is refused and nothing is forwarded. The caller gets this
 tool error, and the seal tool is answered the same way:
@@ -319,6 +348,13 @@ It never names an address or a token. A forward without the header is never sent
 Today's client is an `http.Client` with the default transport (`newMCPServer`, `go/mcp.go`), which
 honours the proxy variables. That is harmless while the signer is at a loopback address, which the
 standard library never proxies. Once the signer is elsewhere, it would send both tokens to a proxy.
+
+**The forward's dialer.** A `url` names no loopback host (section 1), but a DNS name can resolve
+to one. The front's dialer refuses to connect to a loopback address, whatever name it was resolved
+from. The refusal comes at dial, before any byte is sent, so nothing is forwarded. The caller gets
+a tool error saying that nothing was forwarded and the call did not run. Today's answer to a
+forward that fails, "the engine's answer did not arrive; the call may have run" (`runCall`), would
+be untrue here. The front's stderr names the category and never the address.
 
 **What the front does with the signer's answer.** Today, any `401` on a call that relays no
 delegated credential becomes the caller's transport challenge (`runCall`, `go/mcp.go`: `status ==
@@ -344,31 +380,38 @@ between the units. There are two deployments.
   - A terminator in the signer's unit, a container that shares its network namespace, ends TLS and
     passes the request to `mcp.signer.listen` on a loopback address.
   - No plaintext crosses hosts, and nothing is acknowledged.
-- **Plain HTTP between the units.** Either `url` is `http` to a host that is not a loopback address
-  (any name counts as not loopback, `localhost` included, as in `otherHostsListen`), or
-  `mcp.signer.listen` is not a loopback address. Both tokens then cross the network in the clear,
-  and the configuration must say so with `acceptOtherHostsOverPlainHTTP: true`.
+- **Plain HTTP between the units.** Either `url` is `http`, which names a host other than a
+  loopback one (section 1), or `mcp.signer.listen` is not a loopback address. Both tokens then
+  cross the network in the clear, and the configuration must say so with
+  `acceptOtherHostsOverPlainHTTP: true`.
   - This is the acknowledgement ADR-0025 asks of a main `listen` off loopback.
   - It is now required where any one of three things crosses hosts in plaintext: the main
     `listen`, `mcp.signer.listen`, or an `http` `url` to another host.
   - It is refused, as today, where none of them does.
 
-  (Open for the maintainer, 2.)
+Decided by the maintainer: `acceptOtherHostsOverPlainHTTP` is widened, at 57 alone, and no member
+of its own is added. It is one acknowledgement of one fact: tokens in the clear between hosts.
+Below 57 it means what it means today, and is refused beside a loopback `listen`. From 57 it is
+accepted there where the front's hop crosses hosts.
 
 The rule is the same in both units, since both read the same file (section 5).
 
 - The front's start line names the kind of hop, `https` or `plain HTTP, acknowledged`, and never
   the address.
 - The signer's `/posture` gains a line, `front-reach`. Like `listener-reach`, it names no address.
-  - `enforced` where `mcp.signer.listen` is a loopback address, that is, a terminator in the
-    signer's unit.
-  - `partial` where it is not, since a bearer token over plain HTTP can be read and replayed on
-    the network, as `listenerReachLine` says of the main listener.
+  - `enforced` where `url` is `https` and `mcp.signer.listen` is a loopback address, that is, TLS
+    to a terminator in the signer's unit.
+  - `partial` wherever the front's hop is plain HTTP across hosts under the acknowledgement: `url`
+    is `http`, or `mcp.signer.listen` is not a loopback address. A bearer token over plain HTTP
+    can be read and replayed on the network, as `listenerReachLine` (`go/posture.go`) says of the
+    main listener off loopback with callers authenticated.
   - `not-applicable` without `mcp.signer`.
 
-**The operator's duty.** Either TLS between the units, or the acknowledgement together with control
-of the network between them. That control is a policy under which only the front's unit reaches
-`mcp.signer.listen` (or its terminator), and nothing else reaches either unit's listener.
+**The operator's duty.** Under TLS and under plain HTTP alike, a network policy under which only
+the front's unit reaches `mcp.signer.listen` (or its terminator). TLS keeps the tokens from being
+read on the way, but a token a taken-over front carries off works from any host that reaches the
+second listener (section 9). Then, either TLS between the units, or the acknowledgement together
+with control of the network between them, so that nothing else reaches either unit's listener.
 
 ### 5. The configuration file in the front's unit
 
@@ -389,7 +432,9 @@ own.
 **What the front need not have:** the seed; the store or its storage file; the storage variable;
 any platform's credentials files; the decision and approval records; `frontIdentity.keys`; the
 sandbox and the runtime; and the platforms' users. Two of today's start checks assume otherwise.
-Both change with `mcp.signer` alone.
+Both change with `mcp.signer` alone. A `url` names no loopback host and the front's dialer reaches
+no loopback address (sections 1 and 3), so a front that reaches the signer on its loopback runs
+without `mcp.signer`, under today's checks.
 
 - **`mcpReachCheck`** (`go/mcp_check.go`) requires the seed, the store or storage file, and each
   credentials file to answer `fs.ErrPermission`. It refuses any other answer, `ErrNotExist` among
@@ -541,7 +586,8 @@ replica holds only its own.
 - **A delegated call's proof.** `/acquire` accepts a proof whose `htu` is `mcp.publicURL` or the
   request's own URL (`go/delegation_credential.go`: `"http://"+r.Host+r.URL.Path`). A standard
   client makes the proof for `mcp.publicURL`, which does not change. On `mcp.signer.listen`, the
-  request's own URL is the url's host. Unchanged.
+  request's own URL is the url's host. Unchanged. What that Host-based comparison admits on the
+  second listener is not analysed here (*What is not established*).
 - **The readiness line and the start lease.** The start binds `mcp.signer.listen` where it binds
   the main listener (`serveOn`), and names it on its readiness line. While an instance waits for
   the start lease, both listeners give the waiting answer (`go/handover.go`).
@@ -561,6 +607,12 @@ identity. It can:
 - get past its own bounds;
 - drop or alter answers on their way back, though not a receipt's signature;
 - deny service;
+- carry off its own front token and every caller token that passed through it. Each works from any
+  host that reaches `mcp.signer.listen`, without the front's bounds, until it expires: the front
+  token up to an hour plus twice the leeway, a caller token up to its `exp` plus the leeway. That
+  holds even after the front is recovered. A network policy that admits only the front's unit to
+  the second listener (section 4), under TLS as under plain HTTP, is what keeps them from use
+  elsewhere;
 - read the configuration and the snapshots: paths, names, issuers and audiences, but no secret;
 - ask the platform for tokens of any audience under its own identity. This is why the front's
   identity is never a caller (section 2), and why the operator grants that identity nothing else.
@@ -577,7 +629,7 @@ Before this record, with the front in the signer's unit on such a platform, it c
 these through the unit's identity.
 
 **A front token taken from the network** (over plain HTTP, or from a terminator that logs it)
-admits its holder to `mcp.signer.listen` for at most an hour plus the leeway.
+admits its holder to `mcp.signer.listen` for at most an hour plus twice the leeway.
 
 - Alone, it runs nothing: every route still requires a caller's token.
 - With a caller's token taken the same way, its holder acts as that caller does through the front,
@@ -587,8 +639,9 @@ admits its holder to `mcp.signer.listen` for at most an hour plus the leeway.
   bounds it.
 
 **A party that reaches `mcp.signer.listen` without a front token** learns that the listener
-exists, gets a `401`, and sees its two codes. It holds a gateway-wide slot no longer than the
-header timeout and the token check.
+exists, gets a `401`, and sees its two codes. The gateway-wide slot is taken after the request's
+headers are read, so the header timeout is no part of how long it is held. The party holds the
+slot for the token check alone.
 
 **One listener or two.** One listener with the front's check would refuse the operators and
 workflows inside the signer's unit. One listener without it would let every caller get past the
@@ -596,7 +649,9 @@ front. Two listeners keep both properties, at the price of a second address to c
 
 **The operator's duties**, in one place:
 
-- TLS, or the acknowledgement and a network policy;
+- a network policy under which only the front's unit reaches the second listener, under TLS and
+  under plain HTTP;
+- TLS, or the acknowledgement and control of the network between the units;
 - the front's identity granted nothing else, and listed as no caller;
 - a front audience used for nothing else;
 - the issuer's key file kept current;
@@ -632,7 +687,14 @@ not yet reach a signer in another unit"), so the member is never read by one sid
 
 Its tests:
 
-- each load refusal;
+- each load refusal, among them:
+  - a `url` whose host is `127.0.0.1`, `[::1]` or `localhost`, refused naming `mcp.signer.url`;
+  - the check that `url` does not name the main `listen`, tested on its own, since the loopback
+    refusal would otherwise meet the same file first;
+  - `mcp.signer` without `identity`, refused, since with no identity every request is admitted
+    (`authenticate`, `go/serve.go`);
+  - the acknowledgement: refused without it where `url` is `http` and where `mcp.signer.listen` is
+    not a loopback address, accepted with it in each case, and refused where nothing crosses hosts;
 - a front token with no header, two headers, another scheme, or too long;
 - a front token with the wrong issuer, audience, subject, `kid`, `alg` or signature;
 - a front token that is expired, not yet valid, has no `iat`, has an `iat` in the future, or has a
@@ -644,12 +706,20 @@ Its tests:
 - every route but the two answered `404`;
 - the front's token sent in `Authorization`, and a caller token with the front's issuer and
   subject, each refused on both listeners;
-- the main listener unaffected by the header;
+- a caller token whose audiences are both the callers' and the front's, refused on both listeners.
+  This is the test of the audience branch. A front token in `Authorization` already fails the
+  caller audience check in `verifyTokenFor`, so it alone does not kill that branch's mutant;
+- the main listener unaffected by the header: a request there with a valid front token and no
+  caller token answered `401` as the caller's;
+- `/publickey`, the key history and an admission path on the second listener, each answered `401`
+  with no front token, under the cap;
+- `front-reach` `partial` where `url` is `http` and where `mcp.signer.listen` is not a loopback
+  address, and `enforced` only with `https` to a loopback listener;
 - the listener's bounds applied on loopback.
 
 **PR B, the front side** (about 600 lines). It adds:
 
-- the forward to `url`, and the client with no proxy;
+- the forward to `url`, the client with no proxy, and the dialer's refusal of a loopback address;
 - both token kinds: the copy of the metadata fetch over `pinnedClient`, tested against a stand-in,
   and the file kind, with the trusted-file rule;
 - the held token, the single fetch and the latch;
@@ -664,11 +734,14 @@ Its tests:
 - an end-to-end pair over two listeners: a call, a seal, and a delegated call;
 - no token to be had: nothing forwarded, the tool error given, the seal tool answered the same way;
 - a refused front token drops the held token;
-- a proxy variable set and not used;
+- a proxy variable set and not used for the signer's hop;
+- a `url` name that resolves to a loopback address: the dial refused, nothing forwarded, and the
+  tool error given;
 - a redirect not followed;
 - the reach check with an absent seed, accepted with `mcp.signer` and refused without it, and with
   a readable seed, refused;
-- the start refused on a mismatched `iss`, `aud` or `sub`;
+- the start refused on a mismatched `iss`, `aud` or `sub`, on no `iat`, and on a lifetime over an
+  hour;
 - a passthrough header named after either reserved name, refused at load.
 
 **PR C, re-read and drift** (about 400 lines). It adds:
@@ -678,7 +751,11 @@ Its tests:
 - the neutral `mcpSnapshotNotTaken` sentence with `mcp.signer`;
 - a re-read that changes `mcp.signer`, refused in both units.
 
-**Mutation checks**, one mutant each, in a scratch copy. There are twelve, over the three PRs:
+Its tests add a refused `front-keys` re-read, by a key set that does not parse and by a file that
+fails the trusted-file rule: the key set in force is kept, so a token under an old key is still
+admitted and one under the refused set's new key is not.
+
+**Mutation checks**, one mutant each, in a scratch copy. There are twenty-one, over the three PRs:
 
 1. the front-token check removed;
 2. the subject check removed;
@@ -691,12 +768,21 @@ Its tests:
 9. the reach check's acceptance of an absence applied without `mcp.signer`;
 10. the reserved names removed;
 11. a forward sent without the header when no token can be had;
-12. the re-read's refusal of a change to `mcp.signer` removed.
+12. the re-read's refusal of a change to `mcp.signer` removed;
+13. the refusal of a loopback `url` at load removed;
+14. the dialer's refusal of a loopback address removed;
+15. the check that `url` does not name the main `listen` removed;
+16. the front-token check applied on the main listener as well;
+17. `mcp.signer`'s requirement of `identity` removed;
+18. the acknowledgement no longer required where the front's hop crosses hosts in plaintext;
+19. the front's client given the environment's proxy;
+20. the audience branch of the refusal of the front's identity as a caller removed;
+21. a refused `front-keys` re-read installing the refused key set.
 
 **Out of scope:**
 
 - TLS served by the gateway;
-- fetching the issuer's key set;
+- fetching the issuer's key set, its own later record (section 2);
 - routing to instances, and any session state shared between front replicas;
 - a front token bound to a key (mTLS or DPoP);
 - a witness beside the second listener;
@@ -717,9 +803,11 @@ Its tests:
   address, the order in which a changed file reaches the two units, and affinity in front of front
   replicas.
 - Bad, because a taken-over front still holds every caller token that passes it, for that token's
-  life, as today.
-- Bad, because a front token taken from a plaintext network is good for up to an hour, beside a
-  caller token taken the same way.
+  life, as today. With its own front token, those work from any host that reaches the second
+  listener until they expire, even after the front is recovered, unless a network policy admits
+  only the front's unit there.
+- Bad, because a front token taken from a plaintext network is good for up to an hour plus twice
+  the leeway, beside a caller token taken the same way.
 - Bad, because with several instances behind one url, a transport session's later call is refused
   where it lands elsewhere. The caller recovers by a new session, not transparently.
 
@@ -730,34 +818,15 @@ Its tests:
 - The gateway does not bound the gap between the two units' copies. The `front-configuration` line
   shows the gap but does not close it.
 - The key set is a file. If an issuer rotates its keys faster than the operator delivers the file,
-  the front is refused until the file is delivered.
+  the front is refused until the file is delivered. A fetched key set is its own later record.
+- A delegated call's proof may name the request's own URL, which `/acquire` builds from the
+  request's `Host` (`go/delegation_credential.go`: `"http://"+r.Host+r.URL.Path`). What that
+  admits on the second listener, where the `Host` is whatever the front or a terminator sends, is
+  not analysed here. The first build pull request (PR A) settles it.
 - Several instances get no routing, and front replicas share no state. (#694 asks what a session
   becomes when its instance is gone.)
 - A process inside the signer's unit can still reach the main listener and get past the front's
   bounds, as today. This record moves the front out of that unit, not the operator's tools.
-
-## Open for the maintainer
-
-1. **The issuer's keys: a file, or a JWKS URL fetched off the request path.** A file is what
-   `identity.keys` is today, and it fetches nothing, but the operator must deliver every rotation.
-   A pinned `https` URL fetched by a background task, keeping the last good set, would follow the
-   issuer without the operator. *Recommendation: the file in v0.47.0, and a fetched key set, for
-   both `identity` and `frontIdentity`, as its own record.*
-2. **The acknowledgement: widen `acceptOtherHostsOverPlainHTTP`, or add a member of its own.**
-   Widening it (section 4) changes what an existing member means. Today it is refused beside a
-   loopback `listen`; from 57 it is accepted there where the front's hop crosses hosts. A new member
-   (`mcp.signer.acceptPlainHTTP`) would keep the old meaning, but adds a member to configure.
-   *Recommendation: widen it, at 57 alone. It is one acknowledgement of one fact: tokens in the
-   clear between hosts.*
-3. **Names in `url`.** A DNS name lets the front follow a service name. An IP literal alone would
-   hold the front's tokens to one address, as `listen` is held. Over `https`, the certificate binds
-   the name. Over plain HTTP, a resolver the operator does not control could send both tokens
-   elsewhere. *Recommendation: allow names, under `https` or the acknowledgement, since the
-   acknowledgement already makes the network the operator's.*
-4. **The front token's lifetime cap of an hour.** The cap bounds a replay, whatever the platform
-   grants. It also refuses a platform whose tokens live longer. An operator of the file kind sets
-   the lifetime; under the metadata kind it is the platform's. *Recommendation: keep the hour. It
-   matches the hour for which ADR-0067's adapters hold a fetched token (`identitytoken.MaxLifetime`).*
 
 ## More information
 
