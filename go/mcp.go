@@ -40,6 +40,12 @@ const (
 	// receipt session it chains into; without it the transport session's
 	// generated one is used.
 	mcpSessionMeta = "io.judgment-pack/session"
+	// mcpSnapshotMeta is the metadata member by which the listing names the
+	// snapshot a tool's platform is served under, and by which a call may
+	// name the one it was listed under; mcpStatementMeta names the
+	// statement beside it in the listing (ADR-0073 §6).
+	mcpSnapshotMeta  = "io.judgment-pack/descriptorSnapshot"
+	mcpStatementMeta = "io.judgment-pack/descriptorStatement"
 	// mcpSealTool is the one tool that is the engine's own.
 	mcpSealTool = "engine.seal"
 	// mcpForwardTimeout bounds one forward: the signer's thirty-second
@@ -97,6 +103,12 @@ type mcpTool struct {
 	// through, which the listing names so a client can make a DPoP proof's
 	// htu (ADR-0070 decision 12); "" otherwise.
 	passthroughURL string
+	// snapshot and statement are the digests of the snapshot the tool's
+	// platform's live operation pins and of its statement, "" for none;
+	// snapshotMeta is whether the listing names them
+	// (descriptorRepinVersion, ADR-0073 §6).
+	snapshot, statement string
+	snapshotMeta        bool
 }
 
 // mcpSession is one transport session: over HTTP one per Mcp-Session-Id,
@@ -116,6 +128,10 @@ type mcpSession struct {
 	// each request carries its own token.
 	stdio bool
 	who   *caller
+	// listed is, for each platform whose tools the session's last
+	// tools/list named, the snapshot they were listed under: what a call
+	// naming none is held to (ADR-0073 §6). nil before a listing.
+	listed map[string]string
 }
 
 // mcpTable is the tool table and what is read from it: the tools by name
@@ -143,6 +159,21 @@ type mcpTable struct {
 	// from, so a re-read's tools and its grants are swapped as one
 	// (mcp_scope.go)
 	callers *callerScopes
+	// provenance is, for each served platform whose live operation carries
+	// descriptor provenance, the snapshot in force: what a forward names
+	// (ADR-0073 §6); retiring is, for each platform a repin moved, the
+	// snapshot before it, served to the calls held to it until its end.
+	provenance map[string]string
+	retiring   map[string]mcpRetiring
+}
+
+// mcpRetiring is a repinned platform's earlier snapshot at the front
+// (ADR-0073 §6): its tools, those of the binding before the repin that the
+// binding in force also allows, served until end to a call held to it.
+type mcpRetiring struct {
+	snapshot string
+	tools    map[string]bool
+	end      time.Time
 }
 
 // mcpServer is the server's state: the table, the identity, the signer's
@@ -270,7 +301,7 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 // table by it alone, so a platform added at a re-read meets every check a
 // start would hold it to.
 func buildMCPTable(cfg engineConfig, bindings map[string]binding, configPath string) (mcpTable, error) {
-	s := mcpTable{tools: map[string]mcpTool{}, passthroughNames: map[string]bool{}}
+	s := mcpTable{tools: map[string]mcpTool{}, passthroughNames: map[string]bool{}, provenance: map[string]string{}}
 	if cfg.identity != nil {
 		callers := cfg.identity.callers
 		s.callers = &callers
@@ -330,9 +361,14 @@ func buildMCPTable(cfg engineConfig, bindings map[string]binding, configPath str
 		for _, h := range b.live.passthrough {
 			s.passthroughNames[http.CanonicalHeaderKey(h.name)] = true
 		}
+		snapshot, statement := liveSnapshotPins(p, b)
+		if snapshot != "" && statement != "" && versionAtLeast(cfg.version, descriptorRepinVersion) {
+			s.provenance[p.name] = snapshot
+		}
 		for _, tool := range b.live.tools {
 			if err := add(mcpTool{name: p.name + "." + tool, platform: p.name, tool: tool, binding: p.binding, taxonomy: b.live.taxonomies[tool], scope: p.scope,
-				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool], passthrough: passthroughArray(b.live.passthrough), passthroughURL: passthroughURLOf(b.live)}); err != nil {
+				versionMeta: versionAtLeast(cfg.version, admissionReadV2Version), versionLabel: b.live.toolVersions[tool], passthrough: passthroughArray(b.live.passthrough), passthroughURL: passthroughURLOf(b.live),
+				snapshot: snapshot, statement: statement, snapshotMeta: versionAtLeast(cfg.version, descriptorRepinVersion)}); err != nil {
 				return mcpTable{}, err
 			}
 		}
@@ -981,7 +1017,7 @@ func overload(session, reason string) map[string]any {
 // queue, whose wait starts here. What passes is returned as work.
 func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDelegation, req mcpRequest) mcpOutcome {
 	session := sess.receiptSession
-	var name string
+	var name, namedSnapshot string
 	var arguments json.RawMessage
 	var invalid *jsonrpcError
 	params, perr := members(req.params, "tools/call params", map[string]bool{"name": true, "arguments": true, "_meta": true})
@@ -993,11 +1029,19 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 			meta, perr := members(raw, "_meta", nil)
 			if perr != nil {
 				invalid = &jsonrpcError{rpcInvalidParams, "_meta must be an object"}
-			} else if named, ok := meta[mcpSessionMeta]; ok {
-				if !isString(named) {
-					invalid = &jsonrpcError{rpcInvalidParams, "_meta." + mcpSessionMeta + " must be a session name"}
-				} else {
+			} else if named, ok := meta[mcpSessionMeta]; ok && !isString(named) {
+				invalid = &jsonrpcError{rpcInvalidParams, "_meta." + mcpSessionMeta + " must be a session name"}
+			} else {
+				if ok {
 					json.Unmarshal(named, &session)
+				}
+				// from descriptorRepinVersion, the snapshot the call was
+				// listed under (ADR-0073 §6); before it the member is
+				// read as no other member of _meta is
+				if raw, given := meta[mcpSnapshotMeta]; given && versionAtLeast(s.cfg.version, descriptorRepinVersion) {
+					if !isString(raw) || json.Unmarshal(raw, &namedSnapshot) != nil || !isDigest(namedSnapshot) {
+						invalid = &jsonrpcError{rpcInvalidParams, "_meta." + mcpSnapshotMeta + " must be a digest, sha256: and 64 lowercase hexadecimal characters"}
+					}
 				}
 			}
 		}
@@ -1078,6 +1122,16 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	if invalid != nil {
 		return mcpOutcome{response: rpcFailure(req.id, *invalid)}
 	}
+	// the snapshot the call is held to (ADR-0073 §6), read after the
+	// caller's reach: a call held to one the front no longer keeps is
+	// refused here, and nothing is forwarded
+	var held heldSnapshot
+	if !tool.seal {
+		var served bool
+		if held, served = s.heldSnapshot(*table, sess, tool, namedSnapshot); !served {
+			return mcpOutcome{response: rpcResult(req.id, toolError(map[string]any{"session": answerSession(session), "status": http.StatusConflict, "error": descriptorSnapshotNotServedText}))}
+		}
+	}
 	// the gate: closed for maintenance, an acquisition is refused and a
 	// seal goes on; the generation and the closure's channel are kept for
 	// the wait and the slot below
@@ -1097,8 +1151,48 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 	}
 	deadline := time.Now().Add(s.queueWait)
 	return mcpOutcome{run: func(ctx context.Context) mcpOutcome {
-		return s.runCall(ctx, token, relay, passed, req.id, tool, session, arguments, generation, wake, deadline)
+		return s.runCall(ctx, token, relay, passed, req.id, tool, held, session, arguments, generation, wake, deadline)
 	}}
+}
+
+// heldSnapshot is the snapshot a call is forwarded under: its digest, ""
+// where it names none, and whether it is the one in force at the front.
+type heldSnapshot struct {
+	digest  string
+	inForce bool
+}
+
+// heldSnapshot is the snapshot a call to tool is held to (ADR-0073 §6): the
+// one it names in _meta, or else the one the transport session last listed
+// for the tool's platform, or else the one in force; and whether the front
+// serves the call under it. The front serves the snapshot in force, and a
+// repinned platform's earlier snapshot until its end, for the tools both
+// bindings allow; nothing else, and no snapshot at all to a platform whose
+// live operation carries no descriptor provenance.
+func (s *mcpServer) heldSnapshot(t mcpTable, sess *mcpSession, tool mcpTool, named string) (heldSnapshot, bool) {
+	inForce := t.provenance[tool.platform]
+	digest := named
+	if digest == "" && sess != nil {
+		s.mu.Lock()
+		digest = sess.listed[tool.platform]
+		s.mu.Unlock()
+	}
+	if digest == "" {
+		digest = inForce
+	}
+	switch {
+	case digest == "":
+		return heldSnapshot{}, true
+	case inForce == "":
+		return heldSnapshot{}, false
+	case digest == inForce:
+		return heldSnapshot{digest: digest, inForce: true}, true
+	}
+	r, held := t.retiring[tool.platform]
+	if !held || r.snapshot != digest || !descriptorClock().Before(r.end) || !r.tools[tool.name] {
+		return heldSnapshot{}, false
+	}
+	return heldSnapshot{digest: digest}, true
 }
 
 // runCall waits, in the queue place admission took, for a forward slot
@@ -1108,7 +1202,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 // gate has reopened since), and when it gets its slot, where the gate's
 // last word counts it as dispatching under the closure's own lock. A seal
 // is woken by nothing (a nil channel never fires).
-func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, passed []passedHeader, id json.RawMessage, tool mcpTool, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
+func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, passed []passedHeader, id json.RawMessage, tool mcpTool, held heldSnapshot, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
 	closedMeanwhile := func() mcpOutcome {
 		return mcpOutcome{response: rpcResult(id, overload(session, "admission closed for maintenance while the call waited; nothing was forwarded"))}
 	}
@@ -1209,7 +1303,14 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		if relay != nil && relay.chain != nil {
 			delegationMember = `,"delegation":` + string(relay.chain)
 		}
-		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}}`)
+		// the snapshot the call is held to, from descriptorRepinVersion,
+		// wherever the platform has one (ADR-0073 §6): serve holds the call
+		// to it, or refuses it
+		snapshotMember := ""
+		if held.digest != "" {
+			snapshotMember = `,"descriptorSnapshot":"` + held.digest + `"`
+		}
+		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}` + snapshotMember + `}`)
 	}
 	status, answer, err := s.forward(ctx, path, token, relay, passed, body)
 	answered = err == nil
@@ -1235,6 +1336,11 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		// beside the sentence that ends with it (ADR-0070, decision 10)
 		if nonce, ok := signerDPoPNonce(answer); ok && len(passed) > 0 {
 			refusal["code"], refusal["dpopNonce"] = sourceDPoPNonceCode, nonce
+		}
+		// serve refusing the snapshot the front has in force: the two have
+		// not both taken the file yet, and nothing ran (ADR-0073 §6)
+		if status == http.StatusConflict && held.inForce && signerCode(answer) == descriptorSnapshotNotServedCode {
+			refusal["error"] = mcpSnapshotNotTaken
 		}
 		return mcpOutcome{response: rpcResult(id, toolError(refusal))}
 	}
@@ -1392,6 +1498,21 @@ func signerReason(answer []byte) string {
 	}
 	return boundedText(text, maxSignerReason)
 }
+
+// signerCode is a signer's answer's code, "" for none.
+func signerCode(answer []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(answer, &e) != nil {
+		return ""
+	}
+	return e.Code
+}
+
+// mcpSnapshotNotTaken is the front's sentence where serve refuses the
+// snapshot the front has in force (ADR-0073 §6).
+const mcpSnapshotNotTaken = "the engine has not taken this configuration yet; send the call again"
 
 // signerDPoPNonce is the nonce of a signer's DPoP nonce challenge
 // (source_dpop_nonce.go): its answer's code sourceDPoPNonceCode and a

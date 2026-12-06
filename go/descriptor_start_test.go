@@ -408,7 +408,12 @@ func TestRoutingIsTheTablesWhateverADescriptionSays(t *testing.T) {
 		t.Fatalf("the tools listed: %v, not %v", described.order, plain.order)
 	}
 	for name, tool := range plain.tools {
-		if described.tools[name] != tool {
+		// the snapshot's pins are what the listing names (ADR-0073 §6),
+		// not where a call is routed
+		routed := described.tools[name]
+		routed.snapshot, routed.statement, routed.snapshotMeta = "", "", false
+		tool.snapshot, tool.statement, tool.snapshotMeta = "", "", false
+		if routed != tool {
 			t.Fatalf("%s routes to %+v, not %+v", name, described.tools[name], tool)
 		}
 	}

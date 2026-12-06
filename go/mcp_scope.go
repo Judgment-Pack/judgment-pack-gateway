@@ -269,9 +269,32 @@ func (s *mcpServer) callReach(t mcpTable, sess *mcpSession, token string) func()
 // assembled from the tools it reaches alone, within the listing's bound
 // (heldListing.assemble), so it is the same whatever the platforms of a
 // scope identifier it does not reach hold (ADR-0041).
+//
+// The listing is the one in force, and moves the session to it (ADR-0073
+// §6): a later call naming no snapshot is held, for each platform listed, to
+// the snapshot it was listed under.
 func (s *mcpServer) toolList(sess *mcpSession, token string) []json.RawMessage {
 	t := s.table()
-	return s.listingFor(t, s.callReach(t, sess, token))
+	reach := s.callReach(t, sess, token)
+	if sess != nil && len(t.provenance) > 0 {
+		listed := map[string]string{}
+		for platform, snapshot := range t.provenance {
+			for _, name := range t.order {
+				if tool := t.tools[name]; tool.platform == platform && s.reachable(tool, reach) {
+					listed[platform] = snapshot
+					break
+				}
+			}
+		}
+		s.mu.Lock()
+		sess.listed = listed
+		s.mu.Unlock()
+	} else if sess != nil {
+		s.mu.Lock()
+		sess.listed = nil
+		s.mu.Unlock()
+	}
+	return s.listingFor(t, reach)
 }
 
 // listingFor is the listing of the table t to a caller of the given reach.

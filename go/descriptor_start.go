@@ -509,6 +509,17 @@ func listingEntry(t mcpTool, p *servedPlatform, limit int) (json.RawMessage, err
 			meta["versionLabel"] = t.versionLabel
 		}
 	}
+	// From descriptorRepinVersion (ADR-0073 §6): the digests of the
+	// snapshot the tool's platform is served under and of its statement,
+	// the ones its receipt names, so a client matches its pin against
+	// them and computes nothing. Described from the snapshot or not, the
+	// entry names them: a call is held to them either way.
+	if t.snapshotMeta && !t.seal && t.snapshot != "" {
+		meta[mcpSnapshotMeta] = t.snapshot
+		if t.statement != "" {
+			meta[mcpStatementMeta] = t.statement
+		}
+	}
 	// A tool whose binding passes headers through names them and its
 	// server's url (ADR-0070 decision 12): what a client sends, under which
 	// names, and the htu a DPoP proof is made for. The url is the endpoint

@@ -21,24 +21,45 @@ import (
 // synthetic.
 
 // repinBindingOf is the tickets binding of one live MCP operation offering
-// tools, with image the server's image name.
-func repinBindingOf(image string, tools ...string) string {
+// tools, with image the server's image name; where owners, the owner
+// declares each tool a read of an external system (bindingVersion 2), which
+// a front serving a platform fixed to a scope identifier needs, and the
+// entry pins by operationDescriptors.
+func repinBindingOf(image string, owners bool, tools ...string) string {
 	quoted := make([]string, len(tools))
+	declared := make([]string, len(tools))
 	for i, tool := range tools {
 		quoted[i] = `"` + tool + `"`
+		declared[i] = `"` + tool + `":{"operation":"read","effect":"read-external"}`
+	}
+	if owners {
+		return `{"bindingVersion":"2","platform":"tickets","operations":{"live":{"shape":"mcp","server":{"image":"ghcr.io/example/` + image + `:1.0@` + testImageDigest + `"},"tools":[` + strings.Join(quoted, ",") + `],"toolTaxonomies":{` + strings.Join(declared, ",") + `},"licence":"MIT"}}}`
 	}
 	return `{"bindingVersion":"1","platform":"tickets","operations":{"live":{"shape":"mcp","server":{"image":"ghcr.io/example/` + image + `:1.0@` + testImageDigest + `"},"tools":[` + strings.Join(quoted, ",") + `],"licence":"MIT"}}}`
 }
 
 // repinSnapshotOf is a snapshot of the tickets platform under the binding
-// ref, captured at, describing tools.
-func repinSnapshotOf(ref, at string, tools ...string) string {
+// ref, captured at, describing tools; where owners, of the live operation,
+// each tool with its owner's declaration.
+func repinSnapshotOf(ref, at string, owners bool, tools ...string) string {
 	sorted := slices.Sorted(slices.Values(tools))
 	entries := make([]string, len(sorted))
 	for i, tool := range sorted {
-		entries[i] = `"` + tool + `":{"description":"` + tool + ` at ` + at + `","inputSchemaText":"{\"type\":\"object\"}"}`
+		entries[i] = `"` + tool + `":{"description":"` + tool + ` at ` + at + `","inputSchemaText":"{\"type\":\"object\"}"`
+		if owners {
+			entries[i] += `,"taxonomy":{"effect":"read-external","operation":"read"}`
+		}
+		entries[i] += `}`
+	}
+	if owners {
+		return `{"binding":"` + ref + `","capturedAt":"` + at + `","operation":"live","platform":"tickets","policy":1,"server":{"name":"tickets-mcp","version":"2.4.1"},"snapshotVersion":"2","tools":{` + strings.Join(entries, ",") + `}}`
 	}
 	return `{"binding":"` + ref + `","capturedAt":"` + at + `","platform":"tickets","policy":1,"server":{"name":"tickets-mcp","version":"2.4.1"},"tools":{` + strings.Join(entries, ",") + `}}`
+}
+
+// snapshotOf is repinSnapshotOf in the rig's form.
+func (h *repinRig) snapshotOf(ref, at string, tools ...string) string {
+	return repinSnapshotOf(ref, at, h.owners, tools...)
 }
 
 // repinEnvelope is what the helper writes as an MCP adapter's envelope.
@@ -51,6 +72,7 @@ type repinRig struct {
 	entry   string
 	clock   *time.Time
 	argv    string
+	owners  bool
 }
 
 // repinCapture is a capture of snapshot as the rig's gateway signs it: its
@@ -71,6 +93,15 @@ func repinCapture(t *testing.T, h *repinRig, snapshot string) descriptorProvenan
 		if err != nil || kept != p {
 			t.Fatalf("the capture kept as %+v, computed %+v: %v", kept, p, err)
 		}
+		// and beside the configuration, where a front reads it
+		dir := h.path + ".descriptors"
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, strings.TrimPrefix(p.snapshot, "sha256:")+".json")
+		if err := os.WriteFile(file, []byte(snapshot), 0o644); err != nil || os.Chmod(file, 0o644) != nil {
+			t.Fatal(err)
+		}
 	}
 	return p
 }
@@ -78,8 +109,12 @@ func repinCapture(t *testing.T, h *repinRig, snapshot string) descriptorProvenan
 // ticketsEntryOf is the tickets platform's entry, made once per rig so its
 // credentials' path stays the one the entry in force names, with its pins
 // and extra left to fill.
-func ticketsEntryOf(t *testing.T) string {
-	return platformJSONFor(t, "tickets", "@REF@", "engine-tickets", `,"scope":"`+callerScopeA+`","descriptors":"@SNAPSHOT@","descriptorStatements":{"live":"@STATEMENT@"}@EXTRA@`, "live")
+func ticketsEntryOf(t *testing.T, owners bool) string {
+	pin := `,"descriptors":"@SNAPSHOT@"`
+	if owners {
+		pin = `,"operationDescriptors":{"live":"@SNAPSHOT@"}`
+	}
+	return platformJSONFor(t, "tickets", "@REF@", "engine-tickets", `,"scope":"`+callerScopeA+`"`+pin+`,"descriptorStatements":{"live":"@STATEMENT@"}@EXTRA@`, "live")
 }
 
 // ticketsEntry is template pinning p under ref, with extra.
@@ -104,16 +139,22 @@ func repinSources(sources map[string]sourceSpec) map[string]sourceSpec {
 // platforms.
 func newRepinRig(t *testing.T, extra string, tools ...string) (*repinRig, string, descriptorProvenance) {
 	t.Helper()
-	text := repinBindingOf("mcp-tickets", tools...)
+	return newRepinRigOf(t, false, extra, tools...)
+}
+
+// newRepinRigOf is newRepinRig, of the binding's form where owners.
+func newRepinRigOf(t *testing.T, owners bool, extra string, tools ...string) (*repinRig, string, descriptorProvenance) {
+	t.Helper()
+	text := repinBindingOf("mcp-tickets", owners, tools...)
 	catalog := catalogWith(t, map[string]string{"postgres": rereadBinding, "tickets": text})
 	f := newRereadFixtureOf(t, strings.Replace(engineJSON(t, catalog, "@EXTRA@", "@PLATFORMS@"), `"engineVersion":"1"`, `"engineVersion":"@VERSION@"`, 1))
 	f.users["engine-tickets"] = 2101
 	ref := "tickets@" + digestOf(text)
-	first := repinCapture(t, nil, repinSnapshotOf(ref, "2026-12-01T00:00:00Z", tools...))
-	h := &repinRig{f: f, catalog: catalog, entry: ticketsEntryOf(t)}
+	first := repinCapture(t, nil, repinSnapshotOf(ref, "2026-12-01T00:00:00Z", owners, tools...))
+	h := &repinRig{f: f, catalog: catalog, entry: ticketsEntryOf(t, owners), owners: owners}
 	f.entries["tickets"] = ticketsEntry(h.entry, ref, first, "")
 	h.rereadRig = f.rig(t, descriptorRepinVersion, f.text(t, descriptorRepinVersion, rereadCallers(), extra, "alpha", "tickets"))
-	if got := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-01T00:00:00Z", tools...)); got != first {
+	if got := repinCapture(t, h, h.snapshotOf(ref, "2026-12-01T00:00:00Z", tools...)); got != first {
 		t.Fatal("the first capture moved")
 	}
 	cfg, bindings, err := loadEngineConfig(h.path, stubAccounts(h.users))
@@ -140,7 +181,7 @@ func newRepinRig(t *testing.T, extra string, tools ...string) (*repinRig, string
 // answers its ref.
 func (h *repinRig) rebind(image string, tools ...string) string {
 	h.t.Helper()
-	binding := repinBindingOf(image, tools...)
+	binding := repinBindingOf(image, h.owners, tools...)
 	if err := os.WriteFile(filepath.Join(h.catalog, "tickets.json"), []byte(binding), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
@@ -216,7 +257,7 @@ func TestARepinServesTheEarlierPairToTheCallsThatNameIt(t *testing.T) {
 		t.Fatalf("before the repin: %+v under %s", p, tools)
 	}
 	ref := h.rebind("mcp-tickets", "search", "open")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "search", "open"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "search", "open"))
 	h.repinTo(ref, second, "", "")
 	said := h.reread()
 	if want := "reread: applied: 1 platforms repinned (tickets); the earlier descriptors are served to calls that name them for 300 seconds\n"; said != want {
@@ -299,8 +340,8 @@ func TestARepinServesTheEarlierPairToTheCallsThatNameIt(t *testing.T) {
 // force, with the one in force before it retiring.
 func TestASecondRepinDropsTheRetiringPairAndARepinBackRestoresIt(t *testing.T) {
 	h, ref, first := newRepinRig(t, "", "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
-	third := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-03T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	third := repinCapture(t, h, h.snapshotOf(ref, "2026-12-03T00:00:00Z", "close", "search"))
 	h.repinTo(ref, second, "", "")
 	h.reread()
 	if p, _ := h.served(h.call("s1", "close", first.snapshot, "a")); p != first {
@@ -330,7 +371,7 @@ func TestASecondRepinDropsTheRetiringPairAndARepinBackRestoresIt(t *testing.T) {
 // An overlap of 0 is a hard swap: the earlier snapshot is refused at once.
 func TestAnOverlapOfZeroIsAHardSwap(t *testing.T) {
 	h, ref, first := newRepinRig(t, `,"descriptorOverlapSeconds":0`, "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
 	h.repinTo(ref, second, "", `,"descriptorOverlapSeconds":0`)
 	if said := h.reread(); !strings.HasSuffix(said, "for 0 seconds\n") {
 		t.Fatalf("stderr: %q", said)
@@ -348,15 +389,15 @@ func TestAnOverlapOfZeroIsAHardSwap(t *testing.T) {
 // is refused as a changed entry, as before.
 func TestARefusedRepinChangesNothing(t *testing.T) {
 	h, ref, first := newRepinRig(t, "", "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
 	h.repinTo(ref, second, "", "")
 	h.reread()
 	inForce := h.g.served.Load()
 	// a snapshot the store does not hold
-	missing := repinCapture(t, nil, repinSnapshotOf(ref, "2026-12-04T00:00:00Z", "close", "search"))
+	missing := repinCapture(t, nil, h.snapshotOf(ref, "2026-12-04T00:00:00Z", "close", "search"))
 	// a statement that does not verify: the right bytes under the pins, of
 	// a statement for another source
-	forged := repinCapture(t, h, strings.Replace(repinSnapshotOf(ref, "2026-12-05T00:00:00Z", "close", "search"), `"platform":"tickets"`, `"platform":"other"`, 1))
+	forged := repinCapture(t, h, strings.Replace(h.snapshotOf(ref, "2026-12-05T00:00:00Z", "close", "search"), `"platform":"tickets"`, `"platform":"other"`, 1))
 	cases := []struct {
 		name, kind, reason, said string
 		write                    func()
@@ -364,18 +405,18 @@ func TestARefusedRepinChangesNothing(t *testing.T) {
 		{"snapshot missing", descriptorRepinKind, reasonRepinCapture, "descriptor-provenance-missing", func() { h.repinTo(ref, missing, "", "") }},
 		{"statement does not verify", descriptorRepinKind, reasonRepinCapture, "descriptor-provenance-mismatch", func() { h.repinTo(ref, forged, "", "") }},
 		{"another member changed", platformRereadKind, reasonChanged, "platform tickets changed in member environment", func() {
-			h.repinTo(ref, repinCapture(t, h, repinSnapshotOf(ref, "2026-12-07T00:00:00Z", "close", "search")), `,"environment":{"TZ":"UTC"}`, "")
+			h.repinTo(ref, repinCapture(t, h, h.snapshotOf(ref, "2026-12-07T00:00:00Z", "close", "search")), `,"environment":{"TZ":"UTC"}`, "")
 		}},
 		{"a repin beside an add", descriptorRepinKind, reasonOneChange, "platforms were repinned beside platforms added or removed", func() {
-			h.repinTo(ref, repinCapture(t, h, repinSnapshotOf(ref, "2026-12-08T00:00:00Z", "close", "search")), "", "", "alpha", "beta", "tickets")
+			h.repinTo(ref, repinCapture(t, h, h.snapshotOf(ref, "2026-12-08T00:00:00Z", "close", "search")), "", "", "alpha", "beta", "tickets")
 		}},
 		{"a member outside platforms", descriptorRepinKind, reasonOutside, "member descriptorOverlapSeconds changed; a re-read that repins changes nothing outside platforms", func() {
-			h.repinTo(ref, repinCapture(t, h, repinSnapshotOf(ref, "2026-12-09T00:00:00Z", "close", "search")), "", `,"descriptorOverlapSeconds":60`)
+			h.repinTo(ref, repinCapture(t, h, h.snapshotOf(ref, "2026-12-09T00:00:00Z", "close", "search")), "", `,"descriptorOverlapSeconds":60`)
 		}},
 		// last: the catalog then holds a binding the pins before it do not name
 		{"binding past its tools", descriptorRepinKind, reasonRepinBinding, "platform tickets changed in member binding past its live operation's tools", func() {
 			other := h.rebind("mcp-tickets-other", "close", "search")
-			p := repinCapture(t, h, repinSnapshotOf(other, "2026-12-06T00:00:00Z", "close", "search"))
+			p := repinCapture(t, h, h.snapshotOf(other, "2026-12-06T00:00:00Z", "close", "search"))
 			h.repinTo(other, p, "", "")
 		}},
 	}
@@ -413,7 +454,7 @@ func TestARefusedRepinChangesNothing(t *testing.T) {
 // nothing (ADR-0073 §8).
 func TestARepinPastTheEntryBoundIsRefused(t *testing.T) {
 	h, ref, _ := newRepinRig(t, "", "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
 	inForce := h.g.served.Load()
 	saved := rereadAppendCut
 	rereadAppendCut = func() error { return fmt.Errorf("operator journal: the entry is %w", errJournalPastBound) }
@@ -431,7 +472,7 @@ func TestARepinPastTheEntryBoundIsRefused(t *testing.T) {
 // call naming it is answered as for a source never configured.
 func TestARemovalDropsTheRetiringPair(t *testing.T) {
 	h, ref, first := newRepinRig(t, "", "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
 	h.repinTo(ref, second, "", "")
 	h.reread()
 	h.write(h.f.text(t, descriptorRepinVersion, rereadCallers(), "", "alpha"))
@@ -450,7 +491,7 @@ func TestARemovalDropsTheRetiringPair(t *testing.T) {
 // the platform ends it before its time.
 func TestAnAddKeepsARunningOverlap(t *testing.T) {
 	h, ref, first := newRepinRig(t, "", "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
 	h.repinTo(ref, second, "", "")
 	h.reread()
 	h.write(h.f.text(t, descriptorRepinVersion, rereadCallers(), "", "alpha", "plain", "tickets"))
@@ -484,7 +525,7 @@ func TestBelowVersion55NothingIsRepinned(t *testing.T) {
 	// at version 54 the same repin is a changed entry, and the member is
 	// one /acquire does not know
 	h, ref, first := newRepinRig(t, "", "close", "search")
-	second := repinCapture(t, h, repinSnapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
+	second := repinCapture(t, h, h.snapshotOf(ref, "2026-12-02T00:00:00Z", "close", "search"))
 	h.f.entries["tickets"] = ticketsEntry(h.entry, ref, second, "")
 	h.write(h.f.text(t, "54", rereadCallers(), "", "alpha", "tickets"))
 	if said := h.reread(); !strings.Contains(said, "reread: refused: "+reasonChanged+": platform tickets changed in member descriptorStatements") {

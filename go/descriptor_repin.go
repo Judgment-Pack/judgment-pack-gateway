@@ -391,32 +391,20 @@ func (r *platformReread) repin(g *gatewayService, cfg engineConfig, bindings map
 	var entries []repinEntry
 	var retire []string
 	for _, pair := range d.repinned {
+		if refused := repinHeld(pair, r.inForce.bindings, bindings, current, derived); refused != nil {
+			return refused
+		}
 		name := pair.to.name
 		live := name + "/live"
-		was, inForce := current[live]
-		now, derivedLive := derived[live]
-		if !inForce || !derivedLive || was.descriptorProvenance == nil || now.descriptorProvenance == nil {
-			return refusal(reasonRepinNoStatement, fmt.Errorf("platform %s: a repin moves a live source's descriptor provenance, and its entry in force or in the file read again carries none", name))
-		}
-		if pair.from.binding != pair.to.binding {
-			before, held := r.inForce.bindings[name]
-			after, loaded := bindings[name]
-			if !held || !loaded || !bindingAlikeButLiveTools(before, after) {
-				return refusal(reasonRepinBinding, fmt.Errorf("platform %s changed in member binding past its live operation's tools", name))
-			}
-		}
+		was, now := current[live], derived[live]
 		// the platform's other sources run as before: only their binding
 		// reference moves
 		for _, src := range slices.Sorted(maps.Keys(derived)) {
-			if !strings.HasPrefix(src, name+"/") || src == live {
-				continue
+			if strings.HasPrefix(src, name+"/") && src != live {
+				other := current[src]
+				other.binding = derived[src].binding
+				next[src] = other
 			}
-			other, held := current[src]
-			if !held || !sourcesAlikeButBinding(other, derived[src]) {
-				return refusal(reasonRepinBinding, fmt.Errorf("platform %s: its source %s would change with the binding, and only the live operation's descriptors are repinned", name, src))
-			}
-			other.binding = derived[src].binding
-			next[src] = other
 		}
 		// the new pair, binding reference and tools; the user, scope,
 		// grant, sandbox, credentials and every count keyed by the source
@@ -467,6 +455,60 @@ func (r *platformReread) repin(g *gatewayService, cfg engineConfig, bindings map
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
 	replaced.retire()
 	return nil
+}
+
+// repinHeld holds one repinned platform to what a repin is held to, past its
+// capture (ADR-0073 §3), as serve and the front alike read it: its live
+// source carries descriptor provenance in force and in the file read again;
+// where its binding's digest changed, the binding loaded at the new pin
+// equals the one in force but for the live operation's tools; and its other
+// sources are the ones in force but for their binding reference. inForce and
+// loaded are the bindings of the configuration in force and of the file read
+// again, current and derived the sources a start derives from each.
+func repinHeld(pair repinPair, inForce, loaded map[string]binding, current, derived map[string]sourceSpec) *rereadRefusal {
+	refusal := func(reason, detail string, args ...any) *rereadRefusal {
+		return &rereadRefusal{reason: reason, detail: fmt.Sprintf(detail, args...), repin: true}
+	}
+	name := pair.to.name
+	live := name + "/live"
+	was, inForceLive := current[live]
+	now, derivedLive := derived[live]
+	if !inForceLive || !derivedLive || was.descriptorProvenance == nil || now.descriptorProvenance == nil {
+		return refusal(reasonRepinNoStatement, "platform %s: a repin moves a live source's descriptor provenance, and its entry in force or in the file read again carries none", name)
+	}
+	if pair.from.binding != pair.to.binding {
+		before, held := inForce[name]
+		after, isLoaded := loaded[name]
+		if !held || !isLoaded || !bindingAlikeButLiveTools(before, after) {
+			return refusal(reasonRepinBinding, "platform %s changed in member binding past its live operation's tools", name)
+		}
+	}
+	for _, src := range slices.Sorted(maps.Keys(derived)) {
+		if !strings.HasPrefix(src, name+"/") || src == live {
+			continue
+		}
+		if other, held := current[src]; !held || !sourcesAlikeButBinding(other, derived[src]) {
+			return refusal(reasonRepinBinding, "platform %s: its source %s would change with the binding, and only the live operation's descriptors are repinned", name, src)
+		}
+	}
+	for _, src := range slices.Sorted(maps.Keys(current)) {
+		if _, kept := derived[src]; strings.HasPrefix(src, name+"/") && !kept {
+			return refusal(reasonRepinBinding, "platform %s: its source %s would change with the binding, and only the live operation's descriptors are repinned", name, src)
+		}
+	}
+	return nil
+}
+
+// liveSnapshotPins is the snapshot a platform's live operation pins and the
+// statement beside it, as platformProvenance reads them: its
+// operationDescriptors.live where the binding declares its owners, and its
+// descriptors otherwise; "" for none.
+func liveSnapshotPins(p platformConfig, b binding) (snapshot, statement string) {
+	snapshot = p.operationDescriptors["live"]
+	if !b.hasOwnerDeclarations() {
+		snapshot = p.descriptors
+	}
+	return snapshot, p.descriptorStatements["live"]
 }
 
 // holdRepinnedCaptures holds each repinned source's new pair as the start
