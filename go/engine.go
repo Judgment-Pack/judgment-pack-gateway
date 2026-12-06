@@ -234,8 +234,13 @@ import (
 // handed on stdin and sends on the tools/call request beside the bearer,
 // never recorded (ADR-0070). An
 // earlier version refuses a binding naming it, and a binding without it is
-// called as before.
-const engineVersion = passthroughHeaderVersion
+// called as before. Version 55 (descriptorRepinVersion; descriptor_repin.go)
+// adds descriptorOverlapSeconds: a re-read repins a staying platform's live
+// descriptors, and the pair in force before it is served for that many
+// seconds to the calls that name its snapshot; /acquire reads
+// descriptorSnapshot (ADR-0073). An earlier version refuses the member by
+// name, refuses a staying entry that differs, and reads no snapshot.
+const engineVersion = descriptorRepinVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -246,7 +251,7 @@ const engineVersion = passthroughHeaderVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -347,6 +352,17 @@ type engineConfig struct {
 	// engineUser is the user a signer started as root drops to
 	// (dropRootVersion, ADR-0065; root_drop.go); "" where none is named.
 	engineUser string
+	// descriptorOverlap is descriptorOverlapSeconds (descriptorRepinVersion,
+	// ADR-0073 §4): how long, in seconds, a repinned source's earlier pair
+	// is served to the calls that name it; 300 where the member is absent,
+	// 0 below the version.
+	descriptorOverlap int
+	// bindings are the bindings the configuration pins, resolved with each
+	// platform's parameters, as loadEngineConfigBytes loaded them: what a
+	// repin holds a binding loaded at a new pin to (ADR-0073 §3), since the
+	// catalog may no longer hold the one in force. nil where the
+	// configuration was not loaded from a file.
+	bindings map[string]binding
 }
 
 // mcpConfig is the `mcp` member (docs/design/mcp-server.md): where the MCP
@@ -609,7 +625,7 @@ var engineMembers = map[string]bool{
 	"mcp": false, "witness": false, "witnessedBy": false, "sandbox": false, "delegation": false,
 	"sealOpenAtStart": false, "signingKeyVersion": false, "signingPublicKey": false, "signingKeyAlgorithm": false, "acceptOtherHostsOverPlainHTTP": false, "measureSandboxAtStart": false,
 	"receiptSink": false, "retention": false, "keyHistoryVersion": false, "limits": false, "refusalJournal": false,
-	"approvalRecords": false, "engineUser": false, "receiptKeyWindow": false,
+	"approvalRecords": false, "engineUser": false, "receiptKeyWindow": false, "descriptorOverlapSeconds": false,
 }
 
 var platformMembers = map[string]bool{
@@ -1167,6 +1183,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		return engineConfig{}, err
 	}
 	if cfg.receiptKeyWindow, err = parseReceiptKeyWindow(obj, version, cfg.signingKeyVersion != "", cfg.receiptSink); err != nil {
+		return engineConfig{}, err
+	}
+	if cfg.descriptorOverlap, err = parseDescriptorOverlap(obj, version); err != nil {
 		return engineConfig{}, err
 	}
 	if err := approvalRecordsApart(cfg.approvalRecords, cfg.platforms, nestedAsSpelled); err != nil {
@@ -3147,7 +3166,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion)}
 }
 
 // maxKeySetBytes bounds the issuer's key file.
@@ -3212,6 +3231,7 @@ func loadEngineConfigBytes(path string, data []byte, account func(name string) (
 	if err != nil {
 		return engineConfig{}, nil, err
 	}
+	cfg.bindings = bindings
 	return cfg, bindings, nil
 }
 

@@ -502,6 +502,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 		service.maxRequest = opts.maxRequest
 	}
 	service.receiptVersion = opts.receiptVersion
+	service.descriptorSnapshots = opts.descriptorSnapshots
 	service.requireActionKey = opts.requireActionKey
 	service.dryRunApprovals = opts.dryRunApprovals
 	service.identity = opts.identity
@@ -1196,6 +1197,9 @@ type serveOptions struct {
 	// left open, after the interruption (--seal-open-at-start; serve
 	// --config reads the configuration's sealOpenAtStart; SPEC.md §3c).
 	sealOpenAtStart bool
+	// descriptorSnapshots is whether /acquire reads descriptorSnapshot
+	// (descriptorRepinVersion, ADR-0073 §5)
+	descriptorSnapshots bool
 	// labels is whether the session a request names is a label in its
 	// scope (labelsVersion, ADR-0051)
 	labels bool

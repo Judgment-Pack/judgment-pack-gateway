@@ -107,7 +107,7 @@ func TestPassthroughHeadersNeedVersion54AnIdentityAndALiveOperation(t *testing.T
 	if err := passthroughMatch(w, "54", true); err == nil {
 		t.Fatal("a write operation's passthrough headers loaded")
 	}
-	if !engineVersions[passthroughHeaderVersion] || engineVersion != passthroughHeaderVersion {
+	if !engineVersions[passthroughHeaderVersion] || !versionAtLeast(engineVersion, passthroughHeaderVersion) {
 		t.Fatalf("engine versions: %q", engineVersion)
 	}
 }
