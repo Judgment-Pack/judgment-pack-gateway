@@ -630,8 +630,10 @@ func TestTheFrontHoldsOneTokenAndFetchesOneAtATime(t *testing.T) {
 
 // A fetch that heeds no deadline, as a read of the file kind that hangs,
 // ends at frontTokenFetchTimeout (#708): the call is refused then, not at
-// its own wait, the fetch is no longer in flight, its failure is latched,
-// and after the latch another fetch is made.
+// its own wait, the fetch is no longer in flight, and its failure is
+// latched. After the latch no other read is started while the hung one has
+// not returned (#712): the call fails at once, latched again. Once it has
+// returned, another fetch is made.
 func TestAFetchThatHangsEndsAtItsDeadline(t *testing.T) {
 	defer func(wait, timeout time.Duration) { frontTokenWait, frontTokenFetchTimeout = wait, timeout }(frontTokenWait, frontTokenFetchTimeout)
 	frontTokenWait, frontTokenFetchTimeout = 10*time.Second, 50*time.Millisecond
@@ -645,7 +647,12 @@ func TestAFetchThatHangsEndsAtItsDeadline(t *testing.T) {
 	s := newFrontTokenSource(hopSpec(frontTokenFile, "/run/front.token"), keyServiceMetadataBase)
 	s.now = now
 	hung := make(chan struct{})
-	defer close(hung)
+	released := false
+	defer func() {
+		if !released {
+			close(hung)
+		}
+	}()
 	var fetches atomic.Int32
 	s.fetch = func(context.Context) (string, error) {
 		if fetches.Add(1) == 1 {
@@ -669,11 +676,32 @@ func TestAFetchThatHangsEndsAtItsDeadline(t *testing.T) {
 	if _, err := s.token(ctx); err == nil || fetches.Load() != 1 {
 		t.Fatalf("within the latch: %v, %d fetches", err, fetches.Load())
 	}
-	mu.Lock()
-	clock = clock.Add(frontTokenLatch)
-	mu.Unlock()
+	later := func() {
+		mu.Lock()
+		clock = clock.Add(frontTokenLatch)
+		mu.Unlock()
+	}
+	later()
+	began = time.Now()
+	if _, err := s.token(ctx); !errors.Is(err, errFrontIdentityUnavailable) || fetches.Load() != 1 || time.Since(began) > 5*time.Second {
+		t.Fatalf("after the latch, the read still hung: %v, %d fetches, after %v", err, fetches.Load(), time.Since(began))
+	}
+	released = true
+	close(hung)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s.mu.Lock()
+		reading := s.reading
+		s.mu.Unlock()
+		if !reading {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the hung read returned, but is still counted")
+		}
+	}
+	later()
 	if token, err := s.token(ctx); err != nil || token == "" || fetches.Load() != 2 {
-		t.Fatalf("after the latch: %v, %d fetches", err, fetches.Load())
+		t.Fatalf("after the hung read returned: %v, %d fetches", err, fetches.Load())
 	}
 }
 

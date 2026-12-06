@@ -254,6 +254,11 @@ type frontTokenSource struct {
 	failedUntil time.Time
 	// fetching is the fetch in flight, closed when it ends; nil for none
 	fetching chan struct{}
+	// reading is set while a call of fetch has not returned, which may be
+	// after its fetch ended at frontTokenFetchTimeout: no other call of
+	// fetch is made until it returns (#712), so a read that stays hung
+	// holds one goroutine, not one more for each fetch.
+	reading bool
 }
 
 // newFrontTokenSource is the source of frontIdentity.token: the metadata
@@ -295,7 +300,7 @@ func (s *frontTokenSource) token(ctx context.Context) (string, error) {
 		select {
 		case <-done:
 		case <-wait.C:
-			return "", &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "no token was obtained within 5 seconds"}
+			return "", &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: fmt.Sprintf("no token was obtained within %v", frontTokenWait)}
 		case <-ctx.Done():
 			return "", &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "the call ended while its token was obtained"}
 		}
@@ -307,8 +312,9 @@ func (s *frontTokenSource) token(ctx context.Context) (string, error) {
 // is held to frontTokenFetchTimeout whether its kind heeds the deadline or
 // not (#708): a read of the file kind that hangs is a failure at the
 // deadline, latched, and the fetch is no longer in flight, so a later one
-// may be made after the latch. What the hung read returns, if it ever
-// does, is let go.
+// may be made after the latch, once the hung read has returned (#712):
+// until then each fetch fails at once, latched. What the hung read
+// returns, if it ever does, is let go.
 func (s *frontTokenSource) obtain(done chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), frontTokenFetchTimeout)
 	defer cancel()
@@ -317,17 +323,28 @@ func (s *frontTokenSource) obtain(done chan struct{}) {
 		err   error
 	}
 	got := make(chan fetched, 1)
-	go func() {
-		token, err := s.fetch(ctx)
-		got <- fetched{token, err}
-	}()
 	var token string
 	var err error
-	select {
-	case f := <-got:
-		token, err = f.token, f.err
-	case <-ctx.Done():
-		err = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "no token was obtained within 5 seconds"}
+	s.mu.Lock()
+	busy := s.reading
+	s.reading = true
+	s.mu.Unlock()
+	if busy {
+		err = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "an earlier read of the token has not returned"}
+	} else {
+		go func() {
+			token, err := s.fetch(ctx)
+			s.mu.Lock()
+			s.reading = false
+			s.mu.Unlock()
+			got <- fetched{token, err}
+		}()
+		select {
+		case f := <-got:
+			token, err = f.token, f.err
+		case <-ctx.Done():
+			err = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: fmt.Sprintf("no token was obtained within %v", frontTokenFetchTimeout)}
+		}
 	}
 	var until time.Time
 	if err == nil {
@@ -360,7 +377,7 @@ func (s *frontTokenSource) drop(token string) {
 	defer s.mu.Unlock()
 	if s.held == token {
 		s.held = ""
-		s.failed = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "the signer refused the token held, and another is not asked for until 2 seconds after"}
+		s.failed = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: fmt.Sprintf("the signer refused the token held, and another is not asked for until %v after", frontTokenLatch)}
 		s.failedUntil = s.now().Add(frontTokenLatch)
 	}
 }

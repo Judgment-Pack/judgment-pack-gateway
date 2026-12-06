@@ -497,7 +497,7 @@ A change to `mcp.signer` is a change outside the platforms, so it is refused at 
 (`diffConfigurations`, `outsideDifference`) in both units. It takes a restart of both. (Amended
 for #708: the change is named before the platforms are compared, adding or removing the member
 among them, since with it added or removed the front looks up the platforms' users otherwise and
-would say a platform's user changed.)
+would say a platform's user changed. A re-read that would also repin a platform is therefore journaled as a refused platform re-read, not as a refused descriptor repin (#712).)
 
 **The front's key file.** The signer's watcher already compares the digest of `identity.keys`
 (`platformReread.watch`). It now compares the digest of `frontIdentity.keys` too, and re-reads it
@@ -519,7 +519,7 @@ under the same rule and hold as ADR-0064 D14's re-read of the identity key file.
   file changed beside them, and the front's body with its file's digest where it did not.)
 - (Added for #708.) Where the two are one file and its caller identity entry is journaled but its
   front entry is not, the front's key set stays as it was, and the file is not taken as seen, so
-  the watcher reads it again until the front's entry is journaled and the set swapped. A front-keys-reread body gives its own two reasons for a file
+  the watcher reads it once more, as a change of the front's file alone; a refusal then is journaled in the front's body and the file is taken as seen, as any front key re-read's. (Amended for #712: once more, not until swapped, so a refusal that repeats is journaled twice, not on every pass.) A front-keys-reread body gives its own two reasons for a file
   that does not load or fails the rule, and shares the others with `identity-keys-reread`
   (`go/front_keys_reread.go`).
 
