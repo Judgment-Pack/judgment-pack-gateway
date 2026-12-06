@@ -162,7 +162,7 @@ func TestPostgresScopeIdentifiersAreOfNoScopeAndTheOwnerIsHeld(t *testing.T) {
 	if _, err := a.receipts().makeSeries("session-of-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n")); err != nil {
+	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n"), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.documents().putDocument("doc-of-a", []byte("a's"), noRevision); err != nil {
@@ -603,7 +603,7 @@ func TestThePostgresKindServesScopedPlatformsAndExportsWhatTheFilesystemKindWoul
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := fsKind.receipts().createIndexed(series, index, data); err != nil {
+				if err := fsKind.receipts().createIndexed(series, index, data, heldNames{}); err != nil {
 					t.Fatal(err)
 				}
 			}

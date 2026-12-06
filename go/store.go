@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"sync"
 	"time"
 )
@@ -114,10 +115,31 @@ func (s *store) retain(canonical []byte) (string, error) {
 	return s.artifacts.putBlob(canonical)
 }
 
+// receiptHolds is what a receipt's write holds in the store besides its
+// session (ADR-0072 §2): the payload its call retained, by the
+// resultDigest the receipt names ("" where it retained none), how to
+// retain it again, and the sessions the receipt cites.
+type receiptHolds struct {
+	payload string
+	retain  func() error
+	cites   []string
+}
+
+// payloadRetries is how many times a receipt's write retains its payload
+// again, where the payload was removed between its put and the write,
+// before the write fails (ADR-0072 §2).
+const payloadRetries = 2
+
 // stamp signs a receipt core and appends it to its session. The caller supplies
 // every member except keyId and signature.
 func (s *store) stamp(core *vObject) (*vObject, string, error) {
 	stored, signature, _, err := s.stampOwning(core)
+	return stored, signature, err
+}
+
+// stampHolding is stamp, the receipt's write holding what holds names.
+func (s *store) stampHolding(core *vObject, holds receiptHolds) (*vObject, string, error) {
+	stored, signature, _, err := s.stampInto(core, nil, holds)
 	return stored, signature, err
 }
 
@@ -128,18 +150,19 @@ func (s *store) stamp(core *vObject) (*vObject, string, error) {
 // gateway's business (sessionState.created); the store only says what it
 // made.
 func (s *store) stampOwning(core *vObject) (*vObject, string, bool, error) {
-	return s.stampInto(core, nil)
+	return s.stampInto(core, nil, receiptHolds{})
 }
 
 // stampOwningAfter is stampOwning running before, where it is not nil, once
 // the receipt's signature verifies and before anything is written: an
 // acquisition's payload is retained there, so that a receipt that is not
-// signed leaves nothing in the store (ADR-0050).
-func (s *store) stampOwningAfter(core *vObject, before func() error) (*vObject, string, bool, error) {
-	return s.stampInto(core, before)
+// signed leaves nothing in the store (ADR-0050). The receipt's write holds
+// what holds names (ADR-0072 §2).
+func (s *store) stampOwningAfter(core *vObject, before func() error, holds receiptHolds) (*vObject, string, bool, error) {
+	return s.stampInto(core, before, holds)
 }
 
-func (s *store) stampInto(core *vObject, before func() error) (*vObject, string, bool, error) {
+func (s *store) stampInto(core *vObject, before func() error, holds receiptHolds) (*vObject, string, bool, error) {
 	sessionValue, ok := core.get("sessionId")
 	if !ok {
 		return nil, "", false, errors.New("receipt core has no sessionId")
@@ -233,11 +256,46 @@ func (s *store) stampInto(core *vObject, before func() error) (*vObject, string,
 	stored.set("signature", vString(signatureHex))
 
 	body := append(canon(stored), '\n')
-	// created once at its index: a receipt is never replaced
-	if err := s.receipts.createIndexed(string(sessionID), int64(index), body); err != nil {
-		return nil, "", false, err
+	// created once at its index: a receipt is never replaced. A payload
+	// removed between its put and the write (a kind that holds it by a
+	// foreign key refuses the write, and writes nothing of it) is retained
+	// again and the receipt written again, payloadRetries times at most
+	// (ADR-0072 §2).
+	held := heldNames{payload: holds.payload, cites: citedSessions(holds.cites)}
+	for again := 0; ; again++ {
+		err := s.receipts.createIndexed(string(sessionID), int64(index), body, held)
+		if err == nil {
+			break
+		}
+		if faultOf(err) != faultPayloadGone || holds.retain == nil {
+			return nil, "", false, err
+		}
+		if again == payloadRetries {
+			return nil, "", false, storeFailure(faultDurability, "create", fmt.Errorf("%w, each of %d times it was retained again; the receipt was not written", err, payloadRetries))
+		}
+		if err := holds.retain(); err != nil {
+			return nil, "", false, err
+		}
 	}
 	return stored, signatureHex, made, nil
+}
+
+// citedSessions is the sessions of citations, each once, in name order.
+func citedSessions(sessions []string) []string {
+	if len(sessions) == 0 {
+		return nil
+	}
+	out := append([]string(nil), sessions...)
+	sort.Strings(out)
+	n := 0
+	for i, name := range out {
+		if i > 0 && out[n-1] == name {
+			continue
+		}
+		out[n] = name
+		n++
+	}
+	return out[:n]
 }
 
 // --- the seal registry (write side) ---------------------------------------

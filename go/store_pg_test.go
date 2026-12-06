@@ -369,7 +369,7 @@ func TestPostgresRowSecurityKeepsEachScopeApart(t *testing.T) {
 	if _, err := a.receipts().makeSeries("session-of-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n")); err != nil {
+	if err := a.receipts().createIndexed("session-of-a", 0, []byte("{\"of\":\"a\"}\n"), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	revision, err := a.documents().putDocument("doc-of-a", []byte("a's"), noRevision)
@@ -387,7 +387,7 @@ func TestPostgresRowSecurityKeepsEachScopeApart(t *testing.T) {
 	if _, err := b.receipts().listEntries("session-of-a"); faultOf(err) != faultAbsent {
 		t.Errorf("scope b listed scope a's series: %v", err)
 	}
-	requireFault(t, "scope b's create into scope a's series", b.receipts().createIndexed("session-of-a", 1, []byte("{}\n")), faultAbsent)
+	requireFault(t, "scope b's create into scope a's series", b.receipts().createIndexed("session-of-a", 1, []byte("{}\n"), heldNames{}), faultAbsent)
 	// a session's name is one across scopes, by a key row security does not
 	// narrow: scope b does not make a series scope a holds
 	if made, err := b.receipts().makeSeries("session-of-a"); err != nil || made {
@@ -1719,7 +1719,7 @@ func TestAValueHoldingANULRoundTripsOnEveryKind(t *testing.T) {
 			if _, err := kind.receipts().makeSeries("session-nul"); err != nil {
 				t.Fatal(err)
 			}
-			if err := kind.receipts().createIndexed("session-nul", 0, value); err != nil {
+			if err := kind.receipts().createIndexed("session-nul", 0, value, heldNames{}); err != nil {
 				t.Fatal(err)
 			}
 			got, err = kind.receipts().getEntry("session-nul", "0")

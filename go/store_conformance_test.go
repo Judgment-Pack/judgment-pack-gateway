@@ -180,15 +180,15 @@ func conformCreateOnce(t *testing.T, receipts indexedSpace) {
 		t.Fatalf("a series made already is never this call's: %v %v", made, err)
 	}
 	first := []byte(`{"callIndex":0}` + "\n")
-	if err := receipts.createIndexed("session-a", 0, first); err != nil {
+	if err := receipts.createIndexed("session-a", 0, first, heldNames{}); err != nil {
 		t.Fatal(err)
 	}
-	err = receipts.createIndexed("session-a", 0, []byte(`{"callIndex":0,"other":true}`+"\n"))
+	err = receipts.createIndexed("session-a", 0, []byte(`{"callIndex":0,"other":true}`+"\n"), heldNames{})
 	requireFault(t, "a second create at one index", err, faultTaken)
 	if got, err := receipts.getEntry("session-a", "0"); err != nil || !bytes.Equal(got, first) {
 		t.Fatalf("the refused create changed the entry: %q %v", got, err)
 	}
-	if err := receipts.createIndexed("session-a", 1, []byte("next\n")); err != nil {
+	if err := receipts.createIndexed("session-a", 1, []byte("next\n"), heldNames{}); err != nil {
 		t.Fatalf("the next index: %v", err)
 	}
 	if entries, err := receipts.listEntries("session-a"); err != nil || strings.Join(entries, ",") != "0,1" {
@@ -199,7 +199,7 @@ func conformCreateOnce(t *testing.T, receipts indexedSpace) {
 	}
 	_, err = receipts.getEntry("session-a", "7")
 	requireFault(t, "an entry never made", err, faultAbsent)
-	requireFault(t, "a create into a series never made", receipts.createIndexed("never-made", 0, first), faultAbsent)
+	requireFault(t, "a create into a series never made", receipts.createIndexed("never-made", 0, first, heldNames{}), faultAbsent)
 	if series, err := receipts.listSeries(); err != nil || strings.Join(series, ",") != "session-a" {
 		t.Fatalf("a create into a series never made made one: %v %v", series, err)
 	}
@@ -345,7 +345,7 @@ func conformNamesOutOfForm(t *testing.T, kind storeKind) {
 	if _, err := receipts.makeSeries("session-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := receipts.createIndexed("session-a", 0, []byte("entry\n")); err != nil {
+	if err := receipts.createIndexed("session-a", 0, []byte("entry\n"), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, series := range []string{"", ".", "..", "session-a/..", "../session-a", "session-a/", `session-a\x`, "session-a\x00"} {
@@ -513,7 +513,7 @@ func conformSnapshot(t *testing.T, kind storeKind) {
 		for i := 0; i < writes; i++ {
 			name, err := kind.artifacts().putBlob([]byte(fmt.Sprintf("artifact %d", i)))
 			if err == nil {
-				err = kind.receipts().createIndexed("live", int64(i), []byte(name))
+				err = kind.receipts().createIndexed("live", int64(i), []byte(name), heldNames{})
 			}
 			if err == nil {
 				revision, err = kind.documents().putDocument("head", []byte(strconv.Itoa(i)), revision)
@@ -641,7 +641,7 @@ func TestTheFilesystemKindConfirmsAnAbsence(t *testing.T) {
 	if err := os.Symlink(nowhere, filepath.Join(root, "store", "receipts", "dangling")); err != nil {
 		t.Fatal(err)
 	}
-	requireFault(t, "a create into a series that is a link to nothing", kind.receipts().createIndexed("dangling", 0, []byte("{}\n")), faultDurability)
+	requireFault(t, "a create into a series that is a link to nothing", kind.receipts().createIndexed("dangling", 0, []byte("{}\n"), heldNames{}), faultDurability)
 	if err := os.Symlink(nowhere, filepath.Join(root, "registry.jsonl")); err != nil {
 		t.Fatal(err)
 	}

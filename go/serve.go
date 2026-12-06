@@ -1863,7 +1863,13 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if g.beforeStamp != nil {
 		g.beforeStamp()
 	}
-	stored, signature, made, err := st.stampOwningAfter(core, retainPayload)
+	// The receipt's write holds the payload it retained (ADR-0072 §2): one
+	// removed between the put and the write is retained again.
+	holds := receiptHolds{}
+	if !spec.notRetained {
+		holds = receiptHolds{payload: resultDigest, retain: retainPayload}
+	}
+	stored, signature, made, err := st.stampOwningAfter(core, retainPayload, holds)
 	if err != nil {
 		return nil, err
 	}

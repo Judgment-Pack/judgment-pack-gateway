@@ -42,6 +42,15 @@ const (
 	// faultRefused: a name or an argument outside the contract, refused
 	// before anything is touched.
 	faultRefused storeFault = "refused"
+	// faultPayloadGone: the payload an entry names (heldNames.payload) was
+	// not there when the entry was written -- removed between its put and
+	// the entry's write -- and nothing was written (ADR-0072 §2). The
+	// writer retains the payload again and writes the entry again.
+	faultPayloadGone storeFault = "payload-gone"
+	// faultCitedGone: a session an entry cites (heldNames.cites) was not
+	// there when the entry was written -- removed while the call ran -- and
+	// nothing was written (ADR-0072 §2).
+	faultCitedGone storeFault = "cited-gone"
 )
 
 // storeError is every failure a kind reports.
@@ -94,6 +103,18 @@ type blobSpace interface {
 	listBlobs() ([]string, error)
 }
 
+// heldNames are the names an entry's write holds in the store besides its
+// series (ADR-0072 §2): the payload the write retained, "" where it
+// retained none, and the sessions the entry cites, each once. A kind that
+// holds what a write names by its foreign keys (the PostgreSQL kind)
+// writes them with the entry, in its transaction, and refuses the entry
+// where one is gone (faultPayloadGone, faultCitedGone); the filesystem
+// kind takes them and keeps nothing of them.
+type heldNames struct {
+	payload string
+	cites   []string
+}
+
 // indexedSpace keeps entries made once at an index within a series: a
 // receipt at its callIndex within its session.
 type indexedSpace interface {
@@ -101,10 +122,11 @@ type indexedSpace interface {
 	// whether this call made it: a series another call made, at any moment
 	// before, is never this call's.
 	makeSeries(series string) (made bool, err error)
-	// createIndexed makes the entry at index, or refuses with faultTaken
-	// when one is there: an entry is never replaced. Into a series never
-	// made it writes nothing and answers faultAbsent.
-	createIndexed(series string, index int64, data []byte) error
+	// createIndexed makes the entry at index, holding what held names, or
+	// refuses with faultTaken when one is there: an entry is never
+	// replaced. Into a series never made it writes nothing and answers
+	// faultAbsent.
+	createIndexed(series string, index int64, data []byte, held heldNames) error
 	// listSeries names every series, sorted.
 	listSeries() ([]string, error)
 	// listEntries names a series' entries, sorted; createIndexed names the

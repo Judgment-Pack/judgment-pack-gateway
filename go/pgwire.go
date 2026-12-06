@@ -227,11 +227,14 @@ func pgPeerIsLoopback(addr net.Addr) bool {
 	return ok && tcp.IP.IsLoopback()
 }
 
-// pgError is an error the server reported: its SQLSTATE alone. The message,
-// the detail and the hint are not kept, since the server quotes the values
-// of a statement and of a row there, and those are a caller's bytes.
+// pgError is an error the server reported: its SQLSTATE, and the name of
+// the constraint it names, where it names one. The message, the detail and
+// the hint are not kept, since the server quotes the values of a statement
+// and of a row there, and those are a caller's bytes; a constraint's name
+// is the schema's own.
 type pgError struct {
-	code string
+	code       string
+	constraint string
 }
 
 func (e *pgError) Error() string {
@@ -247,6 +250,16 @@ func pgCode(err error) string {
 	return ""
 }
 
+// pgConstraint is the constraint a server's error names, or "" for any
+// other error: which foreign key a write broke (ADR-0072 §2).
+func pgConstraint(err error) string {
+	var e *pgError
+	if errors.As(err, &e) {
+		return e.constraint
+	}
+	return ""
+}
+
 // The SQLSTATEs the kind tells apart.
 const (
 	pgUniqueViolation     = "23505"
@@ -254,6 +267,7 @@ const (
 	pgCheckViolation      = "23514"
 	pgInsufficientPriv    = "42501"
 	pgSerialization       = "40001"
+	pgDeadlock            = "40P01"
 )
 
 // pgTransportError is a failure of the connection itself: the connection is
@@ -643,7 +657,7 @@ func (c *pgConn) script(text string) error {
 		case 'E':
 			if failure == nil {
 				fields := pgFields(body)
-				failure = &pgError{code: fields['C']}
+				failure = &pgError{code: fields['C'], constraint: fields['n']}
 			}
 		case 'Z':
 			if len(body) != 1 {
@@ -881,7 +895,7 @@ func (c *pgConn) exec(query string, args ...any) (pgRows, error) {
 			result.tag = strings.TrimSuffix(string(body), "\x00")
 		case 'E':
 			fields := pgFields(body)
-			failure = &pgError{code: fields['C']}
+			failure = &pgError{code: fields['C'], constraint: fields['n']}
 		case 'Z':
 			if len(body) != 1 {
 				c.broken = true

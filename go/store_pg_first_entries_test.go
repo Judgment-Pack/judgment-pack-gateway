@@ -23,7 +23,7 @@ func TestAPostgresStoreReadsEachSeriesFirstEntryInOneStatement(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, i := range s.indexes {
-			if err := receipts.createIndexed(s.name, i, []byte(fmt.Sprintf(`{"series":%q,"index":%d}`, s.name, i))); err != nil {
+			if err := receipts.createIndexed(s.name, i, []byte(fmt.Sprintf(`{"series":%q,"index":%d}`, s.name, i)), heldNames{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -38,7 +38,7 @@ func TestAPostgresStoreReadsEachSeriesFirstEntryInOneStatement(t *testing.T) {
 	if _, err := scoped.receipts().makeSeries("s-other"); err != nil {
 		t.Fatal(err)
 	}
-	if err := scoped.receipts().createIndexed("s-other", 0, []byte(`{}`)); err != nil {
+	if err := scoped.receipts().createIndexed("s-other", 0, []byte(`{}`), heldNames{}); err != nil {
 		t.Fatal(err)
 	}
 

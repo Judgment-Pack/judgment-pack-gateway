@@ -142,7 +142,7 @@ func (x memoryIndexed) makeSeries(series string) (bool, error) {
 	return true, nil
 }
 
-func (x memoryIndexed) createIndexed(series string, index int64, data []byte) error {
+func (x memoryIndexed) createIndexed(series string, index int64, data []byte, _ heldNames) error {
 	if !validStoreName(series) {
 		return memoryRefused("create", "memory: not a series' name")
 	}
