@@ -42,6 +42,9 @@ type keyFileRead struct {
 	digest    string
 	err       error
 	untrusted error
+	// resolved is the path the hold resolved the way to, "" where it
+	// refused it
+	resolved string
 }
 
 // readKeyFile reads the key file as the start reads it (loadIdentity): a
@@ -123,17 +126,23 @@ func readKeyFileHeld(path string, euid int) (data []byte, untrusted, err error) 
 // rule refuses is read for its digest alone, so the refusal's entry names
 // the bytes it refused; nothing in it is loaded.
 func (r *platformReread) readHeldKeyFile() keyFileRead {
-	resolved, err := holdKeyFile(r.keysPath, r.keysHost)
+	return r.readHeldKeyFileAt(r.keysPath)
+}
+
+// readHeldKeyFileAt is readHeldKeyFile of the key file at path: the
+// caller identity's, or the front's (front_keys_reread.go).
+func (r *platformReread) readHeldKeyFileAt(path string) keyFileRead {
+	resolved, err := holdKeyFile(path, r.keysHost)
 	if err != nil {
-		k := readKeyFile(r.keysPath)
+		k := readKeyFile(path)
 		k.data, k.untrusted = nil, err
 		return k
 	}
 	data, untrusted, err := readKeyFileHeld(resolved, r.keysHost.euid)
 	if err != nil {
-		return keyFileRead{err: err}
+		return keyFileRead{err: err, resolved: resolved}
 	}
-	k := keyFileRead{data: data, digest: rereadDigest(data)}
+	k := keyFileRead{data: data, digest: rereadDigest(data), resolved: resolved}
 	if untrusted != nil {
 		k.data, k.untrusted = nil, untrusted
 	}

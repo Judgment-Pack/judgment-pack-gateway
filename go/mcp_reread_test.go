@@ -111,7 +111,9 @@ type mcpRereadFront struct {
 func startMCPRereadFront(t *testing.T, h *rereadRig) *mcpRereadFront {
 	t.Helper()
 	writeMCPRereadSnapshots(t, h)
-	cfg, bindings, err := loadEngineConfig(h.path, stubAccounts(h.users))
+	// as gateway mcp loads it: with mcp.signer no platform's user is
+	// looked up (ADR-0075 §5)
+	cfg, bindings, err := mcpLoadConfig(h.path, stubAccounts(h.users))
 	if err != nil {
 		t.Fatal(err)
 	}

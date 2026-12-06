@@ -1980,6 +1980,9 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // an identity key re-read (ADR-0064's amendment): its outcome, the key ids
   // it added and removed, the key file's digest, and on a refusal its reason
   ["identity-keys-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["keyFile", true], ["reason", false]])],
+  // a re-read of the MCP front's key file (ADR-0075 section 6): the shape of
+  // an identity key re-read's, its key ids the front's key set's
+  ["front-keys-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["keyFile", true], ["reason", false]])],
   // a repin (ADR-0073 section 8): its outcome, the platforms it repinned with
   // the pair each moved from and to, the overlap in force, the file's
   // digest, and on a refusal its reason
@@ -1991,6 +1994,16 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
 const identityRereadReasons: ReadonlySet<string> = new Set([
   "the caller identity key file could not be read or does not load",
   "the caller identity key file, or the way to it, could be written by a user other than root and the signer",
+  "one change per re-read",
+  "the operator journal entry could not be appended",
+  "the entry would pass 4096 bytes: add or remove fewer keys per re-read",
+]);
+
+// The fixed sentences a refused re-read of the MCP front's key file gives as
+// its reason, as the gateway writes them (go/front_keys_reread.go).
+const frontKeysRereadReasons: ReadonlySet<string> = new Set([
+  "the MCP front's identity key file could not be read or does not load",
+  "the MCP front's identity key file, or the way to it, could be written by a user other than root and the signer",
   "one change per re-read",
   "the operator journal entry could not be appended",
   "the entry would pass 4096 bytes: add or remove fewer keys per re-read",
@@ -2436,7 +2449,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
         break;
       case "added":
       case "removed":
-        holds = kind === "identity-keys-reread" ? rereadKeyIDs(m) : rereadPlatforms(m);
+        holds = kind === "identity-keys-reread" || kind === "front-keys-reread" ? rereadKeyIDs(m) : rereadPlatforms(m);
         break;
       case "repinned":
         holds = repinnedEntries(m);
@@ -2447,7 +2460,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
         break;
       }
       case "reason":
-        holds = m.type === "string" && (kind === "identity-keys-reread" ? identityRereadReasons : kind === "descriptor-repin" ? repinReasons : rereadReasons).has(m.value);
+        holds = m.type === "string" && (kind === "identity-keys-reread" ? identityRereadReasons : kind === "front-keys-reread" ? frontKeysRereadReasons : kind === "descriptor-repin" ? repinReasons : rereadReasons).has(m.value);
         break;
     }
     if (!holds) {
@@ -2455,7 +2468,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
     }
   }
   // a re-read gives its reason exactly where it was refused (ADR-0064 section 8)
-  if (kind === "platform-reread" || kind === "identity-keys-reread" || kind === "descriptor-repin") {
+  if (kind === "platform-reread" || kind === "identity-keys-reread" || kind === "front-keys-reread" || kind === "descriptor-repin") {
     const outcome = member(body, "outcome");
     const refused = outcome !== undefined && outcome.type === "string" && outcome.value === "refused";
     if ((member(body, "reason") !== undefined) !== refused) {

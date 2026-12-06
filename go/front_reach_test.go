@@ -31,6 +31,7 @@ type hopRequest struct {
 	path          string
 	front         []string
 	authorization string
+	configuration []string
 }
 
 // hopRecorder records each request a listener receives.
@@ -42,7 +43,7 @@ type hopRecorder struct {
 func (r *hopRecorder) wrap(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
-		r.seen = append(r.seen, hopRequest{path: req.URL.Path, front: req.Header.Values(frontAuthorizationHeader), authorization: req.Header.Get("Authorization")})
+		r.seen = append(r.seen, hopRequest{path: req.URL.Path, front: req.Header.Values(frontAuthorizationHeader), authorization: req.Header.Get("Authorization"), configuration: req.Header.Values(frontConfigurationHeader)})
 		r.mu.Unlock()
 		h.ServeHTTP(w, req)
 	})

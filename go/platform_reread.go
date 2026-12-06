@@ -259,6 +259,14 @@ type platformReread struct {
 	keysHost             engineHost
 	keysDigest, seenKeys string
 	keysCount            int
+	// frontKeysPath is mcp.signer.frontIdentity.keys as the configuration
+	// names it, "" without mcp.signer; frontKeys is the front's verifier,
+	// whose key set a re-read swaps; frontKeysDigest and seenFrontKeys are
+	// as keysDigest and seenKeys of that file (ADR-0075 §6,
+	// front_keys_reread.go)
+	frontKeysPath                  string
+	frontKeys                      *identityConfig
+	frontKeysDigest, seenFrontKeys string
 
 	view      atomic.Pointer[rereadView]
 	flights   atomic.Pointer[rereadFlights]
@@ -476,6 +484,8 @@ func (g *gatewayService) installReread(r *platformReread) {
 			r.keysPath, r.keysDigest, r.seenKeys, r.keysCount = g.identity.keysPath, g.identity.keysDigest, g.identity.keysDigest, len(g.identity.keys)
 			r.setView(*r.view.Load())
 		}
+		// and the front's, with mcp.signer (front_keys_reread.go)
+		r.installFrontKeys(g.identity)
 	}
 	if g.delegation != nil {
 		for _, h := range g.delegation.hosts {
@@ -552,14 +562,19 @@ func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.W
 		if err != nil {
 			continue
 		}
-		keys := ""
+		keys, front := "", ""
 		if r.keysPath != "" {
 			if k := readKeyFile(r.keysPath); k.err == nil {
 				keys = k.digest
 			}
 		}
+		if r.frontKeysPath != "" {
+			if k := readKeyFile(r.frontKeysPath); k.err == nil {
+				front = k.digest
+			}
+		}
 		r.mu.Lock()
-		same := rereadDigest(data) == r.seen && (keys == "" || keys == r.seenKeys)
+		same := rereadDigest(data) == r.seen && (keys == "" || keys == r.seenKeys) && (front == "" || front == r.seenFrontKeys)
 		r.mu.Unlock()
 		if !same && r.run(g, said, stop) {
 			return
@@ -579,6 +594,10 @@ type rereadRefusal struct {
 	journalAttempted bool
 	keys             bool
 	repin            bool
+	// frontKeys marks a front key re-read's (front_keys_reread.go), whose
+	// entry is a front-keys-reread body; beside keys, the two key files
+	// are one file, and its refusal is journaled once in each body
+	frontKeys bool
 }
 
 func (e *rereadRefusal) Error() string {
@@ -611,6 +630,18 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 		}
 		keyFile = &k
 	}
+	// and the front's key file, with mcp.signer (ADR-0075 §6): the caller
+	// identity's own read where the two are one file
+	var frontFile *keyFileRead
+	shared := false
+	if r.frontKeysPath != "" {
+		var k keyFileRead
+		k, shared = r.readFrontKeyFile(keyFile)
+		if k.err == nil {
+			r.seenFrontKeys = k.digest
+		}
+		frontFile = &k
+	}
 	cfg, bindings, err := loadEngineConfigBytes(r.path, data, r.account)
 	if err != nil {
 		r.refused(g, said, &rereadRefusal{reason: reasonUnread, detail: err.Error(), digest: digest})
@@ -622,18 +653,28 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	for _, name := range signingMembers {
 		keyChanged = keyChanged || memberDiffers(r.inForce.doc, doc, name)
 	}
-	// the caller identity key file: a change of its own kind, alone
-	identityChanged, refusal := r.identityChange(keyFile)
+	// the key files, the caller identity's and the front's: each a change
+	// of its own kind, alone
+	identityChanged, frontChanged, refusal := r.keyFilesChange(keyFile, frontFile, shared, keyChanged || configurationChanged(r.inForce.doc, doc))
 	switch {
 	case refusal != nil:
 		r.refused(g, said, refusal)
 		return false
-	case identityChanged && (keyChanged || configurationChanged(r.inForce.doc, doc)):
-		r.refused(g, said, &rereadRefusal{keys: true, reason: reasonOneChange, digest: keyFile.digest,
-			detail: "the caller identity key file changed beside the configuration file; change one, re-read, then the other"})
-		return false
 	case identityChanged:
 		if refusal := r.applyKeys(g, *keyFile, said); refusal != nil {
+			// the front's set, where the file is one, is not swapped either
+			refusal.frontKeys = frontChanged
+			r.refused(g, said, refusal)
+			return false
+		}
+		if frontChanged {
+			if refusal := r.applyFrontKeys(g, *frontFile, said); refusal != nil {
+				r.refused(g, said, refusal)
+			}
+		}
+		return false
+	case frontChanged:
+		if refusal := r.applyFrontKeys(g, *frontFile, said); refusal != nil {
 			r.refused(g, said, refusal)
 		}
 		return false
@@ -743,11 +784,21 @@ func (r *platformReread) refused(g *gatewayService, said io.Writer, refusal *rer
 		switch {
 		case refusal.keys:
 			body = identityRereadBody(rereadRefused, nil, nil, refusal.digest, refusal.reason)
+		case refusal.frontKeys:
+			body = frontKeysRereadBody(rereadRefused, nil, nil, refusal.digest, refusal.reason)
 		case refusal.repin:
 			body = descriptorRepinBody(rereadRefused, nil, r.overlap, refusal.digest, refusal.reason)
 		}
-		if err := g.appendRereadEntry(body); err != nil {
-			fmt.Fprintf(said, "reread: the refused re-read's operator journal entry was not appended: %v\n", err)
+		bodies := []*vObject{body}
+		if refusal.keys && refusal.frontKeys {
+			// one key file of both: an entry of each body (ADR-0075 §6)
+			bodies = append(bodies, frontKeysRereadBody(rereadRefused, nil, nil, refusal.digest, frontKeysReasonOf(refusal.reason)))
+		}
+		for _, body := range bodies {
+			if err := g.appendRereadEntry(body); err != nil {
+				fmt.Fprintf(said, "reread: the refused re-read's operator journal entry was not appended: %v\n", err)
+				break
+			}
 		}
 	}
 	view := *r.view.Load()
@@ -939,6 +990,19 @@ func outsideDifference(name string, a, b value, changing, removing map[string]bo
 			return name
 		}
 		a, b = delegationWithout(a, changing), delegationWithout(b, changing)
+	case "mcp":
+		// mcp.signer, the hop between the two units, named where it is what
+		// changed: a change of it takes a restart of both (ADR-0075 §6)
+		signer := func(v value) value {
+			if obj := asObject(v); obj != nil {
+				s, _ := obj.get("signer")
+				return s
+			}
+			return nil
+		}
+		if as, bs := signer(a), signer(b); (as == nil) != (bs == nil) || as != nil && string(canon(as)) != string(canon(bs)) {
+			return "mcp.signer"
+		}
 	}
 	if (a == nil) != (b == nil) || a != nil && string(canon(a)) != string(canon(b)) {
 		return name

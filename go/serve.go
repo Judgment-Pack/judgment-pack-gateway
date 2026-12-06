@@ -376,8 +376,11 @@ type gatewayService struct {
 	frontReach    *frontReach
 	frontListener net.Listener
 	// frontHeld is mcp.signer.listen's own pool of slots in use, each
-	// across one front-token check (frontListenerSlots, #708)
-	frontHeld atomic.Int64
+	// across one front-token check (frontListenerSlots, #708), and
+	// frontDrift what its forwards said of the front's configuration
+	// (front_drift.go, ADR-0075 §6)
+	frontHeld  atomic.Int64
+	frontDrift frontDrift
 	// answerCodes is whether a refusal of the call routes that carries no
 	// code is answered with its code of the closed table, from
 	// refusalLogVersion (ADR-0074 §7); off, every answer is byte for byte
@@ -3662,7 +3665,7 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		in := postureInput{configured: true, seed: g.seedPath, sources: g.sourcesNow(), public: true,
 			listener:     listenerReach{loopback: boundToLoopback(g.listening), authenticated: g.identity != nil},
-			callerScopes: callerScopesMode(g.identity), front: g.frontReach}
+			callerScopes: callerScopesMode(g.identity), front: g.frontReach, frontConfiguration: g.frontConfigurationLines()}
 		// With caller scopes checked, the report is of the sources the
 		// caller reaches alone, every line judged over them (ADR-0037,
 		// ADR-0041); the installation's caller, "unchecked" and no identity

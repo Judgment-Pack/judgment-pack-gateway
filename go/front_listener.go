@@ -24,7 +24,7 @@ const frontUnitVersion = "57"
 
 // The two request headers of the front's hop (ADR-0075 §2, §6): the front's
 // identity token, read on mcp.signer.listen alone, and the digest of the
-// front's configuration, which a later version reads. From
+// front's configuration, compared there and admitting nothing. From
 // frontUnitVersion no passthrough header takes either name
 // (passthroughMatch), since a passthrough header is set after the front's
 // own and would replace it.
@@ -433,7 +433,13 @@ func loadFrontIdentity(id *identityConfig, s *mcpSignerConfig) error {
 	if err != nil {
 		return fmt.Errorf("mcp.signer.frontIdentity.keys: %v", err)
 	}
-	id.front = &frontIdentity{verifier: identityConfig{issuer: f.issuer, audience: f.audience, keys: keys}, subject: f.subject, url: s.url.text}
+	// the file as the configuration names it, which a re-read holds and
+	// reads again (front_keys_reread.go), and the digest of the bytes read
+	named := f.keys
+	if f.keysHeld {
+		named = f.keysNamed
+	}
+	id.front = &frontIdentity{verifier: identityConfig{issuer: f.issuer, audience: f.audience, keys: keys, keysPath: named, keysDigest: rereadDigest(data)}, subject: f.subject, url: s.url.text}
 	return nil
 }
 
@@ -615,7 +621,8 @@ const frontListenerSlots = 64
 // own pool, and the allowlist of routes. A request the pool is full for is
 // refused 429 gateway-in-flight, and a refused token 401; each is counted
 // as unauthenticated and journaled nowhere: it comes before any caller and
-// any scope.
+// any scope. A forward admitted has its Gateway-Front-Configuration
+// compared, and admits nothing on it (front_drift.go).
 func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 	var front *frontIdentity
 	if g.identity != nil {
@@ -645,6 +652,7 @@ func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 			refuseOnFrontListener(w, http.StatusNotFound, codeFrontRouteNotServed)
 			return
 		}
+		g.noteFrontConfiguration(r.Header.Values(frontConfigurationHeader), time.Now())
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), frontListenerKey{}, front.url)))
 	})
 }
