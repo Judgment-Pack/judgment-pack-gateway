@@ -102,6 +102,9 @@ func TestTheFrontRelaysASignersCodedSessionRefusal(t *testing.T) {
 		if result["isError"] != true || structured["status"] != float64(http.StatusConflict) || structured["session"] != "held-1" || coded != (c.relayed != "") || c.relayed != "" && code != c.relayed {
 			t.Fatalf("%s: %v", c.answer, body)
 		}
+		if c.relayed != "" {
+			waitLines(t, log, 1) // the line is written after the answer is flushed
+		}
 		if c.relayed != "" && !strings.Contains(log.String(), `"code":"`+c.relayed+`"`) {
 			t.Fatalf("%s: the front's line: %q", c.answer, log.String())
 		}

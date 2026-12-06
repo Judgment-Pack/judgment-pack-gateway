@@ -74,12 +74,15 @@ func TestWithSealToolFalseTheSealIsNeitherListedNorCalled(t *testing.T) {
 		if e == nil || e["message"] != "unknown tool: engine.seal" || e["code"] != float64(rpcInvalidParams) {
 			t.Fatalf("the seal with the member: %v", body)
 		}
+		// The line is written after the answer is flushed: wait for it.
+		waitLines(t, log, 1)
 		before := log.String()
 		_, _, other := f.call(t, http.MethodPost, sid, toolCall(5, "nothing.here", `{}`, ""), nil)
 		if rpcErrorOf(t, other) != "unknown tool: nothing.here" {
 			t.Fatalf("an unknown name: %v", other)
 		}
 		line := `{"event":"refusal","role":"front","route":"tools/call","status":200,"rpc":-32602,"code":"unknown_tool"}` + "\n"
+		waitLines(t, log, 2)
 		if before != line || log.String() != line+line {
 			t.Fatalf("the lines: %q", log.String())
 		}
