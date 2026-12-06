@@ -278,7 +278,10 @@ The operator journal on this kind is the rows of `gateway.journal_records` under
 - `gateway seal-open`, and `gateway store rotate` in the database rotated from, insert theirs after
   the last seal, as the run-time login, in a transaction of its own fenced on the start lease. A stop
   between the seals and the entry leaves command seals that no entry names, which `gateway verify`
-  reports as `journal-entry-missing` until the next `seal-open` or `store rotate` names them;
+  reports as `journal-entry-missing` until the next `seal-open` or `store rotate` names them. So
+  does an entry another writer inserted in between, as `gateway store retain` may beside the
+  command (ADR-0072): the command's entry is refused, *the operator journal changed while the call
+  ran*, and its seals stay in the registry;
 - `gateway store rotate` begins the journal of the database rotated to with its `store-continued`
   entry, in the migration's transaction that makes the new registry. A rerun holds an entry there to
   the new registry, and writes it again where it is not there.
@@ -291,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 12 (below) is the last of this release.
+0010. Schema version 13 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -317,6 +320,25 @@ adds `key_history` to `gateway.start_lease`: the version of the key history the 
 answers, `"1"` or `"2"`, default `"1"`. The instances serving one database at once answer one
 version ("Several instances on one database"). A row from before reads `"1"`. The grants are
 unchanged.
+
+Schema version 13 (migration 0013, [ADR-0072](adr/0072-store-retain-runs-beside-live-instances-held-by-foreign-keys.md))
+makes each reference a write names a foreign key, so that `gateway store retain` runs beside the
+instances ("Retention by acknowledgment"):
+
+- `gateway.entries.payload`, the payload a receipt's write retained, by its digest name, in the
+  receipt's scope, referencing `gateway.blobs`. A write whose source keeps no payload names none,
+  and every row from before this version names none: no row is backfilled.
+- `gateway.entry_citations`, a row for each session a receipt cites, referencing the receipt
+  (checked at the commit) and the cited session's `gateway.series` row.
+- `gateway.capture_pins`, a row for each blob of a descriptor capture ("Descriptor captures"),
+  referencing it in its scope's rows.
+
+The key's check holds the row a write names until the write commits, and refuses the write where
+the row is gone. The two tables are scoped, under the policy of every scoped table, and the
+run-time login may read and insert their rows and never change or delete one ("What the run-time
+login may do"). Migration 0013 is one-way as 0010 is: a v0.45.0 gateway refuses a database at
+schema version 13. Stop every instance and back the database up, then run `gateway store migrate`
+once before the instances of this release start.
 
 ## One instance per database
 
@@ -772,6 +794,8 @@ start refuses a table it was not restored on.
 | `gateway.session_labels` (schema version 9: each session label and the session id minted for it) | SELECT, INSERT | its namespace's: the scope it is of, or none |
 | `gateway.journal_records` (schema version 10: the journals' entries, a row each) | SELECT, INSERT | every one: it carries no scope, and a row is admitted only at the end of its journal's chain |
 | `gateway.limit_rates` (schema version 11: a scope's shared request rate, ADR-0061) | SELECT, INSERT, UPDATE | its scope's |
+| `gateway.entry_citations` (schema version 13: the sessions each receipt cites, ADR-0072) | SELECT, INSERT | its scope's |
+| `gateway.capture_pins` (schema version 13: the blobs of each descriptor capture, ADR-0072) | SELECT, INSERT | its scope's |
 
 Append-only by privilege: nothing but a document, the start lease's rows and a scope's shared rate are changed once written,
 and nothing but a document is removed; a scope identifier, once recorded, stays, and a removal
@@ -857,9 +881,13 @@ filesystem kind. `gateway connect --no-descriptors` still connects a platform wi
   carries only the artifacts its scope's receipts name: the capture once an acquisition's receipt
   names it, and no other scope's. `gateway export --check` verifies the provenance from the
   export. The export manifest is unchanged.
-- **`gateway store retain`** removes acknowledged sessions' result payloads. A payload whose bytes
-  are a capture's snapshot or statement, and which nothing else in the scope's rows names, goes
-  with them; the source then refuses until `gateway connect --replace` captures it again.
+- **`gateway store retain`** removes acknowledged sessions' result payloads, and keeps a capture
+  (ADR-0072, #689): `gateway connect` pins the snapshot and the statement by rows of
+  `gateway.capture_pins` (schema version 13), in the transaction that retains them, and a start
+  that has checked a capture pins it where no row does, so a capture from before version 13 is
+  pinned by the first start after the migration. A payload whose bytes are a pinned blob's stays;
+  until the first start pins a capture, so does one the configuration retain is given names by
+  `operationDescriptors` or `descriptorStatements`. A pin is removed only with its scope.
   **`gateway store remove-scope`** removes it with the scope's other rows. **`gateway store
   rotate`** begins an empty store, as on the filesystem kind, so a platform with descriptor
   provenance is captured again (`gateway connect --replace`) before the next start.
@@ -1184,7 +1212,7 @@ from the seed to a key service's key version, or from one key version to the nex
   "Rollback").
 - **How it runs.** The connection is the migration login's. The command acts as the owner, in one
   transaction that holds the migration's lock and every row of the start lease, as `gateway store
-  retain` does. In that transaction it reads the registry under the log's append lock, as every
+  remove-scope` does. In that transaction it reads the registry under the log's append lock, as every
   append reads it, and walks it. It appends SPEC.md §3b's `key-rotation`, signed by the key rotated
   from and naming the next key, and the `key-continuation`, signed by the next key and naming the
   previous one. Each signature is verified before anything is written. It then reads the registry
@@ -1229,11 +1257,36 @@ instances serve is #537.
 <label> [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
 "Retention by acknowledgment"). The connection is the migration login's; the configuration
 gives the `retention` member and the seed. It runs as the migration login acting as the owner,
-in one transaction that holds the migration's lock and the start lease, as `gateway store
-remove-scope` does, so a gateway serving the database refuses it. For each session it removes
-it deletes the session's label (schema version 9), first, then its receipts, its holders and
-its row, and the payloads of its scope that no other receipt or document of the scope names,
-and keeps a `session-removal` record in the same transaction. A session of no scope identifier is refused: it goes only with its whole
+in one transaction that holds the migration's lock. From schema version 13 it runs beside the
+instances serving the database (ADR-0072): it takes neither the start lease's lock nor its rows,
+in either `instances` mode, and a start is not kept waiting by it. What an instance's write names
+is held by the schema's foreign keys, and retain takes the rows it removes in the order those
+writes take them:
+
+- **The sessions first.** It holds the `gateway.series` row of each session it removes, in name
+  order, before it reads the receipts that may cite one. A write citing one of them, or appending
+  to one, waits from then on, and fails once the removal commits: an action citing a session
+  removed while the call ran fails after its source ran, *the cited session ... was removed while
+  the call ran*, and its receipt is not written. A write that held the session first commits
+  before retain's hold is granted, and retain reads its receipt, and its `gateway.entry_citations`
+  rows, and refuses by name, as before.
+- **Then the rows.** For each session it deletes the session's label (schema version 9), first,
+  then its citation rows, its receipts, its holders and its row.
+- **The payloads last.** Immediately before its journal entry and its commit, in (scope, name)
+  order, it holds the row of each payload a removed receipt named, and removes it only where
+  nothing names it: no receipt left in its scope (by `gateway.entries.payload`, or by the bytes of
+  a row from before version 13), no document of its scope, no `gateway.capture_pins` row, and,
+  for a capture from before version 13, neither `operationDescriptors` nor `descriptorStatements`
+  of the configuration it was given ("Descriptor captures"). A receipt write naming a payload a
+  removal took fails its key's check, retains the payload again and is written again, twice at
+  most.
+- **A run that lost a race** -- a deadlock, the journal's next ordinal taken, or *the operator
+  journal changed while the call ran* -- rolls back with nothing removed and runs again, three
+  times in all, each run reading the journal, then the registry and the removal records, afresh.
+
+It keeps a `session-removal` record for each session in the same transaction. A session is
+removed only where the registry it read holds its seal; one sealed after is open to this run, and
+refused by name. A session of no scope identifier is refused: it goes only with its whole
 database. A database rotated away from is refused by the rotation's sentence, *the store was
 rotated away from (store-rotated:...)*, since a removal appended to its registry would break the
 link the new store names. The run-time role's privileges do not change.
