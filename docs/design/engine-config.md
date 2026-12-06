@@ -3962,8 +3962,7 @@ loopback listener, `partial` otherwise. Without `mcp.signer` there is no such li
 
 **The second listener.** Its order of checks:
 
-1. the re-read's hold and the gateway-wide cap, with no route passed by its path: `/publickey`,
-   the key history and the admission routes are held under the cap there, and not served;
+1. the re-read's hold;
 2. the front's token in `Gateway-Front-Authorization: Bearer …`, before the method, the path or any
    byte of the body is read: one header, a token of at most 8 KiB that verifies under the key file
    for `frontIdentity.issuer` and `token.audience`, whose `sub` is `frontIdentity.subject`, whose
@@ -3971,23 +3970,62 @@ loopback listener, `partial` otherwise. Without `mcp.signer` there is no such li
    leeway, and at most an hour before its `exp`. A refusal is `401` with one fixed sentence, the
    code `front_identity_missing` (no single header, an empty one, another scheme, over the bound)
    or `front_identity_refused` (anything else), no `WWW-Authenticate`, and the connection closed.
-   The signer's stderr says which check failed; the answer never does. It is counted as
-   unauthenticated and journaled nowhere;
+   The signer's stderr says which check failed, in a fixed category, never the token's `kid`,
+   `alg` or any claim; the answer never does. It is counted as unauthenticated and journaled
+   nowhere. The check holds a slot of the listener's own pool of 64, with or without `limits`, and
+   never a slot of the gateway-wide cap: with the pool full the request is answered `429`
+   `limit_reached` (limit `gateway-in-flight`, `Retry-After: 1`) and counted as unauthenticated;
 3. `POST /acquire` and `POST /seal` alone: every other method or path is `404` with the code
    `front_route_not_served`;
-4. the route as on the main listener: the caller's token decides the call.
+4. the gateway-wide cap, with no route passed by its path (`/publickey`, the key history and the
+   admission routes are not served there), then the route as on the main listener: the caller's
+   token decides the call.
 
-The second listener has the bounds of a listener off loopback, on loopback too. The main
+The second listener has the bounds of a listener off loopback, on loopback too, and so has its
+waiting answer. The main
 listener never reads the front's header. On both listeners a caller token naming the front's
 audience, among others or alone, or of the front's issuer and subject, is refused as the caller's
 `401`: the front's identity is never a caller. From version 57 no passthrough header of a remote
 MCP binding takes the name `Gateway-Front-Authorization` or `Gateway-Front-Configuration`, in any
 case. The start binds the second listener beside the main one and names it on the readiness line
 (`gateway on http://… (authority …, key …), and for the MCP front on http://…`); while an instance
-waits for the start lease, both give the waiting answer.
+waits for the start lease, both give the waiting answer. Where either bind fails, the other
+listener is closed and the start ends 1.
 
 A delegated call's proof on the second listener names `mcp.signer.url` and the route, or
-`mcp.publicURL` for `/acquire` as before; the request's own `Host` is not read there.
+`mcp.publicURL` for `/acquire` as before; the request's own `Host` is not read there. On the main
+listener a proof naming `mcp.signer.url` and the route is refused, whatever `Host` the request
+names: that URL is the second listener's.
+
+**The front's key file, re-read.** Each of the signer's re-reads, SIGHUP's or the watcher's,
+reads `frontIdentity.keys` again, as it reads `identity.keys`: under the re-read's hold, by the
+trusted-file rule, through one descriptor. A changed file alone replaces the front's key set in
+one step, after the operator journal holds its entry, a `front-keys-reread` body of the shape of
+`identity-keys-reread` (the key ids added and removed, the file's SHA-256, no key); stderr says
+`reread: applied: the MCP front's identity keys: <n> added, <m> removed; its key file in force has
+SHA-256 <hex> and holds <k> keys`. A forward checked after the swap is checked against the new set
+alone. A file that does not load, or fails the trusted-file rule, refuses the re-read: the key set
+in force stays, a token under one of its keys is still admitted and one under the refused file's
+new key is not, and the refusal is journaled under the body's own reasons, `the MCP front's
+identity key file could not be read or does not load` or `the MCP front's identity key file, or
+the way to it, could be written by a user other than root and the signer`. The file changed
+beside the configuration file, or beside a changed `identity.keys` that is another file, is more
+than one change, refused. Where the two members name one file, one change makes two entries, one
+of each body. `gateway verify` and verify-ts read the body. A re-read that changes `mcp.signer`
+itself is refused in both units (`a member outside platforms changed: member mcp.signer changed`):
+it takes a restart of both.
+
+**Drift between the units.** Each forward of the front's carries
+`Gateway-Front-Configuration: sha256:<hex>`, the SHA-256 of the configuration the front has in
+force, the digest its own stderr names. The signer admits nothing on it: after the front's token
+is admitted, it compares the value with the configuration in force here and says each change of
+the result on stderr, `front: configuration: same as in force`, `front: configuration: differs
+from the one in force (sha256:<the front's>)`, or, for anything but one header of `sha256:` and
+64 lower-case hex digits, that the value is not compared. `/posture` gains the line
+`front-configuration` after `front-reach`: `not-applicable` before the first forward compared,
+`enforced` where the last one named the configuration in force, and `partial`, with the seconds
+since the forwards parted from it, where it did not. The line names no digest. Without
+`mcp.signer` no header is sent and there is no such line.
 
 **The front's side.** With `mcp.signer`, `gateway mcp` sends `/acquire` and `/seal` to `url`, and
 every forward carries `Gateway-Front-Authorization: Bearer <the front's token>` beside the caller's
@@ -4022,6 +4060,10 @@ every forward carries `Gateway-Front-Authorization: Bearer <the front's token>` 
   `{"status": 503, "code": "front_identity_unavailable", "error": "the server could not obtain
   its own identity token; nothing was forwarded, so the call did not run"}`. Stderr names the
   kind, the member and the category of the failure, never a token or an address.
+- Where the signer refuses the descriptor snapshot the front has in force
+  (`descriptor-snapshot-not-served`), the tool error's sentence is `the server and the engine have
+  not both taken this configuration yet; send the call again`: across two units either may have
+  taken a changed file first.
 - A `401` the signer answers with `front_identity_missing` or `front_identity_refused` is the
   front's, not the caller's: a tool error with that code, `{"status": 401, "error": "the engine
   refused this server's own identity; nothing ran, and the caller's token was not judged"}`, with
