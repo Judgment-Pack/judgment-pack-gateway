@@ -36,8 +36,6 @@ const (
 	// frontTokenLatch is how long after a failed fetch no other is made:
 	// a source that is down is not asked by every call.
 	frontTokenLatch = 2 * time.Second
-	// frontTokenFetchTimeout bounds one fetch.
-	frontTokenFetchTimeout = 5 * time.Second
 	// frontMetadataAnswerLimit bounds the metadata server's answer.
 	frontMetadataAnswerLimit = 16 << 10
 	// frontHopHeaderBytes bounds the signer's answer header.
@@ -51,9 +49,13 @@ const (
 	metadataFlavor       = "Google"
 )
 
-// frontTokenWait is how long a call waits for the fetch in flight; a
-// variable so that a test need not wait it out.
-var frontTokenWait = 5 * time.Second
+// frontTokenWait is how long a call waits for the fetch in flight, and
+// frontTokenFetchTimeout bounds one fetch; variables so that a test need
+// not wait them out.
+var (
+	frontTokenWait         = 5 * time.Second
+	frontTokenFetchTimeout = 5 * time.Second
+)
 
 // frontCompactJWS is a token's form as the front takes it from its source:
 // three non-empty base64url parts.
@@ -230,8 +232,8 @@ func (d *frontDialer) refusal(addrs []netip.Addr) *frontDialRefusal {
 // frontTokenSource is the front's one held token (ADR-0075 §3): obtained on
 // demand, by one fetch at a time that the calls needing it wait for, held
 // until frontTokenMargin before its exp and never past frontTokenHold, not
-// fetched again for frontTokenLatch after a fetch failed, and dropped when
-// the signer refuses it as the front's.
+// fetched again for frontTokenLatch after a fetch failed or after it was
+// dropped because the signer refused it as the front's.
 type frontTokenSource struct {
 	spec frontIdentitySpec
 	// fetch obtains a token from the kind's source, in its form; the claims
@@ -301,11 +303,32 @@ func (s *frontTokenSource) token(ctx context.Context) (string, error) {
 }
 
 // obtain is the one fetch in flight, done closed once its outcome is held:
-// the token and how long it is held, or the failure, latched.
+// the token and how long it is held, or the failure, latched. The fetch
+// is held to frontTokenFetchTimeout whether its kind heeds the deadline or
+// not (#708): a read of the file kind that hangs is a failure at the
+// deadline, latched, and the fetch is no longer in flight, so a later one
+// may be made after the latch. What the hung read returns, if it ever
+// does, is let go.
 func (s *frontTokenSource) obtain(done chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), frontTokenFetchTimeout)
 	defer cancel()
-	token, err := s.fetch(ctx)
+	type fetched struct {
+		token string
+		err   error
+	}
+	got := make(chan fetched, 1)
+	go func() {
+		token, err := s.fetch(ctx)
+		got <- fetched{token, err}
+	}()
+	var token string
+	var err error
+	select {
+	case f := <-got:
+		token, err = f.token, f.err
+	case <-ctx.Done():
+		err = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "no token was obtained within 5 seconds"}
+	}
 	var until time.Time
 	if err == nil {
 		until, err = s.holdable(token, s.now())
@@ -327,22 +350,28 @@ func (s *frontTokenSource) obtain(done chan struct{}) {
 	close(done)
 }
 
-// drop lets token go where it is the one held, so the next forward obtains
-// another: the signer refused it as the front's.
+// drop lets token go where it is the one held, so that a forward obtains
+// another: the signer refused it as the front's. The drop latches as a
+// failed fetch does (#708): no other token is asked for within
+// frontTokenLatch, so a signer that refuses every token the source gives
+// is not met by a fetch on every call.
 func (s *frontTokenSource) drop(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.held == token {
 		s.held = ""
+		s.failed = &frontTokenProblem{member: "mcp.signer.frontIdentity.token", why: "the signer refused the token held, and another is not asked for until 2 seconds after"}
+		s.failedUntil = s.now().Add(frontTokenLatch)
 	}
 }
 
 // holdable holds an obtained token's claims, read without verifying them --
 // the front holds no key set for them -- to the configuration (ADR-0075 §2,
 // §3): its iss, its aud the front's audience alone (as a string, from the
-// metadata server), its sub, an integer iat at most an hour before its exp,
-// and an exp more than frontTokenMargin ahead. It returns how long the
-// token is held. A refusal names the member, never the value.
+// metadata server), its sub, an integer iat at most an hour before its exp
+// and not ahead of now by more than the signer's tokenLeeway, and an exp
+// more than frontTokenMargin ahead. It returns how long the token is held.
+// A refusal names the member, never the value.
 func (s *frontTokenSource) holdable(token string, now time.Time) (time.Time, error) {
 	problem := func(member, why string) (time.Time, error) {
 		return time.Time{}, &frontTokenProblem{member: "mcp.signer.frontIdentity." + member, why: why}
@@ -378,6 +407,9 @@ func (s *frontTokenSource) holdable(token string, now time.Time) (time.Time, err
 		return problem("token", "the token obtained has no integer exp")
 	case !iatPresent || iatErr != nil:
 		return problem("token", "the token obtained has no integer iat, so the signer would refuse it")
+	case now.Add(tokenLeeway).Before(time.Unix(iat, 0)):
+		// the signer's own check of the front's token (frontIdentity.admit)
+		return problem("token", "the token obtained has an iat in the future, so the signer would refuse it")
 	case iat < 0 || exp < iat || exp-iat > frontTokenLifetime:
 		// an iat below zero is refused before the subtraction, which it
 		// could carry past the cap

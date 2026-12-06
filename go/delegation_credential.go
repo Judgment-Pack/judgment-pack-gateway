@@ -396,6 +396,31 @@ func proofKey(v value) (publicKey, string, error) {
 	return pk, base64.RawURLEncoding.EncodeToString(sum[:]), nil
 }
 
+// namesSignerURL is whether a proof's htu is mcp.signer.url followed by
+// path (#708): its scheme and host compared without regard to letter case,
+// and a port that is the scheme's default taken as none, since a Host the
+// sender sets may spell the url's host either way and the request's own
+// URL is built from it. signerURL is in its one spelling (parseSignerURL):
+// lower case, with no default port. The path is compared as it is.
+func namesSignerURL(htu, signerURL, path string) bool {
+	scheme, rest, ok := strings.Cut(htu, "://")
+	if !ok {
+		return false
+	}
+	authority, rest, _ := strings.Cut(rest, "/")
+	if "/"+rest != path {
+		return false
+	}
+	scheme, authority = strings.ToLower(scheme), strings.ToLower(authority)
+	switch scheme {
+	case "https":
+		authority = strings.TrimSuffix(authority, ":443")
+	case "http":
+		authority = strings.TrimSuffix(authority, ":80")
+	}
+	return scheme+"://"+authority == signerURL
+}
+
 // verifyProof holds a request's DPoP header to RFC 9449 §4.3 for the
 // credential bound to jkt (SPEC.md §11.4).
 func (d *delegationService) verifyProof(r *http.Request, token, jkt string, t time.Time) error {
@@ -466,10 +491,10 @@ func (d *delegationService) verifyProof(r *http.Request, token, jkt string, t ti
 	// proof's htu on the second listener")
 	if at, onFront := frontListenerURL(r); onFront {
 		own = htu == at+r.URL.Path
-	} else if d.signerURL != "" && htu == d.signerURL+r.URL.Path {
+	} else if d.signerURL != "" && namesSignerURL(htu, d.signerURL, r.URL.Path) {
 		// on the main listener a proof made for the second listener's URL
 		// is not the request's own, though its sender set the Host to the
-		// url's host (#708)
+		// url's host, in any letter case or with the default port (#708)
 		own = false
 	}
 	// the MCP server's URL, where one is configured, for /acquire alone:

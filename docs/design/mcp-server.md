@@ -660,9 +660,11 @@ name resolved to. A call it cannot send is a tool error that says nothing was fo
 call did not run: `front_identity_unavailable` with no token to be had, `front_dial_refused` for
 an address it does not connect to. A `401` that refuses the front's own token
 (`front_identity_missing`, `front_identity_refused`) is a tool error too, never the caller's
-challenge, and the token is let go. At start the front obtains a token and holds its `iss`,
-`aud`, `sub` and lifetime to the configuration, and does not start on a mismatch, naming the
-member and never the value.
+challenge, and the token is let go, with no other asked for within 2 seconds. One fetch is bounded
+by 5 seconds whatever its kind, a token file whose read hangs among them. At start the front
+obtains a token and holds its `iss`, `aud`, `sub`, lifetime and an `iat` not more than 30 seconds
+ahead of its clock to the configuration, and does not start on a mismatch, naming the member and
+never the value.
 
 Each unit re-reads its own copy of the file. Every forward also carries
 `Gateway-Front-Configuration: sha256:<hex>`, the digest of the configuration the front has in

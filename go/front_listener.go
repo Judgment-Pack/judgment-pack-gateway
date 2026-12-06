@@ -634,8 +634,12 @@ func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 			writeLimitRefusal(w, limitFull(limitGatewayInFlight), "")
 			return
 		}
-		missing, err := front.admit(r.Header.Values(frontAuthorizationHeader), time.Now())
-		g.frontHeld.Add(-1)
+		// the slot is given back by a deferred call (#708), so that a check
+		// that panics loses none of the pool's slots
+		missing, err := func() (bool, error) {
+			defer g.frontHeld.Add(-1)
+			return front.admit(r.Header.Values(frontAuthorizationHeader), time.Now())
+		}()
 		if err != nil {
 			code := codeFrontIdentityRefused
 			if missing {

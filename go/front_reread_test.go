@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -322,12 +325,32 @@ func TestAFrontKeyRereadBesideAnotherChangeRefuses(t *testing.T) {
 	h.write(start)
 	callerBoth := keyFileOf(t, h.f.keysIssuer, caller, callerNext)
 	h.writeKeys(h.f, callerBoth)
+	_, before := h.lastBody()
 	if said := h.reread(); !strings.Contains(said, "reread: refused: "+reasonOneChange+": the caller identity key file and the MCP front's identity key file both changed") {
 		t.Fatalf("stderr: %q", said)
 	}
 	if h.admitted(next) || h.admits("k-next") != http.StatusUnauthorized {
 		t.Fatal("after a refusal of two key files: a set was swapped")
 	}
+	// two key files that both changed make one entry, as ADR-0075 §6 says
+	// as built (#708): the front's body, of its file, where the
+	// configuration file did not change; the caller identity's, of its
+	// file, where it changed too
+	body, n := h.lastBody()
+	if n != before+1 {
+		t.Fatalf("two key files: %d entries, then %d", before, n)
+	}
+	wantFrontKeysBody(t, body, rereadRefused, `[]`, `[]`, rereadDigest(both), reasonOneChange)
+	h.write(h.f.text(t, frontUnitVersion, rereadCallers(), frontMember(t, h.frontFile, frontSubjectT), "alpha", "beta"))
+	if said := h.reread(); !strings.Contains(said, "reread: refused: "+reasonOneChange+": the caller identity key file changed beside the configuration file") {
+		t.Fatalf("stderr: %q", said)
+	}
+	body, after := h.lastBody()
+	if after != n+1 {
+		t.Fatalf("two key files beside the configuration file: %d entries, then %d", n, after)
+	}
+	wantKeysBody(t, body, rereadRefused, `[]`, `[]`, rereadDigest(callerBoth), reasonOneChange)
+	h.write(start)
 	h.writeKeys(h.f, keyFileOf(t, h.f.keysIssuer, caller))
 	if said := h.reread(); !strings.Contains(said, "the MCP front's identity keys: 1 added") || !h.admitted(next) {
 		t.Fatalf("the front's key file alone: %q", said)
@@ -510,6 +533,23 @@ func TestTheSignerComparesTheFrontsConfiguration(t *testing.T) {
 	if got := line(); got.state != postureNotApplicable {
 		t.Fatalf("before a forward: %v", got)
 	}
+	// a forward whose front token is refused moves nothing: no line on
+	// stderr of the configuration, and the posture line as it was (#708)
+	stranger := newRereadEdKey(t, "f-stranger").frontToken(t)
+	refusedForward := func(state string) {
+		t.Helper()
+		mark := len(h.saidNow())
+		if code := h.forward(stranger, "sha256:"+other); code != codeFrontIdentityRefused {
+			t.Fatalf("a stranger's token: %q", code)
+		}
+		if said := h.saidNow()[mark:]; strings.Contains(said, "front: configuration") {
+			t.Fatalf("a refused token moved the drift line: %q", said)
+		}
+		if got := line(); got.state != state {
+			t.Fatalf("a refused token: %v", got)
+		}
+	}
+	refusedForward(postureNotApplicable)
 	for _, c := range []struct {
 		name   string
 		values []string
@@ -538,6 +578,182 @@ func TestTheSignerComparesTheFrontsConfiguration(t *testing.T) {
 	}
 	if got := line(); !strings.Contains(got.reason, "named the configuration in force") {
 		t.Fatalf("enforced: %v", got)
+	}
+	refusedForward(postureEnforced)
+}
+
+// After a rotation at a re-read, the signer compares the front's forwards
+// with the file's own digest, not with one of the document the rotation
+// built (#708): a front that has taken the same file names the
+// configuration in force. /posture's configuration line is as before.
+func TestAfterARotationTheFrontsForwardsAreComparedWithTheFile(t *testing.T) {
+	skipKeyFileRule(t)
+	standInKeyService(t)
+	key := newRereadEdKey(t, "f-1")
+	h := newFrontRig(t, nil, []rereadEdKey{key}, false)
+	signing := `,"signingKeyVersion":"` + ksVersion1 + `","signingPublicKey":"` + hex.EncodeToString(ksKey("one").Public().(ed25519.PublicKey)) + `"`
+	rotated := h.f.text(t, frontUnitVersion, rereadCallers(), frontMember(t, h.frontFile, frontSubjectT)+signing, "alpha")
+	h.write(rotated)
+	if said := h.reread(); !strings.Contains(said, "rotate: the gateway's key is rotated to the key service's key version "+ksVersion1) {
+		t.Fatalf("the rotation: %q", said)
+	}
+	file := rereadDigest([]byte(rotated))
+	if got := h.g.configurationInForce(); got != file {
+		t.Fatalf("the forwards are compared with %s, not the file's %s", got, file)
+	}
+	if v := h.g.reread.view.Load(); v.digest != rereadDigest(canon(h.r.inForce.doc)) {
+		t.Fatalf("the configuration line: %s", v.digest)
+	}
+	mark := len(h.saidNow())
+	if code := h.forward(key.frontToken(t), "sha256:"+file); code != codeUnauthenticated {
+		t.Fatalf("the forward: %q", code)
+	}
+	if said := h.saidNow()[mark:]; !strings.Contains(said, "front: configuration: same as in force") {
+		t.Fatalf("stderr: %q", said)
+	}
+}
+
+// Where one key file is both, and its caller identity entry is journaled
+// but its front entry's append fails, the front's set stays and its file
+// is not taken as seen: the watcher tries it again, and applies it once the
+// append goes through (#708).
+func TestAFrontEntryThatFailsAfterTheIdentityEntryIsTriedAgain(t *testing.T) {
+	skipKeyFileRule(t)
+	old, next := newRereadEdKey(t, "k-old"), newRereadEdKey(t, "k-new")
+	saved := rereadWatchInterval
+	rereadWatchInterval = 10 * time.Millisecond
+	t.Cleanup(func() { rereadWatchInterval = saved })
+	h := newFrontRig(t, nil, []rereadEdKey{old}, true)
+	h.tokens[next.kid] = next.token(t, "caller-of-all", "gateway:acme", nil)
+	var appends atomic.Int32
+	rereadAppendCut = func() error {
+		if appends.Add(1) == 2 {
+			return errors.New("the append was cut")
+		}
+		return nil
+	}
+	t.Cleanup(func() { rereadAppendCut = nil })
+	h.writeFront(keyFileOf(t, h.f.keysIssuer, old, next))
+	said := h.reread()
+	if !strings.Contains(said, "caller identity keys: 1 added") || !strings.Contains(said, "reread: refused: "+reasonJournal+": the append was cut") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if h.admits("k-new") != http.StatusOK || h.admitted(next) {
+		t.Fatal("the caller identity's set is not swapped, or the front's is")
+	}
+	h.r.mu.Lock()
+	seen, inForce := h.r.seenFrontKeys, h.r.frontKeysDigest
+	h.r.mu.Unlock()
+	if seen != inForce {
+		t.Fatal("the front's key file is taken as seen though its set was not swapped")
+	}
+	rereadAppendCut = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.r.install(ctx, h.g, h.said, func(error) {})
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(h.said.String(), "reread: applied: the MCP front's identity keys: 1 added") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.admitted(next) {
+		t.Fatalf("the watcher did not try the front's key file again: %q", h.said.String())
+	}
+}
+
+// The front's key file at a re-read is held to the trusted-file rule as the
+// caller identity's is (#708): a file another user owns, and a symbolic
+// link another user owns, are refused and journaled, the key set in force
+// kept; a link of root's to a file of the signer's is followed and read.
+func TestAFrontKeyRereadHoldsTheOwnerAndTheLinks(t *testing.T) {
+	skipKeyFileRule(t)
+	old, next := newRereadEdKey(t, "f-old"), newRereadEdKey(t, "f-new")
+	h := newFrontRig(t, nil, []rereadEdKey{old}, false)
+	both := keyFileOf(t, h.f.keysIssuer, old, next)
+	h.writeFront(both)
+	target := filepath.Join(filepath.Dir(h.frontFile), "front-keys-target.json")
+	if err := os.WriteFile(target, both, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	euid := os.Geteuid()
+	t.Cleanup(func() { delete(linkTargets, h.frontFile) })
+	holdAs := func(front fileOwnership) {
+		fs := ownership{}
+		for _, file := range []string{h.f.keysFile, h.frontFile} {
+			for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+				fs[dir] = fileOwnership{uid: 0, mode: 0o755, dir: true}
+				if filepath.Dir(dir) == dir {
+					break
+				}
+			}
+		}
+		fs[h.f.keysFile] = fileOwnership{uid: euid, mode: 0o600}
+		fs[h.frontFile] = front
+		fs[target] = fileOwnership{uid: euid, mode: 0o600}
+		h.r.mu.Lock()
+		h.r.keysHost = engineHost{euid: euid, fileOwner: fs.owner, readLink: readLinkStub}
+		h.r.mu.Unlock()
+	}
+	linkTargets[h.frontFile] = target
+	for _, tc := range []struct {
+		name  string
+		front fileOwnership
+		why   string
+	}{
+		{"another user's", fileOwnership{uid: euid + 1, mode: 0o644}, fmt.Sprintf("is owned by uid %d, neither root nor uid %d, so its owner could put a key in it", euid+1, euid)},
+		{"a link another user owns", fileOwnership{uid: euid + 1, mode: 0o777, link: true}, fmt.Sprintf("is a symbolic link owned by uid %d, neither root nor uid %d", euid+1, euid)},
+	} {
+		holdAs(tc.front)
+		said := h.reread()
+		if !strings.Contains(said, "reread: refused: "+reasonFrontKeysUntrusted+": mcp.signer.frontIdentity.keys: ") || !strings.Contains(said, tc.why) {
+			t.Fatalf("%s: stderr: %q", tc.name, said)
+		}
+		if !h.admitted(old) || h.admitted(next) {
+			t.Fatalf("%s: the front's keys in force changed", tc.name)
+		}
+		body, _ := h.lastBody()
+		wantFrontKeysBody(t, body, rereadRefused, `[]`, `[]`, rereadDigest(both), reasonFrontKeysUntrusted)
+	}
+	holdAs(fileOwnership{uid: 0, mode: 0o777, link: true})
+	if said := h.reread(); !strings.Contains(said, "reread: applied: the MCP front's identity keys: 1 added") {
+		t.Fatalf("a link of root's: stderr: %q", said)
+	}
+	if !h.admitted(next) {
+		t.Fatal("the key read through a link of root's was not admitted")
+	}
+}
+
+// A re-read that adds mcp.signer, or removes it, is refused in both units
+// as a change of mcp.signer (ADR-0075 §6, #708): the front's configuration
+// in force does not move.
+func TestARereadThatAddsOrRemovesMCPSignerIsRefusedInBothUnits(t *testing.T) {
+	without := `,"mcp":{"listen":"127.0.0.1:8792","scopeFrom":"caller"}`
+	for _, c := range []struct{ name, from, to string }{{"added", without, ""}, {"removed", "", without}} {
+		f := newMCPRereadFixture(t)
+		keys := filepath.Join(t.TempDir(), "front-keys.json")
+		with := frontMember(t, keys, frontSubjectT)
+		from, to := c.from, c.to
+		if from == "" {
+			from = with
+		}
+		if to == "" {
+			to = with
+		}
+		h := f.rig(t, frontUnitVersion, f.text(t, frontUnitVersion, rereadCallers(), from, "alpha"))
+		fr := startMCPRereadFront(t, h)
+		digest := fr.server.reread.inForce.digest
+		h.write(f.text(t, frontUnitVersion, rereadCallers(), to, "alpha"))
+		want := "refused: " + reasonOutside + ": member mcp.signer changed"
+		if said := h.reread(); !strings.Contains(said, "reread: "+want) {
+			t.Fatalf("%s: serve: %q", c.name, said)
+		}
+		mark := len(fr.saidNow(t))
+		fr.server.rereadNow()
+		if said := fr.saidNow(t)[mark:]; !strings.Contains(said, "mcp: reread: "+want) {
+			t.Fatalf("%s: the front: %q", c.name, said)
+		}
+		if fr.server.reread.inForce.digest != digest {
+			t.Fatalf("%s: the front's configuration in force moved", c.name)
+		}
 	}
 }
 

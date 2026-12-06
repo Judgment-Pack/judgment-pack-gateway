@@ -4067,7 +4067,8 @@ every forward carries `Gateway-Front-Authorization: Bearer <the front's token>` 
 - A `401` the signer answers with `front_identity_missing` or `front_identity_refused` is the
   front's, not the caller's: a tool error with that code, `{"status": 401, "error": "the engine
   refused this server's own identity; nothing ran, and the caller's token was not judged"}`, with
-  no transport challenge, and the token held is let go so the next forward obtains another. Any
+  no transport challenge, and the token held is let go: a forward within 2 seconds of it is
+  answered `front_identity_unavailable` and asks for no token, and one after obtains another. Any
   other `401` is the caller's, as before.
 - The front's unit need not hold the seed, the store or its storage file, any platform's
   credentials files, or the platforms' users. The start's reach check accepts a path that does not

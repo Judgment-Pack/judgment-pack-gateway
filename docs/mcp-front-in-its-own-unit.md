@@ -35,6 +35,9 @@ audience (`mcp.signer.frontIdentity.token.audience`) to nothing else.
   token taken from the front is good from any host until it expires.
 - `mcp.signer.url` is the address the front dials. It names no loopback host, and the front
   connects to no loopback address and no address of its own host, whatever the name resolves to.
+  It does not see an address that a port mapping or an address translation sends back to the
+  signer's unit, so a front in the signer's network namespace can still reach it that way: the
+  network policy above is what keeps the two apart.
 - With `https` in `url` and a loopback `mcp.signer.listen`, a terminator in the signer's unit ends
   TLS. Otherwise both tokens cross the network in the clear, and the file says so with
   `acceptOtherHostsOverPlainHTTP: true`.
