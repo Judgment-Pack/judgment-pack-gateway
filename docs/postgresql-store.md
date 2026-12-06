@@ -895,6 +895,15 @@ filesystem kind. `gateway connect --no-descriptors` still connects a platform wi
   provenance is captured again (`gateway connect --replace`) before the next start.
   **`gateway store rotate-key`** leaves it: the key that signed the statement stays reached by the
   walk. **`gateway journal reset`** does not touch it.
+- **A capture beside serving instances.** `gateway connect` inserts the capture's rows and never
+  updates or removes one (`ON CONFLICT DO NOTHING`), takes no start lease and holds no instance: it
+  runs beside instances serving the database, in either `instances` mode, and changes nothing a
+  served platform pins. From engine version 55 a re-read repins a staying platform to a new capture
+  (engine-config.md, "A repin of a staying platform's live descriptors"), and the new pair is held
+  to the same check in its scope's rows before it is served. `gateway connect --replace` on the file
+  an instance serves is then a live change: to review first, connect on a copy of the configuration
+  naming the same database, and put the reviewed entry in place after. Each instance re-reads its own
+  file and counts its own overlap.
 
 A platform with `operationDescriptors` and no `descriptorStatements`, as written before engine
 version 12, stays a historical state on this kind as on the other: it serves its snapshot, and its
