@@ -284,12 +284,13 @@ func TestAPostgresStoreRetainRemovesBesideAnInstanceThatKeepsAcquiring(t *testin
 
 // A put of a payload a removed session named, interleaved at each point of
 // the removal: committed before the removal holds the payload, the payload
-// is kept for the receipt that names it; waiting on the removal's hold of
-// the payload's row, the receipt is written once the store retains it
-// again; after the removal, it is retained anew. The receipt's payload is
-// there afterwards, every time.
+// is kept for the receipt that names it -- after the first pass, which
+// holds nothing, by the held re-check of entries.payload alone, in the one
+// run; waiting on the removal's hold of the payload's row, the receipt is
+// written once the store retains it again; after the removal, it is
+// retained anew. The receipt's payload is there afterwards, every time.
 func TestAPostgresAPayloadPutBesideARetainIsThereAfterwards(t *testing.T) {
-	for _, at := range []string{"series", "scanned", "held", "judged", "after"} {
+	for _, at := range []string{"series", "scanned", "sifted", "held", "judged", "after"} {
 		t.Run(at, func(t *testing.T) {
 			f := newBesideFixture(t)
 			var waiting chan [2]any
@@ -317,6 +318,9 @@ func TestAPostgresAPayloadPutBesideARetainIsThereAfterwards(t *testing.T) {
 				setHook(t, &retainSeriesHeld, once(now))
 			case "scanned":
 				setHook(t, &retainScanned, once(now))
+			case "sifted":
+				setHook(t, &retainPayloadsSifted, once(now))
+				setHook(t, &retainRanAgain, func(run int) { t.Errorf("the removal ran again, run %d", run) })
 			case "held":
 				run := once(during)
 				setHook(t, &retainPayloadHeld, func(string, string) error { return run() })

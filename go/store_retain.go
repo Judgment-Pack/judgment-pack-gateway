@@ -246,14 +246,17 @@ var retainRanAgain func(run int)
 // Where a test sets them: retainSeriesHeld runs once the rows of the
 // sessions a run removes are held, before it reads the receipts that may
 // cite them; retainScanned once it has read them, before it removes
-// anything; retainPayloadHeld once a payload's row is held, before it is
-// judged; and retainPayloadJudged once a payload is judged named by
-// nothing, before it is removed.
+// anything; retainPayloadsSifted once the payloads' first pass, which
+// holds none of them, is done, before the first is held;
+// retainPayloadHeld once a payload's row is held, before it is judged;
+// and retainPayloadJudged once a payload is judged named by nothing,
+// before it is removed.
 var (
-	retainSeriesHeld    func() error
-	retainScanned       func() error
-	retainPayloadHeld   func(row, digest string) error
-	retainPayloadJudged func(row, digest string) error
+	retainSeriesHeld     func() error
+	retainScanned        func() error
+	retainPayloadsSifted func() error
+	retainPayloadHeld    func(row, digest string) error
+	retainPayloadJudged  func(row, digest string) error
 )
 
 // retainRun is one run of retainRows' transaction on c. cause is what
@@ -563,14 +566,18 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		}
 	}
 
-	// The payloads last (ADR-0072 §3), after every session's rows, in
-	// (scope, name) order: each blob's row held, then kept where anything
-	// left names it -- a receipt of its scope (by entries.payload, or by
-	// the bytes of a row from before schema version 13), a document of its
-	// scope, a capture's pin, or the configuration's pin of a capture from
-	// before version 13 -- and only then removed. A write naming it
-	// committed before the hold was granted and is read here; one after
-	// it fails on its foreign key, and retains the payload again.
+	// The payloads last (ADR-0072 §3.3), after every session's rows, in
+	// two passes. The first holds no payload's row: a payload whose name
+	// the bytes of a receipt left in its scope spell is kept. A row from
+	// before schema version 13 does not change, and every write since that
+	// retains a payload names it in entries.payload, so the byte scan, the
+	// long read, holds no row while it reads. The second, in (scope, name)
+	// order, holds each payload's row left, then keeps it where anything
+	// left names it still -- a receipt of its scope by entries.payload, a
+	// capture's pin, a document of its scope, or the configuration's pin of
+	// a capture from before version 13 -- and only then removes it. A write
+	// naming it committed before the hold was granted and is read here; one
+	// after it fails on its foreign key, and retains the payload again.
 	payloadNames := make([][2]string, 0, len(named))
 	for p := range named {
 		payloadNames = append(payloadNames, p)
@@ -581,7 +588,28 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		}
 		return payloadNames[i][1] < payloadNames[j][1]
 	})
+	left := payloadNames[:0]
 	for _, p := range payloadNames {
+		row, digest := p[0], p[1]
+		if err := inScope(row); err != nil {
+			return failed(err)
+		}
+		spelled, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($2, 'UTF8')) > 0)`,
+			row, strings.TrimPrefix(digest, "sha256:"))
+		if err != nil {
+			return failed(err)
+		}
+		if shared, ok := pgBool(spelled.rows[0][0]); !ok || shared {
+			continue
+		}
+		left = append(left, p)
+	}
+	if retainPayloadsSifted != nil {
+		if err := retainPayloadsSifted(); err != nil {
+			return failed(err)
+		}
+	}
+	for _, p := range left {
 		row, digest := p[0], p[1]
 		if err := inScope(row); err != nil {
 			return failed(err)
@@ -603,9 +631,8 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		}
 		hexSum := strings.TrimPrefix(digest, "sha256:")
 		kept, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND payload = $2)
-			OR EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)
-			OR EXISTS (SELECT 1 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)
-			OR EXISTS (SELECT 1 FROM gateway.capture_pins WHERE scope = $1 AND blob = $2)`, row, digest, hexSum)
+			OR EXISTS (SELECT 1 FROM gateway.capture_pins WHERE scope = $1 AND blob = $2)
+			OR EXISTS (SELECT 1 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)`, row, digest, hexSum)
 		if err != nil {
 			return failed(err)
 		}
