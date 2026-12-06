@@ -3768,3 +3768,129 @@ gateway serving that same file repins the platform at its watcher's next read, s
 live in one step with no review between. To review first, run connect on a copy of the
 configuration that names the same store, review the entry it writes and its snapshot file, then put
 the entry and the file (`<config>.descriptors/<hex>.json`) in place of the served ones.
+
+## Refusal lines on stderr (ADR-0074; engine version 56)
+
+From engine version 56 (`refusalLogVersion`), `gateway serve` writes one line on stderr for each
+refused request of `/acquire`, `/act` and `/seal`, and `gateway mcp` one for each refusal it
+answers, a JSON-RPC error or a tool result with `isError` carried by an HTTP 200 included. The
+top-level member `refusalLog` is `true` where absent; `"refusalLog": false` turns the lines off.
+Below version 56 the member is refused by name and no line is written. `gateway serve` run from
+flags writes none.
+
+A line is one JSON object, its members in this order, a member left out where it does not apply:
+
+```json
+{"event":"refusal","role":"signer","route":"/acquire","status":429,"code":"source_throttled","retryAfter":30,"source":"records/live","scope":"team-a"}
+{"event":"refusal","role":"front","route":"tools/call","status":200,"rpc":-32602,"code":"unknown_tool"}
+```
+
+- `role` is `signer` or `front`. `route` is the call route at the signer; at the front the MCP
+  method, where it is `initialize`, `ping`, `tools/list` or `tools/call`.
+- `status` is the answer's HTTP status (at the front over HTTP the front's own, 200 for a JSON-RPC
+  error or an `isError` result; none over stdio). `rpc` is the JSON-RPC error number, at the front.
+- `retryAfter` is the answer's `Retry-After`, or the front's `retryAfterSeconds`.
+- `source` and `scope` are written only where the configuration holds the value the request named:
+  a source of that name, a platform fixed to that scope identifier. A value the configuration does
+  not hold is never written; the code says so (`unknown_source`, `unknown_scope`).
+
+A line never carries a token, a proof, a header's value, a session name or id, a subject or caller
+id, the arguments, a digest the caller named, a sentence of the answer, or any byte a source
+returned. There is no timestamp: the collector stamps the line, as it stamps the other stderr
+lines.
+
+The line is written after the answer is flushed, through a queue of 256 lines that never waits: a
+slow or blocked stderr delays and changes no answer. Each process writes at most 300 lines in each
+60-second window; a refusal past that, or one the queue has no room for, is counted by code, and
+the window ends with one summary line:
+
+```json
+{"event":"refusal-summary","role":"signer","seconds":60,"notWritten":{"limit_reached":4120}}
+```
+
+The bound is the process's, not a scope's: with several scopes a flood under one moves the others'
+lines into the summary. The lines go to the operator's stderr alone and change nothing a caller
+sees. An instance waiting for the PostgreSQL start lease writes its `not_serving` lines under its
+own bound until it serves.
+
+**The codes.** The closed list; a relayed signer refusal is logged at the front under the signer's
+code where the signer's answer carries one, and `signer_refused` otherwise.
+
+**The same codes in the answers.** From version 56 a refusal answer that carried no `code` carries
+its code of the table: every refusal of `/acquire`, `/act` and `/seal` (a throttled source's
+`source_throttled`, the 401's `unauthenticated`, the scope refusal's `scope_refused`, an unknown
+source's `unknown_source` among them), the limiter's 500 (`limit_uncounted`), the waiting answer
+(`not_serving`), the front's transport refusals and its tool results with `isError`. The front
+relays the signer's code in a tool result. A code an answer already carried keeps its string; a
+JSON-RPC error keeps its bytes, its `code` the JSON-RPC number. Two distinctions are the line's
+alone: a request for a source the caller does not reach, or a scope identifier no platform is
+fixed to, is answered `scope_refused` (ADR-0037), and only an answer whose sentence says
+`unknown source` carries `unknown_source`. The codes follow the version, not `refusalLog`. Below
+version 56 every answer is the bytes it was.
+
+| code | role | what was refused |
+|---|---|---|
+| `unauthenticated` | both | the bearer or caller token (401); `/act` with no identity configured |
+| `delegation_refused` | signer | the delegation chain or credential |
+| `grant_refused` | signer | the platform's connection grant |
+| `action_key_refused` | signer | `/act`'s action key, or its state |
+| `scope_refused` | both | a scope the source is not fixed to, or that the caller does not reach |
+| `unknown_source` | signer | a source the configuration does not hold |
+| `unknown_scope` | signer | a scope identifier no platform is fixed to |
+| `platform_refused` | signer | `/act`'s platform: no writes, or fixed to a scope |
+| `unknown_tool` | both | a tool the binding or the table does not name |
+| `requester_not_listed` | signer | a requester the write tool's list does not name |
+| `session_refused` | signer | the session's name or state, or the `Gateway-Session` header |
+| `session_held_elsewhere` | signer | a session another live instance holds |
+| `session_left_open` | signer | an interrupted session still open |
+| `trail_refused` | signer | the request's trail |
+| `publisher_policy_refused` | signer | a publisher policy |
+| `evidence_refused` | signer | `/act`'s decision, citations, approvals, record or consistency |
+| `policy_refused` | signer | `/act`'s policy steps |
+| `action_uncertain` | signer | an earlier action whose outcome is not known |
+| `request_malformed` | signer | the body or a member of it, for its form |
+| `request_refused` | signer | any other refusal of a call route |
+| `route_unsupported` | signer | `/act` on this storage kind or receipt version |
+| `method_not_allowed` | both | a method the route does not answer |
+| `limit_reached` | signer | a request limit (429) |
+| `limit_uncounted` | signer | a request the limiter could not count (500) |
+| `admission_closed` | both | admission closed for maintenance |
+| `instance_stopping` | signer | the instance is stopping; another serves the call sent again |
+| `not_serving` | signer | the instance waits for the start lease |
+| `source_throttled` | signer | the source's endpoint answered 429 or 503 |
+| `source_access_refused` | signer | the source's endpoint refused the source's credential |
+| `source_reference_expired` | signer | the source's endpoint answered 410 |
+| `dpop_nonce_required` | signer | the source's server asks for a DPoP nonce |
+| `source_failed` | signer | the source failed, timed out or answered out of bounds |
+| `receipt_not_forwarded` | signer | the receipt sink did not acknowledge |
+| `descriptor-snapshot-not-served` | both | a descriptor snapshot not served |
+| `origin_refused` | front | an Origin not admitted |
+| `protocol_version_refused` | front | an `MCP-Protocol-Version` the front does not speak |
+| `message_too_large` | front | a message over the bound |
+| `message_unreadable` | front | a body that could not be read |
+| `message_malformed` | front | a message that does not parse, or is not a request |
+| `transport_session_required` | front | no `Mcp-Session-Id` |
+| `transport_session_unknown` | front | an unknown, expired or ended transport session |
+| `not_acceptable` | front | an `Accept` without JSON |
+| `sessions_full` | front | every transport session open, or admission closed, at initialize |
+| `lifecycle_refused` | front | a request before `initialize`, or a second one |
+| `method_not_found` | front | a method the front does not answer |
+| `params_invalid` | front | the params, the seal tool's arguments, or the delegation or passthrough headers |
+| `front_full` | front | the front's queue full, or no forward slot in time |
+| `call_rate_reached` | front | the session's calls per minute |
+| `snapshot_not_taken` | front | serve and the front have not both taken the file |
+| `outcome_unknown` | front | the signer's answer did not arrive or did not read |
+| `signer_refused` | front | a signer refusal with no code of this table |
+
+**An example alert.** A source that is throttled for more than a few minutes is worth a page; a
+single 429 is not. With the lines collected as JSON, alert on the count of one code per source in a
+window, for example in a log query language:
+
+```text
+event = "refusal" AND role = "signer" AND code = "source_throttled"
+| count by source over 5m
+| alert when count > 20
+```
+
+Add the summary's counts where they exist (`notWritten.source_throttled`), since past 300 lines a
+minute a refusal is counted there and not written.

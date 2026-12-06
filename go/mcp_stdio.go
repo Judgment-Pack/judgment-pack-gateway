@@ -88,6 +88,17 @@ func (s *mcpServer) serveStdio(ctx context.Context, in io.Reader, out io.Writer,
 			stop()
 		}
 	}
+	// answer writes an outcome's response, and then hands its refusal's
+	// line off (ADR-0074 §5): over stdio no status is written
+	answer := func(outcome mcpOutcome) {
+		if outcome.response == nil {
+			return
+		}
+		write(outcome.response)
+		if outcome.refusal != nil {
+			s.refusalLog.log(*outcome.refusal)
+		}
+	}
 	outstanding := make(chan struct{}, s.stdioBacklog)
 	var handlers sync.WaitGroup
 	done := make(chan error, 1)
@@ -123,9 +134,7 @@ func (s *mcpServer) serveStdio(ctx context.Context, in io.Reader, out io.Writer,
 			// admitted here, in order; run wherever
 			outcome := s.admit(sess, token, line)
 			if outcome.run == nil {
-				if outcome.response != nil {
-					write(outcome.response)
-				}
+				answer(outcome)
 				<-outstanding
 				continue
 			}
@@ -133,14 +142,12 @@ func (s *mcpServer) serveStdio(ctx context.Context, in io.Reader, out io.Writer,
 			go func(run func(context.Context) mcpOutcome) {
 				defer handlers.Done()
 				defer func() { <-outstanding }()
-				if outcome := run(ctx); outcome.response != nil {
-					write(outcome.response)
-				}
+				answer(run(ctx))
 			}(outcome.run)
 		}
 		err := scanner.Err()
 		if errors.Is(err, bufio.ErrTooLong) {
-			write(rpcFailure(nil, jsonrpcError{rpcInvalidRequest, "a message exceeds the bound"}))
+			answer(refusedRPC(nil, "", codeMessageTooLarge, jsonrpcError{rpcInvalidRequest, "a message exceeds the bound"}))
 		}
 		handlers.Wait()
 		done <- err

@@ -82,13 +82,15 @@ func (p *limitPass) noteUnauthenticated() { p.l.noteUnauthenticated() }
 
 // writeLimitRefusal is the 429 of a limiter refusal: Retry-After from the
 // refusing state alone, and the fixed body, with refusedAt on /act. Nothing
-// else is written: no stderr line, no receipt, no journal entry. The answer
+// else is written on its path: no receipt, no journal entry; from
+// refusalLogVersion its line is written after it (ADR-0074). The answer
 // has its own write deadline (#620): a refusal never reaches a handler that
 // sets one, and boundOpenWrites clears the deadline of every route that is
 // not open, so a client that never read it would otherwise hold the
 // connection. The next request on the connection sets its own deadline.
 func writeLimitRefusal(w http.ResponseWriter, refused *limitRefusal, refusedAt string) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(limitRefusalWriteTimeout))
+	noteRefusalCode(w, codeLimitReached)
 	body := refused.body()
 	if refusedAt != "" {
 		body["refusedAt"] = refusedAt
@@ -109,16 +111,21 @@ const errLimitUncounted = "limit: the request could not be counted"
 const limitRefusalWriteTimeout = 5 * time.Second
 
 // writeLimitFailure answers a charge's error: the 429 of a refusal, or 500
-// for a request that could not be counted.
-func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string) {
+// for a request that could not be counted, its code limit_uncounted where
+// coded (refusalLogVersion, ADR-0074 §7).
+func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string, coded bool) {
 	var refused *limitRefusal
 	if errors.As(err, &refused) {
 		writeLimitRefusal(w, refused, refusedAt)
 		return
 	}
+	noteRefusalCode(w, codeLimitUncounted)
 	body := map[string]any{"error": errLimitUncounted}
 	if refusedAt != "" {
 		body["refusedAt"] = refusedAt
+	}
+	if coded {
+		body["code"] = codeLimitUncounted
 	}
 	payload, _ := json.Marshal(body)
 	w.Header().Set("Content-Type", "application/json")

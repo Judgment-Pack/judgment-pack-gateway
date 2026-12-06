@@ -707,3 +707,23 @@ it never saw.
 
 Below version 55 the listing names no snapshot, the forward names none, and a call's `_meta`
 member of that name is not read.
+
+## Refusal lines (ADR-0074)
+
+From engine version 56 the front writes one JSON line on stderr for each refusal it answers, with
+`"role":"front"`: a transport refusal (its HTTP status), a JSON-RPC error (`rpc`, its number, the
+HTTP status 200), and a `tools/call` result with `isError` (HTTP 200). `route` is the MCP method
+where it is `initialize`, `ping`, `tools/list` or `tools/call`; a method the front does not answer
+is never written. For a tool, `source` is the source the configuration derives for it and `scope`
+the scope identifier the front forwards; the tool name the caller sent is never written. A signer
+refusal relayed in a tool result is logged under the signer's code where it is one of the table,
+`signer_refused` otherwise; the signer writes its own line for the same request. Over stdio a line
+has no `status` and follows the answer line. `"refusalLog": false` turns the lines off. The members,
+the codes, the bound and an example alert are in engine-config.md, "Refusal lines on stderr".
+
+From version 56 the front's answers carry the same codes: a transport refusal's body, the signer's
+401 answered as the transport's (`unauthenticated`), and a tool result with `isError`, which carries
+the signer's code where it relays one of the table, `signer_refused` where the signer's answer
+carries none, and the front's own otherwise. Where serve refuses the snapshot the front has in
+force, the result carries `snapshot_not_taken`, never `descriptor-snapshot-not-served`, so a client
+does not list again on it. A JSON-RPC error is the same bytes at every version.

@@ -506,6 +506,10 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	}
 	service.receiptVersion = opts.receiptVersion
 	service.descriptorSnapshots = opts.descriptorSnapshots
+	if opts.refusalLog {
+		service.refusalLog = newRefusalLogger(roleSigner, reportsWriter{service})
+	}
+	service.answerCodes = opts.answerCodes
 	service.requireActionKey = opts.requireActionKey
 	service.dryRunApprovals = opts.dryRunApprovals
 	service.identity = opts.identity
@@ -1203,6 +1207,13 @@ type serveOptions struct {
 	// descriptorSnapshots is whether /acquire reads descriptorSnapshot
 	// (descriptorRepinVersion, ADR-0073 §5)
 	descriptorSnapshots bool
+	// refusalLog is whether a refused request writes its line on stderr
+	// (refusalLogVersion, ADR-0074); false from flags
+	refusalLog bool
+	// answerCodes is whether a refusal answer that carries no code gains
+	// its code of the closed table (refusalLogVersion, ADR-0074 §7);
+	// false from flags
+	answerCodes bool
 	// labels is whether the session a request names is a label in its
 	// scope (labelsVersion, ADR-0051)
 	labels bool
