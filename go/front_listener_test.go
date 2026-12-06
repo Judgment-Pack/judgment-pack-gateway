@@ -480,20 +480,6 @@ func TestThePassthroughNamesTheFrontReserves(t *testing.T) {
 	}
 }
 
-// Until the front's side is built, gateway mcp refuses a configuration
-// with mcp.signer, so the member is never read by one unit alone.
-func TestGatewayMCPRefusesMCPSignerForNow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "engine.json")
-	if err := os.WriteFile(path, []byte(frontConfigText(t, frontUnitVersion, goodSigner(t), ``)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	inPlace := mcpReachHost{euid: frontendUID, gid: frontendUID, groups: func() ([]int, error) { return nil, nil }, caps: func() (bool, string) { return true, "" }, open: func(string) error { return os.ErrPermission }}
-	var stderr strings.Builder
-	if got := runMCP(context.Background(), []string{"--config", path, "--stdio"}, strings.NewReader(""), io.Discard, &stderr, inPlace); got != 1 || !strings.Contains(stderr.String(), "does not yet reach a signer in another unit") {
-		t.Fatalf("exit %d: %s", got, stderr.String())
-	}
-}
-
 // loadFrontIdentity reads the issuer's key file, and gives the identity
 // the front's verifier, its subject and the url.
 func TestLoadFrontIdentityReadsTheKeyFile(t *testing.T) {

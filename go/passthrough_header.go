@@ -193,9 +193,10 @@ func passthroughMatch(b binding, version string, identity bool) error {
 	if !identity {
 		return fmt.Errorf("binding %s's live server names passthroughHeaders, which needs the engine's identity: a call that carries one is made by a caller whose bearer was verified", b.platform)
 	}
-	// from frontUnitVersion the front's own two headers are reserved: the
-	// front sets a passthrough header after its own, so one of either name
-	// would replace the front's (ADR-0075 §2)
+	// from frontUnitVersion the front's own two headers are reserved: a
+	// passthrough header of either name would stand where the front's own
+	// goes, which the front sets after the passthrough headers so that none
+	// replaces it (ADR-0075 §2)
 	if versionAtLeast(version, frontUnitVersion) {
 		for _, h := range b.live.passthrough {
 			if frontReservedHeaders[strings.ToLower(h.name)] {

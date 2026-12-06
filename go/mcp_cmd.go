@@ -56,19 +56,13 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 2
 	}
 	host := osEngineHost()
-	cfg, bindings, err := loadEngineConfig(config, host.account)
+	cfg, bindings, err := mcpLoadConfig(config, host.account)
 	if err != nil {
 		fmt.Fprintln(stderr, "start:", err)
 		return 1
 	}
 	if cfg.mcp == nil {
 		fmt.Fprintln(stderr, "start: the configuration has no mcp member (docs/design/mcp-server.md)")
-		return 1
-	}
-	// mcp.signer is read by both units (ADR-0075): until the front's side
-	// is built, a front never reads it alone
-	if cfg.mcp.signer != nil {
-		fmt.Fprintln(stderr, "start: this gateway mcp does not yet reach a signer in another unit; run it with a configuration without mcp.signer")
 		return 1
 	}
 	if transport == "--http" {
@@ -110,8 +104,18 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 1
 	}
 	server.log = stderr
+	// with mcp.signer the front obtains its own token before it serves, and
+	// holds its claims to the configuration: a source whose tokens the
+	// signer would refuse fails the start, not every call (ADR-0075 §3)
+	if err := server.frontStart(ctx); err != nil {
+		fmt.Fprintln(stderr, "start:", err)
+		return 1
+	}
 	server.sayDropped(server.table())
 	defer server.reports.flush(time.Second)
+	if server.front != nil {
+		server.reports.controlf("mcp: %s", server.front.startLine())
+	}
 	server.operatorControls(ctx)
 	// from version 53, the file is read again at SIGHUP and when its digest
 	// changes, as serve reads its own, and the configuration in force is
@@ -137,6 +141,45 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 1
 	}
 	return 0
+}
+
+// mcpLoadConfig is gateway mcp's load of the file at path: loadEngineConfig
+// with the account lookup mcpAccount chooses.
+func mcpLoadConfig(path string, account func(name string) (int, string, error)) (engineConfig, map[string]binding, error) {
+	data, err := readBounded(path, maxEngineConfigBytes)
+	if err != nil {
+		return engineConfig{}, nil, fmt.Errorf("engine configuration: %v", err)
+	}
+	return loadEngineConfigBytesFor(path, data, mcpAccount(account))
+}
+
+// mcpAccount chooses gateway mcp's account lookup for a configuration
+// parsed: with mcp.signer the front runs in a unit of its own, where the
+// platforms' users, whom serve runs sources as, need not exist, and nothing
+// in gateway mcp reads the uid or the home a lookup learns, so it looks up
+// nothing and refuses nothing (ADR-0075 §5); without mcp.signer, account,
+// as before. Serve's lookups are never this.
+func mcpAccount(account func(name string) (int, string, error)) func(cfg *engineConfig) func(name string) (int, string, error) {
+	return func(cfg *engineConfig) func(name string) (int, string, error) {
+		if cfg.mcp != nil && cfg.mcp.signer != nil {
+			return noPlatformAccount
+		}
+		return account
+	}
+}
+
+// noPlatformAccount is the lookup that answers nothing: no uid, no home.
+func noPlatformAccount(string) (int, string, error) { return -1, "", nil }
+
+// frontStart obtains the front's own token before it serves, with
+// mcp.signer, and returns its problem, which names the member and not the
+// value; without mcp.signer it does nothing.
+func (s *mcpServer) frontStart(ctx context.Context) error {
+	if s.front == nil {
+		return nil
+	}
+	_, err := s.front.tokens.token(ctx)
+	return err
 }
 
 // mcpHoldKeyFile holds the caller identity key file the MCP front reads at

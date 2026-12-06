@@ -767,6 +767,18 @@ connection or key, so a token taken from the network, or carried off by a taken-
 from any host that reaches the listener until it expires; a network policy under which only the
 front's unit reaches the listener is the operator's.
 
+`gateway mcp` with `mcp.signer` sends nothing to the signer without its own token in that header,
+beside the caller's `Authorization`; with none to be had, from the platform's metadata server or a
+token file held to the trusted-file rule, the call is answered `front_identity_unavailable` and
+did not run. Its client takes no proxy from the environment and follows no redirect, and its
+dialer connects to no loopback or unspecified address and no address of its own host, whatever
+name the url's host resolved to: a front sharing the signer's network namespace cannot pass as a
+unit of its own that way. It checks its token's issuer, audience, subject and lifetime before it
+serves and does not start on a mismatch. A `401` that refuses the front's token is answered as a
+tool error, never as the caller's challenge. What it does not establish: the claims the front
+checks are read without verifying a signature, so they guard against a misconfigured source, not
+a forged token, which the signer's check refuses.
+
 **`writeRequesters` decides who may ask for a write, and nothing else.** A platform's member
 (engine configuration version 18; [`SPEC.md`](SPEC.md) §6, "Who may ask for a write") holds
 `/act` to the requesters each write tool's list names, by issuer and subject compared byte for

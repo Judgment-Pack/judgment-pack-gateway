@@ -47,7 +47,9 @@ cannot prove:
   there, and that membership admits nothing the gid does not; and opening the configured seed path, every configured
   credentials file and the configured store for reading fails with permission denied — a
   path that does not exist, or any other answer than denial, is refused too, since it says
-  nothing. What such a check proves is that this process cannot open those paths now: a
+  nothing — except that with `mcp.signer` (engine version 57), where the front runs in a unit of
+  its own that need not hold them, a path that does not exist is accepted beside a denial, and
+  the platforms' users are not looked up. What such a check proves is that this process cannot open those paths now: a
   permission or mount changed afterwards is outside it, as is a path the configuration does
   not name (a runtime socket reachable by another path, a subordinate-uid mapping), and the
   operator's deployment note lists those as obligations; an ACL on a path the check opens is
@@ -648,8 +650,19 @@ The signer serves it there on a second listener, `mcp.signer.listen`, that admit
 with the front's platform-issued identity token in `Gateway-Front-Authorization`, checked before
 the body is read, and serves `POST /acquire` and `POST /seal` alone; the caller's token still
 decides each call, and the front's identity is never a caller on either listener
-([engine-config.md](engine-config.md), "The MCP front in a unit of its own"). The signer's side is
-built first: until the front's side is, `gateway mcp` refuses a configuration with `mcp.signer`.
+([engine-config.md](engine-config.md), "The MCP front in a unit of its own").
+
+The front sends every forward with its own token in that header beside the caller's
+`Authorization`, obtained from the platform's metadata server or a token file and held until a
+minute before its `exp`, one fetch at a time. Its client takes no proxy and follows no redirect,
+and its dialer connects to no loopback address and no address of its own host, whatever the url's
+name resolved to. A call it cannot send is a tool error that says nothing was forwarded and the
+call did not run: `front_identity_unavailable` with no token to be had, `front_dial_refused` for
+an address it does not connect to. A `401` that refuses the front's own token
+(`front_identity_missing`, `front_identity_refused`) is a tool error too, never the caller's
+challenge, and the token is let go. At start the front obtains a token and holds its `iss`,
+`aud`, `sub` and lifetime to the configuration, and does not start on a mismatch, naming the
+member and never the value.
 
 ## Passthrough headers (ADR-0070)
 

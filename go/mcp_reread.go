@@ -173,7 +173,7 @@ func (s *mcpServer) rereadNow() {
 	}
 	digest := rereadDigest(data)
 	r.seen = digest
-	cfg, bindings, err := loadEngineConfigBytes(r.path, data, r.account)
+	cfg, bindings, err := loadEngineConfigBytesFor(r.path, data, mcpAccount(r.account))
 	if err != nil {
 		s.rereadRefused(&rereadRefusal{reason: reasonUnread, detail: err.Error()})
 		return

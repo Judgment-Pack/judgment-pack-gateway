@@ -3884,9 +3884,11 @@ version 56 every answer is the bytes it was.
 | `snapshot_not_taken` | front | serve and the front have not both taken the file |
 | `outcome_unknown` | front | the signer's answer did not arrive or did not read |
 | `signer_refused` | front | a signer refusal with no code of this table |
-| `front_identity_missing` | signer | on `mcp.signer.listen`, no single front token header (401) |
-| `front_identity_refused` | signer | on `mcp.signer.listen`, a front token that is not the front's (401) |
+| `front_identity_missing` | both | on `mcp.signer.listen`, no single front token header (401); the front relays it as a tool error |
+| `front_identity_refused` | both | on `mcp.signer.listen`, a front token that is not the front's (401); the front relays it as a tool error and lets its token go |
 | `front_route_not_served` | signer | on `mcp.signer.listen`, a method or path other than `POST /acquire` and `POST /seal` (404) |
+| `front_identity_unavailable` | front | with `mcp.signer`, no identity token of the front's own to be had: nothing forwarded (503) |
+| `front_dial_refused` | front | with `mcp.signer`, the signer's name resolved to a loopback address or one of the front's own host: nothing forwarded (503) |
 
 **An example alert.** A source that is throttled for more than a few minutes is worth a page; a
 single 429 is not. With the lines collected as JSON, alert on the count of one code per source in a
@@ -3987,6 +3989,49 @@ waits for the start lease, both give the waiting answer.
 A delegated call's proof on the second listener names `mcp.signer.url` and the route, or
 `mcp.publicURL` for `/acquire` as before; the request's own `Host` is not read there.
 
-Until the front's side is built, `gateway mcp` refuses a configuration with `mcp.signer`
-(`this gateway mcp does not yet reach a signer in another unit`). Below version 57, and at 57
-without `mcp.signer`, every answer and every line on stderr is as before.
+**The front's side.** With `mcp.signer`, `gateway mcp` sends `/acquire` and `/seal` to `url`, and
+every forward carries `Gateway-Front-Authorization: Bearer <the front's token>` beside the caller's
+`Authorization`; a forward without it is never sent.
+
+- The front's client takes no proxy from its environment, follows no redirect and bounds the
+  answer's header. It resolves the url's host when it dials, and connects to none of the addresses
+  where one is a loopback or unspecified address or an address one of its own host's interfaces
+  holds: a front that shares the signer's network namespace would reach the signer there. The
+  refusal comes before any byte is sent. The call is answered as a tool error,
+  `{"status": 503, "code": "front_dial_refused", "error": "the engine's address is one this
+  server does not connect to; nothing was forwarded, so the call did not run"}`, and stderr names
+  the category, never the address.
+- The token is the `metadata` kind's, asked of the platform's metadata server at its fixed
+  link-local address by the adapters' rules (the flavor header asked and answered once, `200`, at
+  most 16 KiB, no proxy, no redirect), or the `file` kind's, read from `path` under the
+  trusted-file rule (a regular file owned by root or the front's own user, writable by its owner
+  alone, read through one descriptor; one compact JWS of at most 8192 bytes and a final newline).
+  The path is read as it is named each time, so a platform that replaces the file by swapping a
+  link is followed.
+- The front holds one token until 60 seconds before its `exp`, and never for more than an hour.
+  One fetch runs at a time; calls that need it wait up to 5 seconds. After a failed fetch none is
+  made for 2 seconds.
+- Each token obtained has its claims read, without verifying them: `iss` must be
+  `frontIdentity.issuer`, `aud` the audience alone (a string, from the metadata server), `sub`
+  `frontIdentity.subject`, `iat` an integer at most an hour before `exp`, and `exp` more than 60
+  seconds ahead. The front obtains one before it serves; where one of these fails, it does not
+  start, and the refusal names the member (`start: mcp.signer.frontIdentity.issuer: …`), never the
+  value. Its start line names the hop's kind, `https` or `plain HTTP, acknowledged`, never the
+  address.
+- With no token to be had, nothing is forwarded, and the call and the seal tool are answered
+  `{"status": 503, "code": "front_identity_unavailable", "error": "the server could not obtain
+  its own identity token; nothing was forwarded, so the call did not run"}`. Stderr names the
+  kind, the member and the category of the failure, never a token or an address.
+- A `401` the signer answers with `front_identity_missing` or `front_identity_refused` is the
+  front's, not the caller's: a tool error with that code, `{"status": 401, "error": "the engine
+  refused this server's own identity; nothing ran, and the caller's token was not judged"}`, with
+  no transport challenge, and the token held is let go so the next forward obtains another. Any
+  other `401` is the caller's, as before.
+- The front's unit need not hold the seed, the store or its storage file, any platform's
+  credentials files, or the platforms' users. The start's reach check accepts a path that does not
+  exist beside a denial, and still refuses one the front can open and any other answer; the
+  storage variable must still be unset. `gateway mcp` looks no platform's `user` or `grant.user`
+  up. Serve's checks are unchanged.
+
+Below version 57, and at 57 without `mcp.signer`, every answer and every line on stderr is as
+before.

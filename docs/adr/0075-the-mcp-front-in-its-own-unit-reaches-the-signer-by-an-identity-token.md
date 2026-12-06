@@ -359,6 +359,15 @@ nothing is forwarded. The caller gets a tool error saying that nothing was forwa
 forward that fails, "the engine's answer did not arrive; the call may have run" (`runCall`), would
 be untrue here. The front's stderr names the category and never the address.
 
+Settled with the front's side, where the record named no code or status for it: the tool error
+is the following, and `front_dial_refused` is added to ADR-0074's table beside
+`front_identity_unavailable`.
+
+```json
+{"session": "...", "status": 503, "code": "front_dial_refused",
+ "error": "the engine's address is one this server does not connect to; nothing was forwarded, so the call did not run"}
+```
+
 **What the front does with the signer's answer.** Today, any `401` on a call that relays no
 delegated credential becomes the caller's transport challenge (`runCall`, `go/mcp.go`: `status ==
 http.StatusUnauthorized && relay == nil`), so the client is told to authenticate again. A `401` that
@@ -408,7 +417,8 @@ The rule is the same in both units, since both read the same file (section 5).
     is `http`, or `mcp.signer.listen` is not a loopback address. A bearer token over plain HTTP
     can be read and replayed on the network, as `listenerReachLine` (`go/posture.go`) says of the
     main listener off loopback with callers authenticated.
-  - `not-applicable` without `mcp.signer`.
+  - Without `mcp.signer` no `front-reach` line is written. (Amended with the front's side: the
+    record first said `not-applicable` there; the signer's side, as built, writes no line.)
 
 **The operator's duty.** Under TLS and under plain HTTP alike, a network policy under which only
 the front's unit reaches `mcp.signer.listen` (or its terminator). TLS keeps the tokens from being
