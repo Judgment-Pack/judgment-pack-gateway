@@ -330,13 +330,21 @@ A third kind would be a later version's member, not a new string in the configur
   Calls that need it meanwhile wait up to 5 seconds for that fetch.
 - After a failed fetch, the front does not try again for 2 seconds, like the key service signer's
   latch (`keyServiceLatch`). So a platform that is down is not asked by every call.
-- A `401` the signer answers with `front_identity_refused` drops the token held, so the next
-  forward obtains another.
+- A `401` the signer answers with `front_identity_refused` drops the token held, so a later
+  forward obtains another. (Amended for #708: the drop latches as a failed fetch does, so a
+  forward within 2 seconds of it is answered `front_identity_unavailable` and asks for no token.
+  A signer that refuses every token the source gives is then not met by a fetch on every call.)
+- (Added for #708.) One fetch is bounded by 5 seconds whether its kind heeds the deadline or not.
+  A read of the file kind that hangs is a failed fetch at that deadline: latched, and no longer
+  in flight, so a fetch after the latch is made. What the hung read returns, if it ever does, is
+  let go.
 
 **At start.** The front obtains one token before it serves. It reads the token's claims without
 verifying them, since it holds no key set for them. If `iss`, `aud` or `sub` is not the
 configuration's, or `iat` is absent or more than an hour before `exp` (section 2), the front does
-not start, and the refusal names the member, not the value. So a source that issues longer-lived
+not start, and the refusal names the member, not the value. (Amended for #708: an `iat` more than
+30 seconds ahead of the front's clock, the signer's own leeway, is refused too, at start and at
+every fetch after it, as the signer refuses it.) So a source that issues longer-lived
 tokens fails the start, not every call. A front that cannot obtain a token at start does not
 start.
 
@@ -365,6 +373,13 @@ address, and pass as a unit of its own. The refusal comes at dial, before any by
 nothing is forwarded. The caller gets a tool error saying that nothing was forwarded and the call did not run. Today's answer to a
 forward that fails, "the engine's answer did not arrive; the call may have run" (`runCall`), would
 be untrue here. The front's stderr names the category and never the address.
+
+What the dial refusal does not hold apart (named for #708): it compares the addresses the url's
+host resolves to with the addresses this host's interfaces hold, and nothing more. An address
+that a port mapping or an address translation on the host or the network sends back to the
+signer's unit is not one of them, so the dialer connects to it, and a front in the signer's
+network namespace can reach the signer that way. Keeping the two units apart at that layer is
+the operator's, by the network policy section 4 asks for.
 
 Settled with the front's side, where the record named no code or status for it: the tool error
 is the following, and `front_dial_refused` is added to ADR-0074's table beside
@@ -479,7 +494,10 @@ cannot read the catalog, the snapshots or `identity.keys` does not start.
 digest in force on its stderr ("the configuration in force has SHA-256 …", ADR-0064 amendment J).
 
 A change to `mcp.signer` is a change outside the platforms, so it is refused at a re-read
-(`diffConfigurations`, `outsideDifference`) in both units. It takes a restart of both.
+(`diffConfigurations`, `outsideDifference`) in both units. It takes a restart of both. (Amended
+for #708: the change is named before the platforms are compared, adding or removing the member
+among them, since with it added or removed the front looks up the platforms' users otherwise and
+would say a platform's user changed.)
 
 **The front's key file.** The signer's watcher already compares the digest of `identity.keys`
 (`platformReread.watch`). It now compares the digest of `frontIdentity.keys` too, and re-reads it
@@ -495,7 +513,13 @@ under the same rule and hold as ADR-0064 D14's re-read of the identity key file.
 - As built (PR C): the front's key file is one change of its own, as the identity key file is. A
   re-read where it changed beside the configuration file, or beside a changed identity key file
   that is another file, is refused (`reasonOneChange`), journaled under the body of each file that
-  changed, and nothing is swapped. A front-keys-reread body gives its own two reasons for a file
+  changed, and nothing is swapped. (Amended for #708, to say what is built: where the two key
+  files are two files and both changed, the refusal is one entry, not one per file, as any other
+  refused re-read is: the caller identity's body with its file's digest where the configuration
+  file changed beside them, and the front's body with its file's digest where it did not.)
+- (Added for #708.) Where the two are one file and its caller identity entry is journaled but its
+  front entry is not, the front's key set stays as it was, and the file is not taken as seen, so
+  the watcher reads it again until the front's entry is journaled and the set swapped. A front-keys-reread body gives its own two reasons for a file
   that does not load or fails the rule, and shares the others with `identity-keys-reread`
   (`go/front_keys_reread.go`).
 
@@ -517,6 +541,15 @@ with its own, and reports the result in two places.
 A value out of form is reported as such in both places, and the call is served as any other. The
 header is compared after the front's token is admitted, so only the front's forwards move the
 line (`go/front_drift.go`).
+
+(Amended for #708.) The digest compared is that of the configuration file in force, as each unit
+read it. After a signing-key rotation at the signer's re-read, where nothing else of the file
+changed, it is the digest of the file read, not of the document the rotation builds from the one
+in force, so the two units agree again once the front has the same file (the front takes a key
+change at its restart, ADR-0050). `/posture`'s `configuration` line keeps the digest it named
+before. Each change of the comparison's result writes one line, a traffic line of the
+diagnostics stream, which is dropped past that stream's buffer and counted; only a front whose
+token is admitted can move it.
 
 **ADR-0073's window across units.** On one host the front and serve take a new file within one
 watcher interval of each other. Across units the gap is the time between the file's two deliveries

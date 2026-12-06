@@ -382,6 +382,14 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 		if _, withReason := body.get("reason"); withReason != (outcome == rereadRefused) {
 			return false
 		}
+		// a repin names the platforms it repinned where it was applied, and
+		// none where it was refused (ADR-0073 §8, #702)
+		if kind == descriptorRepinKind {
+			items, _ := memberValue(body, "repinned").(vArray)
+			if (len(items) == 0) != (outcome == rereadRefused) {
+				return false
+			}
+		}
 	}
 	// a removed refusal journal is named by both members or by neither
 	// (ADR-0059 §8, amending ADR-0056 §4)

@@ -25,7 +25,8 @@ const (
 	// the configuration derives no such source, or pins it no capture the
 	// start checks
 	captureReasonSourceNotPinned = "source-not-pinned"
-	// a file is not there, not a regular file, unreadable or past its bound
+	// a file is not there or past its bound; one that is there and is not
+	// a regular file or cannot be read is no verdict (captureFileUnread)
 	captureReasonSnapshotMissing  = "snapshot-missing"
 	captureReasonStatementMissing = "statement-missing"
 	// a file's bytes digest to another digest than the configuration pins
@@ -111,8 +112,9 @@ func cmdVerifyCapture(args []string, stdout, stderr io.Writer) int {
 // verifies, with one line on standard output naming the source and the two
 // digests; 1 for one refused, with one line on standard error naming the
 // reason and, where the start has one, its status; 2 for a usage error, or
-// a check that could not be made: the configuration, the seed or the
-// registry could not be read, or the registry's walk does not hold. Given
+// a check that could not be made: the configuration, the seed, the
+// registry or a capture file that is there could not be read, or the
+// registry's walk does not hold. Given
 // --json, standard output is instead one JSON object for either verdict
 // (verifyCaptureObject); exit 2 writes none. Nothing else is written on
 // standard output.
@@ -182,8 +184,9 @@ func cmdVerifyCaptureWith(args []string, stdout, stderr io.Writer, account func(
 
 // verifyCapture checks the pair, in this order, stopping at the first
 // thing it finds: the source is one whose capture the configuration pins
-// and the start checks; each file is there, a regular file within the
-// bound the start reads it under; each file's digest is the one the
+// and the start checks; each file is there and within the bound the start
+// reads it under (one that is there and cannot be read as a regular file
+// is an error); each file's digest is the one the
 // configuration pins for the source (descriptors or operationDescriptors,
 // and descriptorStatements); and the start's check
 // (descriptorProvenanceFinding) holds of the pair, served by its own
@@ -206,13 +209,19 @@ func verifyCapture(in verifyCaptureInputs, account func(string) (int, string, er
 	p := *spec.descriptorProvenance
 	snapshot, err := readBounded(in.snapshot, maxSnapshotBytes)
 	if err != nil {
+		if unread := captureFileUnread("snapshot", err); unread != nil {
+			return nil, nil, unread
+		}
 		return nil, &captureRefusal{reason: captureReasonSnapshotMissing, status: "descriptor-provenance-missing",
-			found: fmt.Sprintf("the snapshot file is not a regular file of at most %d bytes that can be read: %v", maxSnapshotBytes, err)}, nil
+			found: fmt.Sprintf("the snapshot file is not there, or is past its bound of %d bytes: %v", maxSnapshotBytes, err)}, nil
 	}
 	statement, err := readBounded(in.statement, maxDescriptorStatementBytes)
 	if err != nil {
+		if unread := captureFileUnread("statement", err); unread != nil {
+			return nil, nil, unread
+		}
 		return nil, &captureRefusal{reason: captureReasonStatementMissing, status: "descriptor-provenance-missing",
-			found: fmt.Sprintf("the statement file is not a regular file of at most %d bytes that can be read: %v", maxDescriptorStatementBytes, err)}, nil
+			found: fmt.Sprintf("the statement file is not there, or is past its bound of %d bytes: %v", maxDescriptorStatementBytes, err)}, nil
 	}
 	if got := descriptorDigestBytes(snapshot); got != p.snapshot {
 		return nil, &captureRefusal{reason: captureReasonSnapshotNotPinned, status: "descriptor-provenance-mismatch",
@@ -242,6 +251,19 @@ func verifyCapture(in verifyCaptureInputs, account func(string) (int, string, er
 		return nil, nil, errors.New("the verified statement names no binding or no snapshot")
 	}
 	return &verifiedCapture{binding: binding, snapshot: named, statement: descriptorDigestBytes(statement)}, nil, nil
+}
+
+// captureFileUnread is a file's read that failed other than by its not
+// being there or by bytes past its bound -- a file that is not a regular
+// file, a permission denied, an I/O error -- as no verdict (exit 2), so a
+// script tells a path it cannot read from a capture refused (#699); nil
+// for the two the check refuses.
+func captureFileUnread(which string, err error) error {
+	var past pastBoundError
+	if errors.Is(err, fs.ErrNotExist) || errors.As(err, &past) {
+		return nil
+	}
+	return fmt.Errorf("the %s file could not be read: %v", which, err)
 }
 
 // capturedFiles serves a capture's files' bytes, each under the name of its

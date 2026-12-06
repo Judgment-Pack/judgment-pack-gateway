@@ -265,6 +265,9 @@ func (g *gatewayService) rotateToConfigured(cfg engineConfig, stamp func() strin
 	if err != nil {
 		return "", err
 	}
+	// the walk now ends at the new key: the provenance keys kept are
+	// walked again at their next use (#688)
+	g.dropProvenanceKeys()
 	return fmt.Sprintf("the gateway's key is rotated to the key service's key version %s, keyId %s; a receipt begun from now on is under it", cfg.signingKeyVersion, to.keyID), nil
 }
 

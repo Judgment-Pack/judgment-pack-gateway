@@ -295,8 +295,9 @@ func TestNoFrontTokenForwardsNothing(t *testing.T) {
 
 // A 401 the signer answers with a front code is the front's, not the
 // caller's (ADR-0075 §3): a tool error with the code and no transport
-// challenge, the token held let go so that the next forward obtains
-// another; a 401 of the caller's token is still the transport's.
+// challenge, the token held let go so that a forward after the latch
+// obtains another, and one within it none (#708); a 401 of the caller's
+// token is still the transport's.
 func TestARefusedFrontTokenIsLetGo(t *testing.T) {
 	stranger := newIssuer(t)
 	p := newHopPair(t)
@@ -315,9 +316,18 @@ func TestARefusedFrontTokenIsLetGo(t *testing.T) {
 	if header.Get("WWW-Authenticate") != "" || result["isError"] != true || structured["code"] != codeFrontIdentityRefused || structured["status"] != float64(http.StatusUnauthorized) || structured["error"] != frontIdentityRefusedSentence {
 		t.Fatalf("a refused front token: %q %v", header.Get("WWW-Authenticate"), result)
 	}
-	result, _ = p.f.toolAnswer(t, sid, toolCall(2, "screen.lookup", `{}`, `{"io.judgment-pack/session":"let-1"}`), nil)
+	// within the latch the drop set, no token is asked for and nothing is
+	// forwarded
+	result, structured = p.f.toolAnswer(t, sid, toolCall(2, "screen.lookup", `{}`, `{"io.judgment-pack/session":"let-1"}`), nil)
+	if result["isError"] != true || structured["code"] != codeFrontIdentityUnavailable || fetches.Load() != 1 || len(p.listener.requests()) != 1 {
+		t.Fatalf("a call within the latch, after %d fetches: %v", fetches.Load(), result)
+	}
+	p.hop.tokens.mu.Lock()
+	p.hop.tokens.now = func() time.Time { return time.Now().Add(frontTokenLatch) }
+	p.hop.tokens.mu.Unlock()
+	result, _ = p.f.toolAnswer(t, sid, toolCall(4, "screen.lookup", `{}`, `{"io.judgment-pack/session":"let-1"}`), nil)
 	if result["isError"] == true || fetches.Load() != 2 {
-		t.Fatalf("the next call, after %d fetches: %v", fetches.Load(), result)
+		t.Fatalf("the next call after the latch, after %d fetches: %v", fetches.Load(), result)
 	}
 	seen := p.listener.requests()
 	if len(seen) != 2 || seen[0].front[0] != "Bearer "+refused || seen[1].front[0] != "Bearer "+good {
@@ -337,28 +347,20 @@ func TestARefusedFrontTokenIsLetGo(t *testing.T) {
 	}
 }
 
-// The hop takes no proxy from the environment (ADR-0075 §3): with the
-// proxy variables naming a stand-in, the call reaches the signer and the
-// stand-in sees nothing.
+// The hop takes no proxy from the environment (ADR-0075 §3): its
+// transport's Proxy is nil, so the proxy variables are never consulted, and
+// the call reaches the signer directly. Setting the variables here would
+// prove nothing: the standard library reads them once per process (#708),
+// so the nil Proxy is what this test holds.
 func TestTheHopTakesNoProxyFromTheEnvironment(t *testing.T) {
 	p := newHopPair(t)
-	proxy := &hopRecorder{}
-	stand := httptest.NewServer(proxy.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })))
-	t.Cleanup(stand.Close)
-	p.ins.names["proxy.example.internal"] = []netip.Addr{netip.MustParseAddr("192.0.2.99")}
-	p.ins.at["192.0.2.99:3128"] = listenerAddr(stand)
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		t.Setenv(name, "http://proxy.example.internal:3128")
-	}
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
 	if transport := p.hop.client.Transport.(*http.Transport); transport.Proxy != nil {
 		t.Fatal("the hop's transport takes a proxy")
 	}
 	sid := p.f.open(t)
 	result, _ := p.f.toolAnswer(t, sid, toolCall(1, "screen.lookup", `{}`, ""), nil)
-	if result["isError"] == true || len(p.listener.requests()) != 1 || len(proxy.requests()) != 0 {
-		t.Fatalf("the call: %v; the proxy saw %d", result, len(proxy.requests()))
+	if result["isError"] == true || len(p.listener.requests()) != 1 {
+		t.Fatalf("the call: %v", result)
 	}
 }
 
@@ -479,6 +481,11 @@ func TestTheFrontTokenClaimsAreHeldToTheConfiguration(t *testing.T) {
 	if _, err := file.holdable(with(map[string]any{"aud": []any{frontAudienceT}}), now); err != nil {
 		t.Fatalf("a file token's audience array of one: %v", err)
 	}
+	// an iat ahead of now by the signer's leeway is taken, as the signer
+	// takes it (#708)
+	if _, err := file.holdable(with(map[string]any{"iat": now.Add(tokenLeeway).Unix()}), now); err != nil {
+		t.Fatalf("an iat ahead by the leeway: %v", err)
+	}
 	for _, c := range []struct {
 		name, token, member, value string
 		source                     *frontTokenSource
@@ -492,6 +499,7 @@ func TestTheFrontTokenClaimsAreHeldToTheConfiguration(t *testing.T) {
 		{"an iat not an integer", with(map[string]any{"iat": "early"}), "mcp.signer.frontIdentity.token: ", "early", file},
 		{"over an hour", with(map[string]any{"iat": now.Add(-2 * time.Minute).Unix(), "exp": now.Add(58*time.Minute + time.Second).Unix()}), "mcp.signer.frontIdentity.token: ", "", file},
 		{"an iat below zero", with(map[string]any{"iat": -1 << 62}), "mcp.signer.frontIdentity.token: ", "", file},
+		{"an iat in the future", with(map[string]any{"iat": now.Add(tokenLeeway + time.Second).Unix()}), "mcp.signer.frontIdentity.token: the token obtained has an iat in the future", "", file},
 		{"lapsing within the margin", with(map[string]any{"iat": now.Add(-50 * time.Minute).Unix(), "exp": now.Add(30 * time.Second).Unix()}), "mcp.signer.frontIdentity.token: ", "", file},
 		{"no exp", with(map[string]any{"exp": nil}), "mcp.signer.frontIdentity.token: ", "", file},
 		{"not a compact JWS", "a.b", "mcp.signer.frontIdentity.token: ", "", file},
@@ -589,6 +597,12 @@ func TestTheFrontHoldsOneTokenAndFetchesOneAtATime(t *testing.T) {
 		t.Fatal("a refusal of another token let the one held go")
 	}
 	s.drop(second)
+	// the drop latches as a failed fetch does: within 2 seconds no other
+	// token is asked for (#708)
+	if _, err := s.token(ctx); !errors.Is(err, errFrontIdentityUnavailable) || !strings.Contains(err.Error(), "the signer refused the token held") || fetches.Load() != 2 {
+		t.Fatalf("within the latch of a drop: %v, %d fetches", err, fetches.Load())
+	}
+	advance(frontTokenLatch)
 	failing.Store(true)
 	if _, err := s.token(ctx); !errors.Is(err, errFrontIdentityUnavailable) || fetches.Load() != 3 {
 		t.Fatalf("a failed fetch: %v, %d fetches", err, fetches.Load())
@@ -611,6 +625,55 @@ func TestTheFrontHoldsOneTokenAndFetchesOneAtATime(t *testing.T) {
 	slow.fetch = func(context.Context) (string, error) { <-stalled; return "", errors.New("late") }
 	if _, err := slow.token(ctx); !errors.Is(err, errFrontIdentityUnavailable) || !strings.Contains(err.Error(), "no token was obtained") {
 		t.Fatalf("a stalled fetch: %v", err)
+	}
+}
+
+// A fetch that heeds no deadline, as a read of the file kind that hangs,
+// ends at frontTokenFetchTimeout (#708): the call is refused then, not at
+// its own wait, the fetch is no longer in flight, its failure is latched,
+// and after the latch another fetch is made.
+func TestAFetchThatHangsEndsAtItsDeadline(t *testing.T) {
+	defer func(wait, timeout time.Duration) { frontTokenWait, frontTokenFetchTimeout = wait, timeout }(frontTokenWait, frontTokenFetchTimeout)
+	frontTokenWait, frontTokenFetchTimeout = 10*time.Second, 50*time.Millisecond
+	var mu sync.Mutex
+	clock := time.Unix(1_900_000_000, 0)
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
+	s := newFrontTokenSource(hopSpec(frontTokenFile, "/run/front.token"), keyServiceMetadataBase)
+	s.now = now
+	hung := make(chan struct{})
+	defer close(hung)
+	var fetches atomic.Int32
+	s.fetch = func(context.Context) (string, error) {
+		if fetches.Add(1) == 1 {
+			<-hung // heeds no deadline
+			return "", errors.New("late")
+		}
+		at := now()
+		return unsignedToken(map[string]any{"iss": "https://login.example", "sub": frontSubjectT, "aud": frontAudienceT, "iat": at.Unix(), "exp": at.Add(50 * time.Minute).Unix()}), nil
+	}
+	ctx := context.Background()
+	began := time.Now()
+	if _, err := s.token(ctx); !errors.Is(err, errFrontIdentityUnavailable) || time.Since(began) > 5*time.Second {
+		t.Fatalf("a fetch that hangs: %v after %v", err, time.Since(began))
+	}
+	s.mu.Lock()
+	inFlight, latched := s.fetching != nil, s.failed != nil && s.failedUntil.After(now())
+	s.mu.Unlock()
+	if inFlight || !latched {
+		t.Fatalf("after the deadline: in flight %v, latched %v", inFlight, latched)
+	}
+	if _, err := s.token(ctx); err == nil || fetches.Load() != 1 {
+		t.Fatalf("within the latch: %v, %d fetches", err, fetches.Load())
+	}
+	mu.Lock()
+	clock = clock.Add(frontTokenLatch)
+	mu.Unlock()
+	if token, err := s.token(ctx); err != nil || token == "" || fetches.Load() != 2 {
+		t.Fatalf("after the latch: %v, %d fetches", err, fetches.Load())
 	}
 }
 
@@ -713,6 +776,10 @@ func TestTheFileKindReadsUnderTheTrustedFileRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.drop(first)
+	// past the latch the drop sets (#708)
+	s.mu.Lock()
+	s.now = func() time.Time { return time.Now().Add(frontTokenLatch) }
+	s.mu.Unlock()
 	if got, err := s.token(context.Background()); err != nil || got != second {
 		t.Fatalf("the replaced file: %v", err)
 	}

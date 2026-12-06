@@ -49,15 +49,16 @@ func frontConfigurationDigest(values []string) (string, bool) {
 	return digest, ok && isLowerHexOfLen(digest, 64)
 }
 
-// configurationInForce is the SHA-256 of the configuration this signer has
-// in force, as /posture's configuration line names it; "" where it reads
-// none again (no re-read).
+// configurationInForce is the SHA-256 of the configuration file this
+// signer has in force, as /posture's configuration line names it but after
+// a rotation, where that line names the document the rotation built and
+// this the file's own (#708); "" where it reads none again (no re-read).
 func (g *gatewayService) configurationInForce() string {
 	if g.reread == nil {
 		return ""
 	}
 	if v := g.reread.view.Load(); v != nil {
-		return v.digest
+		return v.fileDigest
 	}
 	return ""
 }

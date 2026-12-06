@@ -4585,7 +4585,7 @@ the capture clock's accuracy, or that the server's external state is unchanged.
 to the check a gateway's start makes of a source's retained capture, without starting the gateway
 (#691). The source is one the configuration derives with a pinned statement (`descriptorStatements`);
 any other is refused as `source-not-pinned`. Then, in order, stopping at the first failure: each file
-is a regular file within its bound above (`snapshot-missing`, `statement-missing`); its exact-byte
+is there and within its bound above (`snapshot-missing`, `statement-missing`); its exact-byte
 digest is the one the configuration pins for the source, `operationDescriptors` (or `descriptors`
 for a binding without owner declarations) and `descriptorStatements` (`snapshot-not-pinned`,
 `statement-not-pinned`); and the statement holds to the checks above, for the source, the
@@ -4608,7 +4608,8 @@ with exactly the members `verdict` (`"verified"` or `"refused"`), `source`, `bin
 refusal; `reason` and `status` the refusal's, `null` for a capture that verifies, `status` `null`
 too for `source-not-pinned`. The command exits 0 for a capture that verifies, 1 for a refusal, and 2,
 writing no object, for a usage error or a check it cannot make: the configuration, the seed or the
-registry unreadable, or a walk that does not end at the configured key.
+registry unreadable, a snapshot or statement file that is there but is not a regular file or cannot
+be read, or a walk that does not end at the configured key.
 
 ## 10. Connection grants
 

@@ -165,6 +165,10 @@ type mcpTable struct {
 	// snapshot before it, served to the calls held to it until its end.
 	provenance map[string]string
 	retiring   map[string]mcpRetiring
+	// sealUnlisted is mcp.sealTool: false: the seal tool is held in tools,
+	// so no platform's tool takes its name, but it is in neither order nor
+	// the listing, and a call of it is answered as one tools does not hold.
+	sealUnlisted bool
 }
 
 // mcpRetiring is a repinned platform's earlier snapshot at the front
@@ -338,7 +342,11 @@ func buildMCPTable(cfg engineConfig, bindings map[string]binding, configPath str
 	}
 	// The listing is counted as the table is made, and refused the moment
 	// it passes its bound: the table holds no more than a listing can.
+	// the seal tool is counted where it is listed
 	of := 1
+	if cfg.mcp.sealUnlisted {
+		of = 0
+	}
 	for _, p := range served {
 		if b, ok := bindings[p.name]; ok && b.live != nil {
 			of += len(b.live.tools)
@@ -367,7 +375,13 @@ func buildMCPTable(cfg engineConfig, bindings map[string]binding, configPath str
 		s.order = append(s.order, t.name)
 		return nil
 	}
-	if err := add(mcpTool{name: mcpSealTool, seal: true, sealScope: sealTakesScopeOf(cfg), taxonomy: ToolTaxonomy{Operation: "act", Effect: "act"}}); err != nil {
+	seal := mcpTool{name: mcpSealTool, seal: true, sealScope: sealTakesScopeOf(cfg), taxonomy: ToolTaxonomy{Operation: "act", Effect: "act"}}
+	if cfg.mcp.sealUnlisted {
+		// held by name alone: a platform's tool named engine.seal is
+		// refused as before, and nothing lists or counts it
+		s.sealUnlisted = true
+		s.tools[seal.name] = seal
+	} else if err := add(seal); err != nil {
 		return mcpTable{}, err
 	}
 	for _, p := range served { // in name order
@@ -1020,11 +1034,16 @@ func (s *mcpServer) initialize(sess *mcpSession, req mcpRequest) mcpOutcome {
 	if already {
 		return refusedRPC(req.id, req.method, codeLifecycleRefused, jsonrpcError{rpcInvalidRequest, "the session is initialized already"})
 	}
+	sealing := "Seal a session with " + mcpSealTool + " before verifying it."
+	if s.cfg.mcp.sealUnlisted {
+		// mcp.sealTool: false: the seal is not this server's to offer
+		sealing = "This server offers no seal; a session is sealed outside it before it is verified."
+	}
 	return mcpOutcome{initialized: true, response: rpcResult(req.id, map[string]any{
 		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
 		"serverInfo":      map[string]any{"name": s.cfg.authority, "version": buildVersion()},
-		"instructions":    "Every tool is a platform's live tool acquired by the engine under its key; the answer carries {session, result, receipt, salts}. A cancelled call is not cancelled at the engine and may still mint a receipt; a retry mints another. Seal a session with " + mcpSealTool + " before verifying it.",
+		"instructions":    "Every tool is a platform's live tool acquired by the engine under its key; the answer carries {session, result, receipt, salts}. A cancelled call is not cancelled at the engine and may still mint a receipt; a retry mints another. " + sealing,
 	})}
 }
 
@@ -1127,6 +1146,11 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 		reach()
 	}
 	tool, known := table.tools[name]
+	if known && tool.seal && table.sealUnlisted {
+		// mcp.sealTool: false: the seal is answered as a name the table
+		// does not hold, with its code
+		tool, known = mcpTool{}, false
+	}
 	// the code of an invalid call's line (ADR-0074 §3)
 	invalidCode := codeParamsInvalid
 	// a tool of a source the caller's token does not reach, where the server

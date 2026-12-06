@@ -409,12 +409,18 @@ type mcpConfig struct {
 	// the signer at its url, and the signer listens for it at its listen;
 	// nil when not given, and the front reaches http://<listen>.
 	signer *mcpSignerConfig
+	// sealUnlisted is sealTool: false (engineVersion 57, frontUnitVersion):
+	// tools/list holds no engine.seal and a call of it is answered as an
+	// unknown tool, for a host whose model is never offered the seal;
+	// sessions are then sealed by the host or by gateway seal-open. false
+	// when not given, and with sealTool: true.
+	sealUnlisted bool
 }
 
 var mcpMembers = map[string]bool{
 	"listen": true, "resource": false, "origins": false,
 	"sessions": false, "idleSeconds": false, "concurrency": false, "callsPerMinute": false,
-	"scope": false, "scopeFrom": false, "publicURL": false, "signer": false,
+	"scope": false, "scopeFrom": false, "publicURL": false, "signer": false, "sealTool": false,
 }
 
 // mcpBounds are the four bounds' defaults and ranges, in the note's order.
@@ -1356,10 +1362,20 @@ func parseMCPConfig(v value, version string) (*mcpConfig, error) {
 	if _, present := obj.get("signer"); present && !versionAtLeast(version, frontUnitVersion) {
 		return nil, fmt.Errorf("mcp.signer is a version-%s member; engineVersion %s has no mcp.signer", frontUnitVersion, version)
 	}
+	if _, present := obj.get("sealTool"); present && !versionAtLeast(version, frontUnitVersion) {
+		return nil, fmt.Errorf("mcp.sealTool is a version-%s member; engineVersion %s has no mcp.sealTool", frontUnitVersion, version)
+	}
 	if err := exactlyMembers(obj, mcpMembers, "mcp"); err != nil {
 		return nil, err
 	}
 	m := &mcpConfig{}
+	if v, present := obj.get("sealTool"); present {
+		on, ok := v.(vBool)
+		if !ok {
+			return nil, errors.New("mcp.sealTool, when present, is true or false")
+		}
+		m.sealUnlisted = !bool(on)
+	}
 	if v, present := obj.get("signer"); present {
 		if m.signer, err = parseMCPSigner(v); err != nil {
 			return nil, err
@@ -3488,9 +3504,21 @@ func readBoundedFrom(file io.Reader, path string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > limit {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
+		return nil, pastBoundError{path: path, limit: limit}
 	}
 	return data, nil
+}
+
+// pastBoundError is readBounded's refusal of bytes past the bound asked,
+// told apart from a read that failed by its type alone: its text is the
+// one it has always been.
+type pastBoundError struct {
+	path  string
+	limit int
+}
+
+func (e pastBoundError) Error() string {
+	return fmt.Sprintf("%s is larger than %d bytes", e.path, e.limit)
 }
 
 // loaderVariable reports whether a dynamic loader honours the variable when

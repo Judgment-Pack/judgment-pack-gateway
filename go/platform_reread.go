@@ -10,6 +10,7 @@ package main
 // never configured, and is torn down once the calls admitted before it end.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -210,6 +211,10 @@ type configInForce struct {
 	digest    string
 	platforms map[string]platformConfig
 	bindings  map[string]binding
+	// fileDigest is, after a rotation (rotate), the digest of the file
+	// read, whose members are all in force but doc was built from the one
+	// in force before; "" otherwise, where digest is the file's (#708)
+	fileDigest string
 }
 
 // rereadView is what /posture reads: the configuration in force, the key
@@ -220,6 +225,10 @@ type rereadView struct {
 	keysDigest              string
 	keys                    int
 	outcome, at, reason     string
+	// fileDigest is the digest of the file in force, which the MCP
+	// front's forwards are compared with (front_drift.go): digest, or
+	// after a rotation the file's own (configInForce.fileDigest)
+	fileDigest string
 }
 
 // platformReread is the re-read of one gateway's configuration file.
@@ -445,6 +454,7 @@ func platformsByName(platforms []platformConfig) map[string]platformConfig {
 // setView is /posture's view of the configuration in force with last.
 func (r *platformReread) setView(last rereadView) {
 	last.digest = r.inForce.digest
+	last.fileDigest = cmp.Or(r.inForce.fileDigest, r.inForce.digest)
 	last.platformsDigest, last.platforms = platformsDigestOf(r.inForce.doc)
 	last.keysDigest, last.keys = r.keysDigest, r.keysCount
 	r.view.Store(&last)
@@ -669,6 +679,11 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 		}
 		if frontChanged {
 			if refusal := r.applyFrontKeys(g, *frontFile, said); refusal != nil {
+				// one file of both, its caller identity entry journaled and
+				// its front entry not: the front's set is unswapped, so its
+				// file is not taken as seen, and the watcher tries it again
+				// (#708)
+				r.seenFrontKeys = r.frontKeysDigest
 				r.refused(g, said, refusal)
 			}
 		}
@@ -684,7 +699,7 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and the platforms both changed", digest: digest})
 		return false
 	case keyChanged:
-		return r.rotate(g, cfg, doc, said, stop)
+		return r.rotate(g, cfg, doc, digest, said, stop)
 	}
 	diff, refusal := diffConfigurations(r.inForce, doc, cfg)
 	if refusal != nil {
@@ -737,8 +752,13 @@ func platformNamesOf(platforms []platformConfig) string {
 // rotate is a re-read where the signing key alone changed: the rotation of
 // ADR-0050, with its refusals on the PostgreSQL kind and beside a witness
 // and its rotate: lines. A rotation applied moves the configuration in
-// force's key members to the file's.
-func (r *platformReread) rotate(g *gatewayService, cfg engineConfig, doc *vObject, said io.Writer, stop func(error)) bool {
+// force's key members to the file's. Where nothing else of the file
+// differs from the configuration in force, the file whose digest is
+// digest is then in force whole, and the MCP front's forwards are compared
+// with that digest (#708), so that a front that has taken the same file
+// names it; /posture's configuration line keeps the digest of the document
+// built here, as before.
+func (r *platformReread) rotate(g *gatewayService, cfg engineConfig, doc *vObject, digest string, said io.Writer, stop func(error)) bool {
 	rotated := false
 	stopped := g.answerRotation(func() (string, error) {
 		switch {
@@ -754,6 +774,7 @@ func (r *platformReread) rotate(g *gatewayService, cfg engineConfig, doc *vObjec
 		return line, err
 	}, said, stop)
 	if rotated {
+		whole := !configurationChanged(r.inForce.doc, doc) && !memberDiffers(r.inForce.doc, doc, "platforms")
 		next := newObject()
 		for _, name := range r.inForce.doc.names {
 			v, _ := r.inForce.doc.get(name)
@@ -769,6 +790,10 @@ func (r *platformReread) rotate(g *gatewayService, cfg engineConfig, doc *vObjec
 		}
 		r.inForce.doc = next
 		r.inForce.digest = rereadDigest(canon(next))
+		r.inForce.fileDigest = ""
+		if whole {
+			r.inForce.fileDigest = digest
+		}
 		r.setView(*r.view.Load())
 	}
 	return stopped
@@ -817,6 +842,10 @@ func memberDiffers(a, b *vObject, name string) bool {
 	return aok && string(canon(av)) != string(canon(bv))
 }
 
+// outsideMayChange is what a re-read refused for a member outside
+// platforms says may change there.
+const outsideMayChange = "outside platforms only limits.scopes, identity.callerScopes grants and delegation scopeIds of an added or removed scope may change"
+
 // rereadDiff is the file read again against the configuration in force.
 type rereadDiff struct {
 	added, removed []platformConfig // in name order
@@ -838,6 +867,15 @@ type rereadDiff struct {
 // to the configuration in force (ADR-0064 §4): platform by platform by
 // name, then every member outside platforms.
 func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rereadDiff, *rereadRefusal) {
+	// a change of mcp.signer is named before the platforms are compared
+	// (ADR-0075 §6): adding or removing it changes how gateway mcp looks up
+	// the platforms' users (mcpAccount), so the front would otherwise say
+	// a platform's user changed (#708)
+	inMCP, _ := in.doc.get("mcp")
+	nextMCP, _ := doc.get("mcp")
+	if member := outsideDifference("mcp", inMCP, nextMCP, nil, nil); member == "mcp.signer" {
+		return rereadDiff{}, &rereadRefusal{reason: reasonOutside, detail: "member " + member + " changed; " + outsideMayChange}
+	}
 	oldPlatforms, _ := in.doc.get("platforms")
 	newPlatforms, _ := doc.get("platforms")
 	oldObj, _ := oldPlatforms.(*vObject)
@@ -927,7 +965,7 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 			if len(d.repinned) > 0 {
 				return d, &rereadRefusal{reason: reasonOutside, repin: true, detail: fmt.Sprintf("member %s changed; a re-read that repins changes nothing outside platforms", member)}
 			}
-			return d, &rereadRefusal{reason: reasonOutside, detail: fmt.Sprintf("member %s changed; outside platforms only limits.scopes, identity.callerScopes grants and delegation scopeIds of an added or removed scope may change", member)}
+			return d, &rereadRefusal{reason: reasonOutside, detail: "member " + member + " changed; " + outsideMayChange}
 		}
 	}
 	return d, nil

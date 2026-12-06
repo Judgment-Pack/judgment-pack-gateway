@@ -72,6 +72,8 @@ test("a descriptor-repin entry loads where its body holds the form, and not wher
   const breaks: [string, (b: Body) => void][] = [
     ["a reason on an applied repin", (b) => (b["reason"] = "one change per re-read")],
     ["no reason on a refusal", refused],
+    ["a refusal naming a platform", (b) => ((b["outcome"] = "refused"), (b["reason"] = "one change per re-read"))],
+    ["an applied repin naming none", (b) => (b["repinned"] = [])],
     ["a reason not of the set", (b) => (refused(b), (b["reason"] = "a platform that stays changed"))],
     ["an overlap past its bound", (b) => (b["overlapSeconds"] = 86401)],
     ["no overlap", (b) => delete b["overlapSeconds"]],

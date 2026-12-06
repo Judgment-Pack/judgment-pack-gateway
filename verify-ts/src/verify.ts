@@ -2474,6 +2474,15 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
     if ((member(body, "reason") !== undefined) !== refused) {
       return null;
     }
+    // a repin names the platforms it repinned where it was applied, and none
+    // where it was refused (ADR-0073 section 8, #702), as gateway verify reads it
+    if (kind === "descriptor-repin") {
+      const repinned = member(body, "repinned");
+      const named = repinned !== undefined && repinned.type === "array" && repinned.items.length > 0;
+      if (named === refused) {
+        return null;
+      }
+    }
   }
   // a removed refusal journal is named by both members or by neither
   // (ADR-0059 section 8, amending ADR-0056 section 4), as gateway verify reads it

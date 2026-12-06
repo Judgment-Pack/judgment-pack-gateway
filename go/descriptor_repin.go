@@ -537,7 +537,12 @@ func (g *gatewayService) holdRepinnedCaptures(sources map[string]sourceSpec, sco
 		spec := sources[name]
 		p := spec.descriptorProvenance
 		platform, _, _ := strings.Cut(name, "/")
-		switch checkDescriptorProvenanceIn(fsDescriptorReader(g.store.root), *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys) {
+		read, fault := faultRecorder(fsDescriptorReader(g.store.root))
+		verdict := checkDescriptorProvenanceIn(read, *p, g.authority, name, spec.endpoint, spec.endpoint != "", keys)
+		if err := fault(); err != nil && verdict == "descriptor-provenance-missing" {
+			return fmt.Errorf("source %s: descriptor provenance: the descriptor capture its descriptorStatements pin (snapshot %s, statement %s) could not be read from the store directory: %w", name, p.snapshot, p.statement, err)
+		}
+		switch verdict {
 		case "ok":
 		case "descriptor-provenance-missing":
 			return fmt.Errorf("source %s: descriptor-provenance-missing: the descriptor capture its descriptorStatements pin (snapshot %s, statement %s) is not in the store directory, where gateway connect retains it; capture it again: gateway connect --replace of platform %s", name, p.snapshot, p.statement, platform)

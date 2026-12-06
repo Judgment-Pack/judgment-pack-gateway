@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"io"
@@ -383,6 +384,28 @@ func TestTheFrontListenersOwnPoolBoundsItsTokenChecks(t *testing.T) {
 	}
 }
 
+// The pool's slot is given back by a deferred call (#708): a front token
+// check that panics, here on a key the verification cannot use, loses none
+// of the listener's slots.
+func TestAFrontTokenCheckThatPanicsGivesItsSlotBack(t *testing.T) {
+	f := newFrontFixture(t, nil)
+	f.g.identity.front.verifier.keys["ec-1"] = publicKey{alg: "ES256", key: (*ecdsa.PublicKey)(nil)}
+	req := httptest.NewRequest(http.MethodPost, "/acquire", strings.NewReader(unknownSourceBody))
+	req.Header.Set(frontAuthorizationHeader, "Bearer "+f.frontToken)
+	handler := f.g.frontHandler(f.g.routes())
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the check did not panic")
+			}
+		}()
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	if n := f.g.frontHeld.Load(); n != 0 {
+		t.Fatalf("%d slots held after a check that panicked", n)
+	}
+}
+
 // The signer's line on a refused front token names a fixed category of
 // what failed and quotes nothing of the token: neither its kid nor its alg
 // (#708).
@@ -726,20 +749,21 @@ func TestTheMCPSignerLoadRules(t *testing.T) {
 
 // On the main listener a delegated proof whose htu is mcp.signer.url and
 // the route is refused, whatever Host its sender names (#708): that URL is
-// the second listener's. Without mcp.signer it is served as before, and
-// the main listener's own URL is served throughout.
+// the second listener's, its scheme and host compared without regard to
+// letter case and a default port taken as none. Without mcp.signer it is
+// served as before, and the main listener's own URL is served throughout.
 func TestTheMainListenerRefusesAProofForTheSignerURL(t *testing.T) {
 	h := newDelegationHarness(t, false)
 	cred := h.credential(t, statement(t, nil))
-	post := func(session string) int {
+	post := func(session, host, htu string) int {
 		req, err := http.NewRequest(http.MethodPost, h.server.URL+"/acquire", strings.NewReader(h.acquireBody(session, "query")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Host = strings.TrimPrefix(signerURLT, "https://")
+		req.Host = host
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "DPoP "+cred)
-		req.Header.Set("DPoP", h.proof(t, "/acquire", cred, nil, map[string]any{"htu": signerURLT + "/acquire"}))
+		req.Header.Set("DPoP", h.proof(t, "/acquire", cred, nil, map[string]any{"htu": htu}))
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -747,8 +771,13 @@ func TestTheMainListenerRefusesAProofForTheSignerURL(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if status := post("u1"); status != http.StatusOK {
+	host := strings.TrimPrefix(signerURLT, "https://")
+	upper := "SIGNER.Example.Internal:8443"
+	if status := post("u1", host, signerURLT+"/acquire"); status != http.StatusOK {
 		t.Fatalf("without mcp.signer: %d", status)
+	}
+	if status := post("u1c", upper, "https://"+upper+"/acquire"); status != http.StatusOK {
+		t.Fatalf("without mcp.signer, another letter case: %d", status)
 	}
 	u, ok := parseSignerURL(signerURLT)
 	if !ok {
@@ -756,8 +785,20 @@ func TestTheMainListenerRefusesAProofForTheSignerURL(t *testing.T) {
 	}
 	wireFrontURL(h.g.delegation, &mcpConfig{publicURL: h.g.delegation.frontURL, signer: &mcpSignerConfig{url: u}})
 	started := h.g.started.Load()
-	if status := post("u2"); status != http.StatusUnauthorized {
+	if status := post("u2", host, signerURLT+"/acquire"); status != http.StatusUnauthorized {
 		t.Fatalf("mcp.signer.url on the main listener: %d", status)
+	}
+	if status := post("u2c", upper, "https://"+upper+"/acquire"); status != http.StatusUnauthorized {
+		t.Fatalf("mcp.signer.url in another letter case on the main listener: %d", status)
+	}
+	// a url without a port, named with the scheme's default port
+	bare, ok := parseSignerURL("https://signer.example.internal")
+	if !ok {
+		t.Fatal("the url without a port does not parse")
+	}
+	wireFrontURL(h.g.delegation, &mcpConfig{publicURL: h.g.delegation.frontURL, signer: &mcpSignerConfig{url: bare}})
+	if status := post("u2p", "signer.example.internal:443", "https://signer.example.internal:443/acquire"); status != http.StatusUnauthorized {
+		t.Fatalf("mcp.signer.url with the default port on the main listener: %d", status)
 	}
 	if h.g.started.Load() != started {
 		t.Fatal("a refused proof started a source")

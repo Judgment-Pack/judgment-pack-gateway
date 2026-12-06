@@ -344,14 +344,24 @@ func buildListing(order []string, tools map[string]mcpTool, count *listingCount,
 	if err != nil {
 		return nil, nil, err
 	}
-	totals, full := map[string]int{}, map[string]bool{}
+	// (with mcp.sealTool: false the seal tool has no entry, and a group's
+	// first tool no separator)
+	totals, entries, full := map[string]int{}, map[string]int{}, map[string]bool{}
 	for _, p := range platforms {
 		g := group(p)
 		if _, seen := totals[g]; !seen {
-			totals[g] = empty + len(count.entries[mcpSealTool])
+			totals[g] = empty
+			if seal, listed := count.entries[mcpSealTool]; listed {
+				totals[g] += len(seal)
+				entries[g] = 1
+			}
 		}
 		for _, name := range byPlatform[p.name] {
-			totals[g] += 1 + len(count.entries[name])
+			if entries[g] > 0 {
+				totals[g]++
+			}
+			entries[g]++
+			totals[g] += len(count.entries[name])
 		}
 	}
 	var dropped []string

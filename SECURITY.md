@@ -773,8 +773,12 @@ token file held to the trusted-file rule, the call is answered `front_identity_u
 did not run. Its client takes no proxy from the environment and follows no redirect, and its
 dialer connects to no loopback or unspecified address and no address of its own host, whatever
 name the url's host resolved to: a front sharing the signer's network namespace cannot pass as a
-unit of its own that way. It checks its token's issuer, audience, subject and lifetime before it
-serves and does not start on a mismatch. A `401` that refuses the front's token is answered as a
+unit of its own that way. That refusal compares the resolved addresses with the addresses this
+host's interfaces hold, and nothing more: an address that a port mapping or an address
+translation sends back to the signer's unit is not among them, so a front in the signer's network
+namespace can still reach the signer through one. Keeping the units apart at that layer is the
+operator's network policy. It checks its token's issuer, audience, subject, lifetime and an `iat`
+not ahead of its clock before it serves and does not start on a mismatch. A `401` that refuses the front's token is answered as a
 tool error, never as the caller's challenge. What it does not establish: the claims the front
 checks are read without verifying a signature, so they guard against a misconfigured source, not
 a forged token, which the signer's check refuses.

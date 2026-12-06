@@ -453,6 +453,13 @@ exiting seals nothing, and a client that wants a verdict seals first. What the s
   as `structuredContent`; a refusal — an acquisition still in flight, an unknown session, a
   session the signer no longer holds after a restart — is the signer's, as `isError: true`
   with the session named.
+  From engine version 57, `mcp.sealTool: false` leaves `engine.seal` out of `tools/list`, to
+  every caller, and answers a call of it as one of a name the table does not hold
+  (`unknown tool: engine.seal`, code `unknown_tool`), forwarding nothing: for a host whose model
+  is never to be offered the seal. Sessions are then sealed by the host at `/seal` or by
+  `gateway seal-open`. The name stays held, so a platform `engine` with a tool `seal` is refused
+  as before, and the `initialize` instructions say the server offers no seal. Without the
+  member, and with `true`, nothing changes; below version 57 the member is refused by name.
 
 What a crash means is what it means today. If this server dies, its sessions are known to
 the signer and any authenticated caller who knows the name can seal them by `/seal`. If the
@@ -660,9 +667,11 @@ name resolved to. A call it cannot send is a tool error that says nothing was fo
 call did not run: `front_identity_unavailable` with no token to be had, `front_dial_refused` for
 an address it does not connect to. A `401` that refuses the front's own token
 (`front_identity_missing`, `front_identity_refused`) is a tool error too, never the caller's
-challenge, and the token is let go. At start the front obtains a token and holds its `iss`,
-`aud`, `sub` and lifetime to the configuration, and does not start on a mismatch, naming the
-member and never the value.
+challenge, and the token is let go, with no other asked for within 2 seconds. One fetch is bounded
+by 5 seconds whatever its kind, a token file whose read hangs among them. At start the front
+obtains a token and holds its `iss`, `aud`, `sub`, lifetime and an `iat` not more than 30 seconds
+ahead of its clock to the configuration, and does not start on a mismatch, naming the member and
+never the value.
 
 Each unit re-reads its own copy of the file. Every forward also carries
 `Gateway-Front-Configuration: sha256:<hex>`, the digest of the configuration the front has in
