@@ -210,7 +210,9 @@ mode `0755`, with no capability attribute, and the image check holds it to the g
 The signer's `0700` binary is never the one that process runs, and the engine's loader refuses
 a platform on that user. What the image cannot see — a seed, a credentials file or a store the
 operator mounts — the process checks at start: it refuses to run unless opening each is
-denied to it.
+denied to it. With `mcp.signer` (engine version 57) it may run in a unit of its own: there a path
+that does not exist is accepted beside a denial, the platforms' users need not exist and are not
+looked up, and the contract of the user, the group and the capabilities is the same.
 
 Adapters are **spawned, never linked**. When a request names a platform, the gateway resolves
 its binding to an adapter binary and starts it over the source contract of SPEC.md §6:

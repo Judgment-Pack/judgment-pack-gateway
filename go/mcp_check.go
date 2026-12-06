@@ -5,7 +5,9 @@ package main
 // holds no capability, belongs to no supplementary group but its own, and
 // is denied the seed, every credentials file and the store. A path that
 // does not exist, or any answer other than denial, is refused too, since it
-// says nothing.
+// says nothing -- except that with mcp.signer, where the front runs in a
+// unit of its own that need not hold them, a path that does not exist is
+// accepted beside a denial (ADR-0075 §5).
 
 import (
 	"errors"
@@ -102,12 +104,16 @@ func mcpReachCheck(cfg engineConfig, host mcpReachHost) error {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// in a unit of its own the front need not have them: an absence says
+	// it cannot reach them as a denial does
+	ownUnit := cfg.mcp != nil && cfg.mcp.signer != nil
 	for _, name := range names {
 		err := host.open(paths[name])
 		switch {
 		case err == nil:
 			return fmt.Errorf("the MCP server can open %s (%s); it must be denied", name, paths[name])
 		case errors.Is(err, fs.ErrPermission):
+		case ownUnit && errors.Is(err, fs.ErrNotExist):
 		default:
 			return fmt.Errorf("opening %s (%s) answered %v, not a denial; the deployment is not in place", name, paths[name], err)
 		}

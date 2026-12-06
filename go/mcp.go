@@ -189,8 +189,12 @@ type mcpServer struct {
 	// witness is the witness's configuration where this signer is one: a
 	// submitter's token is refused on this transport as on the HTTP
 	// endpoints (#214).
-	witness  *witnessSpec
-	signer   string // http://listen
+	witness *witnessSpec
+	// signer is where the front reaches the signer: http://listen, or
+	// mcp.signer.url, where front is its hop (front_reach.go); front is
+	// nil without mcp.signer
+	signer   string
+	front    *frontHop
 	client   *http.Client
 	now      func() time.Time
 	newID    func() string
@@ -284,6 +288,13 @@ func newMCPServer(cfg engineConfig, bindings map[string]binding, identity *ident
 		readTimeout:    mcpReadTimeout,
 		responseMargin: mcpResponseMargin,
 		stdioBacklog:   mcpStdioBacklog,
+	}
+	// with mcp.signer the front reaches the signer in another unit at its
+	// url, over a client of its own, under its own identity token
+	// (ADR-0075 §3)
+	if cfg.mcp.signer != nil {
+		s.front = newFrontHop(cfg.mcp.signer)
+		s.signer, s.client = s.front.url, s.front.client
 	}
 	s.reports = newDiagnosticStream(func() io.Writer { return s.log })
 	if cfg.refusalLog {
@@ -1377,12 +1388,39 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}` + snapshotMember + `}`)
 	}
 	status, answer, err := s.forward(ctx, path, token, relay, passed, body)
-	answered = err == nil
+	// a forward the hop did not send -- no token of the front's own to be
+	// had, or an address its dialer refuses -- reached nothing, and is
+	// answered as a call that did not run (ADR-0075 §3)
+	var dialRefused *frontDialRefusal
+	unavailable, refusedAtDial := errors.Is(err, errFrontIdentityUnavailable), errors.As(err, &dialRefused)
+	answered = err == nil || unavailable || refusedAtDial
+	switch {
+	case unavailable:
+		// the kind and the member and category of the failure, never an
+		// address or a token
+		s.diag("mcp: forward to %s not sent: no identity token of this server's own (kind %s): %v", path, s.front.tokens.spec.tokenKind, err)
+		return s.refusedCall(id, tool, codeFrontIdentityUnavailable, map[string]any{"session": answerSession(session), "status": http.StatusServiceUnavailable, "code": codeFrontIdentityUnavailable, "error": frontIdentityUnavailableSentence})
+	case refusedAtDial:
+		// the category alone: the diagnostics stream names no address
+		s.diag("mcp: forward to %s not sent: %v", path, dialRefused)
+		return s.refusedCall(id, tool, codeFrontDialRefused, map[string]any{"session": answerSession(session), "status": http.StatusServiceUnavailable, "code": codeFrontDialRefused, "error": frontDialRefusedSentence})
+	}
 	if err != nil {
 		// the category stays here, token-free and address-free; the
 		// client learns only that the answer did not arrive
 		s.diag("mcp: forward to %s did not answer: %s", path, transportErrorCategory(err))
 		return s.refusedCall(id, tool, codeOutcomeUnknown, map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer did not arrive; the call may have run and minted a receipt"})
+	}
+	// the signer refusing the front's own token, which forward has let go:
+	// the call's refusal, never the caller's challenge, since the caller's
+	// token was not judged (ADR-0075 §3)
+	if s.front != nil && status == http.StatusUnauthorized && frontIdentityRefusal(answer) {
+		frontCode := codeFrontIdentityRefused
+		if signerCode(answer) == codeFrontIdentityMissing {
+			frontCode = codeFrontIdentityMissing
+		}
+		s.diag("mcp: forward to %s: the signer refused this server's own identity token (%s); the token held is let go", path, frontCode)
+		return s.refusedCall(id, tool, frontCode, map[string]any{"session": answerSession(session), "status": status, "code": frontCode, "error": frontIdentityRefusedSentence})
 	}
 	// a delegated call's 401 refuses the credential or its proof, not the
 	// bearer the transport admitted, so it is the call's refusal, answered
@@ -1513,9 +1551,22 @@ func (s *mcpServer) countCall(sess *mcpSession, session string) map[string]any {
 // forward sends one request to the signer under the caller's token, or
 // under the delegation the call relays, and returns the status and the
 // answer's bytes, bounded.
+//
+// With mcp.signer it sends nothing without the front's own identity token,
+// in Gateway-Front-Authorization on every forward (ADR-0075 §2, §3): with
+// none to be had it returns the token's problem, which is
+// errFrontIdentityUnavailable, and lets the token go where the signer
+// refuses it as the front's.
 func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpRelay, passed []passedHeader, body []byte) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.forwardTimeout)
 	defer cancel()
+	var frontToken string
+	if s.front != nil {
+		var err error
+		if frontToken, err = s.front.tokens.token(ctx); err != nil {
+			return 0, nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.signer+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -1538,6 +1589,12 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpR
 	for _, p := range passed {
 		req.Header.Set(p.name, p.value)
 	}
+	// the front's own token, set after the passthrough headers so that none
+	// could replace it, though the load refuses a passthrough header of its
+	// name (passthroughMatch)
+	if s.front != nil {
+		req.Header.Set(frontAuthorizationHeader, "Bearer "+frontToken)
+	}
 	res, err := s.client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -1550,7 +1607,17 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpR
 	if len(answer) > mcpMaxAnswerBytes {
 		return 0, nil, errAnswerTooLarge
 	}
+	if s.front != nil && res.StatusCode == http.StatusUnauthorized && frontIdentityRefusal(answer) {
+		s.front.tokens.drop(frontToken)
+	}
 	return res.StatusCode, answer, nil
+}
+
+// frontIdentityRefusal is whether a signer's 401 refuses the front's own
+// token, by its code, rather than the caller's.
+func frontIdentityRefusal(answer []byte) bool {
+	code := signerCode(answer)
+	return code == codeFrontIdentityMissing || code == codeFrontIdentityRefused
 }
 
 // maxSignerReason is how much of a signer's refusal an answer of this front
@@ -1590,11 +1657,14 @@ func signerCode(answer []byte) string {
 }
 
 // relayedCode is the code of a signer's refusal the front relays in a
-// tools/call result: one of the three a caller recovers from, "" for any
-// other answer.
+// tools/call result: one of the three a caller recovers from, or one of the
+// two that refuse the front's own identity (ADR-0075 §3), "" for any other
+// answer.
 func relayedCode(answer []byte) string {
 	switch code := signerCode(answer); code {
 	case sessionHeldElsewhereCode, sessionLeftOpenCode, descriptorSnapshotNotServedCode:
+		return code
+	case codeFrontIdentityMissing, codeFrontIdentityRefused:
 		return code
 	}
 	return ""

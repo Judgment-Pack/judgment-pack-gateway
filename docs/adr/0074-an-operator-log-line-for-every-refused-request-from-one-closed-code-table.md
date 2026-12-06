@@ -132,9 +132,11 @@ hyphenated `descriptor-snapshot-not-served`.
 | `snapshot_not_taken` | front | the signer refused the snapshot the front has in force: the two have not both taken the file |
 | `outcome_unknown` | front | the signer's answer did not arrive, or was not a seal or an acquisition |
 | `signer_refused` | front | a signer refusal relayed whose answer carries no code of this table |
-| `front_identity_missing` | signer | from 57 (ADR-0075), on `mcp.signer.listen`: the `Gateway-Front-Authorization` header absent, sent twice, empty, of another scheme or over the bound (401) |
-| `front_identity_refused` | signer | from 57 (ADR-0075), on `mcp.signer.listen`: a front token that does not verify as the front's, or fails its subject, single-audience or lifetime check (401) |
+| `front_identity_missing` | both | from 57 (ADR-0075), on `mcp.signer.listen`: the `Gateway-Front-Authorization` header absent, sent twice, empty, of another scheme or over the bound (401); the front answers it as a tool error, never the caller's challenge |
+| `front_identity_refused` | both | from 57 (ADR-0075), on `mcp.signer.listen`: a front token that does not verify as the front's, or fails its subject, single-audience or lifetime check (401); the front answers it as a tool error, never the caller's challenge, and lets its token go |
 | `front_route_not_served` | signer | from 57 (ADR-0075), on `mcp.signer.listen`: a method or path other than `POST /acquire` and `POST /seal` (404) |
+| `front_identity_unavailable` | front | from 57 (ADR-0075), with `mcp.signer`: no identity token of the front's own could be had, so nothing was forwarded (503 in the tool error) |
+| `front_dial_refused` | front | from 57 (ADR-0075), with `mcp.signer`: the name in `mcp.signer.url` resolved to a loopback or unspecified address, or to one of the front's own host, so nothing was forwarded (503 in the tool error) |
 
 A relayed signer refusal is logged at the front under the signer's code when the signer's
 answer carries one of this table, and `signer_refused` otherwise. The signer logs its own line

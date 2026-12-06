@@ -3264,13 +3264,20 @@ func loadEngineConfig(path string, account func(name string) (int, string, error
 // loadEngineConfigBytes is loadEngineConfig of the bytes data read from
 // path: the bytes a platform re-read digests are the bytes it parses.
 func loadEngineConfigBytes(path string, data []byte, account func(name string) (int, string, error)) (engineConfig, map[string]binding, error) {
+	return loadEngineConfigBytesFor(path, data, func(*engineConfig) func(string) (int, string, error) { return account })
+}
+
+// loadEngineConfigBytesFor is loadEngineConfigBytes with the account lookup
+// chosen for the configuration parsed: gateway mcp's with mcp.signer
+// answers nothing and refuses nothing (mcpAccount, ADR-0075 §5).
+func loadEngineConfigBytesFor(path string, data []byte, accountFor func(cfg *engineConfig) func(name string) (int, string, error)) (engineConfig, map[string]binding, error) {
 	cfg, err := parseEngineConfig(data)
 	if err != nil {
 		return engineConfig{}, nil, err
 	}
 	cfg.configPath, _ = filepath.Abs(path)
 	cfg.document = data
-	bindings, err := resolveEngineConfig(&cfg, account)
+	bindings, err := resolveEngineConfig(&cfg, accountFor(&cfg))
 	if err != nil {
 		return engineConfig{}, nil, err
 	}

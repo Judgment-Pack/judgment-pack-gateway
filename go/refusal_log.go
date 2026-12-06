@@ -84,6 +84,11 @@ const (
 	codeFrontIdentityMissing     = "front_identity_missing"
 	codeFrontIdentityRefused     = "front_identity_refused"
 	codeFrontRouteNotServed      = "front_route_not_served"
+	// the MCP front's own, with mcp.signer (ADR-0075 §3): no identity token
+	// of its own to be had, or the signer's address one its dialer does not
+	// connect to; either way nothing was forwarded
+	codeFrontIdentityUnavailable = "front_identity_unavailable"
+	codeFrontDialRefused         = "front_dial_refused"
 )
 
 // refusalCodeTable is the table in its order: the summary's order, and the
@@ -103,6 +108,7 @@ var refusalCodeTable = []string{
 	codeMethodNotFound, codeParamsInvalid, codeFrontFull, codeCallRateReached,
 	codeSnapshotNotTaken, codeOutcomeUnknown, codeSignerRefused,
 	codeFrontIdentityMissing, codeFrontIdentityRefused, codeFrontRouteNotServed,
+	codeFrontIdentityUnavailable, codeFrontDialRefused,
 }
 
 var refusalCodes = func() map[string]bool {
