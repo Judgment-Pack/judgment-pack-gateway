@@ -19,10 +19,12 @@ package main
 // a table but documents.
 //
 // On this kind a session's receipts are of one scope (the foreign key of
-// gateway.entries to gateway.series names both), and nothing that cites a
-// receipt (/act) is available, so no session is of mixed scopes and no
-// receipt of another scope cites one removed: what the filesystem kind's
-// command refuses cannot be here. A descriptor capture gateway connect
+// gateway.entries to gateway.series names both), so no session is of mixed
+// scopes. A citation may cross scopes in the schema -- a receipt of no
+// scope may cite a session of a scope identifier (gateway.entry_citations,
+// schema version 13) -- but the write that cites one (/act) is not served
+// on this kind, so no citation row exists yet: what the filesystem kind's
+// command refuses for a citation cannot be here today. A descriptor capture gateway connect
 // retained for a platform of the scope is among the scope's blobs and goes
 // with them (ADR-0071); a receipt carries the provenance of its own scope's
 // capture alone, since the gateway reads it from the source's scope's view.
