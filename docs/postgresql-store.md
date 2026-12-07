@@ -350,6 +350,10 @@ own session id (engine version 58, "Session labels"):
 CHECK (series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~ '^[a-z]{1,16}-[0-9a-f]{64}$'))
 ```
 
+The check admits a self-naming row of any lowercase prefix of up to 16 letters. The nonce form is
+narrower, `agent-` and 64 lowercase hexadecimal digits: the gateway writes only such rows, and its
+read refuses a self-naming row of any other prefix as an entry it did not write.
+
 No row changes, and a row from before reads as it did. The grants are unchanged. Migration 0014 is
 one-way as 0010 is: a v0.47.0 gateway refuses a database at schema version 14, by its start and
 by its `gateway store migrate` alike, and going back means restoring a backup. Stop every
@@ -1426,17 +1430,21 @@ Going back needs the same: every instance stopped and every session sealed first
 on schema version 9 passes `gateway.session_labels` over.
 
 **Nonce labels (engine version 58, schema version 14).** From engine version 58 a label of the form
-`^[a-z]{1,16}-[0-9a-f]{64}$` is its own session's id (docs/design/engine-config.md, "A nonce label
-is its session's id"). Its row's `series` is the label, which migration 0014's check admits only
-for a label of that form.
+`^agent-[0-9a-f]{64}$` is its own session's id (docs/design/engine-config.md, "A nonce label is
+its session's id"). Its row's `series` is the label, which migration 0014's check admits only for
+a self-naming label of a lowercase prefix and 64 hexadecimal digits.
 - **Before the record.** A nonce label's first use reads whether its value is a session id
   anywhere in the database: `gateway.series` of every scope, `gateway.session_labels` of every
   scope (one view per scope, under row security), the seals of the registry, and
   `gateway.removal_records`. Any of these refuses it with one answer (`session_refused`) that
-  names no scope.
+  names no scope. The registry log and `gateway.removal_records` are read whole once per
+  instance, then from where the last read stopped, by offset and by `ordinal`. The last line or
+  row read must be found again, or the whole is read again.
 - **At the record.** Where another instance records the value in another namespace between that
   read and the record, `UNIQUE (series)` refuses the insert, and the refusal is the same answer,
-  not a failure to store the label.
+  not a failure to store the label. Where the insert meets `UNIQUE (series)` because another
+  instance recorded the same value in the same namespace, the label's row now names the value,
+  and the use continues that session.
 - **Instances at 57 and 58 on one database** are admitted beside one another, since the start
   lease compares `labels` and not this. They agree: an instance at 57 answers a new nonce label
   with a minted id.

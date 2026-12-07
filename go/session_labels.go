@@ -26,8 +26,8 @@ package main
 // leaves no label, so a caller cannot grow the store's labels by calls that
 // are refused.
 //
-// From nonceLabelVersion a label of the nonce form -- a value a caller drew
-// at random, such as one that proves a receipt fresh by sending a new value
+// From nonceLabelVersion a label of the nonce form -- "agent-" and a value a
+// caller drew at random, as one that proves a receipt fresh sends a new one
 // as the session of each call -- is its session's id: the label is recorded
 // as naming itself, and the receipt carries it as its sessionId. The id is
 // one across every namespace, as every session id is: a nonce label whose
@@ -40,7 +40,6 @@ package main
 // holds it in the database (migration 0014).
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -77,11 +76,15 @@ var mintedSessionPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // of the nonce form is its own session's id (ADR-0051, amended 2026-12-06).
 const nonceLabelVersion = "58"
 
-// nonceLabelPattern is the nonce form: one to sixteen lowercase letters, a
-// hyphen, and 64 lowercase hexadecimal characters, 256 bits a caller drew at
-// random. It is of the session id form (SPEC.md §3a), and no minted id is of
-// it.
-var nonceLabelPattern = regexp.MustCompile(`^[a-z]{1,16}-[0-9a-f]{64}$`)
+// nonceLabelPattern is the nonce form: the reserved prefix "agent-" and 64
+// lowercase hexadecimal characters, 256 bits a caller drew at random for
+// one call. The prefix is reserved, not any word: a label a caller builds
+// from a word and a digest of something it holds (a file's SHA-256, say)
+// would be guessable by another scope, and is minted an id as before. It is
+// of the session id form (SPEC.md §3a), and no minted id (32 hexadecimal
+// characters, no prefix) nor the MCP front's own label ("mcp-" and 32) is
+// of it.
+var nonceLabelPattern = regexp.MustCompile(`^agent-[0-9a-f]{64}$`)
 
 // nonceIDDomain prefixes what the file name of a nonce label's entry
 // digests: the session id alone, whatever its namespace.
@@ -104,6 +107,27 @@ var errNonceTaken = errors.New("store: the session id is another label's")
 
 // nonceRefusal is the refusal of a nonce label whose value is taken: a
 // refusal of the request's session (session_refused).
+// nonceRaced is whether a refusal of a session's state, at the admission of
+// a nonce label's first use, is one of a value another request took since
+// nonceTaken read it free -- another scope's session, open, sealed, left in
+// the store or made there -- which that first use answers as nonceRefusal,
+// one sentence whatever took the value (SPEC.md §6). A refusal of anything
+// else -- a store that cannot be read, a closed gate -- is answered as it is.
+func nonceRaced(refusal, id string) bool {
+	for _, form := range []string{
+		fmt.Sprintf(refusalOtherScope, id),
+		fmt.Sprintf(refusalLeftOpen, id),
+		"session is sealed: " + id,
+		"session is sealed in the registry: " + id,
+		"session " + id + " exists in the store as something this engine did not mint; it predates this start, and an action opens a session of its own",
+	} {
+		if refusal == form {
+			return true
+		}
+	}
+	return false
+}
+
 func nonceRefusal(label string) error {
 	return ofSession(badRequest{fmt.Errorf(refusalNonceTaken, label)})
 }
@@ -581,64 +605,9 @@ func (g *gatewayService) nonceTaken(id string) (bool, error) {
 	if named, err := g.labels.nonceLabelled(id); err != nil || named {
 		return named, err
 	}
-	walk, err := g.engineWalkNow()
-	if err != nil {
-		return false, err
-	}
-	if _, sealed := walk.seals[id]; sealed {
-		return true, nil
-	}
-	records, err := g.removalRecordsNow(walk.keys)
-	if err != nil {
-		return false, err
-	}
-	if len(records.sessions[id]) > 0 {
-		return true, nil
-	}
-	for _, of := range records.artifacts {
-		for _, r := range of {
-			if r.sessionID == id {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}
-
-// engineWalkNow is the engine's walk of its registry as it stands: the
-// file at regPath, or the log the kind keeps.
-func (g *gatewayService) engineWalkNow() (*registryWalk, error) {
-	if g.kind != nil {
-		return g.kindRegistryWalk()
-	}
-	data, err := readRegistryOf(g.regPath, true)
-	if err != nil {
-		return nil, err
-	}
-	return engineWalk(data, g.ownHeld())
-}
-
-// removalRecordsNow is the store's removal records as they stand, held to
-// keys: the removal file beside the store, or the PostgreSQL kind's
-// gateway.removal_records, read through the view of no scope.
-func (g *gatewayService) removalRecordsNow(keys []reachedKey) (*removalRecords, error) {
-	if pg, onKind := g.kind.(*pgKind); onKind {
-		var file []byte
-		err := pg.ofNoScope().transact(pgRead, func(tx pgTx) error {
-			var err error
-			file, _, err = pgRemovalFile(tx)
-			return err
-		})
-		if err != nil {
-			return nil, pgFailure("removal-records", false, err)
-		}
-		set, _, err := scanRecords(bytes.NewReader(file), keys)
-		return set, err
-	}
-	if g.kind != nil {
-		return nil, errors.New("the store's kind keeps no removal records this gateway reads")
-	}
-	return loadRecords(g.storeRoot, keys)
+	// the registry's seals and the removal records, read past where the
+	// last first use read them (nonceNamed)
+	return g.nonceRecorded(id)
 }
 
 // sessionTaken is whether a minted id is a session already: one this

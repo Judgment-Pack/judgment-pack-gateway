@@ -4104,10 +4104,10 @@ name: `mcp.sealTool is a version-57 member; engineVersion 56 has no mcp.sealTool
 Version 58 (`nonceLabelVersion` in `go/session_labels.go`) adds no member. It changes one thing
 about labels
 ([ADR-0051, amended 2026-12-06](../adr/0051-a-session-name-is-a-label-in-its-scope-mapped-to-a-minted-session-id.md)):
-a label of the **nonce form**, `^[a-z]{1,16}-[0-9a-f]{64}$`, is its own session's id. A caller
-can prove a receipt fresh with a random session value, as the agent library does: it sends
-`agent-` and 64 lowercase hexadecimal digits, and requires the receipt's `sessionId` to be that
-value at `callIndex` 0. At version 58 it is.
+a label of the **nonce form**, `^agent-[0-9a-f]{64}$`, is its own session's id. A caller can
+prove a receipt fresh with a random session value, as the agent library does: it sends `agent-`
+and 64 lowercase hexadecimal digits, and requires the receipt's `sessionId` to be that value at
+`callIndex` 0. At version 58 it is.
 
 - **The first use.** In its namespace, no id is minted for a nonce label. The receipt's
   `sessionId` is the label, signed as before, and the next call continues the session at
@@ -4115,9 +4115,17 @@ value at `callIndex` 0. At version 58 it is.
   reads it in the namespace of none, and `cites[].sessionId` stays an id. The MCP front answers a
   `_meta` session of the form with the envelope's `session` and the receipt's `sessionId` both
   equal to the value. The `Gateway-Session` header may name the value on the first call.
-- **Every other label** is minted an id as before, the MCP front's own (`mcp-` and 32
-  hexadecimal digits) among them. So is a near miss: a capital, 63 or 65 digits, a prefix of 17
-  letters, or no hyphen.
+- **The prefix is reserved.** Only `agent-` makes the form, the prefix of a value drawn at random
+  for one call. Callers already build labels deterministically from a word and a digest, for
+  example `doc-` and the SHA-256 of a file. Under a wider form such a label would become a public
+  id, and another scope that can compute it could learn whether it is in use or use it first.
+  A label of the reserved form that is not random still gets that exposure.
+- **Every other label** is minted an id as before:
+  - a word and a digest (`doc-` and 64 digits), or any prefix other than `agent-`;
+  - the MCP front's own (`mcp-` and 32 hexadecimal digits);
+  - a near miss: a capital, 63 or 65 digits, or no hyphen.
+
+  No minted id (32 hexadecimal digits, no prefix) is of the form.
 - **One id across the store.** A nonce label's first use in a namespace is refused when its
   value is already a session id of the store:
   - a session this process holds;
@@ -4132,6 +4140,14 @@ value at `callIndex` 0. At version 58 it is.
   It never says sealed, removed or open, and never names a scope. Nothing is run, and no label
   is recorded. The one bit it answers is about a value the caller already holds, as ADR-0051's
   amendment sets out.
+
+  The same bytes answer a value another request takes between this read and the call's
+  admission, another scope's session made or sealed in that moment. Two first uses of one value
+  in one namespace on two PostgreSQL instances agree on the row, as two uses of any label do.
+- **What the read costs.** The registry and the removal records are read whole by the first
+  first use after a start. After that, each first use reads only the lines appended since the last
+  read. The last line read must be found again at its place, or the log is read whole again, so
+  an append by another process is seen and a replaced log is reread.
 - **Where it is kept.** On the filesystem kind a nonce label's entry is
   `<store>/labels/<hex>.json`, where `<hex>` is the SHA-256 over
   `"judgment-pack-gateway/session-id/1:" + id`, the id alone. It is written exclusively, so two
@@ -4147,6 +4163,10 @@ value at `callIndex` 0. At version 58 it is.
   label.
 
 **Upgrading.**
+- **Labels of the reserved form that are not random.** A deployment whose callers send `agent-`
+  and 64 hexadecimal digits that are not drawn at random for each call changes them before
+  raising `engineVersion` to 58. At 58 they would become session ids that another scope that can
+  compute them could probe or take first.
 - **The filesystem kind.** Raise `engineVersion` to `"58"`; nothing else changes.
 - **The PostgreSQL kind.** Stop every instance, back the database up, and run
   `gateway store migrate`, which applies migration 0014 (schema version 14). Then start the

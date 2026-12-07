@@ -91,8 +91,18 @@ func (l pgLabels) recordLabel(scope, label, id string) (string, error) {
 		return err
 	})
 	if err != nil && nonceEntry(label, id) && pgCode(err) == pgUniqueViolation && pgConstraint(err) == "session_labels_series_key" {
-		// the id is recorded for a label of another namespace, which this
-		// scope's view does not read: the table's UNIQUE series says so
+		// the id is recorded already: by this namespace's label, where two
+		// first uses of the value raced and the other's row committed while
+		// this insert waited -- the label names it now, and this use
+		// continues the session, as the label's other use does -- or by a
+		// label of another namespace, which this scope's view does not read
+		again, readErr := l.labelSession(scope, label)
+		if readErr != nil {
+			return "", readErr
+		}
+		if again == id {
+			return id, nil
+		}
 		return "", errNonceTaken
 	}
 	if err != nil {

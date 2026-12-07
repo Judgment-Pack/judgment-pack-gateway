@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,7 @@ import (
 
 // fixedNonce is a value of the nonce form, the same in every store a test
 // makes, so the answers to it can be compared byte for byte.
-var fixedNonce = "probe-" + strings.Repeat("5e", 32)
+var fixedNonce = "agent-" + strings.Repeat("5e", 32)
 
 // freshNonce is a value of the nonce form drawn at random, as a caller that
 // proves a receipt fresh draws one for each call.
@@ -100,6 +101,13 @@ func TestANonceLabelIsItsOwnSessionIDFromVersion58(t *testing.T) {
 		"agentagentagentag-" + strings.Repeat("ab", 32), // a prefix of 17
 		"agent." + strings.Repeat("ab", 32),             // no hyphen
 		"-" + strings.Repeat("ab", 32),                  // no prefix
+		// a word and a digest a caller builds, which another scope could
+		// build too: only the reserved prefix is the nonce form
+		"doc-" + hex.EncodeToString(sha256Of("a file's bytes")),
+		"probe-" + strings.Repeat("ab", 32),
+		"agents-" + strings.Repeat("ab", 32), // another prefix
+		"agent-" + strings.Repeat("ab", 33),  // 66 digits
+		strings.Repeat("ab", 16),             // a label of the minted form
 	}
 	for _, near := range nearForms {
 		if id, _ := acquireAny(t, server, near, "a", testScope); !mintedSessionPattern.MatchString(id) {
@@ -195,7 +203,7 @@ func TestANonceLabelWhoseValueIsTakenIsRefusedWithOneAnswer(t *testing.T) {
 		}},
 		{"a removal record alone", func(t *testing.T, g *gatewayService, server *httptest.Server) {
 			namedBeforeLabels(t, g, server, "donor-1", true)
-			walk, err := g.engineWalkNow()
+			walk, err := engineWalk([]byte(readFile(t, g.regPath)), g.ownHeld())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -408,6 +416,21 @@ func TestActUnderANonceLabel(t *testing.T) {
 	if got := fmt.Sprint(acted["receipt"].(map[string]any)["sessionId"], "/", acted["receipt"].(map[string]any)["callIndex"]); got != n+"/1" {
 		t.Fatalf("the action receipt is at %s, not %s/1", got, n)
 	}
+	// an action under a new value that another request takes, as another
+	// scope's session, between the read and the admission: answered as the
+	// read answers a value taken
+	raced := freshNonce(t)
+	service.beforeAdmit = func() {
+		service.mu.Lock()
+		service.sessions[raced] = &sessionState{scope: "another"}
+		service.mu.Unlock()
+	}
+	body = `{"session":"` + raced + `","platform":"boards","tool":"update","arguments":{"id":43},` +
+		`"decision":{"recordDigest":"sha256:` + hexOf([]byte(line)) + `","packDigest":"sha256:` + strings.Repeat("b", 64) + `"},"cites":[` + cite + `]}`
+	code, refused := authed(t, server, "/act", body, token)
+	if code != http.StatusBadRequest || refused["error"] != fmt.Sprintf(refusalNonceTaken, raced) || refused["refusedAt"] != "session" {
+		t.Fatalf("an action whose value was taken after its read: %d %v", code, refused)
+	}
 }
 
 // remove-scope takes a nonce label's entry with its session; the value,
@@ -444,5 +467,91 @@ func TestANonceLabelAfterRemoveScope(t *testing.T) {
 		if code != http.StatusBadRequest || !bytes.Contains(raw, []byte(want)) {
 			t.Fatalf("the removed value in %q: %d %s", tc.scope, code, raw)
 		}
+	}
+}
+
+func sha256Of(s string) []byte {
+	sum := sha256.Sum256([]byte(s))
+	return sum[:]
+}
+
+// A nonce label's first use whose value another request takes between the
+// read that found it free and the admission -- another scope's session made
+// in that moment, or a session of its own namespace sealed in it -- is
+// answered as the read answers a value taken: the same bytes.
+func TestANonceValueTakenAfterItsReadIsAnsweredTheSame(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state *sessionState
+	}{
+		{"another scope's session", &sessionState{scope: testScope}},
+		{"a session sealed", &sessionState{scope: otherScope, sealed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, server, _ := nonceStore(t)
+			n := fixedNonce
+			g.beforeReadAdmit = func() {
+				g.mu.Lock()
+				g.sessions[n] = tc.state
+				g.mu.Unlock()
+			}
+			code, raw := postRawWith(t, server, "/acquire", acquireBody(t, n, "b", otherScope), "")
+			want := `{"code":"session_refused","error":"` + fmt.Sprintf(refusalNonceTaken, n) + `"}`
+			if code != http.StatusBadRequest || strings.TrimSpace(string(raw)) != want {
+				t.Fatalf("a value taken after its read: %d %s", code, raw)
+			}
+		})
+	}
+}
+
+// The registry and the removal records are read whole once: a later first
+// use reads what was appended since, and still finds a seal made since and
+// a record appended since; a removal file not the one read is read whole
+// again, and answers by what it holds now.
+func TestANonceLabelsFirstUseReadsTheRegistryOnceWhole(t *testing.T) {
+	g, server, _ := nonceStore(t)
+	if taken, err := g.nonceTaken(freshNonce(t)); err != nil || taken {
+		t.Fatalf("the first read: %v %v", taken, err)
+	}
+	wholes := g.nonceNamed.wholeReads
+	if wholes != 2 {
+		t.Fatalf("the first use read %d logs whole, not the registry and the removal records", wholes)
+	}
+	if taken, err := g.nonceTaken(freshNonce(t)); err != nil || taken || g.nonceNamed.wholeReads != wholes {
+		t.Fatalf("a second first use: %v %v, %d whole reads", taken, err, g.nonceNamed.wholeReads)
+	}
+	sealed := freshNonce(t)
+	namedBeforeLabels(t, g, server, sealed, true)
+	if named, err := g.nonceRecorded(sealed); err != nil || !named || g.nonceNamed.wholeReads != wholes {
+		t.Fatalf("a seal made since: %v %v, %d whole reads", named, err, g.nonceNamed.wholeReads)
+	}
+	removals := filepath.Join(g.storeRoot, removalsFile)
+	appendLine := func(line string) {
+		t.Helper()
+		f, err := os.OpenFile(removals, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(line + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded := freshNonce(t)
+	appendLine(`{"kind":"session-removal","sessionId":"` + recorded + `"}`)
+	if named, err := g.nonceRecorded(recorded); err != nil || !named || g.nonceNamed.wholeReads != wholes {
+		t.Fatalf("a record appended since: %v %v, %d whole reads", named, err, g.nonceNamed.wholeReads)
+	}
+	// a file not the one read, longer than it: read whole, answered by what
+	// it holds
+	replaced := freshNonce(t)
+	if err := os.WriteFile(removals, []byte(`{"kind":"session-removal","note":"`+strings.Repeat("x", 40)+`","sessionId":"`+replaced+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if named, err := g.nonceRecorded(replaced); err != nil || !named || g.nonceNamed.wholeReads != wholes+1 {
+		t.Fatalf("a removal file replaced: %v %v, %d whole reads", named, err, g.nonceNamed.wholeReads)
+	}
+	if named, err := g.nonceRecorded(recorded); err != nil || named {
+		t.Fatalf("a record the file no longer holds: %v %v", named, err)
 	}
 }

@@ -253,8 +253,8 @@ import (
 // front's hop where it crosses hosts in plain HTTP (ADR-0075). An earlier
 // version refuses the member by name, and serves as before. Version 58
 // (nonceLabelVersion; session_labels.go) adds no member: a session label of
-// the nonce form, a short prefix of lowercase letters, a hyphen and 64
-// lowercase hexadecimal characters, is its own session's id, which the
+// the nonce form, "agent-" and 64 lowercase hexadecimal characters, the
+// prefix reserved for a random value of each call, is its own session's id, which the
 // receipt carries, where the gateway minted one before; its first use is
 // refused where the value is a session id the store holds or names already
 // (ADR-0051, amended 2026-12-06). An earlier version mints an id for such a

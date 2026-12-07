@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -85,6 +86,58 @@ func TestAPostgresANonceLabelIsItsOwnSessionIDAndOneAcrossNamespaces(t *testing.
 	}
 	if id, err := started.service.labels.labelSession("scope-a", m); err != nil || id != m {
 		t.Fatalf("scope-a's value read: %q %v", id, err)
+	}
+	// a removal record another process appends while the instance serves
+	// (gateway store retain runs beside it) is read past the cursor: the
+	// rows read before are not read again
+	if named, err := started.service.nonceRecorded(freshNonce(t)); err != nil || named {
+		t.Fatalf("a value nothing names: %v %v", named, err)
+	}
+	wholes := started.service.nonceNamed.wholeReads
+	removed := freshNonce(t)
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.removal_records (scope, ordinal, line) VALUES ('none', 0, $1)`, []byte(`{"kind":"session-removal","sessionId":"`+removed+`"}`))
+	if named, err := started.service.nonceRecorded(removed); err != nil || !named || started.service.nonceNamed.wholeReads != wholes {
+		t.Fatalf("a removal record appended since: %v %v, %d whole reads after %d", named, err, started.service.nonceNamed.wholeReads, wholes)
+	}
+}
+
+// Two first uses of one nonce value in one namespace, racing on this kind,
+// agree on the row as two uses of any label do: every record answers the
+// value, whichever committed first -- a UNIQUE series violation of a row
+// of the same namespace naming the same value is the label's other use,
+// not another namespace's.
+func TestAPostgresTwoFirstUsesOfANonceInOneScopeAgree(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kind, err := openPgKind(pgOptions{dsn: db.runtime, connections: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(kind.close)
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	labels := pgLabels{k: kind}
+	for round := 0; round < 16; round++ {
+		n := freshNonce(t)
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got, err := labels.recordLabel("scope-a", n, n)
+				if err == nil && got != n {
+					err = fmt.Errorf("recorded %q", got)
+				}
+				errs <- err
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
 	}
 }
 

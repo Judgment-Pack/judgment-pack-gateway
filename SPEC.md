@@ -1471,12 +1471,21 @@ not read `labels/`: it passes the directory over, and a store holding it verifie
 the same store without it.
 
 **Nonce labels.** From engine configuration version 58 (ADR-0051, amended 2026-12-06), a label of
-the form `^[a-z]{1,16}-[0-9a-f]{64}$` is its own session's id. No id is minted on its first use,
-and the receipt's `sessionId` is the label. The id is of the flat-token form above, so a verifier
-reads it as any other. Session ids stay unique across the store. So a nonce label's first use in
-a namespace is refused, `400` with code `session_refused`, when its value is already a session id
-of the store: a session of any scope, a label of any namespace, a seal in the registry, or a
-removal record. The answer is the same bytes whichever of these holds it. The filesystem kind
+the form `^agent-[0-9a-f]{64}$` is its own session's id. No id is minted on its first use, and the
+receipt's `sessionId` is the label.
+- **The prefix is reserved** for a value drawn at random for one call. A label of the form that is
+  not random is still the session id: it reaches the registry, and a scope that can compute it can
+  learn whether it is in use, or use it first.
+- **Every other label** is minted an id as above, among them a word and a digest a caller builds
+  (`doc-` and a SHA-256, say). No minted id, and no label of the MCP front's own (`mcp-` and 32
+  hexadecimal characters), is of the form.
+
+The id is of the flat-token form above, so a verifier reads it as any other. Session ids stay
+unique across the store. So a nonce label's first use in a namespace is refused, `400` with code
+`session_refused`, when its value is already a session id of the store: a session of any scope, a
+label of any namespace, a seal in the registry, or a removal record. The answer is the same bytes
+whichever of these holds it, and also when another request takes the value between that read and
+the call's admission. The filesystem kind
 keeps such a label at `<root>/labels/<hex>.json`, where `<hex>` is the lowercase hexadecimal
 SHA-256 over `"judgment-pack-gateway/session-id/1:" + <id>`, the name of the id alone, holding the
 same `canon({"label", "scope", "sessionId"})` and a line feed, with `sessionId` equal to `label`.
@@ -2817,7 +2826,8 @@ Below that version `session` is the session id, as described above. From engine 
 version 58 a nonce label (§3a) is its session's id on all three routes. Its first use in a
 namespace, where the value is already a session id of the store in any scope, is refused `400`
 `{"code": "session_refused", "error": "session <label>: a label of this form is its session's id, and this value is already a session id of the store, so it cannot name a new session; nothing was run: send the call again with a new random value"}`.
-That sentence is the same whatever holds the value, and nothing is run. This is the one answer of
+That sentence is the same whatever holds the value, and also when the value is taken between the
+read and the admission. Nothing is run. This is the one answer of
 these routes that depends on what is outside the caller's namespace. It answers one bit, about a
 value the caller already holds.
 
