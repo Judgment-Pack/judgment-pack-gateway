@@ -396,6 +396,11 @@ type gatewayService struct {
 	// label in its scope's namespace. nil before that version, and the name
 	// a request sends is then the session id, as it always was.
 	labels labelKeeper
+	// nonceLabels is whether a label of the nonce form is its own
+	// session's id (nonceLabelVersion, ADR-0051 amended 2026-12-06): false
+	// before that version, and such a label is then minted an id as any is
+	// (session_labels.go).
+	nonceLabels bool
 	// mintID, when a test sets it, mints a label's session id in place of
 	// mintSessionID, so a test can hand it an id that is taken
 	mintID func() (string, error)
@@ -1658,7 +1663,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// the caller's reach holds the source's scope and the label is looked up
 	// in that scope's namespace alone, and before the registry, the
 	// admission, the series' claim, a label's record or the source. A label
-	// minted here names an id no header can, and is refused so.
+	// minted here names an id no header can, and is refused so; a nonce
+	// label's first call (nonceLabelVersion) has its value for its id, and
+	// a header naming that value is held to it.
 	if err := sessionHeaderHeld(named, sessionID); err != nil {
 		return nil, ofSession(badRequest{err})
 	}

@@ -25,8 +25,22 @@ package main
 // sealed, the reservation refused, the delegation or its grant refused --
 // leaves no label, so a caller cannot grow the store's labels by calls that
 // are refused.
+//
+// From nonceLabelVersion a label of the nonce form -- a value a caller drew
+// at random, such as one that proves a receipt fresh by sending a new value
+// as the session of each call -- is its session's id: the label is recorded
+// as naming itself, and the receipt carries it as its sessionId. The id is
+// one across every namespace, as every session id is: a nonce label whose
+// first use in a namespace finds the value a session of the store already
+// -- held, holding anything, named by a label of any namespace, by a seal in
+// the registry or by a removal record -- is refused, with one sentence that
+// says none of which (refusalNonceTaken). The filesystem kind keeps such a
+// label's file under a name of the id alone (nonceFileName), so one file
+// holds the id for every namespace, as the PostgreSQL kind's UNIQUE series
+// holds it in the database (migration 0014).
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,10 +73,53 @@ const labelFileLimit = 4096
 // (SPEC.md §3a).
 var mintedSessionPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+// nonceLabelVersion is the engine configuration version from which a label
+// of the nonce form is its own session's id (ADR-0051, amended 2026-12-06).
+const nonceLabelVersion = "58"
+
+// nonceLabelPattern is the nonce form: one to sixteen lowercase letters, a
+// hyphen, and 64 lowercase hexadecimal characters, 256 bits a caller drew at
+// random. It is of the session id form (SPEC.md §3a), and no minted id is of
+// it.
+var nonceLabelPattern = regexp.MustCompile(`^[a-z]{1,16}-[0-9a-f]{64}$`)
+
+// nonceIDDomain prefixes what the file name of a nonce label's entry
+// digests: the session id alone, whatever its namespace.
+const nonceIDDomain = "judgment-pack-gateway/session-id/1:"
+
 const (
 	refusalLabelUnread   = "session %s: its label could not be read in the store, so which session it names is not known; it is refused rather than taken for unused"
 	refusalLabelUnstored = "session %s: its label could not be recorded in the store, and nothing was run"
+	// refusalNonceTaken is a nonce label's first use in its namespace where
+	// the value is a session id the store holds or names already. It is one
+	// sentence whatever names the id -- a session of any scope, sealed,
+	// removed or open, or another namespace's label -- so it says nothing of
+	// which, nor of any scope.
+	refusalNonceTaken = "session %s: a label of this form is its session's id, and this value is already a session id of the store, so it cannot name a new session; nothing was run: send the call again with a new random value"
 )
+
+// errNonceTaken is a nonce label's record refused because its id is
+// recorded for a label of another namespace.
+var errNonceTaken = errors.New("store: the session id is another label's")
+
+// nonceRefusal is the refusal of a nonce label whose value is taken: a
+// refusal of the request's session (session_refused).
+func nonceRefusal(label string) error {
+	return ofSession(badRequest{fmt.Errorf(refusalNonceTaken, label)})
+}
+
+// nonceEntry is whether a label's entry names the label itself, of the
+// nonce form, as its session id.
+func nonceEntry(label, id string) bool {
+	return id == label && nonceLabelPattern.MatchString(id)
+}
+
+// labelEntryID is whether a label's entry may name id: an id the gateway
+// minted, or the label itself, of the nonce form. A store a gateway wrote
+// at nonceLabelVersion is read so at every version.
+func labelEntryID(label, id string) bool {
+	return mintedSessionPattern.MatchString(id) || nonceEntry(label, id)
+}
 
 // labelKeeper keeps a store's labels. scope is a scope identifier, "" for
 // none.
@@ -83,6 +140,10 @@ type labelKeeper interface {
 	// another namespace's label names; on the filesystem kind no read
 	// (fsLabels.idLabelled).
 	idLabelled(scope, id string) (bool, error)
+	// nonceLabelled is whether a label of any namespace names id, a
+	// session id of the nonce form: the one entry that holds the id on the
+	// filesystem kind, each namespace's rows on the PostgreSQL kind.
+	nonceLabelled(id string) (bool, error)
 }
 
 // labelEntry is one label as the store keeps it; file is its name in
@@ -118,6 +179,23 @@ func labelFileName(scope, label string) string {
 	return hex.EncodeToString(sum[:]) + ".json"
 }
 
+// nonceFileName is the name of the file that holds the entry of a nonce
+// label naming id, in whichever namespace: one name for the id, so a second
+// namespace's record of it finds the first's (fsLabels.recordLabel).
+func nonceFileName(id string) string {
+	sum := sha256.Sum256([]byte(nonceIDDomain + id))
+	return hex.EncodeToString(sum[:]) + ".json"
+}
+
+// entryFileName is the name of the file that holds label's entry naming id
+// in scope's namespace.
+func entryFileName(scope, label, id string) string {
+	if nonceEntry(label, id) {
+		return nonceFileName(id)
+	}
+	return labelFileName(scope, label)
+}
+
 // labelFileBytes is what label's file holds: the canonical {label, scope,
 // sessionId}, newline-terminated.
 func labelFileBytes(scope, label, id string) []byte {
@@ -130,8 +208,8 @@ func labelFileBytes(scope, label, id string) []byte {
 
 // readLabelFile is the entry a label's file holds, held to its form: its
 // bytes the canonical entry of a label of the session id form, a scope
-// identifier or null, and a minted session id, and its name the one that
-// label and scope give. Anything else is an error: the gateway alone writes
+// identifier or null, and a minted session id or the label itself of the
+// nonce form, and its name the one that label, scope and id give. Anything else is an error: the gateway alone writes
 // these files.
 func readLabelFile(name string, data []byte) (labelEntry, error) {
 	bad := fmt.Errorf("label file %s does not hold a label of this gateway's form", name)
@@ -146,7 +224,7 @@ func readLabelFile(name string, data []byte) (labelEntry, error) {
 	label, labelOK := memberString(obj, "label")
 	id, idOK := memberString(obj, "sessionId")
 	scopeValue, present := obj.get("scope")
-	if !labelOK || !idOK || !present || requireSession(label) != nil || !mintedSessionPattern.MatchString(id) {
+	if !labelOK || !idOK || !present || requireSession(label) != nil || !labelEntryID(label, id) {
 		return labelEntry{}, bad
 	}
 	scope := ""
@@ -160,7 +238,7 @@ func readLabelFile(name string, data []byte) (labelEntry, error) {
 	default:
 		return labelEntry{}, bad
 	}
-	if string(data) != string(labelFileBytes(scope, label, id)) || name != labelFileName(scope, label) {
+	if string(data) != string(labelFileBytes(scope, label, id)) || name != entryFileName(scope, label, id) {
 		return labelEntry{}, bad
 	}
 	return labelEntry{file: name, label: label, scope: scope, sessionID: id}, nil
@@ -192,6 +270,31 @@ func (l fsLabels) held() (bool, error) {
 	return true, nil
 }
 
+// entryNamed is the entry of the file name in labels/, and whether one is
+// there.
+func (l fsLabels) entryNamed(name string) (labelEntry, bool, error) {
+	path := filepath.Join(l.dir(), name)
+	if _, err := os.Lstat(path); err != nil {
+		if absent(err) {
+			return labelEntry{}, false, nil
+		}
+		return labelEntry{}, false, err
+	}
+	data, err := readBounded(path, labelFileLimit)
+	if err != nil {
+		return labelEntry{}, false, err
+	}
+	entry, err := readLabelFile(name, data)
+	if err != nil {
+		return labelEntry{}, false, err
+	}
+	return entry, true, nil
+}
+
+// labelSession reads label's file in scope's namespace and, where there is
+// none and the label is of the nonce form, the entry that holds it as an
+// id (nonceFileName): its session where that entry is of scope's
+// namespace, and none here where it is of another's.
 func (l fsLabels) labelSession(scope, label string) (string, error) {
 	if l.looked != nil {
 		l.looked(scope, label)
@@ -200,20 +303,25 @@ func (l fsLabels) labelSession(scope, label string) (string, error) {
 		return "", err
 	}
 	name := labelFileName(scope, label)
-	path := filepath.Join(l.dir(), name)
-	if _, err := os.Lstat(path); err != nil {
-		if absent(err) {
+	entry, found, err := l.entryNamed(name)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if !nonceLabelPattern.MatchString(label) {
 			return "", nil
 		}
-		return "", err
-	}
-	data, err := readBounded(path, labelFileLimit)
-	if err != nil {
-		return "", err
-	}
-	entry, err := readLabelFile(name, data)
-	if err != nil {
-		return "", err
+		name = nonceFileName(label)
+		if entry, found, err = l.entryNamed(name); err != nil || !found {
+			return "", err
+		}
+		if entry.label != label {
+			return "", fmt.Errorf("label file %s names another label", name)
+		}
+		if entry.scope != scope {
+			return "", nil
+		}
+		return entry.sessionID, nil
 	}
 	if entry.label != label || entry.scope != scope {
 		return "", fmt.Errorf("label file %s names another label", name)
@@ -236,8 +344,22 @@ func (l fsLabels) recordLabel(scope, label, id string) (string, error) {
 		syncDir(l.root)
 	}
 	// exclusively: a name already there is another request's label, whose
-	// id is the one the label names
-	err = fsWriteFile(filepath.Join(l.dir(), labelFileName(scope, label)), labelFileBytes(scope, label, id), true)
+	// id is the one the label names; for a nonce label, the id's one entry,
+	// which another namespace's label holds where it is not of this one
+	name := entryFileName(scope, label, id)
+	err = fsWriteFile(filepath.Join(l.dir(), name), labelFileBytes(scope, label, id), true)
+	if faultOf(err) == faultTaken && nonceEntry(label, id) {
+		entry, found, err := l.entryNamed(name)
+		switch {
+		case err != nil:
+			return "", err
+		case !found:
+			return "", errors.New("a label taken is not there")
+		case entry.label != label || entry.scope != scope:
+			return "", errNonceTaken
+		}
+		return entry.sessionID, nil
+	}
 	if faultOf(err) == faultTaken {
 		recorded, err := l.labelSession(scope, label)
 		if err == nil && recorded == "" {
@@ -314,6 +436,16 @@ func (l fsLabels) labelsOf(scope string) ([]labelEntry, error) {
 // 2⁻¹²⁸ (ADR-0051, decision 1). PostgreSQL's UNIQUE series refuses it.
 func (l fsLabels) idLabelled(_, _ string) (bool, error) { return false, nil }
 
+// nonceLabelled on the filesystem kind reads the one entry that holds a
+// nonce id, in whichever namespace (nonceFileName).
+func (l fsLabels) nonceLabelled(id string) (bool, error) {
+	if held, err := l.held(); err != nil || !held {
+		return false, err
+	}
+	_, found, err := l.entryNamed(nonceFileName(id))
+	return found, err
+}
+
 // removeLabelFiles removes the named files of labels/ and syncs it: the
 // labels of sessions a removal's records, already durable, name.
 func removeLabelFiles(storeRoot string, files []string) error {
@@ -356,6 +488,11 @@ func labelFilesOf(keeper labelKeeper, scope string, sessions []string) ([]string
 // label names already. The
 // caller records a minted id (recordMinted) before the session's first
 // receipt, and an acquisition only once it is admitted.
+//
+// From nonceLabelVersion a label of the nonce form that names none there is
+// its own session's id, and minted true, where the value is no session id
+// the store holds or names already (nonceTaken); where it is one, the
+// label is refused with refusalNonceTaken, whatever names it.
 func (g *gatewayService) labelledSession(label, scope string) (string, bool, error) {
 	id, err := g.labels.labelSession(scope, label)
 	if err != nil {
@@ -363,6 +500,16 @@ func (g *gatewayService) labelledSession(label, scope string) (string, bool, err
 	}
 	if id != "" {
 		return id, false, nil
+	}
+	if g.nonceLabels && nonceLabelPattern.MatchString(label) {
+		taken, err := g.nonceTaken(label)
+		if err != nil {
+			return "", false, fmt.Errorf(refusalLabelUnread, label)
+		}
+		if taken {
+			return "", false, nonceRefusal(label)
+		}
+		return label, true, nil
 	}
 	for attempt := 0; attempt < 4; attempt++ {
 		mint := mintSessionID
@@ -387,13 +534,111 @@ func (g *gatewayService) labelledSession(label, scope string) (string, bool, err
 
 // recordMinted records id, minted by labelledSession, for label in scope's
 // namespace, and is the id the label names: id, or the one another request
-// or another instance recorded for it first.
+// or another instance recorded for it first. A nonce label whose id another
+// namespace's label recorded first is refused as one whose value is taken.
 func (g *gatewayService) recordMinted(label, scope, id string) (string, error) {
 	recorded, err := g.labels.recordLabel(scope, label, id)
+	if errors.Is(err, errNonceTaken) {
+		return "", nonceRefusal(label)
+	}
 	if err != nil {
 		return "", fmt.Errorf(refusalLabelUnstored, label)
 	}
 	return recorded, nil
+}
+
+// nonceTaken is whether id, a nonce label's value, is a session id the
+// store holds or names already, anywhere: a session this process holds; a
+// session the store holds anything of, of any scope; one a label of any
+// namespace names; one a seal in the registry names; or one a removal
+// record names. Anything that cannot be read is an error, never taken for
+// free. The PostgreSQL kind's UNIQUE series refuses, at the record, a label
+// another instance records between this read and it (recordMinted).
+func (g *gatewayService) nonceTaken(id string) (bool, error) {
+	g.mu.Lock()
+	_, held := g.sessions[id]
+	g.mu.Unlock()
+	if held {
+		return true, nil
+	}
+	switch {
+	case g.keeper != nil:
+		held, _, _, err := g.keeper.seriesHeld(id, "")
+		if err != nil || held {
+			return held, err
+		}
+	case g.kind != nil:
+		if _, err := g.store.receipts.listEntries(id); faultOf(err) != faultAbsent {
+			return true, nil
+		}
+	default:
+		if _, err := os.Lstat(filepath.Join(g.storeRoot, "receipts", id)); err == nil {
+			return true, nil
+		} else if !absent(err) {
+			return false, err
+		}
+	}
+	if named, err := g.labels.nonceLabelled(id); err != nil || named {
+		return named, err
+	}
+	walk, err := g.engineWalkNow()
+	if err != nil {
+		return false, err
+	}
+	if _, sealed := walk.seals[id]; sealed {
+		return true, nil
+	}
+	records, err := g.removalRecordsNow(walk.keys)
+	if err != nil {
+		return false, err
+	}
+	if len(records.sessions[id]) > 0 {
+		return true, nil
+	}
+	for _, of := range records.artifacts {
+		for _, r := range of {
+			if r.sessionID == id {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// engineWalkNow is the engine's walk of its registry as it stands: the
+// file at regPath, or the log the kind keeps.
+func (g *gatewayService) engineWalkNow() (*registryWalk, error) {
+	if g.kind != nil {
+		return g.kindRegistryWalk()
+	}
+	data, err := readRegistryOf(g.regPath, true)
+	if err != nil {
+		return nil, err
+	}
+	return engineWalk(data, g.ownHeld())
+}
+
+// removalRecordsNow is the store's removal records as they stand, held to
+// keys: the removal file beside the store, or the PostgreSQL kind's
+// gateway.removal_records, read through the view of no scope.
+func (g *gatewayService) removalRecordsNow(keys []reachedKey) (*removalRecords, error) {
+	if pg, onKind := g.kind.(*pgKind); onKind {
+		var file []byte
+		err := pg.ofNoScope().transact(pgRead, func(tx pgTx) error {
+			var err error
+			file, _, err = pgRemovalFile(tx)
+			return err
+		})
+		if err != nil {
+			return nil, pgFailure("removal-records", false, err)
+		}
+		set, _, err := scanRecords(bytes.NewReader(file), keys)
+		return set, err
+	}
+	if g.kind != nil {
+		return nil, errors.New("the store's kind keeps no removal records this gateway reads")
+	}
+	return loadRecords(g.storeRoot, keys)
 }
 
 // sessionTaken is whether a minted id is a session already: one this

@@ -98,7 +98,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	}
 	// the header's session is the body's (ADR-0066): from labelsVersion, the
 	// id the label names in the namespace of none, before the session's state
-	// is read; a label minted here names an id no header can
+	// is read; a label minted here names an id no header can, and a nonce
+	// label's (nonceLabelVersion) id is its value
 	if err := sessionHeaderHeld(keyMembers.sessionHeader, sessionID); err != nil {
 		return nil, actRefusal{"session", err.Error()}
 	}

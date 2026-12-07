@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 13 (below) is the last of this release.
+0010. Schema version 14 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -341,6 +341,20 @@ run-time login may read and insert their rows and never change or delete one ("W
 login may do"). Migration 0013 is one-way as 0010 is: a v0.45.0 gateway refuses a database at
 schema version 13. Stop every instance and back the database up, then run `gateway store migrate`
 once before the instances of this release start.
+
+Schema version 14 (migration 0014, [ADR-0051, amended 2026-12-06](adr/0051-a-session-name-is-a-label-in-its-scope-mapped-to-a-minted-session-id.md))
+widens the check on `gateway.session_labels.series` so that a row may name a nonce label as its
+own session id (engine version 58, "Session labels"):
+
+```sql
+CHECK (series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~ '^[a-z]{1,16}-[0-9a-f]{64}$'))
+```
+
+No row changes, and a row from before reads as it did. The grants are unchanged. Migration 0014 is
+one-way as 0010 is: a v0.47.0 gateway refuses a database at schema version 14, by its start and
+by its `gateway store migrate` alike, and going back means restoring a backup. Stop every
+instance and back the database up, then run `gateway store migrate` once before the instances of
+this release start.
 
 ## One instance per database
 
@@ -1368,7 +1382,8 @@ labels"; ADR-0051). On this kind a label is a row of `gateway.session_labels` (m
 
 - **The table.** `scope` (as `gateway.series` holds it: `none`, or `scope:` and the identifier),
   `label` (of the session id form) and `series` (the minted id, 32 lowercase hexadecimal
-  characters). The primary key is `(scope, label)`, and `series` is unique. No key references
+  characters; from schema version 14 also the label itself where the label is of the nonce form,
+  below). The primary key is `(scope, label)`, and `series` is unique. No key references
   `gateway.series`: the row is written before the session's first receipt, so it may name a
   series that is not there yet. Row security is the policy of every scoped table: an instance
   reads and writes a namespace's labels through the view of its scope alone, so no statement
@@ -1409,6 +1424,25 @@ labels"; ADR-0051). On this kind a label is a row of `gateway.session_labels` (m
 
 Going back needs the same: every instance stopped and every session sealed first. An older engine
 on schema version 9 passes `gateway.session_labels` over.
+
+**Nonce labels (engine version 58, schema version 14).** From engine version 58 a label of the form
+`^[a-z]{1,16}-[0-9a-f]{64}$` is its own session's id (docs/design/engine-config.md, "A nonce label
+is its session's id"). Its row's `series` is the label, which migration 0014's check admits only
+for a label of that form.
+- **Before the record.** A nonce label's first use reads whether its value is a session id
+  anywhere in the database: `gateway.series` of every scope, `gateway.session_labels` of every
+  scope (one view per scope, under row security), the seals of the registry, and
+  `gateway.removal_records`. Any of these refuses it with one answer (`session_refused`) that
+  names no scope.
+- **At the record.** Where another instance records the value in another namespace between that
+  read and the record, `UNIQUE (series)` refuses the insert, and the refusal is the same answer,
+  not a failure to store the label.
+- **Instances at 57 and 58 on one database** are admitted beside one another, since the start
+  lease compares `labels` and not this. They agree: an instance at 57 answers a new nonce label
+  with a minted id.
+- **Upgrading.** Stop every instance, back the database up, run `gateway store migrate` (schema
+  version 14), raise `engineVersion` to `"58"`, and start. A v0.47.0 gateway refuses the migrated
+  database.
 
 ## Time
 
