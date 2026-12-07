@@ -1431,7 +1431,7 @@ on schema version 9 passes `gateway.session_labels` over.
 **Nonce labels (engine version 58, schema version 14).** From engine version 58 a label of the form
 `^agent-[0-9a-f]{64}$` is its own session's id (docs/design/engine-config.md, "A nonce label is
 its session's id"). Its row's `series` is the label, which migration 0014's check admits only for
-a self-naming label of a lowercase prefix and 64 hexadecimal digits.
+a self-naming label of that form.
 - **Before the record.** A nonce label's first use reads whether its value is a session id
   anywhere in the database: `gateway.series` of every scope, `gateway.session_labels` of every
   scope (one view per scope, under row security), the seals of the registry, and

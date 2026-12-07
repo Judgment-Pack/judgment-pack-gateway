@@ -2,9 +2,9 @@
 -- nonce form names itself (ADR-0051, amended 2026-12-06;
 -- docs/postgresql-store.md, "Session labels").
 --
--- From engine configuration version 58 a label of the nonce form -- one to
--- sixteen lowercase letters, a hyphen and 64 lowercase hexadecimal
--- characters, a value a caller drew at random -- is its own session's id,
+-- From engine configuration version 58 a label of the nonce form -- agent-
+-- and 64 lowercase hexadecimal characters, a value a caller drew at
+-- random -- is its own session's id,
 -- where the gateway minted one before. Its row of gateway.session_labels
 -- then holds the label as its series. The check of series admits that
 -- alone beside a minted id: a series of the nonce form equal to its row's
