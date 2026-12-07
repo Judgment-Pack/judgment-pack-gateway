@@ -317,11 +317,10 @@ same label. So:
      it only when the entry's scope is the namespace's.
    - **The PostgreSQL kind.** Migration 0014 (schema version 14) widens
      `session_labels_series_check` to `series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~
-     '^[a-z]{1,16}-[0-9a-f]{64}$')`. `UNIQUE (series)` keeps the value one across namespaces.
+     '^agent-[0-9a-f]{64}$')`. `UNIQUE (series)` keeps the value one across namespaces.
      At the record, a violation of it is the refusal below unless the label's own row now names
-     the value (point 6). The grants are unchanged. The check admits a wider form than the
-     reserved one, the form first built. The gateway writes only `agent-` rows, and its read
-     refuses a row of any other prefix that names itself.
+     the value (point 6). The grants are unchanged. The check admits exactly the reserved
+     form, so the database itself refuses a self-naming row of any other form.
    - **Readers.** Both kinds read, at any version, an entry whose session id is its own label
      of the nonce form.
 4. **One answer.** Every case of point 2 is answered `400` with code `session_refused`.

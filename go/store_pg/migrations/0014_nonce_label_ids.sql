@@ -15,4 +15,4 @@
 
 ALTER TABLE gateway.session_labels DROP CONSTRAINT session_labels_series_check;
 ALTER TABLE gateway.session_labels ADD CONSTRAINT session_labels_series_check
-    CHECK (series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~ '^[a-z]{1,16}-[0-9a-f]{64}$'));
+    CHECK (series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~ '^agent-[0-9a-f]{64}$'));

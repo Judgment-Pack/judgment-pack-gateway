@@ -347,12 +347,11 @@ widens the check on `gateway.session_labels.series` so that a row may name a non
 own session id (engine version 58, "Session labels"):
 
 ```sql
-CHECK (series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~ '^[a-z]{1,16}-[0-9a-f]{64}$'))
+CHECK (series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~ '^agent-[0-9a-f]{64}$'))
 ```
 
-The check admits a self-naming row of any lowercase prefix of up to 16 letters. The nonce form is
-narrower, `agent-` and 64 lowercase hexadecimal digits: the gateway writes only such rows, and its
-read refuses a self-naming row of any other prefix as an entry it did not write.
+The check admits a self-naming row only of the nonce form, `agent-` and 64 lowercase hexadecimal
+digits; the database refuses any other.
 
 No row changes, and a row from before reads as it did. The grants are unchanged. Migration 0014 is
 one-way as 0010 is: a v0.47.0 gateway refuses a database at schema version 14, by its start and

@@ -174,7 +174,7 @@ var pgDefinitions = []pgDefinition{
 	{"session_labels", "constraint", "session_labels_label_check", `CHECK (((label ~ '^[A-Za-z0-9._-]{1,128}$'::text) AND (label <> '.'::text) AND (label <> '..'::text)))`},
 	{"session_labels", "constraint", "session_labels_pkey", `PRIMARY KEY (scope, label)`},
 	{"session_labels", "constraint", "session_labels_scope_check", `CHECK (((scope = 'none'::text) OR ((substr(scope, 1, 6) = 'scope:'::text) AND ((octet_length(scope) >= 7) AND (octet_length(scope) <= 134)))))`},
-	{"session_labels", "constraint", "session_labels_series_check", `CHECK (((series ~ '^[0-9a-f]{32}$'::text) OR ((series = label) AND (series ~ '^[a-z]{1,16}-[0-9a-f]{64}$'::text))))`},
+	{"session_labels", "constraint", "session_labels_series_check", `CHECK (((series ~ '^[0-9a-f]{32}$'::text) OR ((series = label) AND (series ~ '^agent-[0-9a-f]{64}$'::text))))`},
 	{"session_labels", "constraint", "session_labels_series_key", `UNIQUE (series)`},
 	{"session_labels", "index", "session_labels_pkey", `CREATE UNIQUE INDEX session_labels_pkey ON gateway.session_labels USING btree (scope, label)`},
 	{"session_labels", "index", "session_labels_series_key", `CREATE UNIQUE INDEX session_labels_series_key ON gateway.session_labels USING btree (series)`},
