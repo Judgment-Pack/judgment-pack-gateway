@@ -115,6 +115,10 @@ func TestAPostgresTwoFirstUsesOfANonceInOneScopeAgree(t *testing.T) {
 	}
 	t.Cleanup(kind.close)
 	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	// the instance records the scope, as its start does (scopeViews)
+	if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
 	labels := pgLabels{k: kind}
 	for round := 0; round < 16; round++ {
 		n := freshNonce(t)
