@@ -31,13 +31,14 @@ func (l pgLabels) labelView(scope string) (*pgKind, error) {
 	return l.k.inScope(scope)
 }
 
-// pgLabelOf is the series a row read names, held to the minted form.
-func pgLabelOf(rows pgRows) (string, error) {
+// pgLabelOf is the series a row read for label names, held to the minted
+// form or, from migration 0014, to the label itself of the nonce form.
+func pgLabelOf(rows pgRows, label string) (string, error) {
 	if len(rows.rows) == 0 {
 		return "", nil
 	}
 	id := string(rows.rows[0][0])
-	if len(rows.rows) != 1 || !mintedSessionPattern.MatchString(id) {
+	if len(rows.rows) != 1 || !labelEntryID(label, id) {
 		return "", errors.New("store: a session label does not read as one of this gateway's")
 	}
 	return id, nil
@@ -54,7 +55,7 @@ func (l pgLabels) labelSession(scope, label string) (string, error) {
 		if err != nil {
 			return err
 		}
-		id, err = pgLabelOf(rows)
+		id, err = pgLabelOf(rows, label)
 		return err
 	})
 	if err != nil {
@@ -86,9 +87,24 @@ func (l pgLabels) recordLabel(scope, label, id string) (string, error) {
 				return errors.New("store: a label taken is not there")
 			}
 		}
-		recorded, err = pgLabelOf(rows)
+		recorded, err = pgLabelOf(rows, label)
 		return err
 	})
+	if err != nil && nonceEntry(label, id) && pgCode(err) == pgUniqueViolation && pgConstraint(err) == "session_labels_series_key" {
+		// the id is recorded already: by this namespace's label, where two
+		// first uses of the value raced and the other's row committed while
+		// this insert waited -- the label names it now, and this use
+		// continues the session, as the label's other use does -- or by a
+		// label of another namespace, which this scope's view does not read
+		again, readErr := l.labelSession(scope, label)
+		if readErr != nil {
+			return "", readErr
+		}
+		if again == id {
+			return id, nil
+		}
+		return "", errNonceTaken
+	}
 	if err != nil {
 		return "", pgFailure("record-label", true, err)
 	}
@@ -112,6 +128,24 @@ func (l pgLabels) idLabelled(scope, id string) (bool, error) {
 	return named, nil
 }
 
+// nonceLabelled reads each namespace's rows, one scope at a time in one
+// snapshot, for a label naming id, a session id of the nonce form.
+func (l pgLabels) nonceLabelled(id string) (bool, error) {
+	var named bool
+	err := l.k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
+		if named {
+			return nil
+		}
+		rows, err := tx.exec(`SELECT label FROM gateway.session_labels WHERE scope = $1 AND series = $2`, row, id)
+		named = len(rows.rows) > 0
+		return err
+	})
+	if err != nil {
+		return false, pgFailure("label", false, err)
+	}
+	return named, nil
+}
+
 // pgLabelRows is the labels of one namespace's rows, as a transaction of
 // that scope reads them.
 func pgLabelRows(tx pgTx, row string) ([]labelEntry, error) {
@@ -126,7 +160,7 @@ func pgLabelRows(tx pgTx, row string) ([]labelEntry, error) {
 	entries := make([]labelEntry, 0, len(rows.rows))
 	for _, r := range rows.rows {
 		label, id := string(r[0]), string(r[1])
-		if requireSession(label) != nil || !mintedSessionPattern.MatchString(id) {
+		if requireSession(label) != nil || !labelEntryID(label, id) {
 			return nil, errors.New("store: a session label does not read as one of this gateway's")
 		}
 		entries = append(entries, labelEntry{label: label, scope: scope, sessionID: id})

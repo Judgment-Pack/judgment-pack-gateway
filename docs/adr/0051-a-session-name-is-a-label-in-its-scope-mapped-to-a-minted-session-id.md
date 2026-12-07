@@ -250,12 +250,168 @@ only once the acquisition is admitted, immediately before its source starts, so 
 before then leaves no label; and a removal of a scope that holds labels and no session takes
 those labels too.
 
+## Amended 2026-12-06: a nonce label is its session's id (engine version 58)
+
+Settled by the maintainer for v0.48.0.
+
+A caller can prove a receipt fresh with a random session value. The agent library is one: it
+sends `agent-` and 64 lowercase hexadecimal digits as `session`, and it requires the receipt's
+`sessionId` to be that value at `callIndex` 0. A minted id defeats that proof, because the
+caller can no longer tell a receipt of its own call from a receipt of another call under the
+same label. So:
+
+1. **The form, automatic at version 58.** From engine configuration version 58
+   (`nonceLabelVersion`), a label of the form `^agent-[0-9a-f]{64}$` is a **nonce label**.
+   On its first use in its namespace the gateway mints no id. The label is the session id, and
+   the receipt's `sessionId` is the label, signed as before. The rule is automatic at 58, not a
+   configuration member, for two reasons:
+   - the value carries 256 bits the caller drew, so making it the id discloses nothing beyond
+     what the receipt already carries;
+   - a caller cannot see the configuration it reaches, and a member left off would answer it a
+     minted id, which such a caller refuses.
+
+   **The prefix is reserved.** It is `agent-` alone, the prefix of the agent library's random
+   value for each call, not any word. Callers already build labels deterministically from a word
+   and a digest, for example `doc-` and the SHA-256 of a file. Under a wider form those labels
+   would silently become public ids in receipts and the registry. Another scope that can compute
+   the same digest could then probe the value's presence (point 5) or take it first, refusing the
+   scope that built it. Such labels are minted an id as before.
+
+   A label of the reserved form that is not random gets that exposure: it is the session id, it
+   reaches the registry, and another scope that can compute it can probe or take it. A
+   deployment whose callers send `agent-` and 64 hexadecimal digits that are not drawn at random
+   changes them before setting version 58.
+
+   Every other label is minted an id as before. No minted id (32 hexadecimal digits, no prefix)
+   and none of the MCP front's own labels (`mcp-` and 32 hexadecimal digits) is of the form.
+   Below 58 a nonce label is minted an id as well.
+2. **One across every namespace.** A session id is unique across the store (point 1). A nonce
+   label's first use in a namespace is therefore refused when its value is already a session id
+   of the store in any way:
+   - a session this process holds;
+   - a session of any scope, sealed or not (a `receipts/<id>` directory, or a `gateway.series`
+     row);
+   - a label entry naming it in any namespace, its session holding nothing yet;
+   - a seal in the registry naming it;
+   - a removal record naming it (a session removal, or an artifact removal of its receipts).
+
+   The same value in a second namespace is never a second session. A second use in the label's
+   own namespace continues the session (`callIndex` 1, and so on). Once the session is sealed,
+   the label is refused as any sealed label is.
+
+   Two limits apply. First, `remove-scope` records each sealed session it removes, but an open
+   session it removes is counted in its scope-removal record, not named. So that value is free
+   again afterwards, and a holder of it that sends it again starts a new session under it at
+   `callIndex` 0. A caller proving freshness never sends a value twice, and sealing first
+   (`gateway seal-open --all`) leaves a seal naming each id. Second, the uniqueness is of one
+   store. After `store rotate` the new store and registry hold nothing of the old, as for every
+   label (point 5).
+3. **Where it is kept.**
+   - **The filesystem kind.** A nonce label's entry is named for its id alone:
+     `labels/<hex>.json`, where `<hex>` is the SHA-256 over
+     `"judgment-pack-gateway/session-id/1:" + id`. It holds the same
+     `canon({"label", "scope", "sessionId"})`, with `sessionId` equal to the label. Because the
+     file is created exclusively, two namespaces' first uses of one value cannot both record it;
+     the later one is refused. A lookup reads the label's own file first, so a nonce-form label
+     recorded at versions 39 to 57 keeps its minted id. It then reads the id's file, and answers
+     it only when the entry's scope is the namespace's.
+   - **The PostgreSQL kind.** Migration 0014 (schema version 14) widens
+     `session_labels_series_check` to `series ~ '^[0-9a-f]{32}$' OR (series = label AND series ~
+     '^agent-[0-9a-f]{64}$')`. `UNIQUE (series)` keeps the value one across namespaces.
+     At the record, a violation of it is the refusal below unless the label's own row now names
+     the value (point 6). The grants are unchanged. The check admits exactly the reserved
+     form, so the database itself refuses a self-naming row of any other form.
+   - **Readers.** Both kinds read, at any version, an entry whose session id is its own label
+     of the nonce form.
+4. **One answer.** Every case of point 2 is answered `400` with code `session_refused`.
+   ADR-0074's table already holds that code for a refused session name, so no code is added.
+   The sentence is:
+
+   `session <label>: a label of this form is its session's id, and this value is already a
+   session id of the store, so it cannot name a new session; nothing was run: send the call
+   again with a new random value`
+
+   The bytes are the same whatever holds the value. The answer never says sealed, removed or
+   open, and never names a scope. Nothing is run and no label is recorded.
+5. **What the answer discloses.** The decision drivers hold that no answer depends on another
+   scope's state. This amendment makes one bounded exception: a nonce label's first use answers
+   whether its value is already a session id of the store.
+   - The caller learns one bit, about a value it already holds, and nothing of which scope, of a
+     seal or of a removal.
+   - A value drawn at random is taken with negligible probability, so the bit says something
+     only about a value the caller learned elsewhere. It may have come from a receipt it was
+     shown, from the open `/registry`, which serves every sealed id to anyone (point 2, "What is
+     never exposed"), or from a name of the form chosen before version 39.
+   - A minted id is never of the nonce form, so no minted id can be probed this way. A label of
+     the reserved form that a caller built deterministically can be probed by a scope that
+     builds the same value (point 1).
+   - The time of the refusal may differ by which read finds the value. The reads are point 2's
+     list, in its order, each made only when the reads before it missed. So the time says at
+     most which part of the store holds a value the caller already has.
+6. **Racing first uses.**
+   - **One namespace, one process.** Two first uses of one value at once: the later one is
+     refused while the earlier holds the session in this process. This fails closed, and a
+     caller proving freshness never reuses a value.
+   - **One namespace, two PostgreSQL instances.** They agree on the row, as for any label.
+     Where the later insert meets `UNIQUE (series)` rather than the primary key, the label's
+     own row is read again. If it names the value, the use continues the session. The series
+     claim answers the second instance `409`.
+   - **Two namespaces.** `UNIQUE (series)`, or the exclusive file, refuses the later record.
+     Where the earlier use's session is made, or sealed, between the later use's read and its
+     admission, the admission's refusal of the session's state is answered as the read answers
+     a taken value: the same bytes, never the other-scope, left-open or sealed sentence.
+7. **The surface.**
+   - `/act` reads its label in the namespace of none, and `cites[].sessionId` stays an id.
+   - `/seal` finds the label as before, and its seal carries the label as the id.
+   - Through the MCP front, a session named in `_meta` that is a nonce label is answered with
+     the envelope's `session` and the receipt's `sessionId` both equal to the value.
+   - The `Gateway-Session` header may name the value on a nonce label's first call, since that
+     is the id the call will have, and the header is held to it.
+   - `gateway sessions` prints `<label> <label>`.
+   - `seal-open`, `remove-scope`, `retain`, `export` and `verify` take ids as before. A nonce
+     id (70 characters) is of SPEC.md §3a's flat-token form, so every verifier reads it.
+8. **Upgrading and going back.**
+   - **The filesystem kind** needs no migration.
+     - A v0.47.0 or older binary at version 39 or later refuses to start on a store holding a
+       nonce entry. Its start reads every label and refuses an entry whose id is not minted, or
+       whose name is not its label's: the labels "could not be read; the gateway does not
+       start". Its `gateway sessions`, `remove-scope` and `retain` refuse the same way.
+     - Below version 39 such a binary does not read `labels/`, as point 4 states: seal
+       everything first.
+   - **The PostgreSQL kind** needs `gateway store migrate` to schema version 14, which is
+     one-way. A v0.47.0 binary refuses a database at schema version 14, by its start and by its
+     `gateway store migrate` alike. Going back means restoring a backup.
+   - **A v0.48.0 binary at version 57 or earlier** still reads nonce entries and continues their
+     sessions, and mints an id for a new nonce label.
+   - **Instances at 57 and 58 on one database** are not refused beside one another. They agree:
+     each reads every row, the reads of every scope and `UNIQUE (series)` keep ids unique either
+     way, and an instance at 57 answers a new nonce label with a minted id. A caller proving
+     freshness refuses that answer, as it would against v0.47.0. So the start lease gains no
+     column.
+
+Consequences of the amendment:
+
+- Good, because a caller proves a receipt fresh by its own value, with no extra request.
+- Bad, because a nonce label's first use reads more than another label's: every namespace's
+  labels, and the ids that the registry's seals and the removal records name. Those two logs
+  are read whole once, and each first use after reads only what was appended since. The last
+  line read is found again at its place before the rest is read, or the log is read whole
+  again, so no answer is stale.
+  - What is kept is every string of the nonce form in a line that parses, a superset of what
+    the seals and records that load name. So it refuses whatever the walk would.
+  - A registry that does not walk is refused by the acquisition's own read of the seals.
+- Bad, because of point 5's one bit.
+- Bad, because migration 0014 is one-way.
+
 ## More information
 
 - Issue #550. ADR-0036 (a session is of one scope), ADR-0037 (caller scope identifiers),
   ADR-0041 (decision 4, deferred here), ADR-0042 (per-scope seals and verification), ADR-0048
   (retention and store rotation), ADR-0049 (the receipt sink), ADR-0050 (key versions across
   instances).
+- Amended 2026-12-06: gateway v0.48.0, engine version 58, migration 0014
+  (`go/store_pg/migrations/0014_nonce_label_ids.sql`), `go/session_labels.go`
+  (`nonceLabelPattern`, `nonceTaken`), `go/session_labels_pg.go`.
 - SPEC.md §3a (the store layout: `labels/` named as passed over), §6 (`/acquire`, `/seal`,
   `/act`: `session` read as a label from the new engine version). No signed form changes.
   Vectors: a store holding `labels/` verifies as the same store without it.

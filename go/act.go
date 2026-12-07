@@ -98,11 +98,18 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	}
 	// the header's session is the body's (ADR-0066): from labelsVersion, the
 	// id the label names in the namespace of none, before the session's state
-	// is read; a label minted here names an id no header can
+	// is read; a label minted here names an id no header can, and a nonce
+	// label's (nonceLabelVersion) id is its value
 	if err := sessionHeaderHeld(keyMembers.sessionHeader, sessionID); err != nil {
 		return nil, actRefusal{"session", err.Error()}
 	}
+	// a nonce label's first use whose value another request took since its
+	// read is answered as the read answers a value taken (nonceRaced)
+	nonceFirst := labelMinted && nonceEntry(label, sessionID)
 	if reason := g.sessionOpen(sessionID, asked.value); reason != "" {
+		if nonceFirst && nonceRaced(reason, sessionID) {
+			return nil, actRefusal{"session", fmt.Sprintf(refusalNonceTaken, label)}
+		}
 		return nil, actRefusal{"session", reason}
 	}
 	platform, err := parseString("platform", platformRaw)
@@ -584,6 +591,9 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		g.beforeAdmit()
 	}
 	if err := g.admitAction(sessionID, asked.value); err != nil {
+		if refused, isAct := err.(actRefusal); isAct && nonceFirst && nonceRaced(refused.reason, sessionID) {
+			return nil, actRefusal{"session", fmt.Sprintf(refusalNonceTaken, label)}
+		}
 		return nil, err
 	}
 	// held is the session the reservation is of, released on every way out

@@ -3017,7 +3017,8 @@ Version 39 adds no member. It changes what the `session` of a request is
 - **The session id.** On a label's first use in its namespace the gateway mints 32 lowercase
   hexadecimal characters from 128 random bits. The receipt `/acquire` answers carries it, and
   so does the seal `/seal` answers: a caller verifying, exporting or citing reads it there.
-  Receipts, seals, the registry and the verifiers are as before.
+  Receipts, seals, the registry and the verifiers are as before. From version 58 a label of the
+  nonce form is its own session's id instead ("A nonce label is its session's id", below).
 - **Where it is kept.** On the filesystem kind, one file per label at
   `<store>/labels/<hex>.json`, written exclusively and synced before the session's first
   receipt. The verifiers pass `labels/` over. On the PostgreSQL kind, one row of
@@ -4097,3 +4098,87 @@ member of `mcp`.
 
 Without the member, and with `true`, nothing changes. Below version 57 the member is refused by
 name: `mcp.sealTool is a version-57 member; engineVersion 56 has no mcp.sealTool`.
+
+## A nonce label is its session's id (engine version 58)
+
+Version 58 (`nonceLabelVersion` in `go/session_labels.go`) adds no member. It changes one thing
+about labels
+([ADR-0051, amended 2026-12-06](../adr/0051-a-session-name-is-a-label-in-its-scope-mapped-to-a-minted-session-id.md)):
+a label of the **nonce form**, `^agent-[0-9a-f]{64}$`, is its own session's id. A caller can
+prove a receipt fresh with a random session value, as the agent library does: it sends `agent-`
+and 64 lowercase hexadecimal digits, and requires the receipt's `sessionId` to be that value at
+`callIndex` 0. At version 58 it is.
+
+- **The first use.** In its namespace, no id is minted for a nonce label. The receipt's
+  `sessionId` is the label, signed as before, and the next call continues the session at
+  `callIndex` 1. `/seal` finds it as any label, and its seal carries the label as the id. `/act`
+  reads it in the namespace of none, and `cites[].sessionId` stays an id. The MCP front answers a
+  `_meta` session of the form with the envelope's `session` and the receipt's `sessionId` both
+  equal to the value. The `Gateway-Session` header may name the value on the first call.
+- **The prefix is reserved.** Only `agent-` makes the form, the prefix of a value drawn at random
+  for one call. Callers already build labels deterministically from a word and a digest, for
+  example `doc-` and the SHA-256 of a file. Under a wider form such a label would become a public
+  id, and another scope that can compute it could learn whether it is in use or use it first.
+  A label of the reserved form that is not random still gets that exposure.
+- **Every other label** is minted an id as before:
+  - a word and a digest (`doc-` and 64 digits), or any prefix other than `agent-`;
+  - the MCP front's own (`mcp-` and 32 hexadecimal digits);
+  - a near miss: a capital, 63 or 65 digits, or no hyphen.
+
+  No minted id (32 hexadecimal digits, no prefix) is of the form.
+- **One id across the store.** A nonce label's first use in a namespace is refused when its
+  value is already a session id of the store:
+  - a session this process holds;
+  - a session of any scope, sealed or not;
+  - a label of any namespace;
+  - a seal in the registry;
+  - a session-removal or artifact-removal record.
+
+  The answer is one, whichever of these holds it: `400`, code `session_refused`, `session <label>:
+  a label of this form is its session's id, and this value is already a session id of the store,
+  so it cannot name a new session; nothing was run: send the call again with a new random value`.
+  It never says sealed, removed or open, and never names a scope. Nothing is run, and no label
+  is recorded. The one bit it answers is about a value the caller already holds, as ADR-0051's
+  amendment sets out.
+
+  The same bytes answer a value another request takes between this read and the call's
+  admission, another scope's session made or sealed in that moment. Two first uses of one value
+  in one namespace on two PostgreSQL instances agree on the row, as two uses of any label do.
+- **What the read costs.** The registry and the removal records are read whole by the first
+  first use after a start. After that, each first use reads only the lines appended since the last
+  read. The last line read must be found again at its place, or the log is read whole again, so
+  an append by another process is seen and a replaced log is reread.
+- **Where it is kept.** On the filesystem kind a nonce label's entry is
+  `<store>/labels/<hex>.json`, where `<hex>` is the SHA-256 over
+  `"judgment-pack-gateway/session-id/1:" + id`, the id alone. It is written exclusively, so two
+  namespaces cannot both record one value. On the PostgreSQL kind it is a row of
+  `gateway.session_labels` whose `series` is the label (schema version 14, migration 0014,
+  docs/postgresql-store.md, "Session labels"), and `UNIQUE (series)` refuses a second
+  namespace's row. Both kinds read such an entry at any version.
+- **Not kept past a removal of an open session.** `gateway remove-scope` records each sealed
+  session it removes, and those values stay refused. An open session it removes is counted, not
+  named, so its value is free again afterwards. A holder of the value that sends it again starts
+  a new session under it at `callIndex` 0. Seal first (`gateway seal-open --all`) where that
+  matters. After `gateway store rotate` the new store holds nothing of the old one, as for every
+  label.
+
+**Upgrading.**
+- **Labels of the reserved form that are not random.** A deployment whose callers send `agent-`
+  and 64 hexadecimal digits that are not drawn at random for each call changes them before
+  raising `engineVersion` to 58. At 58 they would become session ids that another scope that can
+  compute them could probe or take first.
+- **The filesystem kind.** Raise `engineVersion` to `"58"`; nothing else changes.
+- **The PostgreSQL kind.** Stop every instance, back the database up, and run
+  `gateway store migrate`, which applies migration 0014 (schema version 14). Then start the
+  instances.
+- **Instances at 57 and 58 on one database** are admitted beside one another and agree. An
+  instance at 57 answers a new nonce label with a minted id, which a caller proving freshness
+  refuses.
+- **Going back.**
+  - A v0.47.0 gateway refuses a database at schema version 14.
+  - On the filesystem kind at version 39 or later, it refuses to start on a store holding a nonce
+    label's entry: its start reads every label, and refuses an entry it cannot read.
+  - This release at version 57 or earlier reads nonce entries and continues their sessions.
+
+Below version 58 every answer, receipt, line on stderr, `/posture` line and journal entry is as
+before.

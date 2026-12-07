@@ -396,6 +396,14 @@ type gatewayService struct {
 	// label in its scope's namespace. nil before that version, and the name
 	// a request sends is then the session id, as it always was.
 	labels labelKeeper
+	// nonceLabels is whether a label of the nonce form is its own
+	// session's id (nonceLabelVersion, ADR-0051 amended 2026-12-06): false
+	// before that version, and such a label is then minted an id as any is
+	// (session_labels.go).
+	nonceLabels bool
+	// nonceNamed is what nonce labels' first uses have read of the registry
+	// and the removal records (session_labels_index.go).
+	nonceNamed nonceNamed
 	// mintID, when a test sets it, mints a label's session id in place of
 	// mintSessionID, so a test can hand it an id that is taken
 	mintID func() (string, error)
@@ -1658,7 +1666,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// the caller's reach holds the source's scope and the label is looked up
 	// in that scope's namespace alone, and before the registry, the
 	// admission, the series' claim, a label's record or the source. A label
-	// minted here names an id no header can, and is refused so.
+	// minted here names an id no header can, and is refused so; a nonce
+	// label's first call (nonceLabelVersion) has its value for its id, and
+	// a header naming that value is held to it.
 	if err := sessionHeaderHeld(named, sessionID); err != nil {
 		return nil, ofSession(badRequest{err})
 	}
@@ -1676,7 +1686,16 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// process does not hold is looked up there before anything runs -- a
 	// source started for a session whose count is already sealed could only
 	// fail at its stamp, after whatever it did.
+	//
+	// A nonce label's first use (nonceLabelVersion) whose value another
+	// request took between nonceTaken's read and here -- another scope's,
+	// on this instance or another -- is answered as that read answers a
+	// value taken, whatever took it (nonceRaced).
+	nonceFirst := labelMinted && nonceEntry(label, sessionID)
 	if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+		if nonceFirst && nonceRaced(refusal, sessionID) {
+			return nil, nonceRefusal(label)
+		}
 		return nil, ofSession(badRequest{errors.New(refusal)})
 	}
 	if g.beforeReadAdmit != nil {
@@ -1687,6 +1706,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		g.afterReadAdmit(admitted)
 	}
 	if admitted != nil {
+		if nonceFirst && nonceRaced(admitted.Error(), sessionID) {
+			return nil, nonceRefusal(label)
+		}
 		return nil, ofSession(admitted)
 	}
 	// held is the session the reservation is of, released on every way out

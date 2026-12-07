@@ -539,6 +539,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 		case *pgKind:
 			service.labels = pgLabels{k: kind}
 		}
+		service.nonceLabels = opts.nonceLabels
 	}
 	return nil
 }
@@ -1251,6 +1252,9 @@ type serveOptions struct {
 	// labels is whether the session a request names is a label in its
 	// scope (labelsVersion, ADR-0051)
 	labels bool
+	// nonceLabels is whether a label of the nonce form is its own session's
+	// id (nonceLabelVersion, ADR-0051 amended 2026-12-06)
+	nonceLabels bool
 	// keyHistoryVersion is the configuration's keyHistoryVersion
 	// (keyHistoryV2Version, ADR-0055)
 	keyHistoryVersion string
