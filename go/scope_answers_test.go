@@ -326,3 +326,29 @@ func TestGraceSealsAndReReadEntriesAppendToTheJournalOneAtATime(t *testing.T) {
 		t.Fatalf("verify: %v %v", verdict, err)
 	}
 }
+
+// A removal is known by the name a request gives for the source, a "#" in
+// the platform's own name kept: a caller granted the scope of ops#1 is told
+// scope_revoked for ops#1's source, as for the control ops1's, and nothing
+// is recorded for ops. A scope of a platform with scopes is known by its
+// platform's source name (gateway #722).
+func TestARemovalIsKnownByASourceNameHoldingTheScopeSeparator(t *testing.T) {
+	var r scopeRemovals
+	removed := map[string]bool{"ops1/history": true, "ops#1/history": true, scopedSourceKey("ops#2/live", callerScopeA): true}
+	before := map[string]sourceSpec{}
+	for name := range removed {
+		before[name] = sourceSpec{scope: callerScopeB}
+	}
+	before[scopedSourceKey("ops#2/live", callerScopeA)] = sourceSpec{scope: callerScopeA}
+	r.record(before, map[string]sourceSpec{}, removed, time.Now())
+	for _, q := range []sourceScope{{"ops1/history", callerScopeB}, {"ops#1/history", callerScopeB}, {"ops#2/live", callerScopeA}} {
+		if !r.removedFrom(q.source, q.scope) {
+			t.Fatalf("%s under %s: not known as removed", q.source, q.scope)
+		}
+	}
+	for _, q := range []sourceScope{{"ops/history", callerScopeB}, {"ops/live", callerScopeA}} {
+		if r.removedFrom(q.source, q.scope) {
+			t.Fatalf("%s under %s: known as removed", q.source, q.scope)
+		}
+	}
+}

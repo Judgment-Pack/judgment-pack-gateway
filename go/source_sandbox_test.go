@@ -545,3 +545,31 @@ func TestPostureProbesStayWithinTheReportBudget(t *testing.T) {
 		t.Fatalf("the out-of-budget sentence changed: %q", publicUnprobedReason)
 	}
 }
+
+// A platform whose name holds "#" is selected by its own source name, as
+// the control without it is: its workspace, policy, classes and the
+// adapter's --sandbox-enclosing. The scope separator is cut only after the
+// platform's "/" (gateway #722); before, ops#1 was selected as ops.
+func TestAPlatformNameHoldingTheScopeSeparatorKeepsItsSandboxSelection(t *testing.T) {
+	policy := filepath.Join(t.TempDir(), "policy.json")
+	bindings := map[string]binding{}
+	cfg := engineConfig{sandbox: &engineSandbox{policy: policy, workspaces: map[string]string{}}}
+	for _, name := range []string{"ops1", "ops#1"} {
+		workspace := t.TempDir()
+		bindings[name] = binding{live: &operation{name: "live", command: []string{"fixture"}, workspace: workspace, sandboxPolicy: policy, customer: true}}
+		cfg.platforms = append(cfg.platforms, platformConfig{name: name})
+		cfg.sandbox.workspaces[name+"/live"] = workspace
+	}
+	if err := validateEngineSandbox(cfg, bindings); err != nil {
+		t.Fatal(err)
+	}
+	sources := deriveSources(cfg, bindings)
+	for _, name := range []string{"ops1", "ops#1"} {
+		spec, ok := sources[name+"/live"]
+		if !ok || spec.sandbox == nil || spec.sandbox.source != name+"/live" || spec.sandbox.workspace != bindings[name].live.workspace ||
+			spec.sandbox.policy != policy || !reflect.DeepEqual(spec.sandbox.classes, []string{"adapter", "customer-command"}) ||
+			!contains(spec.argv, "--sandbox-enclosing") || !contains(spec.argv, "--sandbox-policy="+policy) {
+			t.Fatalf("%s: present %v, sandbox %+v, argv %v", name, ok, spec.sandbox, spec.argv)
+		}
+	}
+}

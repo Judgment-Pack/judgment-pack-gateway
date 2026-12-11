@@ -169,23 +169,27 @@ var operatorBodies = map[string]map[string]bool{
 // rereadPlatforms is whether v is a re-read body's added or removed: an
 // array of exactly {platform, scope} objects, each platform a name of the
 // form the journal reads (rereadPlatformForm) and each scope a scope
-// identifier, in platform byte order with no name twice.
+// identifier, in (platform, scope) byte order with no pair twice. A
+// platform with scopes, and a staying entry that adds or removes several,
+// is named once per scope (ADR-0077 §6, gateway #722); an entry of one
+// item per platform, as v0.48.0 wrote it, is in that order too.
 func rereadPlatforms(v value) bool {
 	items, isArray := v.(vArray)
 	if !isArray {
 		return false
 	}
-	previous := ""
+	previous, previousScope := "", ""
 	for i, item := range items {
 		obj, isObject := item.(*vObject)
 		if !isObject || !exactMembers(obj, map[string]bool{"platform": true, "scope": true}) || !scopeMember(obj, "scope") {
 			return false
 		}
 		name, ok := memberString(obj, "platform")
-		if !ok || !rereadPlatformForm(name) || i > 0 && name <= previous {
+		scope, _ := memberString(obj, "scope")
+		if !ok || !rereadPlatformForm(name) || i > 0 && (name < previous || name == previous && scope <= previousScope) {
 			return false
 		}
-		previous = name
+		previous, previousScope = name, scope
 	}
 	return true
 }

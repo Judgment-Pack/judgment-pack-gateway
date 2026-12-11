@@ -173,3 +173,44 @@ func TestASandboxSelectorAppliesToEveryScopesSource(t *testing.T) {
 		t.Fatal("a scope's key was taken as a selector")
 	}
 }
+
+// A re-read that adds a platform with two scopes, then one that adds two
+// scopes to that staying entry and removes two, each writes an entry that
+// names the platform once per scope, in (platform, scope) byte order, and
+// the store verifies: before gateway #722 the journal read a platform named
+// twice as a forged entry.
+func TestARereadNamingSeveralScopesOfOnePlatformVerifies(t *testing.T) {
+	f, records := scopedRereadFixture(t)
+	const scopeD, scopeE = "tenant-d", "tenant-e"
+	const dirD, dirE = "00000000-0000-0000-0000-000000000004", "00000000-0000-0000-0000-000000000005"
+	text := func(pairs ...string) string {
+		f.entries["records"] = records(pairs...)
+		return f.text(t, "59", rereadCallers(), "", "alpha", "beta", "records")
+	}
+	h := f.rig(t, "59", f.text(t, "59", rereadCallers(), "", "alpha", "beta"))
+	item := func(scope string) string { return `{"platform":"records","scope":"` + scope + `"}` }
+	for _, step := range []struct {
+		pairs          []string
+		added, removed string
+	}{
+		{[]string{callerScopeB + "=" + dirA, limitsScopeC + "=" + dirC}, "[" + item(callerScopeB) + "," + item(limitsScopeC) + "]", "[]"},
+		{[]string{scopeE + "=" + dirE, scopeD + "=" + dirD}, "[" + item(scopeD) + "," + item(scopeE) + "]", "[" + item(callerScopeB) + "," + item(limitsScopeC) + "]"},
+	} {
+		h.write(text(step.pairs...))
+		if said := h.reread(); !strings.Contains(said, "reread: applied") {
+			t.Fatalf("%v: %q", step.pairs, said)
+		}
+		h.r.teardowns.Wait()
+		bodies := h.operatorBodies()
+		last := bodies[len(bodies)-1]
+		if got := rereadMember(last, "added"); got != step.added {
+			t.Fatalf("%v: added %s, want %s", step.pairs, got, step.added)
+		}
+		if got := rereadMember(last, "removed"); got != step.removed {
+			t.Fatalf("%v: removed %s, want %s", step.pairs, got, step.removed)
+		}
+		if verdict, err := h.g.verify(); err != nil || verdict["ok"] != true {
+			t.Fatalf("%v: verify: %v %v", step.pairs, verdict, err)
+		}
+	}
+}

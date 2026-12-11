@@ -70,10 +70,18 @@ type scopeRemovals struct {
 }
 
 // requestName is the name a request gives for a source: a scope of a
-// platform with scopes by its platform's source name.
+// platform with scopes by its platform's source name. Only the part after
+// the platform's "/" is cut at the scope separator: a platform name holds no
+// "/" but may hold "#" (validPlatformName), so "ops#1/live" is a source of
+// its own and "ops#1/live#<scope>" is one scope's of the platform "ops#1"
+// (gateway #722).
 func requestName(name string) string {
-	base, _, _ := strings.Cut(name, scopedSourceSep)
-	return base
+	platform, operation, found := strings.Cut(name, "/")
+	if !found {
+		return name
+	}
+	operation, _, _ = strings.Cut(operation, scopedSourceSep)
+	return platform + "/" + operation
 }
 
 // scopeServed is whether some source of sources is fixed to scope.

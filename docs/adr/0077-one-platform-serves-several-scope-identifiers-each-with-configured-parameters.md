@@ -163,7 +163,10 @@ sessions and sealed tokens are untouched.
 
 The `platform-reread` journal entry carries no new member: `added` and `removed` list one item
 `{"platform", "scope"}` per scope, for a platform with scopes as for a scope added to or
-removed from an entry that stays. An entry is bounded at 4096 bytes (ADR-0056); a re-read
+removed from an entry that stays, in byte order of the platform name and then of the scope key,
+each pair once: one platform is named by several items, and `gateway verify` and verify-ts read
+the arrays in that order (gateway #722; ADR-0064 §8's platform-name order with each name once
+held one item per platform alone, and refused such an entry as forged). An entry is bounded at 4096 bytes (ADR-0056); a re-read
 whose entry would pass the bound is refused whole, with the reason `the entry would pass 4096
 bytes: add or remove fewer platforms per re-read`, so a large add is made in several re-reads. With scope identifiers
 of 128 bytes about twenty items fit; with identifiers of the length of the example, well over
