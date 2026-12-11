@@ -2212,8 +2212,9 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			// the source of one scope of a platform with scopes is selected
 			// by its platform's source name, which every scope shares: one
 			// user, one credentials file (ADR-0077 §3), one sandbox
-			// selection (gateway #719)
-			selector, _, _ := strings.Cut(name, scopedSourceSep)
+			// selection (gateway #719); a "#" in the platform's own name
+			// is kept (requestName, gateway #722)
+			selector := requestName(name)
 			workspace, policy := cfg.sandbox.workspaces[selector], cfg.sandbox.policy
 			classes := []string{"adapter"}
 			platform, opName, _ := strings.Cut(selector, "/")
