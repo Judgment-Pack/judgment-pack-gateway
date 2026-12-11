@@ -6,6 +6,10 @@ deciders: maintainer
 
 # Scoped platform entries are added and removed at a re-read of the configuration file, on SIGHUP or when the file's digest changes, and each re-read is an operator-journal entry
 
+> **Amended by ADR-0078 (engine version 60):** a held session of a removed scope is sealed only
+> within `removedScopeSealGraceSeconds` of this instance's removal and only if it was opened
+> before it, recorded by a `removed-scope-seal` operator-journal entry; otherwise refused.
+
 > **Summary.**
 >
 > - **The gate:** engine configuration version `53` (`platformRereadVersion`). Below 53, SIGHUP is

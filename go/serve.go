@@ -64,6 +64,10 @@ type sessionState struct {
 	// registry line; the seal's digest is taken over it. "" until drawn, and
 	// for a session of no scope.
 	scopeSalt string
+	// opened is when this process admitted the session's first
+	// acquisition: a seal within the grace after its scope's removal is
+	// made only of a session opened before that removal (ADR-0078)
+	opened time.Time
 	// forward holds the session's receipts minted and not yet acknowledged
 	// by the receipt sink (receipt_sink.go, ADR-0049), oldest first; nil
 	// until the first receipt is minted where a sink is configured. A seal
@@ -394,6 +398,14 @@ type gatewayService struct {
 	// refusalLogVersion (ADR-0074 §7); off, every answer is byte for byte
 	// an earlier version's
 	answerCodes bool
+	// scopeAnswers is whether a caller granted the scope identifier it
+	// asks for is told a scope the source does not serve from one removed
+	// from it, and a held session of a removed scope is sealed only within
+	// sealGrace (scopeAnswersVersion, ADR-0078); removals is what this
+	// instance has removed, by its own re-reads, since it started
+	scopeAnswers bool
+	sealGrace    time.Duration
+	removals     scopeRemovals
 	// forwarder delivers each receipt /acquire mints to the configured
 	// receipt sink before /acquire answers (ADR-0049); nil where none is
 	// configured, and the gateway is then as it was before.
@@ -484,6 +496,13 @@ type gatewayService struct {
 	// re-read itself, nil below platformRereadVersion.
 	served atomic.Pointer[servedSet]
 	reread *platformReread
+	// journalMu serializes this process's appends to the operator journal
+	// (appendRereadEntry): a re-read's, taken under the re-read's lock,
+	// and a seal's within the grace after a removal (ADR-0078), taken
+	// under mu. Each reads the journal's end and appends after it, so two
+	// at once would name one ordinal and one previous entry. It is taken
+	// after mu or the re-read's lock, never before either.
+	journalMu sync.Mutex
 }
 
 // startHook runs between making the store and opening the registry; a test
@@ -1524,9 +1543,14 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if unmatched {
 		// a platform with scopes, asked under a scope it does not serve
 		// (ADR-0077): a request whose scope is not its source's
-		return nil, badRequest{errors.New(scopeRefusal)}
+		return nil, g.scopeAnswerFor(source, scope, who)
 	}
 	if !known || strings.HasSuffix(source, "/write") {
+		// a caller granted the scope it asks for is told whether the
+		// source never served it or had it removed (ADR-0078)
+		if g.grantedAsked(scope, who) {
+			return nil, g.scopeAnswerFor(source, scope, who)
+		}
 		// A write source is the executor's alone (executor.md): a read
 		// that writes is not a read, and /acquire names no such source.
 		// A caller that does not reach every source is answered as for a
@@ -1558,7 +1582,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil, badRequest{errors.New(scopeRefusal)}
 	}
 	if !acquisitionHeld(spec, scope, g.reachOf(who)) {
-		return nil, badRequest{errors.New(scopeRefusal)}
+		return nil, g.scopeAnswerFor(source, scope, who)
 	}
 	// The descriptor snapshot the request names (ADR-0073 §5), once every
 	// check of the caller and its reach holds, so its answer says nothing
@@ -2623,7 +2647,7 @@ func (g *gatewayService) admit(sessionID, scope string) error {
 		if refused := g.leftInStore(sessionID, scope, true); refused != nil {
 			return refused
 		}
-		state = &sessionState{scope: scope}
+		state = &sessionState{scope: scope, opened: time.Now()}
 		g.sessions[sessionID] = state
 	}
 	// The session's receipts are of one scope, on every kind (ADR-0036):
@@ -2757,6 +2781,14 @@ func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vOb
 		}
 		return nil, nil, badRequest{fmt.Errorf("no such session: %s", sessionID)}
 	}
+	// A session of a scope no source in force serves is sealed only within
+	// the grace after this instance removed it, and only if it was opened
+	// before (ADR-0078); otherwise a caller granted the scope is told it was
+	// removed, and any other is answered as for a session not held.
+	graced, err := g.sealAfterRemoval(sessionID, state, reach)
+	if err != nil {
+		return nil, nil, err
+	}
 	// A seal must not overtake work the gateway already admitted, or that
 	// receipt would exist in the store while the sealed finalCount says it does
 	// not. Refusing is the registered policy: the caller retries once the
@@ -2787,6 +2819,13 @@ func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vOb
 	if sealing && !state.sealed {
 		if err := g.sealForwarding().mark(sessionID); err != nil {
 			return nil, nil, fmt.Errorf("the seal's forwarding could not be recorded, so the session was not sealed: %w", err)
+		}
+	}
+	// a seal within the grace is recorded in the operator journal first:
+	// one that cannot be recorded is not made (ADR-0078)
+	if graced != nil {
+		if err := g.appendRereadEntry(graced); err != nil {
+			return nil, nil, fmt.Errorf("the seal after its scope's removal could not be recorded in the operator journal, so the session was not sealed: %w", err)
 		}
 	}
 	// a session of a scope identifier is sealed naming it (ADR-0036), over
@@ -2893,8 +2932,9 @@ func (g *gatewayService) routes() http.Handler {
 	// closed table (ADR-0074 §3), noted for the operator's line first;
 	// every refusal of the routes below is answered through it. From
 	// refusalLogVersion an answer that carries no code carries this one
-	// (§7): never unknown_scope, which is the line's alone, and an
-	// unknown source only where the sentence says so.
+	// (§7): unknown_scope only to a caller granted the scope it asked
+	// for (ADR-0078), and an unknown source only where the sentence says
+	// so.
 	refuseAs := func(w http.ResponseWriter, status int, code string, body map[string]any) {
 		noteRefusalCode(w, code)
 		if _, has := body["code"]; g.answerCodes && !has {

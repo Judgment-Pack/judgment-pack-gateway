@@ -144,6 +144,18 @@ type scopeReach struct {
 	every bool
 	none  bool
 	ids   map[string]bool
+	// claimed is whether ids are scope identifiers the caller's own grant
+	// takes (a claim its subject's entry grants, or a chain bound to one),
+	// and not an every reach narrowed to the identifier a request names
+	// (granted, ADR-0078)
+	claimed bool
+}
+
+// granted is whether the caller is granted scope by its identity: the
+// claim names it and the entry grants it. A caller that reaches every
+// source, and one narrowed to a scope only by its request, is not.
+func (r scopeReach) granted(scope string) bool {
+	return r.claimed && !r.every && scope != "" && r.ids[scope]
 }
 
 // holds is whether the reach takes a source fixed to scope ("" for none).
@@ -171,7 +183,7 @@ func (r scopeReach) narrowedTo(asked requestedScope) scopeReach {
 	if asked.value == "" || !r.holds(asked.value) {
 		return scopeReach{}
 	}
-	return scopeReach{ids: map[string]bool{asked.value: true}}
+	return scopeReach{ids: map[string]bool{asked.value: true}, claimed: r.claimed}
 }
 
 // reachOf is what a caller reaches under the configured identity (ADR-0037,
@@ -199,7 +211,7 @@ func reachOf(id *identityConfig, who *caller) (scopeReach, error) {
 		if c := who.delegated.credential; c != nil {
 			if id, bound := c.chain.scopeBinding(); bound {
 				if entry.grant(id) {
-					return scopeReach{ids: map[string]bool{id: true}}, nil
+					return scopeReach{ids: map[string]bool{id: true}, claimed: true}, nil
 				}
 				return scopeReach{}, nil
 			}
@@ -209,7 +221,7 @@ func reachOf(id *identityConfig, who *caller) (scopeReach, error) {
 			// that identifier's sources alone, and only where the subject's
 			// own entry grants it, as a chain bound to it does.
 			if entry.grant(id) {
-				return scopeReach{ids: map[string]bool{id: true}}, nil
+				return scopeReach{ids: map[string]bool{id: true}, claimed: true}, nil
 			}
 			return scopeReach{}, nil
 		}
@@ -236,7 +248,7 @@ func reachOf(id *identityConfig, who *caller) (scopeReach, error) {
 	if !isArray || !ok {
 		return scopeReach{}, errScopeClaimForm
 	}
-	reach := scopeReach{ids: map[string]bool{}}
+	reach := scopeReach{ids: map[string]bool{}, claimed: true}
 	for s := range claim {
 		if !entry.grant(s) {
 			return scopeReach{}, errScopeClaimWider

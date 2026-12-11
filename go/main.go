@@ -510,6 +510,8 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 		service.refusalLog = newRefusalLogger(roleSigner, reportsWriter{service})
 	}
 	service.answerCodes = opts.answerCodes
+	service.scopeAnswers = opts.scopeAnswers
+	service.sealGrace = time.Duration(opts.removedScopeSealGrace) * time.Second
 	service.frontReach = opts.frontReach
 	service.requireActionKey = opts.requireActionKey
 	service.dryRunApprovals = opts.dryRunApprovals
@@ -1246,6 +1248,11 @@ type serveOptions struct {
 	// its code of the closed table (refusalLogVersion, ADR-0074 §7);
 	// false from flags
 	answerCodes bool
+	// scopeAnswers and removedScopeSealGrace are scopeAnswersVersion's
+	// (ADR-0078): the granted caller's scope answers, and the seconds a
+	// held session of a removed scope may still be sealed
+	scopeAnswers          bool
+	removedScopeSealGrace int
 	// frontReach is mcp.signer's reach (frontUnitVersion, ADR-0075 §4);
 	// nil without it, and from flags
 	frontReach *frontReach
