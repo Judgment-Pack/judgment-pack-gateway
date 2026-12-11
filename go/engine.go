@@ -1157,6 +1157,13 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 			if pc.callReference, err = parsePlatformCallReference(v, name, version); err != nil {
 				return engineConfig{}, err
 			}
+			// a platform with scopes has no source a call reference
+			// reaches: its live operation is http, and its source is one
+			// per scope (ADR-0077 §1, gateway #719); refused, never
+			// silently ignored
+			if pc.callReference && len(pc.scopes) > 0 {
+				return engineConfig{}, fmt.Errorf("engine configuration: platform %s: callReference reaches an MCP server's tools/call, and a platform with scopes has none", name)
+			}
 		}
 		cfg.platforms = append(cfg.platforms, pc)
 	}
@@ -2124,7 +2131,9 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				for _, scope := range platformScopeList(p) {
 					variant := spec
 					variant.scope = scope
-					variant.argv = append(httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], scopeTokenStep(p, scope), versionAtLeast(cfg.version, mixedCaseIDVersion)), sealScopeFlag+scope)
+					step := scopeTokenStep(p, scope)
+					variant.tokenRequest = tokenRequestDigest(step)
+					variant.argv = append(httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], step, versionAtLeast(cfg.version, mixedCaseIDVersion)), sealScopeFlag+scope)
 					sources[scopedSourceKey(p.name+"/live", scope)] = variant
 				}
 				continue
@@ -2190,9 +2199,14 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 	}
 	if cfg.sandbox != nil {
 		for name, spec := range sources {
-			workspace, policy := cfg.sandbox.workspaces[name], cfg.sandbox.policy
+			// the source of one scope of a platform with scopes is selected
+			// by its platform's source name, which every scope shares: one
+			// user, one credentials file (ADR-0077 §3), one sandbox
+			// selection (gateway #719)
+			selector, _, _ := strings.Cut(name, scopedSourceSep)
+			workspace, policy := cfg.sandbox.workspaces[selector], cfg.sandbox.policy
 			classes := []string{"adapter"}
-			platform, opName, _ := strings.Cut(name, "/")
+			platform, opName, _ := strings.Cut(selector, "/")
 			b := bindings[platform]
 			var op *operation
 			switch opName {
@@ -2224,7 +2238,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			} else if op != nil && op.image != "" {
 				classes = append(classes, "container-helper")
 			}
-			spec.sandbox = &sourceSandbox{helper: adapter("adapter-sandbox"), policy: policy, workspace: workspace, source: name, classes: classes, probe: &sourceSandboxProbe{}}
+			spec.sandbox = &sourceSandbox{helper: adapter("adapter-sandbox"), policy: policy, workspace: workspace, source: selector, classes: classes, probe: &sourceSandboxProbe{}}
 			sources[name] = spec
 		}
 	}

@@ -123,9 +123,16 @@ type sourceSpec struct {
 	// held to under the operator's publisher policy (publisher.go); "" for
 	// every other source.
 	publishers string
-	argv       []string
-	env        []string
-	user       string
+	// tokenRequest is, for the source of one scope of a platform with
+	// scopes, the digest of its filled token request (tokenRequestDigest):
+	// part of the key its sealed token is kept under, so a scope added
+	// again with other parameters is never answered from a token obtained
+	// under the earlier ones (ADR-0077 §4, gateway #719). "" for every
+	// other source, whose key is as before.
+	tokenRequest string
+	argv         []string
+	env          []string
+	user         string
 	// shape is the adapter shape declared with --source-shape (SPEC.md §1.2a);
 	// empty for a bare command, whose stdout is the result itself.
 	shape string

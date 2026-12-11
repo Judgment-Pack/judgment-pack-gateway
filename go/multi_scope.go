@@ -24,6 +24,9 @@ package main
 // source, and a scope the platform does not serve is the one scope refusal.
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -356,6 +359,22 @@ func requestScopeForm(s string) bool {
 		valid = valid && scopeTokenForm.MatchString(token)
 	}
 	return valid
+}
+
+// tokenRequestDigest is the digest a scope's sealed token is kept under
+// beside its source and scope (acquisitionTokenKey): SHA-256 over the
+// filled endpoint and requestScope, each preceded by its length in bytes as
+// eight big-endian bytes, in lowercase hexadecimal. It is no secret and
+// leaves the signer never.
+func tokenRequestDigest(t *tokenStepConfig) string {
+	h := sha256.New()
+	for _, part := range []string{t.endpoint, t.requestScope} {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		h.Write(n[:])
+		h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // scopeTokenStep is the platform's token step as one scope of it runs it:

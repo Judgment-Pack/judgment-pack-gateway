@@ -639,10 +639,12 @@ const tokenRefreshMargin = 60 * time.Second
 // maxSealedToken bounds a sealed token as the adapter answers it.
 const maxSealedToken = 64 << 10
 
-// tokenKey is what a sealed token is kept under: the source, and the scope
-// identifier its platform is fixed to. A token obtained for one source is
-// never handed to another's.
-type tokenKey struct{ source, scope string }
+// tokenKey is what a sealed token is kept under: the source, the scope
+// identifier its platform is fixed to, and, for a scope of a platform with
+// scopes, the digest of the filled token request (sourceSpec.tokenRequest).
+// A token obtained for one source is never handed to another's, nor to the
+// same scope's source filled from other parameters.
+type tokenKey struct{ source, scope, request string }
 
 // tokenCache is the sealed tokens the signer holds, in memory and nowhere
 // else, one per source. Its zero value is ready to use.
@@ -882,11 +884,12 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 }
 
 // acquisitionTokenKey is the key an acquisition's sealed token is kept
-// under: the source the request names and the scope identifier of the
-// source it runs, so each scope of a platform with scopes keeps its own
-// (ADR-0077 §4).
+// under: the source the request names, the scope identifier of the
+// source it runs and, for a scope of a platform with scopes, the digest of
+// its filled token request, so each scope keeps its own, and a scope added
+// again with other parameters starts with none (ADR-0077 §4, gateway #719).
 func acquisitionTokenKey(source string, spec sourceSpec) tokenKey {
-	return tokenKey{source: source, scope: spec.scope}
+	return tokenKey{source: source, scope: spec.scope, request: spec.tokenRequest}
 }
 
 // saySealUnusable says that the adapter did not open the sealed token an
