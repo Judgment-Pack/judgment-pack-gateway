@@ -1540,15 +1540,22 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
 	spec, known, unmatched := resolveSource(sources, source, scope)
+	// a delegated request is held to its chain's binding before it is
+	// given a granted caller's scope answer (ADR-0078 §2): one the binding
+	// refuses is answered as before (gateway #722)
+	chainRefused := func() bool { return reconciliation == nil && g.delegatedScopeRefused(who, scope) }
 	if unmatched {
 		// a platform with scopes, asked under a scope it does not serve
 		// (ADR-0077): a request whose scope is not its source's
+		if chainRefused() {
+			return nil, badRequest{errors.New(scopeRefusal)}
+		}
 		return nil, g.scopeAnswerFor(source, scope, who)
 	}
 	if !known || strings.HasSuffix(source, "/write") {
 		// a caller granted the scope it asks for is told whether the
 		// source never served it or had it removed (ADR-0078)
-		if g.grantedAsked(scope, who) {
+		if g.grantedAsked(scope, who) && !chainRefused() {
 			return nil, g.scopeAnswerFor(source, scope, who)
 		}
 		// A write source is the executor's alone (executor.md): a read
