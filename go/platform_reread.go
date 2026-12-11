@@ -312,7 +312,7 @@ func (r *platformReread) heldScopes(d rereadDiff) *rereadRefusal {
 	defer r.pendingMu.Unlock()
 	for _, p := range d.added {
 		for t := range r.pending {
-			if t.keys[limitScopeKey(p.scope)] {
+			if slices.ContainsFunc(platformScopeKeys(p), func(key string) bool { return t.keys[key] }) {
 				return &rereadRefusal{reason: reasonScopeHeld, added: d.added, removed: d.removed,
 					detail: fmt.Sprintf("platform %s: its scope was removed by a re-read whose teardown has not ended; add it in a re-read once that teardown has ended", p.name)}
 			}
@@ -347,6 +347,11 @@ func (r *platformReread) heldUsers(d rereadDiff) *rereadRefusal {
 			detail: fmt.Sprintf("platform %s: %s %s is platform %s's, removed by this re-read or by one whose teardown has not ended; add it in a re-read once that teardown has ended", name, member, user, other)}
 	}
 	for _, p := range d.added {
+		if p.scopeSlice {
+			// a scope added to an entry that stays runs as that entry's
+			// user, in force before the re-read (ADR-0077 §6)
+			continue
+		}
 		if other, dup := users[p.uid]; dup {
 			return refuse(p.name, "user", p.user, other)
 		}
@@ -745,6 +750,9 @@ func platformNamesOf(platforms []platformConfig) string {
 	names := make([]string, len(platforms))
 	for i, p := range platforms {
 		names[i] = p.name
+		if p.scopeSlice {
+			names[i] = fmt.Sprintf("%s scope %q", p.name, platformScopeList(p)[0])
+		}
 	}
 	return " (" + strings.Join(names, ", ") + ")"
 }
@@ -900,6 +908,12 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 		default:
 			ov, _ := oldObj.get(name)
 			nv, _ := newObj.get(name)
+			// the scopes of an entry that stays are compared one by one
+			// (diffScopes, ADR-0077 §6), and the rest of it as before
+			oScopes, nScopes := scopesOf(ov), scopesOf(nv)
+			if oScopes != nil && nScopes != nil {
+				ov, nv = without(asObject(ov), "scopes"), without(asObject(nv), "scopes")
+			}
 			member := firstDifferingMember(ov, nv)
 			repinned := false
 			if member != "" && versionAtLeast(cfg.version, descriptorRepinVersion) {
@@ -923,6 +937,11 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 			if repinned {
 				d.repinned = append(d.repinned, repinPair{from: old, to: now})
 			}
+			if oScopes != nil && nScopes != nil {
+				if out := diffScopes(&d, name, old, now, oScopes, nScopes); out != nil {
+					return d, out
+				}
+			}
 		}
 	}
 	// one change kind per re-read (ADR-0064 §3, ADR-0073 §2)
@@ -932,20 +951,28 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 	}
 	inForceScopes, nextScopes := map[string]bool{}, map[string]bool{}
 	for _, p := range in.platforms {
-		inForceScopes[limitScopeKey(p.scope)] = true
+		for _, key := range platformScopeKeys(p) {
+			inForceScopes[key] = true
+		}
 	}
 	for _, p := range cfg.platforms {
-		nextScopes[limitScopeKey(p.scope)] = true
+		for _, key := range platformScopeKeys(p) {
+			nextScopes[key] = true
+		}
 	}
 	d.changing, d.removing = map[string]bool{}, map[string]bool{}
 	for _, p := range d.added {
-		if key := limitScopeKey(p.scope); !inForceScopes[key] {
-			d.changing[key] = true
+		for _, key := range platformScopeKeys(p) {
+			if !inForceScopes[key] {
+				d.changing[key] = true
+			}
 		}
 	}
 	for _, p := range d.removed {
-		if key := limitScopeKey(p.scope); !nextScopes[key] {
-			d.changing[key], d.removing[key] = true, true
+		for _, key := range platformScopeKeys(p) {
+			if !nextScopes[key] {
+				d.changing[key], d.removing[key] = true, true
+			}
 		}
 	}
 	members := map[string]bool{}
@@ -1249,10 +1276,14 @@ func rereadBody(outcome string, added, removed []platformConfig, digest, reason 
 	list := func(platforms []platformConfig) vArray {
 		out := vArray{}
 		for _, p := range platforms {
-			item := newObject()
-			item.set("platform", vString(p.name))
-			item.set("scope", vString(limitScopeKey(p.scope)))
-			out = append(out, item)
+			// one item per scope: a platform with scopes, and a scope
+			// added to or removed from an entry that stays (ADR-0077 §6)
+			for _, key := range platformScopeKeys(p) {
+				item := newObject()
+				item.set("platform", vString(p.name))
+				item.set("scope", vString(key))
+				out = append(out, item)
+			}
 		}
 		return out
 	}
@@ -1378,7 +1409,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	next := maps.Clone(current)
 	for _, p := range d.removed {
 		for name := range current {
-			if strings.HasPrefix(name, p.name+"/") {
+			if ownsSource(p, name) {
 				delete(next, name)
 				removedSources[name] = true
 			}
@@ -1386,7 +1417,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	for _, p := range d.added {
 		for name, spec := range derived {
-			if strings.HasPrefix(name, p.name+"/") {
+			if ownsSource(p, name) {
 				added[name], next[name] = spec, spec
 			}
 		}

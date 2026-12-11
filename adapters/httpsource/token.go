@@ -81,6 +81,11 @@ type TokenStep struct {
 	// token asked of the metadata server for it is itself the bearer, and
 	// every other member is empty (identity.go).
 	IdentityAudience string
+	// SealScope is --token-seal-scope (gateway ADR-0077 §4): the scope
+	// identifier of a platform with scopes the step is run for. The sealed
+	// token's key is then derived for it (sealKey), so a token sealed for
+	// one scope is never opened for another; empty, the key is as before.
+	SealScope string
 }
 
 // TokenFailure is a token step that did not produce, or could not use, an
@@ -171,6 +176,9 @@ var (
 // credential is read: the endpoint https or loopback http, as the source's
 // endpoint is held, and exactly one kind of assertion.
 func holdTokenStep(t *TokenStep) (*url.URL, error) {
+	if t.SealScope != "" && (!sealScopeForm(t.SealScope) || t.Endpoint == "" || t.ServiceAccount != "" || t.IdentityAudience != "") {
+		return nil, errors.New("--token-seal-scope is a scope identifier, 1 to 128 bytes of UTF-8 with no control character, beside --token-endpoint and --client-id")
+	}
 	if t.IdentityAudience != "" {
 		return nil, holdIdentityStep(t)
 	}
@@ -604,8 +612,8 @@ func sealAAD(cfg Config) []byte {
 // adapter's own user, which reads that credential, derives it. A
 // credential that changes -- a federated token renewed, a key replaced --
 // derives another key, and what was sealed before is no longer opened.
-func sealCipher(material []byte) (cipher.AEAD, error) {
-	key, err := hkdf.Key(sha256.New, material, nil, sealInfo, 32)
+func sealCipher(material []byte, scope string) (cipher.AEAD, error) {
+	key, err := sealKey(material, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -617,7 +625,7 @@ func sealCipher(material []byte) (cipher.AEAD, error) {
 }
 
 func sealToken(cfg Config, material []byte, token string, notAfter time.Time) (string, error) {
-	aead, err := sealCipher(material)
+	aead, err := sealCipher(material, sealScopeOf(cfg))
 	if err != nil {
 		return "", err
 	}
@@ -644,7 +652,7 @@ func openToken(cfg Config, material []byte, text string, now time.Time) (string,
 	if err != nil {
 		return "", unusable
 	}
-	aead, err := sealCipher(material)
+	aead, err := sealCipher(material, sealScopeOf(cfg))
 	if err != nil || len(raw) < aead.NonceSize() {
 		return "", unusable
 	}
@@ -753,4 +761,45 @@ func ObtainSealed(ctx context.Context, cfg Config) ([]byte, error) {
 		Sealed    string `json:"sealed"`
 		ExpiresIn *int   `json:"expiresIn"`
 	}{Sealed: text, ExpiresIn: expiresIn})
+}
+
+// scopeSealSalt is the HKDF salt of a scope's seal key (gateway ADR-0077 §4).
+const scopeSealSalt = "adapter-http sealed token scope 1"
+
+// sealKey is the sealed token's AES-256 key: HKDF-SHA256 of material, with
+// no salt and the info sealInfo, as since the token step; and, for a step
+// run for one scope of a platform with scopes, HKDF-SHA256 of that key once
+// more, with the salt scopeSealSalt and the info the scope identifier's
+// bytes. The platform's one credential or sealKey derives every scope's key,
+// and no scope's key derives another's.
+func sealKey(material []byte, scope string) ([]byte, error) {
+	key, err := hkdf.Key(sha256.New, material, nil, sealInfo, 32)
+	if err != nil || scope == "" {
+		return key, err
+	}
+	return hkdf.Key(sha256.New, key, []byte(scopeSealSalt), scope, 32)
+}
+
+// sealScopeOf is the scope a configuration's sealed token is keyed for, ""
+// for none.
+func sealScopeOf(cfg Config) string {
+	if cfg.Token == nil {
+		return ""
+	}
+	return cfg.Token.SealScope
+}
+
+// sealScopeForm is --token-seal-scope's form: 1 to 128 bytes of UTF-8 with
+// no control character. The gateway holds the identifier to its full form
+// before it names one.
+func sealScopeForm(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if r == 0xfffd || r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return false
+		}
+	}
+	return true
 }

@@ -4182,3 +4182,70 @@ and 64 lowercase hexadecimal digits, and requires the receipt's `sessionId` to b
 
 Below version 58 every answer, receipt, line on stderr, `/posture` line and journal entry is as
 before.
+
+## A platform with several scope identifiers (ADR-0077; engine version 59)
+
+Version 59 (`multiScopeVersion` in `go/multi_scope.go`) adds two platform members, `scopes` and
+`scopeParameters`, given together and in place of `scope`. One entry then serves several scope
+identifiers with one user and one live credentials file, and each scope's parameters fill the
+placeholders of the token step:
+
+```json
+"records": {
+  "binding": "records@sha256:…",
+  "user": "engine-records",
+  "credentials": {"live": {"file": "/etc/gateway/records-live.json",
+    "tokenStep": {"endpoint": "https://login.example.test/{directory}/oauth2/token",
+                  "clientId": "client-7", "privateKey": "SIGNING_KEY",
+                  "requestScope": "api://{directory}/.default"}}},
+  "scopeParameters": {"directory": "uuid"},
+  "scopes": {
+    "tenant-a": {"directory": "00000000-0000-0000-0000-000000000001"},
+    "tenant-b": {"directory": "00000000-0000-0000-0000-000000000002"}
+  }
+}
+```
+
+- **`scopeParameters`**: 1 to 8 parameter names, each a lowercase letter and at most 31 letters
+  and digits, mapped to its form: `uuid` (lowercase, 8-4-4-4-12), `alnumId` (1 to 64 ASCII
+  letters and digits) or `label` (1 to 63 lowercase letters, digits and inner hyphens). No other
+  form, and no regular expression, is taken.
+- **`scopes`**: 1 to 1024 scope identifiers, each of `scope`'s form and not `unscoped`, mapped to
+  an object giving exactly the declared parameters, each a string of its form.
+- **Placeholders** `{name}` may stand in the token step's `endpoint`, in its path after the host,
+  and in `requestScope`. Each names a declared parameter, and each declared parameter is named by
+  one. An endpoint with placeholders is `https`.
+- **Where it is taken**: a platform that allows no write, has no history credentials, and is bound
+  to an `http` live operation alone, whose token step has `endpoint` and `clientId` with
+  `privateKey`, `federatedTokenFile` or `federatedToken`. `signedBy` and `identityToken` steps,
+  `gcp-asset` and `mcp` operations, and `connect --replace` of such an entry are refused.
+
+Every value is checked when the file is read, at start and at each re-read: a value out of its
+form, a placeholder no parameter is declared for, a scope missing a parameter or giving one not
+declared, a filled endpoint that leaves the template's host, and two scopes that fill the
+endpoint and `requestScope` alike, each refuse the start or the whole re-read. A refusal names
+the platform, the member and the scope's position in the file, and quotes no scope identifier
+and no value.
+
+A request names the source `<platform>/live` and its scope identifier, as for a platform fixed
+to one; it never names a parameter. A scope the platform does not serve, or none, is answered
+with the one scope refusal. Each scope is held to a caller's reach (`identity.callerScopes`), to
+`limits.scopes`, to the refusal journal and, on the PostgreSQL kind, to its own view of the store
+(its identifier recorded in `gateway.scope_identifiers`), exactly as a platform fixed to that
+scope. The signer keeps each scope's sealed token apart, and adapter-http, run with
+`--token-seal-scope`, seals it under a key derived for the scope (ADR-0077 §4).
+
+**At a re-read** (ADR-0064) a scope added to, or removed from, an entry that stays is not a
+change of the entry; its grants in `limits.scopes`, `identity.callerScopes` and delegation
+`scopeIds` may be added or removed with it. A scope that stays with other parameters, or any
+other change of the entry, refuses the whole re-read. The `platform-reread` journal entry lists
+one `{"platform", "scope"}` item per added or removed scope; an entry past 4096 bytes refuses the
+re-read, so add many scopes over several re-reads.
+
+**Upgrading.** Nothing changes until a platform gives `scopes`. To fold several entries of one
+upstream source into one, raise `engineVersion` to `"59"` and restart with the new entry: a
+change of a platform from `scope` to `scopes`, or a merge of entries, is a change of an entry
+and takes a restart. The scopes' sessions and records stay in the store under their scope
+identifiers; the folded entries' users and credentials files are no longer used and may be
+retired. Below version 59 every answer, receipt, line on stderr, `/posture` line and journal
+entry is as before.

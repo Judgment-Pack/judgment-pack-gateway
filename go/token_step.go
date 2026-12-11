@@ -303,7 +303,10 @@ func parseTokenStep(v value, name, op, version string) (*tokenStepConfig, error)
 		return nil, fmt.Errorf("%s.assertionAlgorithm is a version-%s member; engineVersion %s has no assertionAlgorithm", where, assertionAlgorithmVersion, version)
 	}
 	t := &tokenStepConfig{}
-	if t.endpoint, err = requireString(obj, "endpoint"); err != nil || strings.ContainsAny(t.endpoint, "{}") || !isRemoteEndpoint(t.endpoint) {
+	// From multiScopeVersion the endpoint may hold placeholders, which the
+	// platform's scopes fill: parsePlatformScopes refuses one on a platform
+	// with no scopes, with this sentence.
+	if t.endpoint, err = requireString(obj, "endpoint"); err != nil || strings.ContainsAny(t.endpoint, "{}") && !versionAtLeast(version, multiScopeVersion) || !isRemoteEndpoint(t.endpoint) {
 		return nil, fmt.Errorf("%s: endpoint must be %s, and names no placeholder", where, remoteEndpointForm)
 	}
 	if t.clientID, err = requireString(obj, "clientId"); err != nil || len(t.clientID) > 256 || !visibleASCII(t.clientID) || t.clientID == "" {
@@ -768,7 +771,10 @@ func (c *tokenCache) dropSources(sources map[string]bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for key := range c.entries {
-		if sources[key.source] {
+		// a source of one scope of a platform with scopes is named by its
+		// key in the set of sources, and keeps its token under its name
+		// and scope (ADR-0077)
+		if sources[key.source] || sources[scopedSourceKey(key.source, key.scope)] {
 			delete(c.entries, key)
 		}
 	}
@@ -839,7 +845,7 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 	}
 	ctx, timeout, cancel := g.sourceRunContext(source, spec)
 	defer cancel()
-	key := tokenKey{source: source, scope: spec.scope}
+	key := acquisitionTokenKey(source, spec)
 	for attempt := 0; ; attempt++ {
 		sealed, err := g.tokens.obtain(ctx, key, func() (string, int, error) { return g.obtainToken(ctx, timeout, source, spec) })
 		if err != nil {
@@ -873,6 +879,14 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 		}
 		return result, digest, observedAt, err
 	}
+}
+
+// acquisitionTokenKey is the key an acquisition's sealed token is kept
+// under: the source the request names and the scope identifier of the
+// source it runs, so each scope of a platform with scopes keeps its own
+// (ADR-0077 §4).
+func acquisitionTokenKey(source string, spec sourceSpec) tokenKey {
+	return tokenKey{source: source, scope: spec.scope}
 }
 
 // saySealUnusable says that the adapter did not open the sealed token an

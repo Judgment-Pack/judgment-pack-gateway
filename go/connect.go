@@ -370,6 +370,12 @@ func connect(ctx context.Context, req connectRequest, host engineHost, check fun
 	// scope identifier from the platform's sources, so the entry replaced
 	// keeps it, and a replacement that sets --write, which a scope refuses,
 	// is refused, never written without it.
+	// scopes (engineVersion 59, ADR-0077) is the operator's map, which
+	// connect neither writes nor keeps: an entry replaced without it would
+	// serve no scope.
+	if previous != nil && len(previous.scopes) > 0 {
+		return out, fmt.Errorf("platform %s gives scopes, which connect does not write; edit the entry in the file", req.platform)
+	}
 	if previous != nil && previous.scope != "" {
 		if entry.write {
 			return out, fmt.Errorf("platform %s carries a scope, which --replace keeps, and a platform with a scope allows no write; remove scope from the file first, or replace the entry without --write", req.platform)

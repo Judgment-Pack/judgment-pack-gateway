@@ -1513,7 +1513,12 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
-	spec, known := sources[source]
+	spec, known, unmatched := resolveSource(sources, source, scope)
+	if unmatched {
+		// a platform with scopes, asked under a scope it does not serve
+		// (ADR-0077): a request whose scope is not its source's
+		return nil, badRequest{errors.New(scopeRefusal)}
+	}
 	if !known || strings.HasSuffix(source, "/write") {
 		// A write source is the executor's alone (executor.md): a read
 		// that writes is not a read, and /acquire names no such source.
@@ -3222,7 +3227,7 @@ func (g *gatewayService) routes() http.Handler {
 		// hold, and before it and everything after it: a request whose
 		// scope is not established is charged to no scope, and is refused
 		// by that check as before
-		if spec, known := sources[source]; !one && known && !strings.HasSuffix(source, "/write") &&
+		if spec, known, _ := resolveSource(sources, source, scope); !one && known && !strings.HasSuffix(source, "/write") &&
 			requireSession(session) == nil && acquisitionHeld(spec, scope, g.reachOf(who)) {
 			if err := chargeRequest(r, who, limitScopeKey(spec.scope)); err != nil {
 				writeLimitFailure(w, err, "", g.answerCodes)

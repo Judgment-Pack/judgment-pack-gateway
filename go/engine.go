@@ -259,7 +259,7 @@ import (
 // refused where the value is a session id the store holds or names already
 // (ADR-0051, amended 2026-12-06). An earlier version mints an id for such a
 // label as for any.
-const engineVersion = nonceLabelVersion
+const engineVersion = multiScopeVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -270,7 +270,7 @@ const engineVersion = nonceLabelVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -483,8 +483,19 @@ type platformConfig struct {
 	requesters *writeRequesters
 	// scope is the scope identifier the platform's sources are fixed to
 	// (engineVersion 20, scope.go): a request to one of them names it, and
-	// its receipts carry it; "" when the platform gives none.
+	// its receipts carry it; "" when the platform gives none, and when it
+	// gives scopes.
 	scope string
+	// scopes are the scope identifiers a platform serves, each mapped to its
+	// parameters (multiScopeVersion, multi_scope.go): each is served as a
+	// source of its own, its token step filled from its parameters; nil
+	// where the platform gives none. scopeParameters declares each
+	// parameter's form.
+	scopes          map[string]map[string]string
+	scopeParameters map[string]string
+	// scopeSlice marks one scope of a staying entry a re-read adds or
+	// removes (scopeSlice in multi_scope.go); never set by a read.
+	scopeSlice bool
 	// tokenStep is credentials.live.tokenStep (engineVersion 21,
 	// token_step.go): how the platform's http live source obtains the access
 	// token it sends; nil when the source sends a member of its file.
@@ -665,7 +676,7 @@ var platformMembers = map[string]bool{
 	"endpoint": false, "environment": false, "write": false, "descriptors": false, "operationDescriptors": false, "descriptorStatements": false,
 	"decisionPolicy": false, "parameters": false, "grant": false, "writeRequesters": false,
 	"scope": false, "artifact": false, "decisionRecords": false, "callReference": false,
-	"approvalRecords": false,
+	"approvalRecords": false, "scopes": false, "scopeParameters": false,
 }
 
 // parseEngineConfig holds the file to the shape the design note states.
@@ -1123,6 +1134,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 				return engineConfig{}, err
 			}
 		}
+		if err := parsePlatformScopes(p, name, version, &pc, cfg.mcp); err != nil {
+			return engineConfig{}, err
+		}
 		var callers *callerScopes
 		if cfg.identity != nil {
 			callers = &cfg.identity.callers
@@ -1238,7 +1252,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		}
 		scopes := map[string]bool{}
 		for _, p := range cfg.platforms {
-			scopes[limitScopeKey(p.scope)] = true
+			for _, key := range platformScopeKeys(p) {
+				scopes[key] = true
+			}
 		}
 		limits, err := parseLimitsConfig(value, scopes, cfg.identity != nil)
 		if err != nil {
@@ -1259,7 +1275,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		}
 		scopes := map[string]bool{}
 		for _, p := range cfg.platforms {
-			scopes[limitScopeKey(p.scope)] = true
+			for _, key := range platformScopeKeys(p) {
+				scopes[key] = true
+			}
 		}
 		if err := holdRefusalJournal(rj, cfg.identity != nil, cfg.limits, scopes); err != nil {
 			return engineConfig{}, err
@@ -2098,6 +2116,18 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				// handed --alnum-id-case=mixed only there (httpSourceArgv).
 				spec.requestMixedCaseIDs = versionAtLeast(cfg.version, mixedCaseIDVersion) &&
 					slices.ContainsFunc(b.live.http.paths, func(path string) bool { return strings.Contains(path, httpAlnumIDPlaceholder) })
+			}
+			if len(p.scopes) > 0 {
+				// One source per scope (ADR-0077 §1): fixed to that scope
+				// identifier alone, its token step filled from its
+				// parameters, its sealed token's key derived for it.
+				for _, scope := range platformScopeList(p) {
+					variant := spec
+					variant.scope = scope
+					variant.argv = append(httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], scopeTokenStep(p, scope), versionAtLeast(cfg.version, mixedCaseIDVersion)), sealScopeFlag+scope)
+					sources[scopedSourceKey(p.name+"/live", scope)] = variant
+				}
+				continue
 			}
 			sources[p.name+"/live"] = spec
 		} else if b.live != nil && b.live.gcpAsset != nil {
@@ -3345,6 +3375,9 @@ func resolveEngineConfig(cfg *engineConfig, account func(name string) (int, stri
 		}
 		if _, err := httpTemplatesMatch(b, p.binding, cfg.version); err != nil {
 			return nil, fmt.Errorf("platform %s: %v", p.name, err)
+		}
+		if err := multiScopeMatch(*p, b); err != nil {
+			return nil, err
 		}
 		if err := tokenStepMatch(*p, b); err != nil {
 			return nil, fmt.Errorf("platform %s: %v", p.name, err)

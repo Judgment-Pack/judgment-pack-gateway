@@ -114,10 +114,10 @@ func servedPlatforms(cfg engineConfig) ([]platformConfig, error) {
 	for _, p := range cfg.platforms {
 		switch {
 		case m.scope != "":
-			if p.scope == m.scope {
+			if platformServesScope(p, m.scope) {
 				served = append(served, p)
 			}
-		case p.scope != "" && !m.scopeFromCaller:
+		case len(platformScopeList(p)) > 0 && !m.scopeFromCaller:
 			return nil, fmt.Errorf("platform %s is fixed to a scope identifier, and mcp names neither scope nor scopeFrom, so the server would forward its calls naming none", p.name)
 		default:
 			served = append(served, p)
@@ -151,7 +151,7 @@ const scopedLiveReadsRefusal = "platform %s: tool %q is not declared effect read
 func scopedLiveReads(cfg engineConfig, bindings map[string]binding) error {
 	callerForm := cfg.mcp != nil && cfg.mcp.scopeFromCaller
 	for _, p := range cfg.platforms {
-		if p.scope == "" && !callerForm {
+		if len(platformScopeList(p)) == 0 && !callerForm {
 			continue
 		}
 		b, ok := bindings[p.name]

@@ -183,7 +183,22 @@ func retainRaced(err error) bool {
 func retainCapturePins(platforms []platformConfig) map[[2]string]bool {
 	pins := map[[2]string]bool{}
 	for _, p := range platforms {
-		row := pgRowScope(p.scope)
+		// a platform with scopes keeps its captures in each scope's rows
+		// (ADR-0077)
+		scopes := platformScopeList(p)
+		if len(scopes) == 0 {
+			scopes = []string{""}
+		}
+		for _, scope := range scopes {
+			retainCapturePinsOf(pins, p, pgRowScope(scope))
+		}
+	}
+	return pins
+}
+
+// retainCapturePinsOf adds the platform's pins in row's scope to pins.
+func retainCapturePinsOf(pins map[[2]string]bool, p platformConfig, row string) {
+	{
 		for _, pin := range p.operationDescriptors {
 			pins[[2]string{row, pin}] = true
 		}
@@ -191,7 +206,6 @@ func retainCapturePins(platforms []platformConfig) map[[2]string]bool {
 			pins[[2]string{row, pin}] = true
 		}
 	}
-	return pins
 }
 
 // retainRows removes the sessions under acknowledgment beside the
