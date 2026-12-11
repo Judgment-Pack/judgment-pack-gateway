@@ -138,7 +138,9 @@ func (f *rereadFixture) text(t *testing.T, version, callers, extra string, platf
 func helperSources(sources map[string]sourceSpec) map[string]sourceSpec {
 	out := map[string]sourceSpec{}
 	for name, spec := range sources {
-		out[name] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, scope: spec.scope}
+		// the token request's digest kept, so the key a scope's sealed
+		// token is kept under is the derived source's (gateway #719)
+		out[name] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, scope: spec.scope, tokenRequest: spec.tokenRequest}
 	}
 	return out
 }

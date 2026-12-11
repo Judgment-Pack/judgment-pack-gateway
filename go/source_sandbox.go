@@ -68,7 +68,9 @@ func validateEngineSandbox(cfg engineConfig, bindings map[string]binding) error 
 	}
 	sources := deriveSources(cfg, bindings)
 	for name := range cfg.sandbox.workspaces {
-		if _, ok := sources[name]; !ok {
+		// a platform with scopes is selected by its source's name, which
+		// a request gives, and never by a scope's key (ADR-0077 §1)
+		if _, known, unmatched := resolveSource(sources, name, requestedScope{}); !known && !unmatched {
 			return errors.New("sandbox-policy-invalid: workspace selector names no enabled source")
 		}
 	}

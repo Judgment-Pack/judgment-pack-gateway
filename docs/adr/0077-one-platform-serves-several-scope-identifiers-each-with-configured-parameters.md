@@ -55,6 +55,8 @@ operation, a binding with a history or write operation or a live operation of an
 and a token step of the `signedBy` (ADR-0045) or `identityToken` (ADR-0067) form. A platform
 with scopes is served by no MCP front: the front serves the tools of `mcp` live operations
 (ADR-0038), and an `http` operation has none. Opening the form to those is a later decision.
+For the same reason `callReference` (ADR-0060), which reaches an MCP server's `tools/call`, is
+refused beside `scopes` when the configuration is read, rather than ignored (gateway #719).
 
 Each scope is served as a source of its own, held in the set of sources under the key
 `<platform>/live#<scope>` and fixed to that scope identifier alone. A request names the source
@@ -63,6 +65,11 @@ scope's source. A scope the platform does not serve, or none, is answered by the
 refusal (`scope: the request's scope does not match the source's`), and the key itself is never
 a source name a request may give. A platform name holds no `/`, so the key is no other
 platform's source.
+
+A sandbox selection (`sandbox.workspaces`, and a per-source entry of a sandbox policy) names a
+platform with scopes by its source name `<platform>/live`, and applies to every scope's source:
+the scopes share the platform's one user and credentials file (§3), and the sandbox is told that
+name. A selector naming a scope's key is no source and refuses the configuration (gateway #719).
 
 ### 2. Parameters, their forms and the placeholders
 
@@ -107,7 +114,13 @@ credential is given per call.
 ### 4. The token cache and the seal key
 
 The signer keeps a sealed token under the source the request names and the scope of the source
-it runs, as since ADR-0027, so each scope keeps its own. adapter-http is run for a scope with
+it runs, as since ADR-0027, so each scope keeps its own. For a scope of a platform with scopes
+the key also holds the digest of its filled token request: SHA-256 over the filled `endpoint` and
+`requestScope`, each preceded by its length in bytes as eight big-endian bytes, in lowercase
+hexadecimal. A scope removed and added again with other parameters therefore never finds the
+token obtained under the earlier ones, whatever the teardown's progress (gateway #719). The
+digest is no secret, is never written, and leaves the signer never; a source of a platform with
+no scopes is keyed as before. adapter-http is run for a scope with
 `--token-seal-scope=<scope>`, and derives the sealed token's AES-256-GCM key for it:
 
 - `K0 = HKDF-SHA256(IKM = material, salt = empty, info = "adapter-http sealed token 1", L = 32)`,
@@ -135,7 +148,13 @@ difference in the entry, refuses the whole re-read as before.
 
 An added scope is set up as an added scoped platform is (its limiter scope, shared count,
 refusal journal and, on the PostgreSQL kind, its row in `gateway.scope_identifiers`), and is
-refused while a teardown of the same scope has not ended. Its user is the staying entry's, in
+refused while a teardown of the same scope has not ended. A teardown holds the names of the
+sources it removed, a scope's by its key `<platform>/live#<scope>`, until it ends: a re-read
+that adds a platform or a scope owning one of them is refused with the reason `an added scope's
+teardown has not ended`, also where the scope itself is not torn down because another platform
+still serves it (gateway #719: as built for #716 only the torn-down scope keys were held, so a
+scope removed from one of two platforms serving it could be added back while its old source's
+token was still cached). Its user is the staying entry's, in
 force before the re-read, so it is not held to ADR-0064 §5's rule for an added platform's user.
 A removed scope behaves as a removed scoped platform does: answered as never configured, its
 sealed tokens dropped, its sessions and records left in the store, and its limiter scope and
@@ -162,6 +181,16 @@ PostgreSQL kind each scope identifier is recorded in `gateway.scope_identifiers`
 sources at start, and from the added scopes at a re-read, as for scoped platforms (ADR-0033).
 The store schema stays at 14.
 
+### 9. The cost of many scopes
+
+`maxPlatformScopes` is 1024. Each scope is one derived source, so a start, or a re-read that adds
+scopes, reads, fills and holds each scope's parameters to their forms, compares each scope's
+filled token request with the others', and runs the start's per-source checks once per derived
+source, as for any source; each is of the platform's one user and one credentials file. No token
+is obtained at a start or a re-read: each scope's first acquisition obtains its own. A re-read
+is bounded further by its journal entry (§6), so one re-read adds or removes at most a few
+hundred scopes. The time a start with 1024 scopes takes has not been measured here.
+
 ## Places that assumed one scope per platform
 
 | Place | Handling |
@@ -169,7 +198,8 @@ The store schema stays at 14.
 | `scopeHolds`, `acquisitionHeld`, `reachesEverySource`, `anyScoped`, `limitScopeKeys`, `sourceScopes`, caller reach (`caller_scopes.go`), limits charge | read each source's `scope`: each scope's source carries one, unchanged |
 | `acquireNamed`, `/acquire`'s limits charge, the refusal log's source | resolve the source by name and scope (`resolveSource`); an unmatched scope is the one scope refusal |
 | `deriveSources` | one source per scope, its token step filled, `--token-seal-scope` |
-| `runAcquisitionSource` token key, `tokenCache.dropSources` | key by name and scope; a removed scope's key drops its token alone |
+| `runAcquisitionSource` token key, `tokenCache.dropSources` | key by name, scope and the filled token request's digest; a removed scope's key drops its token alone |
+| sandbox selection (`engine.go`, `source_sandbox.go`) | a scope's source is selected by `<platform>/live` (§1) |
 | `engine.go` scope sets for `limits.scopes` and `refusalJournal` | every scope of every platform (`platformScopeKeys`) |
 | `servedPlatforms`, `scopedLiveReads` (MCP front) | a platform with scopes is scoped, and serves `mcp.scope` when it is one of its scopes |
 | `mcp.go` tool table (`scope: p.scope`) | not reached: an `http` operation has no tools |
@@ -186,6 +216,7 @@ The store schema stays at 14.
   engine users no longer grows with tenants.
 - A scope's parameters cannot reach a call: they are fixed when the file is read.
 - Not established here: an end-to-end acquisition through a token step for two scopes of one
-  platform against a live token endpoint, and a re-read of such a platform through the full
-  re-read rig; the tests hold the derivation, the resolution, the cache key, the diff, the
-  journal body and the token drop each on its own.
+  platform against a live token endpoint; the tests hold the derivation, the resolution, the
+  cache key, the diff, the journal body and the token drop each on its own, and since gateway
+  #719 a re-read rig whose sources are the test helper drives `apply` through a removal and an
+  add of a scope served by two platforms (`multi_scope_reread_test.go`).

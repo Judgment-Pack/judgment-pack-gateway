@@ -296,23 +296,34 @@ type platformReread struct {
 }
 
 // rereadTeardown is what one removal's teardown holds until it ends: its
-// platforms, and the scope keys it tears down.
+// platforms, the scope keys it tears down, and the names of the sources it
+// removed, a scope of a platform with scopes by its key (gateway #719).
 type rereadTeardown struct {
 	platforms []platformConfig
 	keys      map[string]bool
+	sources   map[string]bool
 }
 
 // heldScopes refuses an added platform whose scope key is one a teardown
 // that has not ended tears down (ADR-0064 §6): the scope's limiter scope,
 // shared count and refusal journal are still the removed ones, and an add
-// would set up a second of each beside them. A later re-read, once the
-// teardown has ended, adds it.
+// would set up a second of each beside them. An added platform, or a scope
+// added to an entry that stays, that owns a source such a teardown removed
+// is refused too, whether or not its scope is torn down (another platform
+// may still serve it): until the teardown drops that source's sealed
+// tokens, a source added under its name would be answered from them
+// (ADR-0077 §6, gateway #719). A later re-read, once the teardown has
+// ended, adds it.
 func (r *platformReread) heldScopes(d rereadDiff) *rereadRefusal {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	for _, p := range d.added {
 		for t := range r.pending {
-			if slices.ContainsFunc(platformScopeKeys(p), func(key string) bool { return t.keys[key] }) {
+			held := slices.ContainsFunc(platformScopeKeys(p), func(key string) bool { return t.keys[key] })
+			for name := range t.sources {
+				held = held || ownsSource(p, name)
+			}
+			if held {
 				return &rereadRefusal{reason: reasonScopeHeld, added: d.added, removed: d.removed,
 					detail: fmt.Sprintf("platform %s: its scope was removed by a re-read whose teardown has not ended; add it in a re-read once that teardown has ended", p.name)}
 			}
@@ -1643,7 +1654,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	// the teardown, once every request admitted before the swap has ended;
 	// until it ends, a removed platform's user is held from an added one
-	held := &rereadTeardown{platforms: d.removed, keys: map[string]bool{}}
+	held := &rereadTeardown{platforms: d.removed, keys: map[string]bool{}, sources: removedSources}
 	for _, key := range goneKeys {
 		held.keys[key] = true
 	}
