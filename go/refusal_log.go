@@ -613,7 +613,7 @@ func noteRefusalTarget(w http.ResponseWriter, sources map[string]sourceSpec, sou
 		return
 	}
 	if source != "" {
-		if _, known := sources[source]; known {
+		if sourceNamed(sources, source) {
 			a.line.source = source
 		} else {
 			a.line.sourceUnknown = true
