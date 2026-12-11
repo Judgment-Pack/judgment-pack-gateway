@@ -89,12 +89,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	expiredCodes := fs.String("expired-codes", "", "with --error-code-at, STATUS:CODE pairs, comma-separated, of a 4xx and the endpoint's error code that mean the reference the request sent has expired, reported as one (exit 8)")
 	accessCodes := fs.String("access-codes", "", "with --error-code-at, the endpoint's error codes, comma-separated, an answer of 401 or 403 reports beside its status (exit 10); any other is reported as \"unlisted\"")
 	identityAudience := fs.String("identity-token-audience", "", "identity token step (ADR-0067): the audience of an identity token asked of the platform's metadata server at its fixed address, which is itself the bearer, in place of --bearer, --credential-header and every other token step flag; the credentials file holds sealKey alone")
+	sealScope := fs.String("token-seal-scope", "", "token step: the scope identifier of a platform with scopes the step is run for; the sealed token's key is derived for it (gateway ADR-0077)")
 	tokenOnly := fs.Bool("token-only", false, "token step: obtain an access token and write it on stdout sealed under a key derived from the step's credential, instead of reading a request; an acquisition is then handed it in "+httpsource.SealedTokenVariable)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || *endpoint == "" || *paths == "" {
-		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only] | --identity-token-audience AUDIENCE [--token-only]]")
+		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-seal-scope SCOPE] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only] | --identity-token-audience AUDIENCE [--token-only]]")
 		return 2
 	}
 	if *checkPath != "" && !*check {
@@ -120,9 +121,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Headers: headers, Paths: split(*paths), Methods: split(*methods), MaxOutput: *maxOutput, CAFile: *caFile,
 		CheckPath: *checkPath, ErrorCodes: errorCodes,
 	}
-	if *tokenEndpoint != "" || *clientID != "" || *assertionKey != "" || *federatedTokenFile != "" || *federatedTokenDir != "" || *metadataAudience != "" || *serviceAccount != "" || *subject != "" || *assertionAlg != "" || *assertionX5T != "" || *assertionX5TS256 != "" || *tokenScope != "" || *tokenScopeRule != "" || *identityAudience != "" || *tokenOnly {
+	if *tokenEndpoint != "" || *clientID != "" || *assertionKey != "" || *federatedTokenFile != "" || *federatedTokenDir != "" || *metadataAudience != "" || *serviceAccount != "" || *subject != "" || *assertionAlg != "" || *assertionX5T != "" || *assertionX5TS256 != "" || *tokenScope != "" || *tokenScopeRule != "" || *identityAudience != "" || *sealScope != "" || *tokenOnly {
 		cfg.Token = &httpsource.TokenStep{Endpoint: *tokenEndpoint, ClientID: *clientID, KeyMember: *assertionKey, FederatedTokenFile: *federatedTokenFile,
-			FederatedTokenDir: *federatedTokenDir, MetadataAudience: *metadataAudience, ServiceAccount: *serviceAccount, Subject: *subject, X5T: *assertionX5T, X5TS256: *assertionX5TS256, Algorithm: *assertionAlg, Scope: *tokenScope, ScopeRule: *tokenScopeRule, IdentityAudience: *identityAudience}
+			FederatedTokenDir: *federatedTokenDir, MetadataAudience: *metadataAudience, ServiceAccount: *serviceAccount, Subject: *subject, X5T: *assertionX5T, X5TS256: *assertionX5TS256, Algorithm: *assertionAlg, Scope: *tokenScope, ScopeRule: *tokenScopeRule, IdentityAudience: *identityAudience, SealScope: *sealScope}
 		// A sealed token is for an acquisition; a check and the token
 		// step alone obtain their own.
 		if !*check && !*tokenOnly {
