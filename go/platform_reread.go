@@ -1317,8 +1317,12 @@ func rereadBody(outcome string, added, removed []platformConfig, digest, reason 
 // own fenced on the start lease, the journal's end, the registry and the
 // removal records read in it, in that order. A transaction that loses the
 // next ordinal to another instance, or finds the journal's end moved since
-// it read it, is tried again, at most twice more.
+// it read it, is tried again, at most twice more. The appends this process
+// makes are one at a time, under journalMu, whatever lock their caller
+// holds: on the filesystem kind nothing else orders them.
 func (g *gatewayService) appendRereadEntry(body *vObject) error {
+	g.journalMu.Lock()
+	defer g.journalMu.Unlock()
 	if rereadAppendCut != nil {
 		if err := rereadAppendCut(); err != nil {
 			return err

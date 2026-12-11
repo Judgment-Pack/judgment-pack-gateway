@@ -110,8 +110,20 @@ the configured signer, as a re-read's entry is:
 
 An entry that cannot be appended refuses the seal (`500`), and nothing is sealed. The seal
 itself is the seal it would have been (ADR-0036, ADR-0042): no seal, receipt or registry line
-changes form, and every earlier seal version verifies as before. A reader tells a seal made
-after its scope's removal by the journal entry naming its session.
+changes form, and every earlier seal version verifies as before.
+
+The entry records a seal *attempted* within the grace: it is appended before the seal is
+written, and a seal that fails after it (the registry's append, for one) leaves the entry with no
+seal behind it. A reader tells a seal made after its scope's removal by matching the entry naming
+its session to the registry's seal of that session; an entry no seal matches is a seal attempted
+and not made.
+
+A process appends to the operator journal one entry at a time, a re-read's and a seal's alike,
+so each entry names its own ordinal and the entry before it. The seal holds the service's lock
+while its entry is appended: on the filesystem kind that is one append, and on PostgreSQL a
+write transaction, tried at most three times, during which every request of the instance that
+takes the lock waits. A seal within the grace is rare, and the append is not moved out of the
+lock here.
 
 ## Consequences
 
@@ -122,6 +134,8 @@ after its scope's removal by the journal entry naming its session.
 - Bad, because from version 60 a caller that reaches every source, or one whose grant of a
   removed scope was kept, no longer seals a held session of that scope outside the grace, as it
   did before; the release notes say so.
+- Bad, because on PostgreSQL a seal within the grace holds the service's lock for the journal's
+  write transaction, so the instance's other requests that take it wait for that transaction.
 - Bad, because "removed" is forgotten at a restart: a granted caller is then told
   `unknown_scope` for a scope it was told `scope_revoked` for before.
 - Not established: the MCP front's answers are unchanged (it answers by JSON-RPC from its own

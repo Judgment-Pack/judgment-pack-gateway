@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -228,5 +229,100 @@ func TestRemovedScopeSealGraceIsBounded(t *testing.T) {
 				t.Fatalf("%s %s: the service's scopeAnswers %v, sealGrace %v", c.version, c.extra, g.scopeAnswers, g.sealGrace)
 			}
 		}
+	}
+}
+
+// A session an action opens after its scope's removal is opened then, as
+// one /acquire opens is, and is not sealed within the grace (ADR-0078 §4).
+func TestASessionAnActionOpensAfterTheRemovalIsNotSealedWithinTheGrace(t *testing.T) {
+	h := newAnswersRig(t, "60", 60)
+	h.removeBeta(t)
+	if err := h.g.admitAction("s-act", callerScopeB); err != nil {
+		t.Fatal(err)
+	}
+	h.g.mu.Lock()
+	removedAt, _ := h.g.removals.scopeRemovedAt(callerScopeB)
+	opened := h.g.sessions["s-act"].opened
+	h.g.mu.Unlock()
+	if opened.Before(removedAt) {
+		t.Fatalf("the action's session opened %v, before the removal at %v", opened, removedAt)
+	}
+	c, out := h.seal("s-act", callerScopeB, "b")
+	scopeAnswered(t, "a session an action opened after the removal", c, out, codeScopeRevoked, sealScopeRevokedAnswer)
+}
+
+// Seals within the grace append to the operator journal while an identity
+// re-read appends to it under the re-read's lock: this process's appends
+// are one at a time, so every entry names an ordinal of its own and the
+// entry before it, and the journal verifies (ADR-0078 §4).
+func TestGraceSealsAndReReadEntriesAppendToTheJournalOneAtATime(t *testing.T) {
+	h := newAnswersRig(t, "60", 60)
+	const n = 24
+	for i := range n {
+		s := fmt.Sprintf("s-%d", i)
+		if c, out := h.acquire(s, "beta/history", callerScopeB, "b"); c != http.StatusOK {
+			t.Fatalf("%s: %d %s", s, c, out)
+		}
+	}
+	h.removeBeta(t)
+	before := len(h.operatorBodies())
+	digest := rereadDigest([]byte("identity.keys"))
+	failures := make(chan string, 2*n)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range n {
+			if c, out := h.seal(fmt.Sprintf("s-%d", i), callerScopeB, "b"); c != http.StatusOK {
+				failures <- fmt.Sprintf("seal s-%d: %d %s", i, c, out)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range n {
+			h.r.mu.Lock()
+			err := h.g.appendRereadEntry(identityRereadBody(rereadApplied, nil, nil, digest, ""))
+			h.r.mu.Unlock()
+			if err != nil {
+				failures <- "an identity re-read's entry: " + err.Error()
+			}
+		}
+	}()
+	wg.Wait()
+	close(failures)
+	for f := range failures {
+		t.Error(f)
+	}
+	data, err := os.ReadFile(filepath.Join(h.g.storeRoot, journalsDir, operatorJournal+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, _ := journalLines(data)
+	if len(lines) != before+2*n {
+		t.Fatalf("%d entries, want %d", len(lines), before+2*n)
+	}
+	ordinals, previous := map[string]bool{}, map[string]bool{}
+	for _, line := range lines {
+		v, err := parseRecordJSON(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj := v.(*vObject)
+		o, _ := obj.get("ordinal")
+		if ordinals[string(canon(o))] {
+			t.Fatalf("ordinal %s is named twice", canon(o))
+		}
+		ordinals[string(canon(o))] = true
+		if p, given := obj.get("previous"); given {
+			if previous[string(canon(p))] {
+				t.Fatalf("previous %s is named twice", canon(p))
+			}
+			previous[string(canon(p))] = true
+		}
+	}
+	verdict, err := h.g.verify()
+	if err != nil || verdict["ok"] != true {
+		t.Fatalf("verify: %v %v", verdict, err)
 	}
 }

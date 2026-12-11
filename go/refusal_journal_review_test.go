@@ -20,6 +20,10 @@ func TestRefusalJournalAcquireCodeIsNoneWhereNoneMaps(t *testing.T) {
 		{ofSession(badRequest{errors.New("session id must match the pattern")}), "session"},
 		{ofSession(badRequest{errors.New("the registry could not be read")}), "session"},
 		{badRequest{errors.New(scopeRefusal)}, "scope"},
+		// a granted caller's answers from version 60 (ADR-0078 §2) are
+		// journaled as its version-59 answer was
+		{badRequest{errors.New(scopeUnknownAnswer)}, "scope"},
+		{badRequest{errors.New(scopeRevokedAnswer)}, "scope"},
 		{ofSession(errors.New("a 503 stays as it was")), ""},
 	} {
 		if got := acquireRefusalCode(c.err); got != c.want {

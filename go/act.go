@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The executor (docs/design/executor.md): a write through the engine, minted
@@ -1023,7 +1024,9 @@ func (g *gatewayService) admitAction(sessionID, scope string) error {
 	}
 	state, seen := g.sessions[sessionID]
 	if !seen {
-		state = &sessionState{scope: scope}
+		// opened now, as /acquire opens one: a session opened after its
+		// scope's removal is not sealed within the grace (ADR-0078 §4)
+		state = &sessionState{scope: scope, opened: time.Now()}
 		g.sessions[sessionID] = state
 	}
 	if state.sealed {

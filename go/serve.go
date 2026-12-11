@@ -496,6 +496,13 @@ type gatewayService struct {
 	// re-read itself, nil below platformRereadVersion.
 	served atomic.Pointer[servedSet]
 	reread *platformReread
+	// journalMu serializes this process's appends to the operator journal
+	// (appendRereadEntry): a re-read's, taken under the re-read's lock,
+	// and a seal's within the grace after a removal (ADR-0078), taken
+	// under mu. Each reads the journal's end and appends after it, so two
+	// at once would name one ordinal and one previous entry. It is taken
+	// after mu or the re-read's lock, never before either.
+	journalMu sync.Mutex
 }
 
 // startHook runs between making the store and opening the registry; a test
