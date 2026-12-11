@@ -1476,7 +1476,7 @@ func acquireRefusalCode(err error) string {
 // sealRefusalCode is the code of an error /seal answers.
 func sealRefusalCode(err error) string {
 	var caller badRequest
-	if errors.As(err, &caller) && caller.Error() == scopeRefusal {
+	if errors.As(err, &caller) && (caller.Error() == scopeRefusal || caller.Error() == sealScopeRevokedAnswer) {
 		return "scope"
 	}
 	return "session"

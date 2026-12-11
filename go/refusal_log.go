@@ -37,6 +37,7 @@ const (
 	codeScopeRefused             = "scope_refused"
 	codeUnknownSource            = "unknown_source"
 	codeUnknownScope             = "unknown_scope"
+	codeScopeRevoked             = "scope_revoked"
 	codePlatformRefused          = "platform_refused"
 	codeUnknownTool              = "unknown_tool"
 	codeRequesterNotListed       = "requester_not_listed"
@@ -95,8 +96,8 @@ const (
 // order of the operator documentation's table, which a test holds to it.
 var refusalCodeTable = []string{
 	codeUnauthenticated, codeDelegationRefused, codeGrantRefused, codeActionKeyRefused,
-	codeScopeRefused, codeUnknownSource, codeUnknownScope, codePlatformRefused, codeUnknownTool,
-	codeRequesterNotListed, codeSessionRefused, codeSessionHeldElsewhere, codeSessionLeftOpen,
+	codeScopeRefused, codeUnknownSource, codeUnknownScope, codeScopeRevoked, codePlatformRefused,
+	codeUnknownTool, codeRequesterNotListed, codeSessionRefused, codeSessionHeldElsewhere, codeSessionLeftOpen,
 	codeTrailRefused, codePublisherPolicyRefused, codeEvidenceRefused, codePolicyRefused,
 	codeActionUncertain, codeRequestMalformed, codeRequestRefused, codeRouteUnsupported,
 	codeMethodNotAllowed, codeLimitReached, codeLimitUncounted, codeAdmissionClosed,
@@ -202,6 +203,10 @@ func refusedErrorCode(err error, fallback string) string {
 			return codeSessionLeftOpen
 		case text == scopeRefusal:
 			return codeScopeRefused
+		case text == scopeUnknownAnswer:
+			return codeUnknownScope
+		case text == scopeRevokedAnswer || text == sealScopeRevokedAnswer:
+			return codeScopeRevoked
 		case strings.HasPrefix(text, "unknown source: "):
 			return codeUnknownSource
 		case strings.HasPrefix(text, "trail: "):

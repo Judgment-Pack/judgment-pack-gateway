@@ -160,6 +160,10 @@ var operatorBodies = map[string]map[string]bool{
 	// the pair each moved from and to, the overlap in force, the file's
 	// digest, and on a refusal its reason
 	descriptorRepinKind: {"outcome": true, "repinned": true, "overlapSeconds": true, "config": true, "reason": false},
+	// a seal within the grace after its scope's removal (ADR-0078): the
+	// session, its scope, when this instance removed the scope, and the
+	// grace in force
+	removedScopeSealKind: {"session": true, "scope": true, "removedAt": true, "graceSeconds": true},
 }
 
 // rereadPlatforms is whether v is a re-read body's added or removed: an
@@ -352,6 +356,15 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			holds = repinnedEntries(memberValue(body, name))
 		case "overlapSeconds":
 			holds = overlapMember(body, name)
+		case "session":
+			s, isString := memberValue(body, name).(vString)
+			holds = isString && requireSession(string(s)) == nil
+		case "removedAt":
+			s, isString := memberValue(body, name).(vString)
+			holds = isString && isStamp(string(s))
+		case "graceSeconds":
+			n, isInt := memberValue(body, name).(vInt)
+			holds = isInt && n >= 1 && n <= maxRemovedScopeSealGrace
 		case "added", "removed":
 			v, _ := body.get(name)
 			if kind == identityKeysRereadKind || kind == frontKeysRereadKind {

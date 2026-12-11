@@ -1640,6 +1640,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	// the set first, then its flights: a request counted on the new
 	// flights is served the new set
 	g.served.Store(set)
+	// what this instance has removed, and at what time, for the scope
+	// answers and the seal grace (ADR-0078)
+	g.removals.record(current, next, removedSources, time.Now())
 	// re-reads are serialized, so the flights loaded here are the ones
 	// the swap replaces
 	replaced := r.flights.Load()

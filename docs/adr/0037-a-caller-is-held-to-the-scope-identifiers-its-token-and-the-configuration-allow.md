@@ -6,6 +6,10 @@ deciders: maintainer
 
 # A caller is held to the scope identifiers its token names and the configuration grants its subject
 
+> **Amended by ADR-0078 (engine version 60):** a caller granted the scope identifier it asks for
+> is told a scope its source never served (`unknown_scope`) from one removed from it
+> (`scope_revoked`); every other caller is answered as decision 6 says, byte for byte.
+
 ## Recommendation
 
 A caller's signed token names the scope identifiers it is for in one claim, `scope_ids`, the

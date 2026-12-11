@@ -3840,7 +3840,8 @@ version 56 every answer is the bytes it was.
 | `action_key_refused` | signer | `/act`'s action key, or its state |
 | `scope_refused` | both | a scope the source is not fixed to, or that the caller does not reach |
 | `unknown_source` | signer | a source the configuration does not hold |
-| `unknown_scope` | signer | a scope identifier no platform is fixed to |
+| `unknown_scope` | signer | a scope identifier no platform is fixed to; answered only to a caller granted it (version 60) |
+| `scope_revoked` | signer | a scope removed from the source, or no seal grace for its session; answered only to a caller granted it (version 60) |
 | `platform_refused` | signer | `/act`'s platform: no writes, or fixed to a scope |
 | `unknown_tool` | both | a tool the binding or the table does not name |
 | `requester_not_listed` | signer | a requester the write tool's list does not name |
@@ -4249,3 +4250,21 @@ and takes a restart. The scopes' sessions and records stay in the store under th
 identifiers; the folded entries' users and credentials files are no longer used and may be
 retired. Below version 59 every answer, receipt, line on stderr, `/posture` line and journal
 entry is as before.
+
+## A granted caller's scope answers and a seal grace after removal (ADR-0078; engine version 60)
+
+From version 60 a caller granted the scope identifier it asks for (its token's `scope_ids` names
+it and its `identity.callerScopes` entry grants it) is answered on `/acquire`, in place of the
+scope refusal, `unknown_scope` (`scope: the source does not serve the request's scope`) or, where
+this gateway's own re-read removed the scope from that source, `scope_revoked` (`scope: the
+request's scope was removed from the source`). Every other caller is answered as before, byte
+for byte. A removal is known from this process's re-reads alone: a restart forgets it.
+
+`removedScopeSealGraceSeconds` (0 to 3600, 0 where absent; refused by name below 60) lets
+`/seal` close a session this process holds whose scope no source serves any longer, only within
+that many seconds of this process's removal and only if the session was opened before it. The
+seal is recorded first by an operator-journal entry `{"kind": "removed-scope-seal", "session",
+"scope", "removedAt", "graceSeconds"}`; one that cannot be appended refuses the seal. Outside
+the grace, and always with 0, the seal is refused: `scope_revoked` to a caller granted the
+scope, `no such session: <session>` to any other. `/acquire` of a removed scope runs nothing.
+Below version 60 every answer, and every seal, is as before.

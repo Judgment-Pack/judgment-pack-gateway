@@ -87,7 +87,8 @@ hyphenated `descriptor-snapshot-not-served`.
 | `action_key_refused` | signer | `/act` step `action-key` (403 and the key-state 409s) |
 | `scope_refused` | both | signer: `scope: the request's scope does not match the source's` on `/acquire` and `/seal`; `/act` step `scope-identifier`. front: a tool whose source the caller's token does not reach (answered as an unknown tool) |
 | `unknown_source` | signer | log only where the answer conflates it: a source the configuration does not hold, whether answered `unknown source` or, to a caller that does not reach every source, as `scope_refused` (ADR-0037) |
-| `unknown_scope` | signer | log only: a scope identifier no configured platform is fixed to, answered as `scope_refused` |
+| `unknown_scope` | signer | a scope identifier no configured platform is fixed to; answered as `scope_refused`, but from engine version 60 answered to a caller granted it (ADR-0078) |
+| `scope_revoked` | signer | answered from engine version 60 to a caller granted the scope alone: its scope was removed from the source, or a seal grace after the removal does not hold (ADR-0078) |
 | `platform_refused` | signer | `/act` step `platform` |
 | `unknown_tool` | both | signer: `/act` step `tool`. front: a tool name the table does not hold |
 | `requester_not_listed` | signer | `/act` step `write-requesters` (403) |
@@ -206,7 +207,8 @@ passed a proof).
 - Existing codes keep their strings and their sites.
 - The log-only distinctions are not answered: an answer conflated under ADR-0037 says
   `scope_refused` whatever the line says; `unknown_source` is answered only where the sentence
-  already says `unknown source`; `unknown_scope` is never answered.
+  already says `unknown source`; `unknown_scope` is never answered (but, from engine version 60,
+  to a caller granted the scope it asks for, ADR-0078).
 - A JSON-RPC error keeps its bytes: its `code` is the JSON-RPC number, and the table's code is
   in the line alone.
 - The answer that refuses a snapshot the front has in force, which before 56 carries no code
