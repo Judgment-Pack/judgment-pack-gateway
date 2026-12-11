@@ -361,8 +361,6 @@ func requestScopeForm(s string) bool {
 	return valid
 }
 
-// scopeTokenStep is the platform's token step as one scope of it runs it:
-// its endpoint and requestScope filled from that scope's parameters.
 // tokenRequestDigest is the digest a scope's sealed token is kept under
 // beside its source and scope (acquisitionTokenKey): SHA-256 over the
 // filled endpoint and requestScope, each preceded by its length in bytes as
@@ -379,6 +377,8 @@ func tokenRequestDigest(t *tokenStepConfig) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// scopeTokenStep is the platform's token step as one scope of it runs it:
+// its endpoint and requestScope filled from that scope's parameters.
 func scopeTokenStep(p platformConfig, scope string) *tokenStepConfig {
 	t := *p.tokenStep
 	t.endpoint = fillScopeTemplate(t.endpoint, p.scopes[scope])

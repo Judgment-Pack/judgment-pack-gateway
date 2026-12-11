@@ -131,8 +131,8 @@ type sourceSpec struct {
 	// other source, whose key is as before.
 	tokenRequest string
 	argv         []string
-	env        []string
-	user       string
+	env          []string
+	user         string
 	// shape is the adapter shape declared with --source-shape (SPEC.md §1.2a);
 	// empty for a bare command, whose stdout is the result itself.
 	shape string
