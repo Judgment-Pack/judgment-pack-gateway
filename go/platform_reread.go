@@ -1285,16 +1285,30 @@ func delegationWithout(v value, changing map[string]bool) value {
 // before its lengths.
 func rereadBody(outcome string, added, removed []platformConfig, digest, reason string) *vObject {
 	list := func(platforms []platformConfig) vArray {
-		out := vArray{}
+		// one item per scope: a platform with scopes, and a scope added to
+		// or removed from an entry that stays (ADR-0077 §6), in (platform,
+		// scope) byte order, each pair once, as the journal reads them
+		// (rereadPlatforms): a staying entry's scopes come as one slice
+		// each, so a platform may be named by several items (gateway #722)
+		var pairs [][2]string
 		for _, p := range platforms {
-			// one item per scope: a platform with scopes, and a scope
-			// added to or removed from an entry that stays (ADR-0077 §6)
 			for _, key := range platformScopeKeys(p) {
-				item := newObject()
-				item.set("platform", vString(p.name))
-				item.set("scope", vString(key))
-				out = append(out, item)
+				pairs = append(pairs, [2]string{p.name, key})
 			}
+		}
+		slices.SortFunc(pairs, func(a, b [2]string) int {
+			if c := strings.Compare(a[0], b[0]); c != 0 {
+				return c
+			}
+			return strings.Compare(a[1], b[1])
+		})
+		pairs = slices.Compact(pairs)
+		out := vArray{}
+		for _, pair := range pairs {
+			item := newObject()
+			item.set("platform", vString(pair[0]))
+			item.set("scope", vString(pair[1]))
+			out = append(out, item)
 		}
 		return out
 	}

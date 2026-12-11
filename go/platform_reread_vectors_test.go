@@ -56,6 +56,59 @@ func TestPlatformRereadVectorsAreWritten(t *testing.T) {
 	})
 }
 
+// The vectors of gateway #722, written as TestPlatformRereadVectorsAreWritten
+// writes its own, where GATEWAY_WRITE_SCOPE_JOURNAL_VECTORS is 1: a
+// platform re-read naming two scopes of one platform in added and in
+// removed (ADR-0077 §6), and the same with added's two items of one
+// platform out of scope byte order; a seal within the grace after its
+// scope's removal (ADR-0078 §4), and the same with a grace of 0, which no
+// such entry is written under. Both verifiers run them by TestStoreVectors
+// and verify-ts's corpus test.
+func TestScopeJournalVectorsAreWritten(t *testing.T) {
+	if os.Getenv("GATEWAY_WRITE_SCOPE_JOURNAL_VECTORS") != "1" {
+		t.Skip("writes the corpus's vectors of gateway #722 where GATEWAY_WRITE_SCOPE_JOURNAL_VECTORS is 1")
+	}
+	digest := rereadDigest([]byte("a corpus engine configuration"))
+	entries := func(names ...[2]string) vArray {
+		out := vArray{}
+		for _, n := range names {
+			item := newObject()
+			item.set("platform", vString(n[0]))
+			item.set("scope", vString(n[1]))
+			out = append(out, item)
+		}
+		return out
+	}
+	scopes := func() *vObject {
+		b := rereadBody(rereadApplied, nil, nil, digest, "")
+		b.set("added", entries([2]string{"corpus-p", "corpus-b"}, [2]string{"corpus-p", "corpus-c"}))
+		b.set("removed", entries([2]string{"corpus-q", "corpus-b"}, [2]string{"corpus-q", "corpus-c"}))
+		return b
+	}
+	seal := func() *vObject {
+		b := newObject()
+		b.set("kind", vString(removedScopeSealKind))
+		b.set("session", vString("corpus-session"))
+		b.set("scope", vString("corpus-b"))
+		b.set("removedAt", vString("2026-09-12T00:00:03Z"))
+		b.set("graceSeconds", vInt(60))
+		return b
+	}
+	writeOperatorEntryVectors(t, []operatorEntryVector{
+		{"v3-journal-platform-reread-scopes", "v3-journal-holds with a second operator entry, a platform re-read's naming two scopes of one platform: added corpus-p of the scopes corpus-b and corpus-c, removed corpus-q of the same two (ADR-0077 §6). The items are in (platform, scope) byte order, each pair once (gateway #722): no finding, and journal-from as in v3-journal-holds.",
+			scopes, nil},
+		{"v3-journal-platform-reread-scopes-out-of-order", "v3-journal-platform-reread-scopes with its added naming corpus-p of corpus-c before corpus-p of corpus-b, signed again by the key in force: the items of one platform are in scope byte order, so the entry does not load: journal-entry-forged at ordinal 1.",
+			scopes, func(b *vObject) *vObject {
+				b.set("added", entries([2]string{"corpus-p", "corpus-c"}, [2]string{"corpus-p", "corpus-b"}))
+				return b
+			}},
+		{"v3-journal-removed-scope-seal", "v3-journal-holds with a second operator entry, a seal's within the grace after its scope's removal (ADR-0078 §4): session corpus-session of the scope corpus-b, removedAt 2026-09-12T00:00:03Z and graceSeconds 60. It names no record range: no finding, and journal-from as in v3-journal-holds.",
+			seal, nil},
+		{"v3-journal-removed-scope-seal-grace-zero", "v3-journal-removed-scope-seal with graceSeconds 0, signed again by the key in force: a grace of 0 seals nothing within it, so graceSeconds is from 1 to 3600 and the entry does not load: journal-entry-forged at ordinal 1.",
+			seal, func(b *vObject) *vObject { b.set("graceSeconds", vInt(0)); return b }},
+	})
+}
+
 // operatorEntryVector is a vector written from v3-journal-holds with a
 // second operator entry of body, signed again with resign's body where
 // resign is set (journal-entry-forged at ordinal 1).

@@ -2393,6 +2393,10 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		// a platform re-read's entry (ADR-0064 §8)
 		"v3-journal-platform-reread", "v3-journal-platform-reread-refused",
 		"v3-journal-platform-reread-reason-applied", "v3-journal-platform-reread-out-of-order",
+		// a re-read naming two scopes of one platform (ADR-0077 §6, gateway #722)
+		"v3-journal-platform-reread-scopes", "v3-journal-platform-reread-scopes-out-of-order",
+		// a seal within the grace after its scope's removal (ADR-0078 §4)
+		"v3-journal-removed-scope-seal", "v3-journal-removed-scope-seal-grace-zero",
 		// an identity key re-read's entry (ADR-0064's amendment)
 		"v3-journal-identity-keys-reread", "v3-journal-identity-keys-reread-out-of-order",
 		// a re-read of the MCP front's key file (ADR-0075 §6)
@@ -2484,8 +2488,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 357 {
-				t.Fatalf("%d store vectors read, want 357", count)
+			if count != 361 {
+				t.Fatalf("%d store vectors read, want 361", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2668,7 +2672,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{357, 95, 354, 3, 25, 78, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{361, 97, 358, 3, 25, 82, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

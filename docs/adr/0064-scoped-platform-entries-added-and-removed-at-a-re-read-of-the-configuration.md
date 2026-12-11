@@ -468,7 +468,9 @@ appended best effort as every refused re-read's entry is (section 8).
   operator body, and:
   - `outcome`: `"applied"` or `"refused"`;
   - `added` and `removed`: arrays of `{"platform": <name>, "scope": <scope key>}`, in platform-name
-    byte order, each name once;
+    byte order, each name once; from engine version 59 a platform is named once per scope
+    (ADR-0077 §6), so the order is that of the pair, platform name and then scope key, each pair
+    once (gateway #722), which an entry of one item per platform also holds;
   - `config`: the SHA-256 of the file read, 64 lowercase hexadecimal characters;
   - `reason`: one of a fixed set of sentences, present exactly where `outcome` is `"refused"`.
 - The entry of an applied re-read is appended and made durable before the swap, through the

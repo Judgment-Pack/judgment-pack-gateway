@@ -2051,7 +2051,9 @@ without `signature`. It loads when its `keyId` names a key the walk of §3b reac
 verifies under that key, and its key is the entry before's or one the walk reached after it. The
 operator journal, `operator`, holds one entry for each call of `retain`, `store retain`,
 `remove-scope`, `store remove-scope`, `remove-artifact`, `seal-open` and `store rotate` that changed
-the store, of the kinds of ADR-0056, section 4.
+the store, of the kinds of ADR-0056, section 4. It also holds an entry for each re-read of the
+engine configuration's platforms (ADR-0064, section 8), and one for each seal of a held session
+within the grace after its scope's removal (ADR-0078, section 4), of the kinds below.
 
 A refusal journal (ADR-0059) is one scope's: its name is `refusal-` and 24 letters, the first 12
 bytes of SHA-256 over `"judgment-pack-gateway/refusal-journal-name/1:"` and the scope's key (its
@@ -2082,6 +2084,8 @@ in a refusal journal, or a refusal body in `operator`, does not load.
 | `seal-open` | `seal-open` | `seals`; `sealDigest`; `delivered`, `true` where each session's receipts went to the configured sink first, `false` under `--no-sink` |
 | `store-rotate` | `store rotate`, in the store rotated **from** | `seals`; `sealDigest`; `delivered` |
 | `store-continued` | `store rotate`, in the store rotated **to**, as ordinal 0 | `continuation`, the SHA-256 of the new registry's first line without its `0x0A` (the mark's digest, §3d); `previousJournalBytes`; `previousJournalDigest`, the SHA-256 of the old journal's bytes, whole (of no bytes where the old store holds none) |
+| `platform-reread` | a re-read of the engine configuration, applied or refused (ADR-0064, section 8) | `outcome`, `"applied"` or `"refused"`; `added` and `removed`, each an array of objects of exactly `platform`, a name of 1 to 256 bytes with no `/`, `=` or character below U+0020 or U+007F and no leading or trailing space, and `scope`, a scope identifier (`unscoped` for a platform of none): one item for each scope of a platform added or removed, and one for each scope added to or removed from a platform entry that stays (ADR-0077, section 6), in byte order of `platform` and, for one `platform`, of `scope`, no pair twice; `config`, the SHA-256 of the file read (64 hex); `reason`, present exactly where `outcome` is `"refused"`, one of the re-read's fixed sentences |
+| `removed-scope-seal` | `/seal`, before it seals a session this instance holds whose scope no source serves any longer, within the grace after the scope's removal (ADR-0078, section 4) | `session`, the session's id (1 to 128 of `A`–`Z`, `a`–`z`, `0`–`9`, `.`, `_` and `-`, and neither `.` nor `..`); `scope`, the session's scope identifier; `removedAt`, `YYYY-MM-DDThh:mm:ssZ`, a date the calendar holds, when the instance removed the scope; `graceSeconds`, an integer from 1 to 3600, the grace in force |
 
 1. **`journal-entry-forged`.** A complete line, one that ends in `0x0A`, does not load. That is, one of
    these is true:

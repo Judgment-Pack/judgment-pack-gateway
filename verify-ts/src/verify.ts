@@ -1987,6 +1987,10 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // the pair each moved from and to, the overlap in force, the file's
   // digest, and on a refusal its reason
   ["descriptor-repin", new Map([["outcome", true], ["repinned", true], ["overlapSeconds", true], ["config", true], ["reason", false]])],
+  // a seal within the grace after its scope's removal (ADR-0078 section 4):
+  // the session, its scope, when the instance removed the scope, and the
+  // grace in force
+  ["removed-scope-seal", new Map([["session", true], ["scope", true], ["removedAt", true], ["graceSeconds", true]])],
 ]);
 
 // The fixed sentences a refused identity key re-read gives as its reason, as
@@ -2064,6 +2068,17 @@ const repinReasons: ReadonlySet<string> = new Set([
 // The bound of a repin's overlap, in seconds (descriptorOverlapSeconds).
 const maxDescriptorOverlap = 86400;
 
+// The bound of the seal grace after a scope's removal, in seconds
+// (maxRemovedScopeSealGrace, ADR-0078 section 1); a removed-scope-seal entry
+// is written only where the grace is more than 0.
+const maxRemovedScopeSealGrace = 3600;
+
+// isSessionID is a session id of the form the gateway takes (requireSession):
+// 1 to 128 of A-Z, a-z, 0-9, ".", "_" and "-", and neither "." nor "..".
+function isSessionID(s: string): boolean {
+  return /^[A-Za-z0-9._-]{1,128}$/.test(s) && s !== "." && s !== "..";
+}
+
 // descriptorDigestForm is whether s is a digest as a receipt's
 // descriptorProvenance names one: sha256: and 64 lowercase hexadecimal
 // characters.
@@ -2140,13 +2155,17 @@ function rereadPlatformForm(name: string): boolean {
 }
 
 // rereadPlatforms is whether v is a re-read body's added or removed: an
-// array of exactly {platform, scope} objects in platform byte order, no
-// name twice.
+// array of exactly {platform, scope} objects in (platform, scope) byte
+// order, no pair twice. A platform with scopes, and a staying entry that
+// adds or removes several, is named once per scope (ADR-0077 section 6,
+// gateway #722); an entry of one item per platform, as v0.48.0 wrote it, is
+// in that order too.
 function rereadPlatforms(v: Value): boolean {
   if (v.type !== "array") {
     return false;
   }
   let previous: Buffer | undefined;
+  let previousScope: Buffer | undefined;
   for (const item of v.items) {
     if (item.type !== "object" || item.members.length !== 2 || !item.members.every((m) => m.name === "platform" || m.name === "scope")) {
       return false;
@@ -2160,10 +2179,15 @@ function rereadPlatforms(v: Value): boolean {
       return false;
     }
     const name = Buffer.from(platform.value, "utf8");
-    if (previous !== undefined && Buffer.compare(previous, name) >= 0) {
-      return false;
+    const scopeBytes = Buffer.from(scope.value, "utf8");
+    if (previous !== undefined && previousScope !== undefined) {
+      const byName = Buffer.compare(previous, name);
+      if (byName > 0 || (byName === 0 && Buffer.compare(previousScope, scopeBytes) >= 0)) {
+        return false;
+      }
     }
     previous = name;
+    previousScope = scopeBytes;
   }
   return true;
 }
@@ -2457,6 +2481,17 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
       case "overlapSeconds": {
         const n = countOf(m);
         holds = n !== null && n <= maxDescriptorOverlap;
+        break;
+      }
+      case "session":
+        holds = m.type === "string" && isSessionID(m.value);
+        break;
+      case "removedAt":
+        holds = m.type === "string" && isRemovalTime(m.value);
+        break;
+      case "graceSeconds": {
+        const n = countOf(m);
+        holds = n !== null && n >= 1 && n <= maxRemovedScopeSealGrace;
         break;
       }
       case "reason":
