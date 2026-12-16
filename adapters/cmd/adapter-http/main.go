@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,6 +34,12 @@ func (r *repeated) String() string     { return strings.Join(*r, " ") }
 func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "--connection-worker" {
+		return worker(args[1:], stdin, stdout)
+	}
+	return runOnce(args, stdin, stdout, stderr, nil)
+}
+func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *httpsource.Connection) int {
 	fs := flag.NewFlagSet("adapter-http", flag.ContinueOnError)
 	// A flag diagnostic is the operator's own command line quoted back, and
 	// it is bounded before it is written: a credential belongs in the
@@ -62,11 +69,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	credentials := fs.String("credentials", "", "path of a JSON object of strings holding the endpoint's credential")
 	bearer := fs.String("bearer", "", "the credentials member sent as Authorization: Bearer")
 	credentialHeader := fs.String("credential-header", "", "NAME=MEMBER: the header NAME sent with that credentials member as its value")
-	var headers repeated
+	var headers, responseHeaders repeated
+	fs.Var(&responseHeaders, "response-header", "approved provider quota header to report in a separate JSON line")
 	fs.Var(&headers, "header", "NAME=VALUE sent on every request; may be given more than once")
 	paths := fs.String("paths", "", "the only paths a request may name, comma-separated (required)")
 	alnumIDCase := fs.String("alnum-id-case", "", "mixed has a path's {alnumId} segment admit upper-case letters too, case preserved (ADR-0045, Amendment A2); without it {alnumId} is lowercase letters and digits alone")
 	methods := fs.String("methods", "POST", "the methods a request may name, comma-separated: GET, POST")
+	reportLimit := fs.Bool("report-output-limit", false, "exit 12 on oversized answers and envelopes")
 	maxOutput := fs.Int64("max-output", 1<<20, "bound on the envelope in bytes; keep it at or below the gateway's --source-max-output")
 	timeout := fs.Duration("timeout", 20*time.Second, "time allowed for the request. The gateway's source timeout (thirty seconds by default, or the --source-timeout given that source) starts before the adapter does, so keep this under it, with further margin for that start and for the adapter's report: the margin is what a request reaching this deadline needs to be reported rather than killed")
 	caFile := fs.String("ca-file", "", "PEM file of the only roots trusted for the endpoint, instead of the system's")
@@ -95,7 +104,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 || *endpoint == "" || *paths == "" {
-		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-seal-scope SCOPE] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only] | --identity-token-audience AUDIENCE [--token-only]]")
+		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--report-output-limit] [--response-header NAME]... [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-seal-scope SCOPE] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only] | --identity-token-audience AUDIENCE [--token-only]]")
 		return 2
 	}
 	if *checkPath != "" && !*check {
@@ -115,7 +124,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "adapter-http: --alnum-id-case is mixed")
 		return 2
 	}
-	cfg := httpsource.Config{
+	cfg := httpsource.Config{Connection: conn,
 		MixedCaseIDs: *alnumIDCase == "mixed",
 		Endpoint:     *endpoint, Credentials: *credentials, Bearer: *bearer, CredentialHeader: *credentialHeader,
 		Headers: headers, Paths: split(*paths), Methods: split(*methods), MaxOutput: *maxOutput, CAFile: *caFile,
@@ -146,6 +155,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// the bounded wait on stdout beside it, so the gateway can answer its
 	// caller with the class; the diagnostic on stderr is unchanged.
 	failed := func(err error) int {
+		if *reportLimit && errors.As(err, new(*httpsource.OutputLimitError)) {
+			return 12
+		}
 		var throttled *httpsource.Throttled
 		if errors.As(err, &throttled) {
 			stdout.Write(throttled.Report())
@@ -202,7 +214,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "adapter-http:", diagnostic(err))
 			return 1
 		}
+		if len(responseHeaders) > 0 {
+			cfg.ResponseHeaders = responseHeaders
+			cfg.ProviderHeaders = make(map[string][]string)
+		}
 		envelope, err := httpsource.Acquire(ctx, cfg, req)
+		if cfg.ProviderHeaders != nil {
+			if writeErr := json.NewEncoder(stdout).Encode(cfg.ProviderHeaders); writeErr != nil {
+				return 1
+			}
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, "adapter-http:", diagnostic(err))
 			return failed(err)

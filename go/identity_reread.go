@@ -261,6 +261,7 @@ func (r *platformReread) applyKeys(g *gatewayService, k keyFileRead, said io.Wri
 	// the swap: one pointer, so a verification reads the old set or the
 	// new one, whole
 	g.identity.keysNow.Store(&keySet{keys: keys, digest: k.digest})
+	g.httpWorkers.retire()
 	r.keysDigest, r.keysCount = k.digest, len(keys)
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
 	fmt.Fprintf(said, "reread: applied: caller identity keys: %d added, %d removed; the key file in force has SHA-256 %s and holds %d keys\n",

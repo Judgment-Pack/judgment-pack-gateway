@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -263,7 +264,8 @@ import (
 // Version 60 (scopeAnswersVersion; scope_answers.go) tells a caller granted
 // the scope it asks for an unknown scope from a removed one, and reads
 // removedScopeSealGraceSeconds, the seal grace after a removal (ADR-0078).
-const engineVersion = scopeAnswersVersion
+// Version 61 admits per-binding HTTP output and timeout bounds.
+const engineVersion = httpBoundsVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -274,7 +276,7 @@ const engineVersion = scopeAnswersVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -2121,7 +2123,11 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				check = []string{"--check-path=" + b.live.http.checkPath}
 			}
 			spec := sourceSpec{argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
-				errorCodes: b.live.http.errorCodes}
+				errorCodes: b.live.http.errorCodes, reuseConnections: b.live.http.reuseConnections, httpResponseHeaders: b.live.http.responseHeaders, httpMaxOutput: b.live.http.maxOutputBytes}
+			// Allow startup and token acquisition in the enclosing budget.
+			if seconds := b.live.http.timeoutSeconds; seconds > 0 {
+				spec.timeout = max(30*time.Second, time.Duration(seconds+15)*time.Second)
+			}
 			if p.tokenStep != nil && p.tokenStep.scopesByRule {
 				spec.tokenScopes = p.tokenStep.requestScope
 			}

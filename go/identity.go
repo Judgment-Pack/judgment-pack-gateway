@@ -96,9 +96,10 @@ type publicKey struct {
 // asked, from which issuer, and the digest of the token as presented -- the
 // receipt's `caller` (SPEC.md §1.2a). The token itself is never stored.
 type caller struct {
-	issuer      string
-	subject     string
-	tokenDigest string
+	issuer       string
+	subject      string
+	tokenDigest  string
+	workerExpiry time.Time // raw expiry, without the verifier’s clock allowance
 	// audiences is every audience the token named, as verified. A
 	// witness's audience among them marks a submission token, which the
 	// engine's other endpoints refuse (witnessSpec.refusesToken, #214).
@@ -474,7 +475,7 @@ func verifyTokenFor(token string, id identityConfig, audience string, now time.T
 	}
 	sum := sha256.Sum256([]byte(token))
 	scopeClaim, claimed := claims.get(scopeClaimName)
-	return caller{issuer: issuer, subject: subject, tokenDigest: "sha256:" + hex.EncodeToString(sum[:]), audiences: audiences, scopeClaim: scopeClaim, claimed: claimed}, nil
+	return caller{issuer: issuer, subject: subject, workerExpiry: time.Unix(expires, 0), tokenDigest: "sha256:" + hex.EncodeToString(sum[:]), audiences: audiences, scopeClaim: scopeClaim, claimed: claimed}, nil
 }
 
 // verifySignature checks a JWS signature with the key's algorithm.

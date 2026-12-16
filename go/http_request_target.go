@@ -334,6 +334,9 @@ func httpTemplatesMatch(b binding, ref, version string) (string, error) {
 	if b.live == nil || b.live.http == nil {
 		return "", nil
 	}
+	if h := b.live.http; (h.reuseConnections || h.maxOutputBytes != 0 || h.timeoutSeconds != 0 || len(h.responseHeaders) > 0) && !versionAtLeast(version, httpBoundsVersion) {
+		return httpBoundsVersion, fmt.Errorf("binding %s names HTTP controls requiring engineVersion %s", ref, httpBoundsVersion)
+	}
 	for i, path := range b.live.http.paths {
 		p := httpPlaceholderOf(path)
 		switch {

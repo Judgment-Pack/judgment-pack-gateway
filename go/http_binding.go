@@ -39,7 +39,11 @@ type httpOperation struct {
 	methods []string
 	// headers are NAME=VALUE pairs sent on every request, never a
 	// credential's.
-	headers []string
+	headers          []string
+	reuseConnections bool
+	responseHeaders  []string
+	maxOutputBytes   int64
+	timeoutSeconds   int64
 	// bearer is the credentials member sent as "Authorization: Bearer";
 	// credentialHeader, NAME=MEMBER, the header that member is sent under
 	// instead. Exactly one is set.
@@ -60,10 +64,13 @@ type httpOperation struct {
 // KiB or more, its terminator counted, which 128 paths of 1024 bytes
 // would pass, and a binding that loads would then never start.
 const (
-	maxHTTPPaths     = 128
-	maxHTTPHeaders   = 32
-	maxHTTPItem      = 1024 // bytes, of a path or a header
-	maxHTTPPathsWord = 128<<10 - 1
+	httpBoundsVersion     = "61"
+	maxHTTPOutputBytes    = 8 << 20
+	maxHTTPTimeoutSeconds = 45
+	maxHTTPPaths          = 128
+	maxHTTPHeaders        = 32
+	maxHTTPItem           = 1024 // bytes, of a path or a header
+	maxHTTPPathsWord      = 128<<10 - 1
 )
 
 // httpCredentialHeaders are the request headers adapter-http refuses as a
@@ -79,7 +86,7 @@ var (
 var httpOperationMembers = map[string]bool{
 	"shape": true, "licence": true, "endpoint": true, "paths": true,
 	"methods": false, "headers": false, "bearer": false, "credentialHeader": false, "checkPath": false,
-	"errorCodes": false,
+	"errorCodes": false, "reuseConnections": false, "responseHeaders": false, "maxOutputBytes": false, "timeoutSeconds": false,
 }
 
 // parseHTTPOperation holds an http operation to its shape: exactly the
@@ -101,6 +108,22 @@ func parseHTTPOperation(op *vObject, name string, o *operation) error {
 		return err
 	}
 	h := &httpOperation{}
+	for _, limit := range []struct {
+		name string
+		max  int64
+		dst  *int64
+	}{
+		{"maxOutputBytes", maxHTTPOutputBytes, &h.maxOutputBytes},
+		{"timeoutSeconds", maxHTTPTimeoutSeconds, &h.timeoutSeconds},
+	} {
+		if raw, ok := op.get(limit.name); ok {
+			n, integer := raw.(vInt)
+			if !integer || n < 1 || int64(n) > limit.max {
+				return fmt.Errorf("operation %s: %s must be an integer from 1 to %d", name, limit.name, limit.max)
+			}
+			*limit.dst = int64(n)
+		}
+	}
 	var err error
 	if h.endpoint, err = requireString(op, "endpoint"); err != nil || strings.ContainsAny(h.endpoint, "{}") || !isRemoteEndpoint(h.endpoint) {
 		return fmt.Errorf("operation %s: endpoint must be %s, and names no placeholder", name, remoteEndpointForm)
@@ -160,6 +183,26 @@ func parseHTTPOperation(op *vObject, name string, o *operation) error {
 			return fmt.Errorf("operation %s: credentialHeader names %s, which is not a header the endpoint reads a credential from", name, header)
 		}
 		h.credentialHeader = value
+	}
+	if raw, ok := op.get("reuseConnections"); ok {
+		if raw != vBool(true) || !strings.HasPrefix(h.endpoint, "https://") {
+			return fmt.Errorf("operation %s: reuseConnections requires true and HTTPS", name)
+		}
+		h.reuseConnections = true
+	}
+	if _, present := op.get("responseHeaders"); present {
+		h.responseHeaders, err = httpStrings(op, "responseHeaders", name, 16)
+		if err != nil {
+			return err
+		}
+		credential, _, _ := strings.Cut(h.credentialHeader, "=")
+		for i, raw := range h.responseHeaders {
+			key := strings.ToLower(raw)
+			if !validQuotaHeader(raw) || strings.EqualFold(credential, key) || slices.Contains(h.responseHeaders[:i], key) {
+				return fmt.Errorf("operation %s: responseHeaders[%d] must name a distinct quota or cost header", name, i)
+			}
+			h.responseHeaders[i] = key
+		}
 	}
 	if _, present := op.get("headers"); present {
 		if h.headers, err = httpStrings(op, "headers", name, maxHTTPHeaders); err != nil {
@@ -332,8 +375,8 @@ func printableASCII(s string) bool {
 // flag and its value one word: the endpoint, the paths and the methods the
 // binding fixes, the platform's credentials file for live, the member sent
 // and how -- or, with a token step, the step that obtains the token sent as
-// the bearer -- and the fixed headers. The adapter's own bounds -- a 1 MiB
-// envelope, a 20 second request -- lie inside the engine's on every source.
+// the bearer -- and the fixed headers. Version 61 allows the binding to override
+// the default 1 MiB envelope and 20 second request.
 // With mixedCaseIDs (mixedCaseIDVersion) a binding whose paths carry
 // {alnumId} adds --alnum-id-case=mixed, last.
 func httpSourceArgv(adapter string, op httpOperation, credentials string, token *tokenStepConfig, mixedCaseIDs bool) []string {
@@ -351,6 +394,15 @@ func httpSourceArgv(adapter string, op httpOperation, credentials string, token 
 		argv = append(argv, "--header="+h)
 	}
 	argv = append(argv, op.errorCodes.argv()...)
+	for _, key := range op.responseHeaders {
+		argv = append(argv, "--response-header="+key)
+	}
+	if op.maxOutputBytes > 0 {
+		argv = append(argv, fmt.Sprintf("--max-output=%d", op.maxOutputBytes), "--report-output-limit")
+	}
+	if op.timeoutSeconds > 0 {
+		argv = append(argv, fmt.Sprintf("--timeout=%ds", op.timeoutSeconds))
+	}
 	if mixedCaseIDs && slices.ContainsFunc(op.paths, func(path string) bool { return strings.Contains(path, httpAlnumIDPlaceholder) }) {
 		argv = append(argv, "--alnum-id-case=mixed")
 	}
@@ -374,6 +426,9 @@ func httpPathsWord(paths []string) string {
 func httpPlatformMatch(p platformConfig, b binding) error {
 	if b.live == nil || b.live.http == nil {
 		return nil
+	}
+	if b.live.http.reuseConnections && p.tokenStep != nil {
+		return errors.New("reuseConnections requires static HTTP credentials")
 	}
 	if p.grant != nil {
 		return fmt.Errorf("names a grant, and binding %s serves live by the http shape, whose acquisitions name no tool, so a delegation's scope admits none and the grant would admit nothing; remove grant", p.binding)
