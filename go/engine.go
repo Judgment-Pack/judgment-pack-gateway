@@ -266,7 +266,9 @@ import (
 // removedScopeSealGraceSeconds, the seal grace after a removal (ADR-0078).
 // Version 61 admits per-binding HTTP output and timeout bounds.
 // Version 62 admits Graph read batches and eligible token-step HTTP reuse.
-const engineVersion = httpBatchVersion
+// Version 63 binds admission evidence and allows compatible HTTP reloads.
+const httpReloadVersion = "63"
+const engineVersion = httpReloadVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -277,7 +279,7 @@ const engineVersion = httpBatchVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.

@@ -211,6 +211,10 @@ func (s *mcpServer) rereadNow() {
 	// store, which the front does not read: the snapshot beside the
 	// configuration is read and verified with the table below (ADR-0073 §3)
 	sources := deriveSources(cfg, bindings)
+	if refused := validateHTTPReloads(diff, r.inForce.bindings, bindings); refused != nil {
+		s.rereadRefused(refused)
+		return
+	}
 	for _, pair := range diff.repinned {
 		if refused := repinHeld(pair, r.inForce.bindings, bindings, r.sources, sources); refused != nil {
 			s.rereadRefused(refused)

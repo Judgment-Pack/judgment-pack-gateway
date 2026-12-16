@@ -416,8 +416,9 @@ func scopesOf(entry value) *vObject {
 // diffScopes holds the scopes of an entry that stays to the configuration in
 // force (ADR-0077 §6): a scope gone from it is removed and a scope new in it
 // added, each as a scope slice, and a scope that stays with other
-// parameters refuses the whole re-read, as any other change of the entry.
-func diffScopes(d *rereadDiff, name string, old, now platformConfig, was, is *vObject) *rereadRefusal {
+// parameters refuses the whole re-read before version 63. A version-63
+// reload validates that replacement separately, under the same token template.
+func diffScopes(d *rereadDiff, name string, old, now platformConfig, was, is *vObject, reload bool) *rereadRefusal {
 	for _, scope := range slices.Sorted(slices.Values(was.names)) {
 		before, _ := was.get(scope)
 		after, stays := is.get(scope)
@@ -425,7 +426,7 @@ func diffScopes(d *rereadDiff, name string, old, now platformConfig, was, is *vO
 			d.removed = append(d.removed, scopeSlice(old, scope))
 			continue
 		}
-		if string(canon(before)) != string(canon(after)) {
+		if !reload && string(canon(before)) != string(canon(after)) {
 			return &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in the parameters of a scope that stays; an entry that stays is changed by a restart", name)}
 		}
 	}

@@ -451,9 +451,10 @@ func (r *platformReread) repin(g *gatewayService, cfg engineConfig, bindings map
 		}
 	}
 	swapped := &servedSet{sources: next, scoped: scoped, limits: limits, retiring: retiring, repinned: repinned}
+	g.assignReloadAdmission(next, current, digest)
 	g.served.Store(swapped)
 	replaced := r.flights.Load()
-	r.flights.Store(newRereadFlights(swapped, replaced))
+	r.flights.Store(g.flightsWithGrants(swapped, replaced))
 	g.mu.Unlock()
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms), bindings: bindings}
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})

@@ -37,6 +37,7 @@ import (
 )
 
 type sessionState struct {
+	target   *scopeTarget
 	index    int64
 	prev     string
 	sealed   bool
@@ -107,7 +108,9 @@ func scopeSaltOf(state *sessionState) (string, error) {
 // unless declared, because a source that cannot find `/bin/sh` is not a
 // source, and PATH carries no secret.
 type sourceSpec struct {
-	binding string
+	admission *configAdmission
+	target    *scopeTarget
+	binding   string
 	// decisionRecords is a scoped write source's decision-record directory
 	// (ADR-0054), "" for every other source.
 	decisionRecords string
@@ -133,10 +136,11 @@ type sourceSpec struct {
 	// again with other parameters is never answered from a token obtained
 	// under the earlier ones (ADR-0077 §4, gateway #719). "" for every
 	// other source, whose key is as before.
-	tokenRequest string
-	argv         []string
-	env          []string
-	user         string
+	tokenGeneration uint64 // isolates replaced sources until their admitted calls drain
+	tokenRequest    string
+	argv            []string
+	env             []string
+	user            string
 	// shape is the adapter shape declared with --source-shape (SPEC.md §1.2a);
 	// empty for a bare command, whose stdout is the result itself.
 	shape string
@@ -1624,6 +1628,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		if err != nil {
 			return nil, err
 		}
+		held.admission, held.target = spec.admission, spec.target
 		spec = held
 	}
 	// The passthrough header (ADR-0070), once the caller is known to reach
@@ -1767,7 +1772,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if g.beforeReadAdmit != nil {
 		g.beforeReadAdmit()
 	}
-	admitted := g.admit(sessionID, spec.scope)
+	admitted := g.admitTarget(sessionID, spec.scope, spec.target)
 	if g.afterReadAdmit != nil {
 		g.afterReadAdmit(admitted)
 	}
@@ -1861,7 +1866,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 			if refusal := g.sealedElsewhere(sessionID); refusal != "" {
 				return nil, ofSession(badRequest{errors.New(refusal)})
 			}
-			if refused := g.admit(sessionID, spec.scope); refused != nil {
+			if refused := g.admitTarget(sessionID, spec.scope, spec.target); refused != nil {
 				return nil, ofSession(refused)
 			}
 			held = sessionID
@@ -2035,7 +2040,8 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		acquisition.set("reconciliation", reconciliation.member(result))
 	}
 	core := buildReceipt(receiptInput{
-		version: g.receiptVersion, sessionID: sessionID, callIndex: state.index, prevSignature: state.prev,
+		admission: spec.admission,
+		version:   g.receiptVersion, sessionID: sessionID, callIndex: state.index, prevSignature: state.prev,
 		source: source, resultDigest: resultDigest, servedAt: servedAt, authority: g.authority,
 		arguments: canonicalArgs, argumentsSalt: argsSalt, argumentsSeed: g.store.seed,
 		who: who, witness: witness, kind: "acquisition", detail: acquisition,
@@ -2733,6 +2739,10 @@ func (g *gatewayService) sealedElsewhere(sessionID string) string {
 // constructed or started; and, on a kind that keeps each scope's rows
 // apart, one whose receipts are of another scope.
 func (g *gatewayService) admit(sessionID, scope string) error {
+	return g.admitTarget(sessionID, scope, nil)
+}
+
+func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarget) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
@@ -2752,7 +2762,7 @@ func (g *gatewayService) admit(sessionID, scope string) error {
 		if refused := g.leftInStore(sessionID, scope, true); refused != nil {
 			return refused
 		}
-		state = &sessionState{scope: scope, opened: time.Now()}
+		state = &sessionState{scope: scope, target: target, opened: time.Now()}
 		g.sessions[sessionID] = state
 	}
 	// The session's receipts are of one scope, on every kind (ADR-0036):
@@ -2762,7 +2772,7 @@ func (g *gatewayService) admit(sessionID, scope string) error {
 	// session cannot have. The refusal names neither scope, and comes before
 	// the seal, so a request of one scope does not learn whether a session
 	// of another, or of none, is sealed (ADR-0054, §6).
-	if state.scope != scope {
+	if state.scope != scope || state.target != target {
 		return badRequest{fmt.Errorf(refusalOtherScope, sessionID)}
 	}
 	if state.sealed {
@@ -3225,6 +3235,7 @@ func (g *gatewayService) routes() http.Handler {
 		if err == nil {
 			// a token its subject's entry does not grant is refused here,
 			// before any route reads the request (ADR-0037, decision 4)
+			who.grants = admittedGrants(r)
 			_, err = reachOf(g.identity, who)
 		}
 		if err != nil {
@@ -3247,6 +3258,7 @@ func (g *gatewayService) routes() http.Handler {
 					refused(w, refusal, "")
 					return nil, false
 				}
+				who.grants = admittedGrants(r)
 				return who, true
 			}
 		}
@@ -3583,7 +3595,7 @@ func (g *gatewayService) routes() http.Handler {
 					refused(w, refusal, "action-key")
 					return
 				}
-				who = &caller{issuer: scope.sub.issuer, subject: scope.sub.subject, tokenDigest: who.tokenDigest, delegated: sender}
+				who = &caller{issuer: scope.sub.issuer, subject: scope.sub.subject, tokenDigest: who.tokenDigest, grants: who.grants, delegated: sender}
 			}
 			// the action is the delegation subject's now, held as a
 			// delegated request is (ADR-0037, decision 5)
@@ -3920,7 +3932,13 @@ func (g *gatewayService) routes() http.Handler {
 		in.rootDrop = startRootDrop
 		// from platformRereadVersion, the configuration in force and the
 		// last re-read (platform_reread.go)
-		in.configuration = g.reread.postureLines(in.reach == nil)
+		// Keep private openings out of ordinary monitoring and caches.
+		open := r.URL.Query().Get("admissionOpening") == "1" && who != nil &&
+			callerScopesMode(g.identity) == "checked" && !who.claimed && who.delegated == nil && in.reach == nil
+		if open {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		in.configuration = g.reread.postureLines(in.reach == nil, open)
 		// from descriptorRepinVersion, the repinned sources' snapshots
 		// in force and retiring (descriptor_repin.go)
 		in.configuration = append(in.configuration, g.repinPostureLines(in.reach == nil)...)

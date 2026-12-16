@@ -22,6 +22,7 @@ import (
 // $deltatoken; an expired delta token is answered 410; a throttled read
 // 429 with Retry-After. It takes only the token last issued.
 type graphAPI struct {
+	reload   func(*gatewayService, engineConfig)
 	mu       sync.Mutex
 	token    string
 	received []string
@@ -116,11 +117,11 @@ func graphGateway(t *testing.T, api *graphAPI, batch ...bool) (server, graph *ht
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := strings.Replace(string(shipped), `"https://graph.microsoft.com"`, `"`+graph.URL+`"`, 1)
+	bindingText := strings.Replace(string(shipped), `"https://graph.microsoft.com"`, `"`+graph.URL+`"`, 1)
 	if len(batch) > 0 && batch[0] {
-		binding = strings.Replace(binding, `"shape": "http"`, `"shape": "http", "batchProfile":"graph-v1"`, 1)
+		bindingText = strings.Replace(bindingText, `"shape": "http"`, `"shape": "http", "batchProfile":"graph-v1"`, 1)
 	}
-	catalog := catalogWith(t, map[string]string{"microsoft-graph": binding})
+	catalog := catalogWith(t, map[string]string{"microsoft-graph": bindingText})
 	credentials := filepath.Join(dir, "directory-live.json")
 	if err := os.WriteFile(credentials, []byte(`{"token":"member-never-sent"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -134,7 +135,7 @@ func graphGateway(t *testing.T, api *graphAPI, batch ...bool) (server, graph *ht
 		return `{"engineVersion":"` + version + `","authority":"gateway:test","seed":"` + escape(filepath.Join(dir, "gateway.seed")) + `","store":"` + escape(filepath.Join(dir, "store")) + `",` +
 			`"registry":"` + escape(filepath.Join(dir, "registry.jsonl")) + `","decisionRecords":"` + escape(filepath.Join(dir, "decisions")) + `",` +
 			`"listen":"127.0.0.1:0","catalog":"` + escape(catalog) + `","adapters":"` + escape(bin) + `","platforms":{` +
-			`"directory":{"binding":"microsoft-graph@` + digestOf(binding) + `","credentials":{"live":{"file":"` + escape(credentials) + `",` +
+			`"directory":{"binding":"microsoft-graph@` + digestOf(bindingText) + `","credentials":{"live":{"file":"` + escape(credentials) + `",` +
 			`"tokenStep":{"endpoint":"` + tokens.URL + `/` + tenant + `/oauth2/v2.0/token","clientId":"directory-reader","federatedTokenFile":"` + escape(federated) + `",` +
 			`"requestScope":"https://graph.microsoft.com/.default"}}},"user":"engine-directory"}}}`
 	}
@@ -149,6 +150,9 @@ func graphGateway(t *testing.T, api *graphAPI, batch ...bool) (server, graph *ht
 	version := "31"
 	if len(batch) > 0 && batch[0] {
 		version = "62"
+		if api.reload != nil {
+			version = httpReloadVersion
+		}
 	}
 	if err := os.WriteFile(path, []byte(config(version)), 0o600); err != nil {
 		t.Fatal(err)
@@ -183,6 +187,21 @@ func graphGateway(t *testing.T, api *graphAPI, batch ...bool) (server, graph *ht
 	service, err := buildService(cfg.store, testSeed, cfg.authority, cfg.registry, engineServeOptions(cfg, sources, nil))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if api.reload != nil {
+		r := newPlatformReread(cfg)
+		r.account = accounts
+		r.start = func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
+			m := deriveSources(*c, b)
+			for name, s := range m {
+				s.user, s.sandbox = "", nil
+				m[name] = s
+			}
+			return m, nil
+		}
+		r.check = func(engineConfig, map[string]sourceSpec) error { return nil }
+		service.installReread(r)
+		api.reload(service, cfg)
 	}
 	server = httptest.NewServer(service.handler())
 	t.Cleanup(server.Close)

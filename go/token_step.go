@@ -643,7 +643,9 @@ const maxSealedToken = 64 << 10
 // identifier its platform is fixed to, and, for a scope of a platform with
 // scopes, the digest of the filled token request (sourceSpec.tokenRequest).
 // A token obtained for one source is never handed to another's, nor to the
-// same scope's source filled from other parameters.
+// same scope's source filled from other parameters. Version-63 retained
+// replacements additionally partition this key by their activation counter,
+// so a rollback cannot revive an earlier activation's token or worker.
 type tokenKey struct{ source, scope, request string }
 
 // tokenCache is the sealed tokens the signer holds, in memory and nowhere
@@ -938,7 +940,11 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 // its filled token request, so each scope keeps its own, and a scope added
 // again with other parameters starts with none (ADR-0077 §4, gateway #719).
 func acquisitionTokenKey(source string, spec sourceSpec) tokenKey {
-	return tokenKey{source: source, scope: spec.scope, request: spec.tokenRequest}
+	request := spec.tokenRequest
+	if spec.tokenGeneration != 0 {
+		request = fmt.Sprintf("%s:%d", request, spec.tokenGeneration)
+	}
+	return tokenKey{source: source, scope: spec.scope, request: request}
 }
 
 // saySealUnusable says that the adapter did not open the sealed token an

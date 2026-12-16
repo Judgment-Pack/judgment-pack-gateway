@@ -96,6 +96,7 @@ type publicKey struct {
 // asked, from which issuer, and the digest of the token as presented -- the
 // receipt's `caller` (SPEC.md §1.2a). The token itself is never stored.
 type caller struct {
+	grants       *admissionGrants
 	issuer       string
 	subject      string
 	tokenDigest  string

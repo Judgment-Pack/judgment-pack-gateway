@@ -27,6 +27,7 @@ type httpWorkerPool struct {
 	idle       map[*httpWorker]*time.Timer
 }
 type httpWorker struct {
+	cacheKey   tokenKey // immutable source activation, including non-token sources
 	token      *tokenWorkerLease
 	key        [32]byte
 	image      os.FileInfo
@@ -142,7 +143,7 @@ func (g *gatewayService) takeHTTPWorker(ctx context.Context, source string, spec
 	cmd.Env = sourceEnvironment(spec)
 	// Include the actual sandbox command (policy digest, workspace, user,
 	// helper, backend), binding pin and resolved environment.
-	data, err := json.Marshal([]any{source, spec.scope, spec.binding, spec.user, spec.workerCaller, tokenWorkerGeneration(spec), cmd.Path, cmd.Args, cmd.Env})
+	data, err := json.Marshal([]any{source, spec.scope, spec.binding, spec.user, spec.workerCaller, spec.tokenGeneration, tokenWorkerGeneration(spec), cmd.Path, cmd.Args, cmd.Env})
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +208,7 @@ func (g *gatewayService) takeHTTPWorker(ctx context.Context, source string, spec
 	}
 	g.started.Add(1)
 	started = true
-	w := &httpWorker{token: spec.workerToken, key: key, image: image, expires: spec.workerExpiry, generation: generation, cancel: cancel, finish: make(chan struct{}), input: input, output: output, done: make(chan struct{})}
+	w := &httpWorker{cacheKey: acquisitionTokenKey(source, spec), token: spec.workerToken, key: key, image: image, expires: spec.workerExpiry, generation: generation, cancel: cancel, finish: make(chan struct{}), input: input, output: output, done: make(chan struct{})}
 	go func() {
 		// Cancellation of an active exchange still kills its process group
 		// immediately. Between frames, allow the helper to finish on EOF.

@@ -166,6 +166,11 @@ func validateVersion3(obj *vObject, r *receipt) error {
 		r.notRetained = true
 	}
 	r.kind = kind
+	if v, present := obj.get("admission"); present {
+		if err := validateConfigAdmission(v, kind); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

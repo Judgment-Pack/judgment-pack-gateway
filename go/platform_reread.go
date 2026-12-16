@@ -128,6 +128,7 @@ func (g *gatewayService) limitsNow() *limitsConfig {
 // earlier is waited for too (gateway #652). set is that set, nil for the
 // start's; prev is the flights it replaced, nil for the start's.
 type rereadFlights struct {
+	grants  *admissionGrants
 	n       atomic.Int64
 	retired atomic.Bool
 	drained chan struct{} // closed once retired and its own last request ends
@@ -145,7 +146,10 @@ func newRereadFlights(set *servedSet, prev *rereadFlights) *rereadFlights {
 // admitted under (heldHandler).
 type admittedSetKey struct{}
 
-type admittedSet struct{ set *servedSet }
+type admittedSet struct {
+	set    *servedSet
+	grants *admissionGrants
+}
 
 // admittedSources is the sources of the set the request was admitted
 // under, read once at its admission: its charge, its acquisition and the
@@ -220,6 +224,7 @@ type configInForce struct {
 // rereadView is what /posture reads: the configuration in force, the key
 // set in force where a key file is read, and the last re-read.
 type rereadView struct {
+	admission               *configAdmission
 	digest, platformsDigest string
 	platforms               int
 	keysDigest              string
@@ -233,6 +238,9 @@ type rereadView struct {
 
 // platformReread is the re-read of one gateway's configuration file.
 type platformReread struct {
+	version   string
+	admission *configAdmission // written only by the serialized re-read
+
 	path string
 	// admitting, where a test sets it, runs between heldHandler's load of
 	// the flights in force and its count on them: the window a swap may
@@ -434,7 +442,7 @@ func newPlatformReread(cfg engineConfig) *platformReread {
 		return nil
 	}
 	host := osEngineHost()
-	r := &platformReread{path: cfg.configPath, account: host.account, keysHost: host, stamp: nowStamp, ctx: context.Background(), overlap: cfg.descriptorOverlap,
+	r := &platformReread{version: cfg.version, path: cfg.configPath, account: host.account, keysHost: host, stamp: nowStamp, ctx: context.Background(), overlap: cfg.descriptorOverlap,
 		start: func(c *engineConfig, b map[string]binding) (map[string]sourceSpec, error) {
 			_, sources, err := engineStart(c, b, host)
 			return sources, err
@@ -469,6 +477,7 @@ func platformsByName(platforms []platformConfig) map[string]platformConfig {
 
 // setView is /posture's view of the configuration in force with last.
 func (r *platformReread) setView(last rereadView) {
+	last.admission = r.admission
 	last.digest = r.inForce.digest
 	last.fileDigest = cmp.Or(r.inForce.fileDigest, r.inForce.digest)
 	last.platformsDigest, last.platforms = platformsDigestOf(r.inForce.doc)
@@ -496,6 +505,9 @@ func (g *gatewayService) installReread(r *platformReread) {
 		return
 	}
 	g.reread = r
+	g.assignReloadAdmission(g.sources, nil, r.inForce.digest)
+	r.flights.Store(g.flightsWithGrants(nil, nil))
+	r.setView(*r.view.Load())
 	if k, isPg := g.kind.(*pgKind); isPg && k.pool.dsn.socket != nil {
 		d := k.pool.dsn
 		r.storeSocket = &d
@@ -541,7 +553,7 @@ func (r *platformReread) heldHandler(next http.Handler) http.Handler {
 				continue
 			}
 			defer f.leave()
-			next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), admittedSetKey{}, admittedSet{set: f.set})))
+			next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), admittedSetKey{}, admittedSet{set: f.set, grants: f.grants})))
 			return
 		}
 	})
@@ -711,6 +723,9 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 		return false
 	}
 	switch platformsChanged := memberDiffers(r.inForce.doc, doc, "platforms"); {
+	case keyChanged && !platformsChanged && r.admission != nil && configurationChanged(r.inForce.doc, doc):
+		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "signing key rotation requires an otherwise unchanged configuration", digest: digest})
+		return false
 	case keyChanged && platformsChanged:
 		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and the platforms both changed", digest: digest})
 		return false
@@ -812,6 +827,10 @@ func (r *platformReread) rotate(g *gatewayService, cfg engineConfig, doc *vObjec
 		r.inForce.fileDigest = ""
 		if whole {
 			r.inForce.fileDigest = digest
+			if r.admission != nil {
+				r.inForce.digest = digest
+				g.refreshSigningAdmission(digest)
+			}
 		}
 		r.setView(*r.view.Load())
 	}
@@ -880,6 +899,7 @@ type rereadDiff struct {
 	// repinned are the staying platforms repinned (ADR-0073 §2), in name
 	// order: from descriptorRepinVersion, alone in their re-read
 	repinned []repinPair
+	reloaded []repinPair // compatible HTTP or retained scope changes, version 63
 }
 
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
@@ -925,7 +945,19 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 			if oScopes != nil && nScopes != nil {
 				ov, nv = without(asObject(ov), "scopes"), without(asObject(nv), "scopes")
 			}
+			// Version 63 permits only the bounded HTTP reload surface.
+			reload := false
+			if b, ok := in.bindings[name]; versionAtLeast(cfg.version, httpReloadVersion) && ok && b.live != nil && b.live.http != nil {
+				member := httpReloadDifference(ov, nv, old, now)
+				if member == "" && (firstDifferingMember(ov, nv) != "" || retainedScopeChanged(oScopes, nScopes)) {
+					reload = true
+					d.reloaded = append(d.reloaded, repinPair{from: old, to: now})
+				}
+			}
 			member := firstDifferingMember(ov, nv)
+			if reload {
+				member = ""
+			}
 			repinned := false
 			if member != "" && versionAtLeast(cfg.version, descriptorRepinVersion) {
 				// a staying entry that differs in its live descriptors'
@@ -939,7 +971,7 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 			if member != "" {
 				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in member %s; an entry that stays is changed by a restart", name, member)}
 			}
-			if !repinned && old.binding != now.binding {
+			if !repinned && !reload && old.binding != now.binding {
 				return d, &rereadRefusal{reason: reasonChanged, detail: fmt.Sprintf("platform %s changed in member binding", name)}
 			}
 			if old.uid != now.uid {
@@ -949,14 +981,14 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 				d.repinned = append(d.repinned, repinPair{from: old, to: now})
 			}
 			if oScopes != nil && nScopes != nil {
-				if out := diffScopes(&d, name, old, now, oScopes, nScopes); out != nil {
+				if out := diffScopes(&d, name, old, now, oScopes, nScopes, reload); out != nil {
 					return d, out
 				}
 			}
 		}
 	}
 	// one change kind per re-read (ADR-0064 §3, ADR-0073 §2)
-	if len(d.repinned) > 0 && (len(d.added) > 0 || len(d.removed) > 0) {
+	if len(d.repinned) > 0 && (len(d.added) > 0 || len(d.removed) > 0 || len(d.reloaded) > 0) {
 		return d, &rereadRefusal{reason: reasonOneChange, repin: true,
 			detail: "platforms were repinned beside platforms added or removed; repin, re-read, then add or remove"}
 	}
@@ -1433,6 +1465,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if err != nil {
 		return refusal(reasonChecks, err)
 	}
+	if out := validateHTTPReloads(d, r.inForce.bindings, bindings); out != nil {
+		return out
+	}
 	current := g.sourcesNow()
 	added, removedSources := map[string]sourceSpec{}, map[string]bool{}
 	next := maps.Clone(current)
@@ -1451,6 +1486,23 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 		}
 	}
+	retiredTokens := map[tokenKey]bool{}
+	for _, pair := range d.reloaded {
+		for name, spec := range derived {
+			if !ownsSource(pair.to, name) {
+				continue
+			}
+			was, retained := current[name]
+			if !retained || (was.binding == spec.binding && was.tokenRequest == spec.tokenRequest) {
+				continue
+			}
+			// Never replace live grants, charges or unrelated scope state.
+			spec.grant = was.grant
+			spec.tokenGeneration = reloadTokenGeneration.Add(1)
+			next[name], added[name] = spec, spec
+			retiredTokens[acquisitionTokenKey(requestName(name), was)] = true
+		}
+	}
 	if err := holdSourceForms(added); err != nil {
 		return refusal(reasonChecks, err)
 	}
@@ -1464,7 +1516,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		addedNames[name] = true
 	}
 	if err := g.gcpAssetCheck(added, said, "reread:"); err != nil {
-		g.tokens.dropSources(addedNames)
+		g.tokens.dropAddedSources(addedNames, current)
 		return refusal(reasonChecks, err)
 	}
 	inForceKeys, nextKeys := limitScopeKeys(current), limitScopeKeys(next)
@@ -1486,7 +1538,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		for _, sh := range c.shared {
 			sh.gone.Store(true)
 		}
-		g.tokens.dropSources(addedNames)
+		g.tokens.dropAddedSources(addedNames, current)
 	}
 	for _, key := range newKeys {
 		if g.limiter == nil || cfg.limits == nil {
@@ -1662,16 +1714,31 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	g.removals.record(current, next, removedSources, time.Now())
 	// the set first, then its flights: a request counted on the new
 	// flights is served the new set
+	g.assignReloadAdmission(next, current, digest)
 	g.served.Store(set)
 	g.httpWorkers.retire()
 	// re-reads are serialized, so the flights loaded here are the ones
 	// the swap replaces
 	replaced := r.flights.Load()
-	r.flights.Store(newRereadFlights(set, replaced))
+	r.flights.Store(g.flightsWithGrants(set, replaced))
 	g.mu.Unlock()
 	r.inForce = configInForce{doc: doc, digest: digest, platforms: platformsByName(cfg.platforms), bindings: bindings}
 	r.setView(rereadView{outcome: rereadApplied, at: r.stamp()})
 	replaced.retire()
+	if len(retiredTokens) > 0 {
+		r.teardowns.Add(1)
+		go func() {
+			defer r.teardowns.Done()
+			select {
+			case <-replaced.done:
+			case <-r.ctx.Done():
+				return
+			}
+			g.tokens.dropKeys(retiredTokens)
+			// All earlier requests have returned their workers by now.
+			g.httpWorkers.retireKeys(retiredTokens)
+		}()
+	}
 	if len(removedSources) == 0 && len(goneKeys) == 0 && len(gone.shared) == 0 && len(gone.refusals) == 0 {
 		r.holdSocketApart(nil, nil)
 		return nil
@@ -1752,7 +1819,7 @@ const protectionConfiguration = "configuration"
 
 // postureLines is /posture's configuration line, given to a caller that
 // reaches every source; nil below platformRereadVersion.
-func (r *platformReread) postureLines(everySource bool) []postureLine {
+func (r *platformReread) postureLines(everySource, operator bool) []postureLine {
 	if r == nil {
 		return nil
 	}
@@ -1767,6 +1834,12 @@ func (r *platformReread) postureLines(everySource bool) []postureLine {
 		last = fmt.Sprintf("the last re-read, at %s, was applied", v.at)
 	case rereadRefused:
 		last = fmt.Sprintf("the last re-read, at %s, was refused: %s; nothing was changed", v.at, v.reason)
+	}
+	if v.admission != nil {
+		last += "; engineVersion " + r.version
+		if operator {
+			last += "; admission opening " + string(canon(v.admission.openingValue()))
+		}
 	}
 	if v.keysDigest != "" {
 		return []postureLine{{protectionConfiguration, postureNotApplicable,

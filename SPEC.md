@@ -622,6 +622,56 @@ source that keeps its payloads is the receipt it was before the member existed. 
 2 receipt `artifact` is not defined: a verifier holds it to no form and does not interpret
 it, and this gateway never mints it there. A seal (§3) never carries it.
 
+**`admission`** — optional, on an acquisition alone, from file-based engine
+configuration version 63. This object has exactly two required members:
+`admissionVersion`, the string `"1"`, and `configCommitment`, a digest of the
+form `"sha256:"` followed by 64 lowercase hexadecimal characters. A different
+shape, version or kind is `malformed` at order 1. A legacy receipt carrying
+none remains valid. A version 2 verifier does not interpret this member.
+
+The gateway fixes the installed configuration's admission when it admits the
+call, before execution. Completion after another configuration is installed
+still names that original admission. The commitment binds the exact file's
+SHA-256 digest, including whitespace, and a fresh 32-byte random generation
+for that installation. Installing the same bytes again draws a new generation.
+Neither digest nor generation appears in the receipt in the clear.
+
+The operator's private **opening** is exactly
+`{"admissionVersion":"1","configDigest":"sha256:<64 lowercase hex>","generation":"<64 lowercase hex>"}`.
+The generation is the 32 random bytes in hex. Let `I` be the object containing
+exactly the receipt's `authority`, `sessionId` and `callIndex` members, and `O`
+that opening object. The receipt's salt is
+`HMAC-SHA256(unhex(O.generation), "judgment-pack-gateway/config-admission-salt/1:" || canon(I))`.
+Its `configCommitment` is `"sha256:"` plus lowercase hex of
+`SHA-256(salt || "judgment-pack-gateway/config-admission/1:" || canon(O))`.
+Thus distinct receipt identities have distinct pseudorandom salts; the public
+member supplies no stable identifier by which to group a generation's calls.
+The gateway exposes the opening only through its operator posture and never
+returns it with a receipt, retains it in the receipt store, or forwards it to
+a receipt sink. Operators archive openings needed to check earlier receipts.
+Disclosure of an opening permits its holder to recognize receipts of that
+generation; keeping the opening private is the privacy boundary.
+
+A normal receipt verifier checks the member's structure and its covering
+signature. It cannot check which configuration was installed, and does not
+compare commitments across calls. A holder of the opening can recompute the
+commitment, and a holder of the exact configuration bytes can also compare
+their SHA-256 digest to `configDigest`. This is the signing gateway's claim
+about admission, not independent evidence of its process or file contents.
+
+`gateway verify-config-admission --receipt FILE --opening FILE --public-key HEX
+[--public-key-alg ES256] [--config FILE]` checks a version 3 receipt's structure,
+signature under the directly pinned **receipt signing key**, and opening; the
+optional config file is compared byte for byte by its digest. Each input is
+limited to 16 MiB. It prints `{"ok":true,"status":"ok"}` on success (exit 0),
+or `ok:false` with `malformed`, `key-mismatch`, `signature-mismatch`,
+`opening-mismatch` or `config-mismatch` (exit 1). Usage or unreadable,
+out-of-domain or oversized inputs exit 2 without a verdict. This command
+does not check registry reachability, a short-lived key's admission, session
+chains or artifacts; use `gateway verify` for those. The TypeScript export
+`checkConfigAdmissionOpening(receipt, opening)` checks only the opening after
+the caller verifies the receipt's signature and any required store evidence.
+
 **What the signature covers** — `"judgment-pack-gateway/receipt/3:"` followed by
 `canon` of the receipt object with **the receipt's own top-level `signature`
 member removed and every other member retained** — every nested member

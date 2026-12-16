@@ -102,7 +102,7 @@ func (g *gatewayService) delegatedScopeRefused(who *caller, asked requestedScope
 	if who == nil || who.delegated == nil {
 		return false
 	}
-	return g.delegation.scopeIDMismatch(who.delegated, asked)
+	return who.admittedDelegation(g.delegation).scopeIDMismatch(who.delegated, asked)
 }
 
 // senderScopeHeld is the scope step for a sender other than the run's actor
@@ -136,7 +136,7 @@ func (g *gatewayService) senderReaches(token *caller, s *delegatedSender, id str
 	if g.delegation == nil || g.identity == nil {
 		return false
 	}
-	host := g.delegation.hosts[s.scope.host]
-	subject := g.identity.callerSet().entryFor(s.scope.sub.issuer, s.scope.sub.subject, g.identity.issuer)
+	host := token.admittedDelegation(g.delegation).hosts[s.scope.host]
+	subject := token.admittedCallers(g.identity).entryFor(s.scope.sub.issuer, s.scope.sub.subject, g.identity.issuer)
 	return host.bindsScope(id) && subject.grant(id) && g.reachOf(token).holds(id)
 }

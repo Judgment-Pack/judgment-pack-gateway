@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"35"`: version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"63"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -4321,3 +4321,11 @@ credentials, GET alone and `/v1.0/...` paths. `/acquire` arguments may then name
 and caller rate and in-flight budget. The adapter constructs the fixed batch
 POST and signs one ordered normalized result through the ordinary receipt path.
 See [HTTP batching](http-batching.md) for arguments, results and byte bounds.
+
+## Reload scoped HTTP reads (engine version 63)
+
+A file-based signer can update retained scope parameters and compatible
+HTTP binding pins alongside platform and scope additions and removals.
+Versions 59 through 62 still refuse changes to retained scope parameters.
+Acquisitions from version 63 carry an additional signed admission commitment.
+See [reload compatibility, rollout and verification](config-admission.md).

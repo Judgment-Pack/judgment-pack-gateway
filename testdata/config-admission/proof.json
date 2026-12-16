@@ -1,0 +1,30 @@
+{
+  "config": "{}\n",
+  "identity": {"authority":"gateway:test","sessionId":"s1","callIndex":0},
+  "opening": {
+    "admissionVersion":"1",
+    "configDigest":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "generation":"0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "salt":"290c4c4906f6ad211af524f5e6dc4e3beaceb13a4886a7e600e489b96c236984",
+  "commitment":"sha256:50b2487e62e381a765fd39358d62e306c7ea55db87f67b8645a5aaf1247a6623",
+  "admissionCases":[
+    {"name":"null","value":null},
+    {"name":"scalar","value":7},
+    {"name":"missing-version","value":{"configCommitment":"sha256:50b2487e62e381a765fd39358d62e306c7ea55db87f67b8645a5aaf1247a6623"}},
+    {"name":"missing-commitment","value":{"admissionVersion":"1"}},
+    {"name":"unknown-version","value":{"admissionVersion":"2","configCommitment":"sha256:50b2487e62e381a765fd39358d62e306c7ea55db87f67b8645a5aaf1247a6623"}},
+    {"name":"numeric-version","value":{"admissionVersion":1,"configCommitment":"sha256:50b2487e62e381a765fd39358d62e306c7ea55db87f67b8645a5aaf1247a6623"}},
+    {"name":"short-commitment","value":{"admissionVersion":"1","configCommitment":"sha256:50"}},
+    {"name":"uppercase-commitment","value":{"admissionVersion":"1","configCommitment":"sha256:50B2487E62E381A765FD39358D62E306C7EA55DB87F67B8645A5AAF1247A6623"}},
+    {"name":"extra-member","value":{"admissionVersion":"1","configCommitment":"sha256:50b2487e62e381a765fd39358d62e306c7ea55db87f67b8645a5aaf1247a6623","generation":"private"}}
+  ],
+  "openingChanges":[
+    {"name":"version","member":"admissionVersion","value":"2"},
+    {"name":"digest","member":"configDigest","value":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+    {"name":"generation","member":"generation","value":"1000000000000000000000000000000000000000000000000000000000000000"},
+    {"name":"short-generation","member":"generation","value":"00"},
+    {"name":"null-generation","member":"generation","value":null},
+    {"name":"extra-member","member":"unknown","value":"x"}
+  ]
+}
