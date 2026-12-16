@@ -17,6 +17,9 @@ func (o *Observation) observe(resp *http.Response, err error) {
 	if o == nil {
 		return
 	}
+	// Each exchange supersedes the previous bootstrap step, including
+	// when the new exchange received no reply.
+	*o = Observation{}
 	if resp != nil {
 		o.Status = resp.StatusCode
 	}

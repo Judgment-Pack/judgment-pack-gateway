@@ -695,7 +695,7 @@ func tokenFor(ctx context.Context, cfg Config, signer *tokenSigner, secrets *[]s
 // server for it -- and the token request.
 func obtain(ctx context.Context, cfg Config, signer *tokenSigner, secrets *[]string) (obtainedToken, error) {
 	if signer.identity != "" {
-		obtained, err := identityObtained(ctx, signer.identity, time.Now())
+		obtained, err := identityObtained(ctx, signer.identity, time.Now(), cfg.Observation)
 		if err != nil {
 			return obtainedToken{}, err
 		}
@@ -705,11 +705,11 @@ func obtain(ctx context.Context, cfg Config, signer *tokenSigner, secrets *[]str
 	var assertion string
 	var err error
 	if signer.delegated {
-		if assertion, err = delegatedAssertion(ctx, cfg.Token, secrets); err != nil {
+		if assertion, err = delegatedAssertion(ctx, cfg.Token, secrets, cfg.Observation); err != nil {
 			return obtainedToken{}, err
 		}
 	} else if signer.metadata != "" {
-		if assertion, err = metadataIdentityToken(ctx, signer.metadata, time.Now()); err != nil {
+		if assertion, err = metadataIdentityToken(ctx, signer.metadata, time.Now(), cfg.Observation); err != nil {
 			return obtainedToken{}, err
 		}
 	} else if assertion, err = signer.assertion(cfg.Token, time.Now()); err != nil {

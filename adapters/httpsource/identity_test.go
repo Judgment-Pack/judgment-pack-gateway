@@ -172,3 +172,20 @@ func TestIdentityTokenStepIsTheWholeStepAndTheOnlyBearer(t *testing.T) {
 		t.Fatalf("a refused step asked something: %d metadata, %d source", meta.hits.Load(), len(source.got))
 	}
 }
+
+func TestIdentityStepObservesRefusedAndMalformedReplies(t *testing.T) {
+	meta := newMetadataStub(t, func() string { return "" })
+	cfg := identityConfig(t, newIdentitySource(t), "https://records.example", map[string]string{"sealKey": testSealKey})
+	for _, status := range []int{403, 200} {
+		meta.answerWith(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			w.WriteHeader(status)
+			io.WriteString(w, "private malformed token")
+		})
+		cfg.Observation = &Observation{}
+		_, err := ObtainSealed(context.Background(), cfg)
+		if err == nil || strings.Contains(err.Error(), "private") || cfg.Observation.Status != status || cfg.Observation.Timeout {
+			t.Fatalf("status %d: %+v, %v", status, cfg.Observation, err)
+		}
+	}
+}

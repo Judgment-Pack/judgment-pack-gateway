@@ -47,8 +47,8 @@ func identityCredential(t *TokenStep, members map[string]string) (*tokenSigner, 
 // the audience, as the token the step obtained: its lifetime is read from
 // its exp, never longer than identitytoken.MaxLifetime, and more than a
 // minute, since a token lapsing sooner is refused.
-func identityObtained(ctx context.Context, audience string, now time.Time) (obtainedToken, error) {
-	token, exp, err := metadataIdentity(ctx, audience, now)
+func identityObtained(ctx context.Context, audience string, now time.Time, observation *Observation) (obtainedToken, error) {
+	token, exp, err := metadataIdentity(ctx, audience, now, observation)
 	if err != nil {
 		return obtainedToken{}, err
 	}
