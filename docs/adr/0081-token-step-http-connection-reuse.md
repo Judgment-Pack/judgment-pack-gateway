@@ -60,9 +60,11 @@ For every frame the adapter rereads credentials, including a `federatedTokenFile
 and opens the seal against the current credential and configuration. Renewal of
 that file or private-key rotation makes an old seal unusable before provider I/O.
 The existing bounded seal-unusable recovery may acquire another token because no
-provider read was dispatched. A provider 401 invalidates the cache and fails the
-acquisition; it never retries the provider request. Certificate/trust and bearer
-changes close the old socket before sending. Token-only operations never pool.
+provider read was dispatched. An outer provider 401 invalidates the cache and fails the
+acquisition without a retry.
+An inner batch 401 also retires its token generation. The ordered mixed results
+remain available with one receipt and no automatic retry.
+Certificate, trust and bearer changes close the old socket before sending. Token-only operations never pool.
 
 A failed exchange, closed connection, framing error or timeout never triggers a
 one-shot replay. Successful results pass the same envelope and receipt path.

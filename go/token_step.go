@@ -930,8 +930,26 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 			g.tokens.drop(key, sealed)
 			return nil, "", "", fmt.Errorf(errTokenRefused, source)
 		}
+		if err == nil && run.batchRead {
+			// One-shot dispatches and pool overflow use the same refusal rule.
+			if envelope, readErr := readEnvelope(result, "http"); readErr == nil && batchTokenRejected(envelope.result) {
+				g.tokens.dropBatchToken(key, sealed, run.workerToken)
+			}
+		}
 		return result, digest, observedAt, err
 	}
+}
+
+// A late rejection must not retire a replacement generation.
+func (c *tokenCache) dropBatchToken(key tokenKey, sealed string, lease *tokenWorkerLease) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || (lease != nil && e.lease != lease) || (lease == nil && e.sealed != sealed) {
+		return
+	}
+	e.retireLease()
+	e.sealed = ""
 }
 
 // acquisitionTokenKey is the key an acquisition's sealed token is kept

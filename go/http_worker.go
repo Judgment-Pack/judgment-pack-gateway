@@ -348,8 +348,15 @@ func (g *gatewayService) runHTTPWorker(ctx context.Context, timeout time.Duratio
 	if err != nil {
 		return nil, errors.New("source failed: malformed HTTP worker response"), true
 	}
-	if _, err := readEnvelope(result, "http"); err != nil {
+	envelope, err := readEnvelope(result, "http")
+	if err != nil {
 		return nil, err, true
+	}
+	if spec.batchRead && w.token != nil && batchTokenRejected(envelope.result) {
+		// Retire before the worker can return to the idle pool. Preserve
+		// all ordered results and never replay the provider request.
+		g.tokens.dropBatchToken(w.cacheKey, "", w.token)
+		return result, nil, true
 	}
 	keep = true
 	return result, nil, true

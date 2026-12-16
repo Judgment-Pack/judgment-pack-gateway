@@ -27,3 +27,12 @@ there is no automatic paging or retry. Unknown, missing or duplicate IDs refuse
 the whole answer. Raw and normalized answers are bounded to 4 MiB in aggregate
 and 1 MiB per inner response; stricter configured output limits still apply.
 See [ADR-0080](../adr/0080-provider-native-http-read-batching.md).
+
+### Token rejection in a mixed batch
+
+An inner 401 on a token-step source retires the token used for the batch.
+The gateway returns the ordered mixed results with one receipt, including
+the failed item. It never retries an item automatically. The next acquisition
+must obtain a fresh token unless a replacement is already active. Only the
+normalized item status counts. Status fields in payloads have no such effect.
+An outer 401 still fails the acquisition without a receipt.

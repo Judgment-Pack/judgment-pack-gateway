@@ -106,15 +106,19 @@ func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer opaque-fixture-token" {
 			t.Error("wrong token")
 		}
-		if r.URL.Path == "/refuse" {
+		if r.URL.Path == "/v1.0/refuse" {
 			w.WriteHeader(401)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"ok":true}`)
+		if r.URL.Path == "/v1.0/$batch" {
+			io.WriteString(w, `{"responses":[{"id":"2","status":401,"body":{}},{"id":"1","status":200,"body":{}}]}`)
+			return
+		}
+		io.WriteString(w, `{"ok":true,"responses":[{"status":401}]}`)
 	}))
 	defer api.Close()
-	bindingText := httpLive(`,"endpoint":"` + api.URL + `","paths":["/read","/refuse"],"methods":["GET"],"bearer":"KEY","reuseConnections":true`)
+	bindingText := httpLive(`,"endpoint":"` + api.URL + `","paths":["/v1.0/read","/v1.0/refuse"],"methods":["GET"],"bearer":"KEY","reuseConnections":true,"batchProfile":"graph-v1"`)
 	catalog := catalogWith(t, map[string]string{"p": bindingText})
 	platform := platformJSONFor(t, "records", "p@"+digestOf(bindingText), "engine-docs", "", "live")
 	platform = strings.Replace(platform, `"live":{"file":`, `"live":{"tokenStep":{"endpoint":"`+tokens.URL+`/token","clientId":"fixture-client","privateKey":"SIGNING_KEY","x5t#S256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"file":`, 1)
@@ -150,14 +154,14 @@ func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
 	caller := issuer.mint(t, "ec-1", nil, goodClaims(time.Now()))
 	call := func() {
 		t.Helper()
-		status, out := authed(t, server, "/acquire", `{"session":"reuse","source":"records/live","arguments":{"path":"/read","method":"GET"}}`, caller)
+		status, out := authed(t, server, "/acquire", `{"session":"reuse","source":"records/live","arguments":{"path":"/v1.0/read","method":"GET"}}`, caller)
 		if status != 200 || out["receipt"] == nil {
 			t.Fatalf("acquisition %d %v", status, out["error"])
 		}
 	}
 	call()
 	call()
-	status, out := authed(t, server, "/acquire", `{"session":"reuse","source":"records/live","arguments":{"path":"/refuse","method":"GET"}}`, caller)
+	status, out := authed(t, server, "/acquire", `{"session":"reuse","source":"records/live","arguments":{"path":"/v1.0/refuse","method":"GET"}}`, caller)
 	if status == 200 || out["receipt"] != nil {
 		t.Fatal("revoked token minted receipt")
 	}
@@ -173,6 +177,22 @@ func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
 	call()
 	caller = originalCaller
 	call()
+	k := acquisitionTokenKey("records/live", spec)
+	svc.tokens.mu.Lock()
+	old := svc.tokens.entries[k].lease
+	svc.tokens.mu.Unlock()
+	status, out = authed(t, server, "/acquire", `{"session":"reuse","source":"records/live","arguments":{"requests":[{"id":"1","path":"/v1.0/read","method":"GET"},{"id":"2","path":"/v1.0/refuse","method":"GET"}]}}`, caller)
+	if status != 200 || out["receipt"] == nil {
+		t.Fatalf("mixed batch lost: %d %v", status, out["error"])
+	}
+	rows := out["result"].(map[string]any)["responses"].([]any)
+	if len(rows) != 2 || rows[0].(map[string]any)["status"] != float64(200) || rows[1].(map[string]any)["status"] != float64(401) {
+		t.Fatal("mixed statuses lost")
+	}
+	if tokenLeaseEligible(old) {
+		t.Fatal("inner 401 left rejected generation reusable")
+	}
+	call()
 	svc.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -181,7 +201,7 @@ func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if tokenCalls != 3 || len(peers) != 9 || peers[0] != peers[1] || peers[1] != peers[2] || peers[2] == peers[3] || peers[3] != peers[4] || peers[4] == peers[5] || peers[5] != peers[6] || peers[7] == peers[6] || peers[8] != peers[6] {
+	if tokenCalls != 4 || len(peers) != 11 || peers[8] != peers[9] || peers[9] == peers[10] || peers[0] != peers[1] || peers[1] != peers[2] || peers[2] == peers[3] || peers[3] != peers[4] || peers[4] == peers[5] || peers[5] != peers[6] || peers[7] == peers[6] || peers[8] != peers[6] {
 		t.Fatalf("token generation reuse: %d tokens, peers %v", tokenCalls, peers)
 	}
 }
@@ -245,5 +265,24 @@ func TestTokenWorkerLegacyRefreshCompatibility(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatal("reuse retained legacy cache beyond conservative deadline")
+	}
+}
+
+func TestLateBatchRejectionKeepsReplacement(t *testing.T) {
+	var c tokenCache
+	k := tokenKey{source: "records/live"}
+	obtain := func() *tokenWorkerLease {
+		_, err := c.obtain(context.Background(), k, func() (string, int, error) { return "same", 3600, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.workerLease(k, "same")
+	}
+	prior := obtain()
+	c.dropBatchToken(k, "same", nil)
+	current := obtain()
+	c.dropBatchToken(k, "same", prior)
+	if prior == current || tokenLeaseEligible(prior) || !tokenLeaseEligible(current) {
+		t.Fatal("batch rejection retired the wrong lease")
 	}
 }

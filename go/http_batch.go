@@ -55,3 +55,22 @@ func httpBatchWork(arguments value, spec sourceSpec) (int, error) {
 	}
 	return 1, nil
 }
+
+// Only the adapter-normalized row status is authoritative. A provider's
+// ordinary JSON result or an inner body can contain arbitrary status fields.
+func batchTokenRejected(result value) bool {
+	obj, ok := result.(*vObject)
+	if !ok {
+		return false
+	}
+	raw, _ := obj.get("responses")
+	rows, _ := raw.(vArray)
+	for _, row := range rows {
+		if r, ok := row.(*vObject); ok {
+			if status, _ := r.get("status"); status == vInt(401) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -223,6 +223,7 @@ type sourceSpec struct {
 	// (token_step.go, http_request_target.go).
 	requestEndpoint              string
 	requestBatchProfile          string
+	batchRead                    bool // true only on this admitted batch, never inferred from provider data
 	workerToken                  *tokenWorkerLease
 	tokenReuse                   bool
 	requestPaths, requestMethods []string
@@ -1614,6 +1615,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if spec.requestBatchProfile != "" {
 		if r, ok := arguments.(*vObject); ok {
 			if _, batch := r.get("requests"); batch {
+				spec.batchRead = true
 				spec.httpMaxOutput = min(spec.httpMaxOutput, int64(4<<20))
 			}
 		}
