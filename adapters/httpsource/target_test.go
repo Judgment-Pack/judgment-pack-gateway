@@ -230,7 +230,7 @@ func TestATemplateAdmitsAGUIDAndNothingElse(t *testing.T) {
 	})
 	cfg := e.config(t)
 	cfg.Methods = []string{http.MethodGet}
-	for _, paths := range [][]string{{"/groups/{id}/members/{id}"}, {"/groups/x{id}"}, {"/groups/{name}"}} {
+	for _, paths := range [][]string{{"/groups/{id}/members/{id}"}, {"/groups/x{id}"}, {"/groups/{unknown}"}} {
 		bad := cfg
 		bad.Paths = paths
 		if _, err := Acquire(context.Background(), bad, Request{Path: "/groups", Method: http.MethodGet}); err == nil || !strings.Contains(err.Error(), "--paths") {

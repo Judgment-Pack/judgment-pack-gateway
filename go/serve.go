@@ -167,6 +167,8 @@ type sourceSpec struct {
 	reuseConnections    bool
 	workerCaller        string
 	workerExpiry        time.Time
+	structuredHTTP      bool
+	httpMaxBody         int64
 	httpResponseHeaders []string
 	responseMetadata    *map[string][]string
 	httpMaxOutput       int64 // zero inherits the service-wide output bound
@@ -1516,8 +1518,8 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // named is the session id the request's Gateway-Session header names, ""
 // for none (session_headers.go). sources is the set the request was admitted
 // under (admittedSources).
-func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved)
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
+	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved, serving)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1547,17 +1549,25 @@ func (g *gatewayService) acquireWithReconciliation(sessionID, source, trail stri
 }
 
 func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope requestedScope, arguments value, who *caller, reconciliation *actionReconciliationRequest, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
-	return g.acquireNamed(g.sourcesNow(), sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved)
+	set := g.served.Load()
+	sources := g.sources
+	if set != nil {
+		sources = set.sources
+	}
+	return g.acquireNamed(sources, sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved, set)
 }
 
 // acquireNamed is acquireWithScope for a request whose Gateway-Session header
 // names named ("" for none), over the sources given: /acquire's are those of
 // the set its request was admitted under (admittedSources).
-func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string)) (map[string]any, error) {
+func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
 	spec, known, unmatched := resolveSource(sources, source, scope)
+	if !known && serving != nil && serving.scopedPlatforms[source] {
+		unmatched = true
+	}
 	// a delegated request is held to its chain's binding before it is
 	// given a granted caller's scope answer (ADR-0078 §2): one the binding
 	// refuses is answered as before (gateway #722)
@@ -1581,7 +1591,8 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		// A caller that does not reach every source is answered as for a
 		// source of a scope it does not reach (ADR-0037), so it does not
 		// learn which names the sources of other scopes have.
-		if !reachesEverySource(sources, g.reachOf(who)) {
+		reach := g.reachOf(who)
+		if !reachesEverySource(sources, reach) || (!reach.every && serving != nil && len(serving.scopedPlatforms) > 0) {
 			return nil, badRequest{errors.New(scopeRefusal)}
 		}
 		return nil, badRequest{fmt.Errorf("unknown source: %s", requestText(source))}
@@ -1608,6 +1619,15 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	if !acquisitionHeld(spec, scope, g.reachOf(who)) {
 		return nil, g.scopeAnswerFor(source, scope, who)
+	}
+	if spec.httpMaxBody > 0 {
+		req, ok := arguments.(*vObject)
+		if !ok || tokenStepAdmits(source, spec, canon(arguments)) != nil {
+			return nil, badRequest{errors.New("POST read target is not admitted")}
+		}
+		if body, present := req.get("body"); present && int64(len(canon(body))) > spec.httpMaxBody {
+			return nil, badRequest{errors.New("POST read body exceeds maxBodyBytes")}
+		}
 	}
 	if _, err := httpBatchWork(arguments, spec); err != nil {
 		return nil, err
@@ -1899,13 +1919,16 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		runSpec.workerCaller = who.tokenDigest
 		runSpec.workerExpiry = who.workerExpiry
 	}
+	if runSpec.structuredHTTP {
+		runSpec.argv = append(slices.Clone(runSpec.argv), "--report-failure")
+	}
 	var metadata map[string][]string
 	if len(runSpec.httpResponseHeaders) > 0 {
 		runSpec.responseMetadata = &metadata
 	}
 	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin)
-	if err != nil && len(metadata) > 0 {
-		return nil, &httpMetadataError{err, metadata}
+	if err != nil && (len(metadata) > 0 || runSpec.structuredHTTP) {
+		return nil, &httpMetadataError{error: err, headers: metadata, structured: runSpec.structuredHTTP}
 	}
 	if err != nil {
 		return nil, err
@@ -2226,7 +2249,7 @@ var errHTTPOutputLimit = errors.New("HTTP source exceeded its configured output 
 // sourceTimeoutError is what a source that did not finish within its
 // timeout is said as.
 func sourceTimeoutError(timeout time.Duration) error {
-	return fmt.Errorf("source did not finish within its %d-second timeout", int64(timeout/time.Second))
+	return &sourceDeadline{fmt.Errorf("source did not finish within its %d-second timeout", int64(timeout/time.Second))}
 }
 
 // runSourceUnder runs the source once under ctx, whose deadline is timeout's;
@@ -2303,6 +2326,9 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 		outputLimit = spec.httpMaxOutput
 	}
 	wireLimit := outputLimit
+	if spec.structuredHTTP {
+		wireLimit += int64(maxFailurePrefix)
+	}
 	if spec.responseMetadata != nil {
 		wireLimit += maxMetadataLine
 	}
@@ -2348,10 +2374,10 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 		if err != nil {
 			return nil, "", "", err
 		}
-		if int64(stdout.buf.Len()) > outputLimit {
-			return nil, "", "", errHTTPOutputLimit
-		}
 		*spec.responseMetadata = headers
+	}
+	if int64(stdout.buf.Len()) > outputLimit && !fitsFailureReport(spec, waitErr != nil, stdout.buf.Bytes(), outputLimit) {
+		return nil, "", "", errHTTPOutputLimit
 	}
 	if waitErr != nil {
 		if errors.Is(waitErr, exec.ErrWaitDelay) {
@@ -2376,7 +2402,17 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 }
 
 func sourceExitError(spec sourceSpec, code int, data []byte, diagnostic string) error {
-	if spec.httpMaxOutput > 0 && code == 12 && len(data) == 0 {
+	if spec.structuredHTTP {
+		if info, rest, ok := parseHTTPFailure(data); ok {
+			info.error = classifySourceExit(spec, code, rest, diagnostic)
+			return info
+		}
+	}
+	return classifySourceExit(spec, code, data, diagnostic)
+}
+
+func classifySourceExit(spec sourceSpec, code int, data []byte, diagnostic string) error {
+	if (spec.httpMaxOutput > 0 || spec.structuredHTTP) && code == 12 && len(data) == 0 {
 		return errHTTPOutputLimit
 	}
 	failed := &sourceExited{code: code, text: "source failed: " + sourceFailureText(diagnostic)}
@@ -3098,7 +3134,12 @@ func (g *gatewayService) routes() http.Handler {
 		var withHeaders *httpMetadataError
 		if errors.As(err, &withHeaders) {
 			sendRefusal = func(w http.ResponseWriter, status int, code string, body map[string]any) {
-				body["providerHeaders"] = withHeaders.headers
+				if len(withHeaders.headers) > 0 {
+					body["providerHeaders"] = withHeaders.headers
+				}
+				if withHeaders.structured {
+					code = withHeaders.describe(body, code)
+				}
 				refuseAs(w, status, code, body)
 			}
 		}
@@ -3283,12 +3324,7 @@ func (g *gatewayService) routes() http.Handler {
 	// re-read may add or remove the platforms fixed to one
 	// (platform_reread.go)
 	scopedNow := func(r *http.Request) bool {
-		for _, spec := range g.admittedSources(r) {
-			if spec.scope != "" {
-				return true
-			}
-		}
-		return false
+		return g.admittedServingSet(r).scopedConfiguration()
 	}
 	// presented holds a chain the caller sends beside its credential to the
 	// bound chain, byte for byte (step 0); a chain sent with anything but a
@@ -3322,7 +3358,8 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		// the sources of the set the request was admitted under, read once:
 		// its charge and its acquisition are of that set
-		sources := g.admittedSources(r)
+		serving := g.admittedServingSet(r)
+		sources := serving.sources
 		// a caller of one scope is charged to it before the body is read
 		// (ADR-0057, decision 2)
 		oneScope, one := g.oneScopeOf(who)
@@ -3343,7 +3380,7 @@ func (g *gatewayService) routes() http.Handler {
 		limitBodyTo(w, r, g.maxRequest)
 		noteRefusal(w, "body")
 		allowed := members(acquireRequestMembers, "delegation")
-		if scopedNow(r) {
+		if serving.scopedConfiguration() {
 			allowed = withMember(allowed, "scope")
 		}
 		if g.descriptorSnapshots {
@@ -3423,7 +3460,7 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) })
+		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }, serving)
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)

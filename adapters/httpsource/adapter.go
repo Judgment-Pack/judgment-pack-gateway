@@ -54,6 +54,8 @@ type Config struct {
 	// ResponseHeaders are observed only on the resource request.
 	ResponseHeaders []string
 	ProviderHeaders map[string][]string
+	// Observation belongs to one invocation, never to a reusable connection.
+	Observation *Observation
 	// Endpoint is the base URL every request is sent under: https, or
 	// http on a loopback host only. It carries no user, no query and no
 	// fragment; a base path is allowed and the request's path follows it.
@@ -69,7 +71,9 @@ type Config struct {
 	CredentialHeader string
 	// Headers are NAME=VALUE pairs sent on every request as written: an
 	// Accept, a format selector. A credential is not one of them.
-	Headers []string
+	Headers     []string
+	PathHeaders []string
+	MaxBody     int64
 	// Paths are the only request paths this source may be asked for,
 	// each exactly as it will be sent under the endpoint, or a template
 	// whose one {id} segment a GUID fills (target.go).
@@ -492,15 +496,16 @@ func tokenCredentials(cfg Config) (*tokenSigner, []string, error) {
 
 // prepared is a configuration held to its rules, ready to send under.
 type prepared struct {
-	base      *url.URL
-	headers   http.Header
-	credName  string
-	credValue string
-	secrets   []string
-	client    *http.Client
-	identity  adapterIdentity
-	loopback  bool
-	transport *http.Transport
+	base        *url.URL
+	headers     http.Header
+	pathHeaders map[string]http.Header
+	credName    string
+	credValue   string
+	secrets     []string
+	client      *http.Client
+	identity    adapterIdentity
+	loopback    bool
+	transport   *http.Transport
 	// signer is the token step's credential, read; nil without a step,
 	// and then credName and credValue are the static credential.
 	signer *tokenSigner
@@ -564,6 +569,13 @@ func prepare(cfg Config) (*prepared, error) {
 	if cfg.MaxOutput < 1 || cfg.MaxOutput > maxOutputCeiling {
 		return nil, fmt.Errorf("max-output must be positive and at most %d bytes", maxOutputCeiling)
 	}
+	if cfg.MaxBody < 0 || cfg.MaxBody > 1<<20 || cfg.MaxBody > 0 && (len(cfg.Methods) != 1 || cfg.Methods[0] != "POST") {
+		return nil, errors.New("max-body requires a dedicated POST binding and at most 1048576 bytes")
+	}
+	pathHeaders, err := ParsePathHeaders(cfg)
+	if err != nil {
+		return nil, err
+	}
 	headers, err := fixedHeaders(cfg.Headers)
 	if err != nil {
 		return nil, err
@@ -619,7 +631,7 @@ func prepare(cfg Config) (*prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &prepared{base: base, headers: headers, credName: credName, credValue: credValue, secrets: secrets,
+	return &prepared{base: base, headers: headers, pathHeaders: pathHeaders, credName: credName, credValue: credValue, secrets: secrets,
 		client: client, identity: identity, loopback: base.Scheme == "http", transport: transport, signer: signer}, nil
 }
 
@@ -731,6 +743,9 @@ func (p *prepared) build(ctx context.Context, cfg Config, req Request) (*http.Re
 	for name, values := range p.headers {
 		out.Header[name] = append([]string(nil), values...)
 	}
+	for name, values := range p.pathHeaders[t.path] {
+		out.Header[name] = append([]string(nil), values...)
+	}
 	if out.Header.Get("Accept") == "" {
 		out.Header.Set("Accept", "application/json")
 	}
@@ -762,6 +777,7 @@ type answer struct {
 // error it returns is not yet redacted.
 func (p *prepared) send(ctx context.Context, cfg Config, req *http.Request) (*answer, error) {
 	resp, err := p.client.Do(req)
+	cfg.Observation.observe(resp, err)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("the endpoint did not answer in time: %v", ctx.Err())
@@ -794,6 +810,7 @@ func (p *prepared) send(ctx context.Context, cfg Config, req *http.Request) (*an
 		p.collectQuotaHeaders(resp.Header, cfg)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cfg.MaxOutput+1))
+	cfg.Observation.observe(resp, err)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("the endpoint did not answer in time: %v", ctx.Err())
@@ -847,6 +864,9 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 	t, err := p.admits(cfg, req)
 	if err != nil {
 		return finish(nil, err)
+	}
+	if cfg.MaxBody > 0 && int64(len(req.Body)) > cfg.MaxBody {
+		return finish(nil, errors.New("POST read body exceeds max-body"))
 	}
 	if err := p.useToken(ctx, cfg); err != nil {
 		return finish(nil, err)

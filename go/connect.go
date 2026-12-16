@@ -373,7 +373,7 @@ func connect(ctx context.Context, req connectRequest, host engineHost, check fun
 	// scopes (engineVersion 59, ADR-0077) is the operator's map, which
 	// connect neither writes nor keeps: an entry replaced without it would
 	// serve no scope.
-	if previous != nil && len(previous.scopes) > 0 {
+	if previous != nil && previous.scopes != nil {
 		return out, fmt.Errorf("platform %s gives scopes, which connect does not write; edit the entry in the file", req.platform)
 	}
 	if previous != nil && previous.scope != "" {

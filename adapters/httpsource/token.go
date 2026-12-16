@@ -470,7 +470,7 @@ func tokenClient() *http.Client {
 // any case; expires_in, when present, an integer from 1 to 86400, or a
 // string of its decimal digits. Any other answer is TokenRefused, and the refusal names the status at most,
 // never the body.
-func requestToken(ctx context.Context, client *http.Client, t *TokenStep, assertion string) (obtainedToken, error) {
+func requestToken(ctx context.Context, client *http.Client, t *TokenStep, assertion string, observation *Observation) (obtainedToken, error) {
 	form := url.Values{}
 	if t.ServiceAccount != "" {
 		// RFC 7523, section 2.1: the assertion is the grant; its scope and
@@ -495,6 +495,7 @@ func requestToken(ctx context.Context, client *http.Client, t *TokenStep, assert
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "judgment-pack-adapter-http/"+Version)
 	resp, err := client.Do(req)
+	observation.observe(resp, err)
 	if err != nil {
 		if errors.Is(err, errRedirect) {
 			return obtainedToken{}, tokenFailure(TokenRefused, "the token endpoint answered with a redirect, which is not followed")
@@ -503,6 +504,7 @@ func requestToken(ctx context.Context, client *http.Client, t *TokenStep, assert
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
+	observation.observe(resp, err)
 	if err != nil {
 		return obtainedToken{}, tokenFailure(TokenRefused, "the token endpoint's answer could not be read whole")
 	}
@@ -714,7 +716,7 @@ func obtain(ctx context.Context, cfg Config, signer *tokenSigner, secrets *[]str
 		return obtainedToken{}, tokenFailure(TokenNoCredential, "the token step's assertion could not be signed")
 	}
 	*secrets = append(*secrets, assertion)
-	obtained, err := requestToken(ctx, tokenClient(), cfg.Token, assertion)
+	obtained, err := requestToken(ctx, tokenClient(), cfg.Token, assertion, cfg.Observation)
 	if err != nil {
 		return obtainedToken{}, err
 	}

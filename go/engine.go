@@ -268,7 +268,11 @@ import (
 // Version 62 admits Graph read batches and eligible token-step HTTP reuse.
 // Version 63 binds admission evidence and allows compatible HTTP reloads.
 const httpReloadVersion = "63"
-const engineVersion = httpReloadVersion
+
+// Version 64 admits idle scoped platforms and bounded HTTP read controls.
+const emptyScopesVersion = "64"
+
+const engineVersion = emptyScopesVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -279,7 +283,7 @@ const engineVersion = httpReloadVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -501,7 +505,7 @@ type platformConfig struct {
 	// scopes are the scope identifiers a platform serves, each mapped to its
 	// parameters (multiScopeVersion, multi_scope.go): each is served as a
 	// source of its own, its token step filled from its parameters; nil
-	// where the platform gives none. scopeParameters declares each
+	// only when omitted. An explicit empty map serves nothing. scopeParameters declares each
 	// parameter's form.
 	scopes          map[string]map[string]string
 	scopeParameters map[string]string
@@ -1175,7 +1179,7 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 			// reaches: its live operation is http, and its source is one
 			// per scope (ADR-0077 §1, gateway #719); refused, never
 			// silently ignored
-			if pc.callReference && len(pc.scopes) > 0 {
+			if pc.callReference && pc.scopes != nil {
 				return engineConfig{}, fmt.Errorf("engine configuration: platform %s: callReference reaches an MCP server's tools/call, and a platform with scopes has none", name)
 			}
 		}
@@ -2127,7 +2131,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if b.live.http.checkPath != "" {
 				check = []string{"--check-path=" + b.live.http.checkPath}
 			}
-			spec := sourceSpec{requestBatchProfile: b.live.http.batchProfile, tokenReuse: p.tokenStep != nil && versionAtLeast(cfg.version, httpBatchVersion), argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
+			spec := sourceSpec{structuredHTTP: versionAtLeast(cfg.version, emptyScopesVersion), httpMaxBody: b.live.http.maxBodyBytes, requestBatchProfile: b.live.http.batchProfile, tokenReuse: p.tokenStep != nil && versionAtLeast(cfg.version, httpBatchVersion), argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
 				errorCodes: b.live.http.errorCodes, reuseConnections: b.live.http.reuseConnections, httpResponseHeaders: b.live.http.responseHeaders, httpMaxOutput: b.live.http.maxOutputBytes}
 			if spec.requestBatchProfile != "" && spec.httpMaxOutput == 0 {
 				spec.httpMaxOutput = 4 << 20
@@ -2139,7 +2143,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if p.tokenStep != nil && p.tokenStep.scopesByRule {
 				spec.tokenScopes = p.tokenStep.requestScope
 			}
-			if spec.tokenStep || spec.requestBatchProfile != "" {
+			if spec.tokenStep || spec.httpMaxBody > 0 || spec.requestBatchProfile != "" {
 				spec.requestEndpoint = b.live.http.endpoint
 				spec.requestPaths = append([]string(nil), b.live.http.paths...)
 				spec.requestMethods = append([]string(nil), b.live.http.methods...)
@@ -2148,7 +2152,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 				spec.requestMixedCaseIDs = versionAtLeast(cfg.version, mixedCaseIDVersion) &&
 					slices.ContainsFunc(b.live.http.paths, func(path string) bool { return strings.Contains(path, httpAlnumIDPlaceholder) })
 			}
-			if len(p.scopes) > 0 {
+			if p.scopes != nil {
 				// One source per scope (ADR-0077 §1): fixed to that scope
 				// identifier alone, its token step filled from its
 				// parameters, its sealed token's key derived for it.

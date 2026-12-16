@@ -69,12 +69,15 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 	credentials := fs.String("credentials", "", "path of a JSON object of strings holding the endpoint's credential")
 	bearer := fs.String("bearer", "", "the credentials member sent as Authorization: Bearer")
 	credentialHeader := fs.String("credential-header", "", "NAME=MEMBER: the header NAME sent with that credentials member as its value")
-	var headers, responseHeaders repeated
+	var headers, responseHeaders, pathHeaders repeated
+	fs.Var(&pathHeaders, "path-header", "fixed path and headers tuple, repeatable")
+	maxBody := fs.Int64("max-body", 0, "canonical POST body bound in bytes")
 	fs.Var(&responseHeaders, "response-header", "approved provider quota header to report in a separate JSON line")
 	fs.Var(&headers, "header", "NAME=VALUE sent on every request; may be given more than once")
 	paths := fs.String("paths", "", "the only paths a request may name, comma-separated (required)")
 	alnumIDCase := fs.String("alnum-id-case", "", "mixed has a path's {alnumId} segment admit upper-case letters too, case preserved (ADR-0045, Amendment A2); without it {alnumId} is lowercase letters and digits alone")
 	methods := fs.String("methods", "POST", "the methods a request may name, comma-separated: GET, POST")
+	reportFailure := fs.Bool("report-failure", false, "prefix a failed exchange with status and timeout metadata")
 	reportLimit := fs.Bool("report-output-limit", false, "exit 12 on oversized answers and envelopes")
 	batchProfile := fs.String("batch-profile", "", "opt in to graph-v1 independent read batching")
 	maxOutput := fs.Int64("max-output", 1<<20, "bound on the envelope in bytes; keep it at or below the gateway's --source-max-output")
@@ -128,7 +131,7 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 	cfg := httpsource.Config{Connection: conn, BatchProfile: *batchProfile,
 		MixedCaseIDs: *alnumIDCase == "mixed",
 		Endpoint:     *endpoint, Credentials: *credentials, Bearer: *bearer, CredentialHeader: *credentialHeader,
-		Headers: headers, Paths: split(*paths), Methods: split(*methods), MaxOutput: *maxOutput, CAFile: *caFile,
+		Headers: headers, PathHeaders: pathHeaders, MaxBody: *maxBody, Paths: split(*paths), Methods: split(*methods), MaxOutput: *maxOutput, CAFile: *caFile,
 		CheckPath: *checkPath, ErrorCodes: errorCodes,
 	}
 	if *tokenEndpoint != "" || *clientID != "" || *assertionKey != "" || *federatedTokenFile != "" || *federatedTokenDir != "" || *metadataAudience != "" || *serviceAccount != "" || *subject != "" || *assertionAlg != "" || *assertionX5T != "" || *assertionX5TS256 != "" || *tokenScope != "" || *tokenScopeRule != "" || *identityAudience != "" || *sealScope != "" || *tokenOnly {
@@ -139,6 +142,9 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 		if !*check && !*tokenOnly {
 			cfg.SealedToken = os.Getenv(httpsource.SealedTokenVariable)
 		}
+	}
+	if *reportFailure {
+		cfg.Observation = &httpsource.Observation{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -156,7 +162,12 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 	// the bounded wait on stdout beside it, so the gateway can answer its
 	// caller with the class; the diagnostic on stderr is unchanged.
 	failed := func(err error) int {
-		if *reportLimit && errors.As(err, new(*httpsource.OutputLimitError)) {
+		if *reportFailure {
+			// Fixed-size sideband, after any quota line. The normal exit
+			// status and class-specific report still govern token handling.
+			fmt.Fprintf(stdout, "HTTP:%03d:%t\n", cfg.Observation.Status, cfg.Observation.Timeout || errors.Is(ctx.Err(), context.DeadlineExceeded))
+		}
+		if (*reportLimit || *reportFailure) && errors.As(err, new(*httpsource.OutputLimitError)) {
 			return 12
 		}
 		var throttled *httpsource.Throttled

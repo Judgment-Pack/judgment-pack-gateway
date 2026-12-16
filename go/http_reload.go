@@ -32,7 +32,7 @@ func httpReloadDifference(a, b value, old, now platformConfig) string {
 	if ao == nil || bo == nil {
 		return "(the entry)"
 	}
-	if (len(old.scopes) == 0) != (len(now.scopes) == 0) {
+	if (old.scopes == nil) != (now.scopes == nil) {
 		return "scopes"
 	}
 	if old.scope != now.scope {
@@ -45,7 +45,7 @@ func httpReloadDifference(a, b value, old, now platformConfig) string {
 			return "binding"
 		}
 	}
-	if memberDiffers(ao, bo, "scopeParameters") && (len(old.scopes) == 0 || len(now.scopes) == 0) {
+	if memberDiffers(ao, bo, "scopeParameters") && (old.scopes == nil || now.scopes == nil) {
 		return "scopeParameters"
 	}
 	return firstDifferingMember(without(without(ao, "binding"), "scopeParameters"), without(without(bo, "binding"), "scopeParameters"))

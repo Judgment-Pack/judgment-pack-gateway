@@ -186,7 +186,7 @@ func retainCapturePins(platforms []platformConfig) map[[2]string]bool {
 		// a platform with scopes keeps its captures in each scope's rows
 		// (ADR-0077)
 		scopes := platformScopeList(p)
-		if len(scopes) == 0 {
+		if len(scopes) == 0 && p.scopes == nil {
 			scopes = []string{""}
 		}
 		for _, scope := range scopes {

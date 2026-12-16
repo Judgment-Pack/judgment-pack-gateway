@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"63"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"64"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -739,7 +739,7 @@ signer's, is refused before anything listens.
 
 ## Bindings
 
-A binding is a file in the catalog that ships with the engine, `catalog/<platform>.json`,
+A binding is a file in the configured catalog, `catalog/<platform>.json`,
 pinned by its digest in the configuration so a catalog update never silently changes what a
 running engine reaches:
 
@@ -4256,7 +4256,7 @@ placeholders of the token step:
   and digits, mapped to its form: `uuid` (lowercase, 8-4-4-4-12), `alnumId` (1 to 64 ASCII
   letters and digits) or `label` (1 to 63 lowercase letters, digits and inner hyphens). No other
   form, and no regular expression, is taken.
-- **`scopes`**: 1 to 1024 scope identifiers, each of `scope`'s form and not `unscoped`, mapped to
+- **`scopes`**: 0 to 1024 from version 64, otherwise 1 to 1024 scope identifiers, each of `scope`'s form and not `unscoped`, mapped to
   an object giving exactly the declared parameters, each a string of its form.
 - **Placeholders** `{name}` may stand in the token step's `endpoint`, in its path after the host,
   and in `requestScope`. Each names a declared parameter, and each declared parameter is named by
@@ -4329,3 +4329,76 @@ HTTP binding pins alongside platform and scope additions and removals.
 Versions 59 through 62 still refuse changes to retained scope parameters.
 Acquisitions from version 63 carry an additional signed admission commitment.
 See [reload compatibility, rollout and verification](config-admission.md).
+
+## Idle platforms and HTTP catalog extensions (engine version 64)
+
+Upgrade the signer and adapter together. Restart once to select
+`"engineVersion": "64"`. An otherwise valid multi-scope platform may use
+`"scopes": {}` with its existing `scopeParameters`. Keep the platform, its
+pinned binding, credentials, token templates, sandbox and caller policy
+configured. All such platforms may be empty. Omitting the member or
+setting it to null cannot express this state. An empty platform grants
+nothing and creates no source, token exchange or limit bucket.
+
+Add the first scope or remove the last by atomically replacing the file.
+Update grants and remove obsolete `limits.scopes` entries in the same
+change. Use the existing watcher or SIGHUP. Verify the applied file
+SHA-256 and active scope count on the configuration line of `/posture`.
+The count covers distinct active scope identifiers across platforms.
+A rejected update leaves the prior configuration active. See
+[reload rules](config-admission.md) for the journal and receipt opening.
+A removed scope still subject to a grant returns `scope_revoked` where
+the instance remembers its removal. An unknown scope returns
+`unknown_scope` where disclosure is authorized. Keep checking caller
+access before interpreting either answer.
+
+### Install an operator-approved catalog entry
+
+A consumer can supply a binding as data. The operator reviews endpoint
+ownership, read semantics, credentials, path authority and budgets.
+For example, put this file in the configured catalog as `records.json`.
+
+```json
+{"bindingVersion":"1","platform":"records","operations":{"live":{
+  "shape":"http","licence":"MIT","endpoint":"https://records.example",
+  "paths":["/groups/{name}","/objects/{opaqueId}","/summary"],
+  "methods":["GET"],"bearer":"KEY",
+  "pathHeaders":{"/summary":["X-Mode=compact"]}
+}}}
+```
+
+Use the actual licence and endpoint. Pin `records@sha256:` followed by the
+64 lowercase hex digits of the file's SHA-256 in the platform entry.
+Retain every other referenced binding. A change to any byte requires
+a new pin. Validate the resulting configuration before rollout. Restart
+for changes to retained path authority outside the reload rules.
+A new path needs no gateway build.
+
+An HTTP path has at most one placeholder occupying a whole segment.
+The existing GUID `{id}` keeps its rules. `{name}` takes 1–128 ASCII bytes,
+starts with a letter or digit, continues with letters, digits, periods,
+underscores or hyphens and cannot end with a period. `{opaqueId}` takes
+1–256 ASCII letters, digits, underscores or hyphens. Normal endpoint,
+link and path checks still apply.
+
+`pathHeaders` maps 1–128 exact declared fixed paths to arrays of fixed
+`NAME=VALUE` strings. Each array has 1–32 entries of at most 1,024 bytes
+each, with at most 32 headers including operation-wide headers. There
+are at most 128 pairs and 65,536 encoded bytes of path/header tuples in
+total. No templates, batch profiles, reserved headers or case-insensitive
+collisions with credentials, global headers or another header on that
+path. Callers cannot supply these values.
+
+For a dedicated query endpoint use a separate live operation with
+`"methods":["POST"],"paths":["/query"],"maxBodyBytes":65536`.
+The optional bound is an integer from 1 to 1,048,576 for POST alone,
+measured on the canonical JSON body. The outer request limit still
+applies. Without the member the existing request limits apply.
+Use a read-only credential and review every allowed path. A size check
+cannot establish that an external endpoint has no side effects.
+Repeating a successful read creates another receipt.
+
+For rollback, restore the previous compatible catalog and configuration
+together before starting the older binaries. Earlier versions require
+at least one scope per multi-scope platform. Keep the service offline if
+there is no authorized scope to restore.

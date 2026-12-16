@@ -6,7 +6,8 @@ package main
 // or, from engine version 33, {numericId}, 1 to 32 ASCII digits, or
 // {alnumId}, 1 to 64 lowercase ASCII letters and digits
 // (docs/adr/0045-a-delegated-subject-token-signed-by-the-credentials-api.md, decision 9);
-// and a request names a path among them with a query object, or a link --
+// from engine version 64, {name} and {opaqueId} admit bounded ASCII names
+// and opaque identifiers. A request names a path among them with a query object, or a link --
 // an absolute URL the endpoint handed out, a next page's or a delta's --
 // under the binding's endpoint. adapter-http is what holds a request to
 // these rules before it connects (adapters/httpsource/target.go); the
@@ -51,6 +52,7 @@ const (
 // held to a path's rules with, and the engine version a binding may carry
 // it from. {id} is ADR-0040's, unchanged; {numericId} and {alnumId} are
 // ADR-0045's, narrow forms of their own beside it, not a widening of it.
+// {name} and {opaqueId} are the version-64 forms for operator-pinned paths.
 type httpPlaceholder struct {
 	name, check, version string
 	admits               func(string) bool
@@ -60,6 +62,39 @@ var httpPlaceholders = []httpPlaceholder{
 	{httpIDPlaceholder, httpTemplateCheckID, httpTemplatesVersion, isGUID},
 	{"{numericId}", "0", delegatedTokenVersion, isNumericID},
 	{httpAlnumIDPlaceholder, "0", delegatedTokenVersion, isAlnumID},
+	{"{name}", "a", emptyScopesVersion, isHTTPName},
+	{"{opaqueId}", "a", emptyScopesVersion, isHTTPOpaqueID},
+}
+
+// isHTTPName admits a whole segment of 1 to 128 ASCII bytes: an alphanumeric
+// first byte, then alphanumeric, underscore, hyphen or period, with no final dot.
+func isHTTPName(s string) bool {
+	if len(s) == 0 || len(s) > 128 || !isHTTPASCIIAlnum(s[0]) || s[len(s)-1] == '.' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isHTTPASCIIAlnum(s[i]) && s[i] != '_' && s[i] != '-' && s[i] != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// isHTTPOpaqueID admits 1 to 256 ASCII alphanumeric, hyphen or underscore bytes.
+func isHTTPOpaqueID(s string) bool {
+	if len(s) == 0 || len(s) > 256 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isHTTPASCIIAlnum(s[i]) && s[i] != '-' && s[i] != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHTTPASCIIAlnum(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 // isNumericID is whether s is 1 to 32 ASCII digits and nothing else.
@@ -336,6 +371,9 @@ func httpTemplatesMatch(b binding, ref, version string) (string, error) {
 	}
 	if h := b.live.http; (h.reuseConnections || h.maxOutputBytes != 0 || h.timeoutSeconds != 0 || len(h.responseHeaders) > 0) && !versionAtLeast(version, httpBoundsVersion) {
 		return httpBoundsVersion, fmt.Errorf("binding %s names HTTP controls requiring engineVersion %s", ref, httpBoundsVersion)
+	}
+	if h := b.live.http; (h.maxBodyBytes > 0 || h.pathHeaders != nil) && !versionAtLeast(version, emptyScopesVersion) {
+		return emptyScopesVersion, fmt.Errorf("binding %s names maxBodyBytes or pathHeaders requiring engineVersion %s", ref, emptyScopesVersion)
 	}
 	if b.live.http.batchProfile != "" && !versionAtLeast(version, httpBatchVersion) {
 		return httpBatchVersion, fmt.Errorf("binding %s names batchProfile requiring engineVersion %s", ref, httpBatchVersion)

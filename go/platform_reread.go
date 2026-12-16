@@ -99,11 +99,12 @@ var signingMembers = []string{"signingKeyVersion", "signingPublicKey", "signingK
 // descriptorRepinVersion the retiring pairs of the sources a repin moved,
 // by source, and those sources (descriptor_repin.go, ADR-0073 §7).
 type servedSet struct {
-	sources  map[string]sourceSpec
-	scoped   map[string]*store
-	limits   *limitsConfig
-	retiring map[string]retiringSpec
-	repinned map[string]bool
+	sources         map[string]sourceSpec
+	scopedPlatforms map[string]bool // explicit scoped source identities, including idle platforms
+	scoped          map[string]*store
+	limits          *limitsConfig
+	retiring        map[string]retiringSpec
+	repinned        map[string]bool
 }
 
 // sourcesNow is the sources in force: a re-read's, or the start's.
@@ -112,6 +113,46 @@ func (g *gatewayService) sourcesNow() map[string]sourceSpec {
 		return s.sources
 	}
 	return g.sources
+}
+
+// scopedPlatformNames retains configured identity even when no acquisition
+// source exists. The map is built privately and never mutated after publication.
+func scopedPlatformNames(version string, platforms []platformConfig) map[string]bool {
+	if !versionAtLeast(version, emptyScopesVersion) {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, p := range platforms {
+		if p.scopes != nil {
+			names[p.name+"/live"] = true
+		}
+	}
+	return names
+}
+
+func (s *servedSet) scopedConfiguration() bool {
+	if s == nil {
+		return false
+	}
+	if len(s.scopedPlatforms) > 0 {
+		return true
+	}
+	return anyScoped(s.sources)
+}
+
+// admittedServingSet holds both configured identities and executable sources
+// to the same admission. It never consults a newer configuration for an old call.
+func (g *gatewayService) admittedServingSet(req *http.Request) *servedSet {
+	if a, admitted := req.Context().Value(admittedSetKey{}).(admittedSet); admitted {
+		if a.set != nil {
+			return a.set
+		}
+		return &servedSet{sources: g.sources, scoped: g.scoped, limits: g.limits}
+	}
+	if s := g.served.Load(); s != nil {
+		return s
+	}
+	return &servedSet{sources: g.sources, scoped: g.scoped, limits: g.limits}
 }
 
 // limitsNow is the limits in force: a re-read's, or the start's.
@@ -227,6 +268,7 @@ type rereadView struct {
 	admission               *configAdmission
 	digest, platformsDigest string
 	platforms               int
+	activeScopes            int
 	keysDigest              string
 	keys                    int
 	outcome, at, reason     string
@@ -481,6 +523,15 @@ func (r *platformReread) setView(last rereadView) {
 	last.digest = r.inForce.digest
 	last.fileDigest = cmp.Or(r.inForce.fileDigest, r.inForce.digest)
 	last.platformsDigest, last.platforms = platformsDigestOf(r.inForce.doc)
+	if versionAtLeast(r.version, emptyScopesVersion) {
+		ids := map[string]bool{}
+		for _, p := range r.inForce.platforms {
+			for _, scope := range platformScopeList(p) {
+				ids[scope] = true
+			}
+		}
+		last.activeScopes = len(ids)
+	}
 	last.keysDigest, last.keys = r.keysDigest, r.keysCount
 	r.view.Store(&last)
 }
@@ -506,7 +557,13 @@ func (g *gatewayService) installReread(r *platformReread) {
 	}
 	g.reread = r
 	g.assignReloadAdmission(g.sources, nil, r.inForce.digest)
-	r.flights.Store(g.flightsWithGrants(nil, nil))
+	var initial *servedSet
+	if versionAtLeast(r.version, emptyScopesVersion) {
+		initial = &servedSet{sources: g.sources, scoped: g.scoped, limits: g.limits,
+			scopedPlatforms: scopedPlatformNames(r.version, slices.Collect(maps.Values(r.inForce.platforms)))}
+		g.served.Store(initial)
+	}
+	r.flights.Store(g.flightsWithGrants(initial, nil))
 	r.setView(*r.view.Load())
 	if k, isPg := g.kind.(*pgKind); isPg && k.pool.dsn.socket != nil {
 		d := k.pool.dsn
@@ -1470,12 +1527,14 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	current := g.sourcesNow()
 	added, removedSources := map[string]sourceSpec{}, map[string]bool{}
+	removedWorkerKeys := map[tokenKey]bool{}
 	next := maps.Clone(current)
 	for _, p := range d.removed {
 		for name := range current {
 			if ownsSource(p, name) {
 				delete(next, name)
 				removedSources[name] = true
+				removedWorkerKeys[acquisitionTokenKey(requestName(name), current[name])] = true
 			}
 		}
 	}
@@ -1674,7 +1733,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	// the swap, under the service's lock; nothing after the record fails.
 	// The retiring pairs of a repin run on, but a removed platform's,
 	// which are dropped with it (ADR-0073 §4)
-	set := &servedSet{sources: next, scoped: scoped, limits: g.limits}
+	set := &servedSet{sources: next, scoped: scoped, limits: g.limits, scopedPlatforms: scopedPlatformNames(cfg.version, cfg.platforms)}
 	set.retiring, set.repinned = retiringWithout(g.served.Load(), removedSources)
 	if g.limits != nil {
 		set.limits = cfg.limits
@@ -1797,6 +1856,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 		}
 		g.tokens.dropSources(removedSources)
+		g.httpWorkers.retireKeys(removedWorkerKeys)
 		r.pendingMu.Lock()
 		delete(r.pending, held)
 		r.pendingMu.Unlock()
@@ -1834,6 +1894,9 @@ func (r *platformReread) postureLines(everySource, operator bool) []postureLine 
 		last = fmt.Sprintf("the last re-read, at %s, was applied", v.at)
 	case rereadRefused:
 		last = fmt.Sprintf("the last re-read, at %s, was refused: %s; nothing was changed", v.at, v.reason)
+	}
+	if versionAtLeast(r.version, emptyScopesVersion) {
+		last += fmt.Sprintf("; active scope count %d", v.activeScopes)
 	}
 	if v.admission != nil {
 		last += "; engineVersion " + r.version

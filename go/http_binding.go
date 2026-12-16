@@ -40,9 +40,11 @@ type httpOperation struct {
 	// headers are NAME=VALUE pairs sent on every request, never a
 	// credential's.
 	headers          []string
+	pathHeaders      map[string][]string
 	reuseConnections bool
 	batchProfile     string
 	responseHeaders  []string
+	maxBodyBytes     int64
 	maxOutputBytes   int64
 	timeoutSeconds   int64
 	// bearer is the credentials member sent as "Authorization: Bearer";
@@ -88,7 +90,8 @@ var (
 var httpOperationMembers = map[string]bool{
 	"shape": true, "licence": true, "endpoint": true, "paths": true,
 	"methods": false, "headers": false, "bearer": false, "credentialHeader": false, "checkPath": false,
-	"batchProfile": false, "errorCodes": false, "reuseConnections": false, "responseHeaders": false, "maxOutputBytes": false, "timeoutSeconds": false,
+	"pathHeaders":  false,
+	"batchProfile": false, "errorCodes": false, "reuseConnections": false, "responseHeaders": false, "maxBodyBytes": false, "maxOutputBytes": false, "timeoutSeconds": false,
 }
 
 // parseHTTPOperation holds an http operation to its shape: exactly the
@@ -115,6 +118,7 @@ func parseHTTPOperation(op *vObject, name string, o *operation) error {
 		max  int64
 		dst  *int64
 	}{
+		{"maxBodyBytes", 1 << 20, &h.maxBodyBytes},
 		{"maxOutputBytes", maxHTTPOutputBytes, &h.maxOutputBytes},
 		{"timeoutSeconds", maxHTTPTimeoutSeconds, &h.timeoutSeconds},
 	} {
@@ -263,6 +267,14 @@ func parseHTTPOperation(op *vObject, name string, o *operation) error {
 			}
 		}
 		h.batchProfile = "graph-v1"
+	}
+	if raw, present := op.get("pathHeaders"); present {
+		if h.pathHeaders, err = parseHTTPPathHeaders(raw, name, h); err != nil {
+			return err
+		}
+	}
+	if h.maxBodyBytes > 0 && (len(h.methods) != 1 || h.methods[0] != "POST") {
+		return fmt.Errorf("operation %s: maxBodyBytes requires POST alone", name)
 	}
 	o.http = h
 	return nil
@@ -416,9 +428,13 @@ func httpSourceArgv(adapter string, op httpOperation, credentials string, token 
 	for _, h := range op.headers {
 		argv = append(argv, "--header="+h)
 	}
+	argv = append(argv, httpPathHeadersArgv(op.pathHeaders)...)
 	argv = append(argv, op.errorCodes.argv()...)
 	for _, key := range op.responseHeaders {
 		argv = append(argv, "--response-header="+key)
+	}
+	if op.maxBodyBytes > 0 {
+		argv = append(argv, fmt.Sprintf("--max-body=%d", op.maxBodyBytes))
 	}
 	if op.maxOutputBytes > 0 {
 		argv = append(argv, fmt.Sprintf("--max-output=%d", op.maxOutputBytes), "--report-output-limit")

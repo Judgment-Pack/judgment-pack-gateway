@@ -316,6 +316,9 @@ func (g *gatewayService) runHTTPWorker(ctx context.Context, timeout time.Duratio
 		limit = spec.httpMaxOutput
 	}
 	wire := limit
+	if spec.structuredHTTP {
+		wire += int64(maxFailurePrefix)
+	}
 	if spec.responseMetadata != nil {
 		wire += maxMetadataLine
 	}
@@ -338,7 +341,7 @@ func (g *gatewayService) runHTTPWorker(ctx context.Context, timeout time.Duratio
 		}
 		*spec.responseMetadata = headers
 	}
-	if int64(buf.Len()) > limit {
+	if int64(buf.Len()) > limit && !fitsFailureReport(spec, code != 0, buf.Bytes(), limit) {
 		return nil, errHTTPOutputLimit, true
 	}
 	if code != 0 {

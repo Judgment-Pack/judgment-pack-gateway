@@ -71,6 +71,12 @@ func TestTokenWorkerCacheLifetime(t *testing.T) {
 }
 
 func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
+	for _, version := range []string{"62", "64"} {
+		t.Run(version, func(t *testing.T) { checkTokenWorkerAcquisition(t, version) })
+	}
+}
+
+func checkTokenWorkerAcquisition(t *testing.T, version string) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux worker")
 	}
@@ -124,7 +130,7 @@ func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
 	platform = strings.Replace(platform, `"live":{"file":`, `"live":{"tokenStep":{"endpoint":"`+tokens.URL+`/token","clientId":"fixture-client","privateKey":"SIGNING_KEY","x5t#S256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"file":`, 1)
 	bin := t.TempDir()
 	buildAdapterInto(t, bin, "adapter-http")
-	cfg, sources, err := load(t, atVersion(t, "62", catalog, `,"adapters":"`+abs(t, bin)+`"`, platform))
+	cfg, sources, err := load(t, atVersion(t, version, catalog, `,"adapters":"`+abs(t, bin)+`"`, platform))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +170,9 @@ func TestTokenWorkerAuthenticatedAcquisition(t *testing.T) {
 	status, out := authed(t, server, "/acquire", `{"session":"reuse","source":"records/live","arguments":{"path":"/v1.0/refuse","method":"GET"}}`, caller)
 	if status == 200 || out["receipt"] != nil {
 		t.Fatal("revoked token minted receipt")
+	}
+	if version == "64" && (out["endpointStatus"] != float64(401) || out["reason"] != "provider_http_error") {
+		t.Fatalf("worker lost provider refusal: %v", out)
 	}
 	call()
 	call()
