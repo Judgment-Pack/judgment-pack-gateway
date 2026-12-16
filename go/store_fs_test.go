@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A receipt and an artifact are each written to a staging file beside
@@ -123,5 +124,59 @@ func TestASeriesNeverEscapesTheReceiptsRoot(t *testing.T) {
 	// a series directly under the root is made
 	if made, err := receipts.makeSeries("session"); err != nil || !made {
 		t.Fatalf("a series under the root: %v %v", made, err)
+	}
+}
+
+// Hold publication for one digest. A second writer must join that queue
+// while an unrelated digest can still be retained in the same directory.
+func TestConcurrentBlobReplacementByDigest(t *testing.T) {
+	blobs := fsBlobs{dir: t.TempDir()}
+	data := []byte("shared payload")
+	sum := sha256.Sum256(data)
+	near := filepath.Join(blobs.dir, hex.EncodeToString(sum[:]))
+	if _, err := blobs.putBlob(data); err != nil {
+		t.Fatal(err)
+	}
+	release := fsReplacements.lock(near)
+	done := make(chan error, 1)
+	go func() { _, err := blobs.putBlob(data); done <- err }()
+	defer func() {
+		release()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		got, err := os.ReadFile(near)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Errorf("shared payload changed: %v", err)
+		}
+		requireNoStagingFile(t, blobs.dir)
+	}()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		fsReplacements.mu.Lock()
+		queued := fsReplacements.held[near].users == 2
+		fsReplacements.mu.Unlock()
+		if queued {
+			break
+		}
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatal("shared payload bypassed the publication lock")
+		case <-deadline.C:
+			t.Fatal("shared payload never reached publication")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	other := make(chan error, 1)
+	go func() { _, err := blobs.putBlob([]byte("another payload")); other <- err }()
+	select {
+	case err := <-other:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-deadline.C:
+		t.Fatal("unrelated digest blocked")
 	}
 }

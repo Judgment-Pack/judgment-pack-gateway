@@ -728,6 +728,7 @@ func TestTokenStepDrivesTheHTTPAdapterEndToEnd(t *testing.T) {
 	const together = 6
 	var wg sync.WaitGroup
 	codes := make([]int, together)
+	failures := make([]string, together)
 	for i := range together {
 		wg.Add(1)
 		go func() {
@@ -741,6 +742,20 @@ func TestTokenStepDrivesTheHTTPAdapterEndToEnd(t *testing.T) {
 			if err != nil {
 				return
 			}
+			if resp.StatusCode != http.StatusOK {
+				// Keep only a fixed operation name. The body may include
+				// sensitive diagnostics or a machine-local path.
+				var failure struct{ Error string }
+				failures[i] = "unclassified"
+				if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure) == nil {
+					for _, op := range []string{"rename ", "link ", "open ", "mkdir ", "source failed", "source did not finish"} {
+						if strings.Contains(failure.Error, op) {
+							failures[i] = strings.TrimSpace(op)
+							break
+						}
+					}
+				}
+			}
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			codes[i] = resp.StatusCode
@@ -750,7 +765,7 @@ func TestTokenStepDrivesTheHTTPAdapterEndToEnd(t *testing.T) {
 	requested, hit := counts()
 	if slices.ContainsFunc(codes, func(c int) bool { return c != http.StatusOK }) ||
 		requested["records-client"]-beforeRequests["records-client"] != 1 || hit["/records"]-beforeHits["/records"] != 2+together {
-		t.Fatalf("%d acquisitions: %v, %d token requests, %d requests to the API", 2+together, codes, requested["records-client"]-beforeRequests["records-client"], hit["/records"]-beforeHits["/records"])
+		t.Fatalf("%d acquisitions: %v, %d token requests, %d requests to the API, failure operations %q", 2+together, codes, requested["records-client"]-beforeRequests["records-client"], hit["/records"]-beforeHits["/records"], failures)
 	}
 	recordsSealed := held("records/live")
 	// Each platform's token is its own: the API takes the records token at

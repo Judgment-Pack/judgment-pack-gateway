@@ -64,6 +64,18 @@ func validListedEntry(name string) bool {
 	return name != "" && !strings.ContainsAny(name, "/\\\x00")
 }
 
+// Independent sessions can retain identical bytes under one digest. On
+// Windows two simultaneous replacements of that file can deny one another
+// access. Serialize only publication to the same name within this process.
+// Staging, syncing and writes to unrelated destinations remain concurrent.
+var fsReplacements actionKeyLocks
+
+func replaceStaged(tmp, near string) error {
+	unlock := fsReplacements.lock(near)
+	defer unlock()
+	return os.Rename(tmp, near)
+}
+
 // fsWriteFile puts bytes at near: written to a staging file beside it,
 // synced, and then renamed over near, or, with exclusive set, linked to it
 // -- which refuses a name that is there, and is what makes the receipt log
@@ -112,7 +124,7 @@ func fsWriteFile(near string, data []byte, exclusive bool) error {
 			}
 			return storeFailure(faultDurability, "create", err)
 		}
-	} else if err := os.Rename(tmp, near); err != nil {
+	} else if err := replaceStaged(tmp, near); err != nil {
 		return storeFailure(faultDurability, "write", err)
 	}
 	syncDir(filepath.Dir(near))
