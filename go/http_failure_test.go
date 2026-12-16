@@ -146,7 +146,7 @@ func TestHTTPFailurePrefixIsClosed(t *testing.T) {
 	} {
 		e := httpMetadataError{error: sourceExitError(spec, tc.code, []byte(tc.raw), "private"), structured: true}
 		body := map[string]any{}
-		if e.describe(body, "") != codeSourceFailed || body["reason"] != tc.reason {
+		if !e.describe(body) || body["reason"] != tc.reason {
 			t.Fatalf("wrong classification %v", body)
 		}
 	}

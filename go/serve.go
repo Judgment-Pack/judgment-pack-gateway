@@ -3137,8 +3137,8 @@ func (g *gatewayService) routes() http.Handler {
 				if len(withHeaders.headers) > 0 {
 					body["providerHeaders"] = withHeaders.headers
 				}
-				if withHeaders.structured {
-					code = withHeaders.describe(body, code)
+				if withHeaders.structured && withHeaders.describe(body) {
+					code = codeSourceFailed
 				}
 				refuseAs(w, status, code, body)
 			}

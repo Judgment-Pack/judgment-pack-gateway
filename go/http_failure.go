@@ -56,7 +56,10 @@ func preserveHTTPFailure(original, replacement error) error {
 	return replacement
 }
 
-func (e *httpMetadataError) describe(body map[string]any, code string) string {
+// describe adds endpoint metadata and reports whether this is a generic source failure.
+func (e *httpMetadataError) describe(body map[string]any) bool {
+	generic := false
+	var nonce *sourceDPoPNonce
 	var f *httpFailure
 	var deadline *sourceDeadline
 	var throttled *sourceThrottled
@@ -79,10 +82,10 @@ func (e *httpMetadataError) describe(body map[string]any, code string) string {
 		}
 	case errors.As(e, &refused):
 		status = refused.status
-	case errors.Is(e, errHTTPOutputLimit):
-		code = codeSourceFailed
+	case errors.Is(e, errHTTPOutputLimit), errors.As(e, &nonce):
+		// Keep the dedicated reason or nonce challenge supplied by the handler.
 	default:
-		code = codeSourceFailed
+		generic = true
 		reason := "source_execution_failed"
 		switch {
 		case timed:
@@ -102,5 +105,5 @@ func (e *httpMetadataError) describe(body map[string]any, code string) string {
 	if status != 0 {
 		body["endpointStatus"] = status
 	}
-	return code
+	return generic
 }
