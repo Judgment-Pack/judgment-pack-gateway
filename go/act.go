@@ -780,6 +780,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	var forwarding *forwardQueue
 	var actionIndex int64
 	out, err := func() (map[string]any, error) {
+		unlock := g.receiptLocks.lock(sessionID)
+		defer unlock()
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		state := g.sessions[sessionID]

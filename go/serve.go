@@ -159,7 +159,13 @@ type sourceSpec struct {
 	policies map[string]*decisionPolicy
 	// timeout is how long the source may run before its context is
 	// cancelled, from --source-timeout; zero is defaultSourceTimeout.
-	timeout time.Duration
+	timeout             time.Duration
+	reuseConnections    bool
+	workerCaller        string
+	workerExpiry        time.Time
+	httpResponseHeaders []string
+	responseMetadata    *map[string][]string
+	httpMaxOutput       int64 // zero inherits the service-wide output bound
 	// effects is the effect the owner's taxonomy declares for each tool of a
 	// live or write source, by tool (declaredEffects): what a delegation's
 	// scope is held to (SPEC.md §11.5). Nothing else reads it.
@@ -270,6 +276,10 @@ type gatewayService struct {
 	dryRunApprovals bool
 	// actionLocks holds one keyed action at a time per key (act).
 	actionLocks actionKeyLocks
+	// A separate namespace for chain writers. Take before mu and only
+	// after admission. Neither admission nor sealing waits on this lock.
+	receiptLocks actionKeyLocks
+	httpWorkers  httpWorkerPool
 	// actionStep, when set, is told each named point of a keyed request (a test's
 	// way of dying there).
 	actionStep func(point string)
@@ -359,7 +369,7 @@ type gatewayService struct {
 	// recheck must catch.
 	beforeAdmit func()
 	// beforeStamp, when a test sets it, runs in the last moment before a
-	// read's stamp, under the lock: the window in which another process may
+	// read's stamp, under the session writer lock: the window in which another process may
 	// have put the session on disk, which the stamp's own exclusive Mkdir
 	// must find rather than claim.
 	beforeStamp func()
@@ -1865,7 +1875,18 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 			return nil, err
 		}
 	}
+	if who != nil && who.delegated == nil && who.tokenDigest != "" && runSpec.reuseConnections {
+		runSpec.workerCaller = who.tokenDigest
+		runSpec.workerExpiry = who.workerExpiry
+	}
+	var metadata map[string][]string
+	if len(runSpec.httpResponseHeaders) > 0 {
+		runSpec.responseMetadata = &metadata
+	}
 	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin)
+	if err != nil && len(metadata) > 0 {
+		return nil, &httpMetadataError{err, metadata}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1904,19 +1925,10 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		}
 	}
 
-	g.mu.Lock()
-	// unlocked by the return, or before the receipt is delivered to the sink,
-	// which is never done under the gateway's lock
-	locked := true
-	defer func() {
-		if locked {
-			g.mu.Unlock()
-		}
-	}()
-	// The session is known because admission reserved it, and it cannot have
-	// been sealed since: sealing refuses while an acquisition is in flight.
-	state := g.sessions[sessionID]
-	resultOut, err := returnableResult(result)
+	// Only this request owns the result. Canonicalize it once, before
+	// waiting for the receipt chain, and retain exactly the bytes checked.
+	payload := canon(result)
+	resultOut, err := returnableBytes(payload)
 	if err != nil {
 		return nil, fmt.Errorf("source %s: %w", source, err)
 	}
@@ -1932,7 +1944,6 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// is retained once the receipt's signature verifies and before the
 	// receipt is written (stampOwningAfter): a receipt the signer does not
 	// sign leaves nothing in the store (ADR-0050).
-	payload := canon(result)
 	resultDigest := "sha256:" + digestOfBytes(payload)
 	retainPayload := func() error {
 		if spec.notRetained {
@@ -1948,6 +1959,25 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil
 	}
 
+	unlockChain := g.receiptLocks.lock(sessionID)
+	chainHeld := true
+	defer func() {
+		if chainHeld {
+			unlockChain()
+		}
+	}()
+	g.mu.Lock()
+	// unlocked by the return, or before encoding the response,
+	// after the chain and forwarding queue are updated
+	locked := true
+	defer func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	}()
+	// The session is known because admission reserved it, and it cannot have
+	// been sealed since: sealing refuses while an acquisition is in flight.
+	state := g.sessions[sessionID]
 	// Keep time and salt draws here, in their original order: the builder
 	// only assembles already prepared values and performs no I/O.
 	servedAt := nowStamp()
@@ -2000,6 +2030,15 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		scope: spec.scope, scopeSalt: scopeSalt, notRetained: spec.notRetained, callRef: callRef,
 	})
 
+	// The reservation keeps state live and prevents a seal. Both read
+	// and action writers serialize on the session until the new index
+	// and previous signature are visible. Only local filesystem stamps
+	// with a seed signer and no sink can release mu during durable I/O.
+	_, local := st.signing.key().signer.(seedSigner)
+	if local && g.kind == nil && g.forwarder == nil && st.receiptKeys == nil {
+		locked = false
+		g.mu.Unlock()
+	}
 	if g.beforeStamp != nil {
 		g.beforeStamp()
 	}
@@ -2012,6 +2051,10 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	stored, signature, made, err := st.stampOwningAfter(core, retainPayload, holds)
 	if err != nil {
 		return nil, err
+	}
+	if !locked {
+		g.mu.Lock()
+		locked = true
 	}
 	// Held for the sink in the hold that stamped it, so the session's
 	// receipts are held, and delivered, in the order of their indexes.
@@ -2035,6 +2078,11 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		state.created = true
 	}
 
+	g.mu.Unlock()
+	locked = false
+	unlockChain()
+	chainHeld = false
+
 	// The receipt in the response is the stored receipt, whole: the same
 	// members written under receipts/<session>/<index>.json, so the caller
 	// holds everything the signature covers and can check it without reaching
@@ -2048,6 +2096,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		"result":  resultOut,
 		"receipt": receiptOut,
 	}
+	if len(metadata) > 0 {
+		response["providerHeaders"] = metadata
+	}
 	if salts != nil {
 		response["salts"] = salts
 	}
@@ -2057,8 +2108,6 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		// written only once the sink has acknowledged this receipt and every
 		// one before it. One not acknowledged stays held, and the caller is
 		// told the fixed sentence and nothing of the receipt.
-		g.mu.Unlock()
-		locked = false
 		if err := g.forwarder.deliver(g.forwardingContext(), forwarding, minted); err != nil {
 			return nil, err
 		}
@@ -2123,6 +2172,9 @@ func (l *actionKeyLocks) lock(name string) func() {
 func (g *gatewayService) runSource(source string, spec sourceSpec, stdin []byte) (result value, adapterDigest, observedAt string, err error) {
 	ctx, timeout, cancel := g.sourceRunContext(source, spec)
 	defer cancel()
+	if result, err, used := g.runHTTPWorker(ctx, timeout, source, spec, stdin); used {
+		return result, "", nowStamp(), err
+	}
 	return g.runSourceUnder(ctx, cancel, timeout, source, spec, stdin)
 }
 
@@ -2147,6 +2199,8 @@ func (g *gatewayService) sourceRunContext(source string, spec sourceSpec) (conte
 	}
 	return ctx, timeout, cancel
 }
+
+var errHTTPOutputLimit = errors.New("HTTP source exceeded its configured output limit")
 
 // sourceTimeoutError is what a source that did not finish within its
 // timeout is said as.
@@ -2223,7 +2277,15 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 	// and simply truncated, because what a failure reports of it is a short
 	// printable prefix (sourceFailureText) and a chatty source is not a
 	// failed one.
-	stdout := &boundedBuffer{limit: g.maxSourceOutput, stop: cancel}
+	outputLimit := g.maxSourceOutput
+	if spec.httpMaxOutput > 0 {
+		outputLimit = spec.httpMaxOutput
+	}
+	wireLimit := outputLimit
+	if spec.responseMetadata != nil {
+		wireLimit += maxMetadataLine
+	}
+	stdout := &boundedBuffer{limit: wireLimit, stop: cancel}
 	stderr := &boundedBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	// Start and Wait are separate so that a source that could not be started
@@ -2255,7 +2317,20 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 	if stdout.overflowed {
 		// Whether the kill landed first or the source exited on its own, the
 		// output is not the output it produced.
-		return nil, "", "", fmt.Errorf("source output exceeds %d bytes", g.maxSourceOutput)
+		if spec.httpMaxOutput > 0 {
+			return nil, "", "", errHTTPOutputLimit
+		}
+		return nil, "", "", fmt.Errorf("source output exceeds %d bytes", outputLimit)
+	}
+	if spec.responseMetadata != nil && stdout.buf.Len() > 0 {
+		headers, err := readProviderHeaders(&stdout.buf, spec.httpResponseHeaders)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if int64(stdout.buf.Len()) > outputLimit {
+			return nil, "", "", errHTTPOutputLimit
+		}
+		*spec.responseMetadata = headers
 	}
 	if waitErr != nil {
 		if errors.Is(waitErr, exec.ErrWaitDelay) {
@@ -2269,59 +2344,7 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 		// The status is kept beside the text, which is unchanged: a token
 		// step's adapter reports its failure's kind by it (token_step.go).
 		code := exitStatus(waitErr)
-		failed := &sourceExited{code: code, text: "source failed: " + sourceFailureText(stderr.buf.String())}
-		if code == sourceExitThrottled && spec.shape == "http" {
-			// An http adapter's throttled answer, read from the report it
-			// wrote beside the status (source_throttled.go); a report out
-			// of its form is a failure as any other.
-			if throttled, ok := throttleReport(stdout.buf.Bytes()); ok {
-				return nil, "", "", throttled
-			}
-		}
-		if code == sourceExitReferenceExpired && spec.shape == "http" {
-			// An http adapter's expired reference, read from the report
-			// it wrote beside the status (source_reference_expired.go); a
-			// report out of its form, and a pair the source's binding does
-			// not declare, are a failure as any other.
-			if status, ok := referenceExpiredReport(stdout.buf.Bytes(), spec.errorCodes); ok {
-				return nil, "", "", &sourceReferenceExpired{status: status, failed: failed}
-			}
-		}
-		if code == sourceExitAccessRefused && spec.shape == "http" && spec.gcpAsset == nil {
-			// An http adapter's access refusal, read from the report it
-			// wrote beside the status (source_access_refused.go), its code
-			// held to the binding's list; a report out of its form is a
-			// failure as any other.
-			if refused, ok := accessRefusedReport(stdout.buf.Bytes(), spec.errorCodes, spec.tokenStep); ok {
-				refused.failed = failed
-				return nil, "", "", refused
-			}
-		}
-		if code == sourceExitDPoPNonce && spec.shape == "mcp" && len(spec.passthrough) > 0 {
-			// adapter-mcp's DPoP nonce challenge, read from the report it
-			// wrote beside the status (source_dpop_nonce.go), the nonce
-			// whole; a report out of its form is a failure as any other.
-			if nonce, ok := dpopNonceReport(stdout.buf.Bytes()); ok {
-				return nil, "", "", &sourceDPoPNonce{nonce: nonce}
-			}
-		}
-		if code == sourceExitRefused && spec.gcpAsset != nil {
-			// adapter-gcp-asset's read-only refusal, read from the report
-			// it wrote beside the status (gcp_asset_binding.go); a report
-			// out of its form is a refusal all the same, of no stated
-			// reason, never a failure the source serves on after.
-			return nil, "", "", &gcpAssetRefusedRun{refusal: readOnlyRefusalReport(stdout.buf.Bytes()), failed: failed}
-		}
-		if code == 1 && spec.gcpAsset != nil && spec.gcpAsset.op.groups != nil && spec.gcpAsset.op.groups.unresolved == gcpAssetUnresolvedRefuse {
-			// adapter-gcp-asset's page refused for a group unresolved,
-			// read from the report it wrote beside the status
-			// (gcp_asset_groups.go); a report out of its form is a
-			// failure as any other. Neither closes the source.
-			if reason, groups, ok := groupUnresolvedReport(stdout.buf.Bytes()); ok {
-				return nil, "", "", &gcpAssetGroupRefused{reason: reason, groups: groups, failed: failed}
-			}
-		}
-		return nil, "", "", failed
+		return nil, "", "", sourceExitError(spec, code, stdout.buf.Bytes(), stderr.buf.String())
 	}
 	observedAt = nowStamp()
 	result, err = parseJSON(stdout.buf.Bytes())
@@ -2329,7 +2352,65 @@ func (g *gatewayService) runSourceUnder(ctx context.Context, cancel context.Canc
 		return nil, "", "", fmt.Errorf("source did not return a canonical JSON value: %w", err)
 	}
 	return result, adapterDigest, observedAt, nil
+}
 
+func sourceExitError(spec sourceSpec, code int, data []byte, diagnostic string) error {
+	if spec.httpMaxOutput > 0 && code == 12 && len(data) == 0 {
+		return errHTTPOutputLimit
+	}
+	failed := &sourceExited{code: code, text: "source failed: " + sourceFailureText(diagnostic)}
+	if code == sourceExitThrottled && spec.shape == "http" {
+		// An http adapter's throttled answer, read from the report it
+		// wrote beside the status (source_throttled.go); a report out
+		// of its form is a failure as any other.
+		if throttled, ok := throttleReport(data); ok {
+			return throttled
+		}
+	}
+	if code == sourceExitReferenceExpired && spec.shape == "http" {
+		// An http adapter's expired reference, read from the report
+		// it wrote beside the status (source_reference_expired.go); a
+		// report out of its form, and a pair the source's binding does
+		// not declare, are a failure as any other.
+		if status, ok := referenceExpiredReport(data, spec.errorCodes); ok {
+			return &sourceReferenceExpired{status: status, failed: failed}
+		}
+	}
+	if code == sourceExitAccessRefused && spec.shape == "http" && spec.gcpAsset == nil {
+		// An http adapter's access refusal, read from the report it
+		// wrote beside the status (source_access_refused.go), its code
+		// held to the binding's list; a report out of its form is a
+		// failure as any other.
+		if refused, ok := accessRefusedReport(data, spec.errorCodes, spec.tokenStep); ok {
+			refused.failed = failed
+			return refused
+		}
+	}
+	if code == sourceExitDPoPNonce && spec.shape == "mcp" && len(spec.passthrough) > 0 {
+		// adapter-mcp's DPoP nonce challenge, read from the report it
+		// wrote beside the status (source_dpop_nonce.go), the nonce
+		// whole; a report out of its form is a failure as any other.
+		if nonce, ok := dpopNonceReport(data); ok {
+			return &sourceDPoPNonce{nonce: nonce}
+		}
+	}
+	if code == sourceExitRefused && spec.gcpAsset != nil {
+		// adapter-gcp-asset's read-only refusal, read from the report
+		// it wrote beside the status (gcp_asset_binding.go); a report
+		// out of its form is a refusal all the same, of no stated
+		// reason, never a failure the source serves on after.
+		return &gcpAssetRefusedRun{refusal: readOnlyRefusalReport(data), failed: failed}
+	}
+	if code == 1 && spec.gcpAsset != nil && spec.gcpAsset.op.groups != nil && spec.gcpAsset.op.groups.unresolved == gcpAssetUnresolvedRefuse {
+		// adapter-gcp-asset's page refused for a group unresolved,
+		// read from the report it wrote beside the status
+		// (gcp_asset_groups.go); a report out of its form is a
+		// failure as any other. Neither closes the source.
+		if reason, groups, ok := groupUnresolvedReport(data); ok {
+			return &gcpAssetGroupRefused{reason: reason, groups: groups, failed: failed}
+		}
+	}
+	return failed
 }
 
 // recordCancellation wraps a source's Cancel so that cancelled is set when
@@ -2524,8 +2605,12 @@ func readEnvelope(output value, shape string) (*envelope, error) {
 // minted, so no receipt is ever stamped for an acquisition the caller cannot
 // receive; gateway adapter-conform reports the same refusal for a case.
 func returnableResult(result value) (any, error) {
+	return returnableBytes(canon(result))
+}
+
+func returnableBytes(payload []byte) (any, error) {
 	var out any
-	if err := json.Unmarshal(canon(result), &out); err != nil {
+	if err := json.Unmarshal(payload, &out); err != nil {
 		return nil, fmt.Errorf("the result cannot be returned: %v", err)
 	}
 	return out, nil
@@ -2984,6 +3069,14 @@ func (g *gatewayService) routes() http.Handler {
 	// failAs answers err by its class; fallback is the code of a 400 whose
 	// class the closed table names no other code for (ADR-0074 §3)
 	failAs := func(w http.ResponseWriter, err error, fallback string) {
+		sendRefusal := refuseAs
+		var withHeaders *httpMetadataError
+		if errors.As(err, &withHeaders) {
+			sendRefusal = func(w http.ResponseWriter, status int, code string, body map[string]any) {
+				body["providerHeaders"] = withHeaders.headers
+				refuseAs(w, status, code, body)
+			}
+		}
 		var delegationRefused *delegationRefusal
 		if errors.As(err, &delegationRefused) {
 			refused(w, delegationRefused, "")
@@ -2992,7 +3085,7 @@ func (g *gatewayService) routes() http.Handler {
 		// a descriptor snapshot the source is not served under (ADR-0073
 		// §5): its code and its one sentence, naming no digest
 		if errors.As(err, new(snapshotNotServed)) {
-			refuseAs(w, http.StatusConflict, codeSnapshotNotServed, map[string]any{"error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode})
+			sendRefusal(w, http.StatusConflict, codeSnapshotNotServed, map[string]any{"error": descriptorSnapshotNotServedText, "code": descriptorSnapshotNotServedCode})
 			return
 		}
 		var down unavailable
@@ -3006,7 +3099,11 @@ func (g *gatewayService) routes() http.Handler {
 				w.Header().Set("Retry-After", strconv.Itoa(stopped.retryAfter))
 				code = codeInstanceStopping
 			}
-			refuseAs(w, http.StatusServiceUnavailable, code, map[string]any{"error": err.Error()})
+			sendRefusal(w, http.StatusServiceUnavailable, code, map[string]any{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, errHTTPOutputLimit) {
+			sendRefusal(w, http.StatusBadRequest, codeSourceFailed, map[string]any{"error": err.Error(), "code": codeSourceFailed, "reason": "source_output_too_large"})
 			return
 		}
 		// A source whose endpoint answered 429 or 503 (source_throttled.go):
@@ -3017,7 +3114,7 @@ func (g *gatewayService) routes() http.Handler {
 			if throttled.retryAfter >= 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(throttled.retryAfter))
 			}
-			refuseAs(w, throttled.status, codeSourceThrottled, map[string]any{"error": throttled.Error()})
+			sendRefusal(w, throttled.status, codeSourceThrottled, map[string]any{"error": throttled.Error()})
 			return
 		}
 		// A source whose endpoint answered 410 (source_reference_expired.go):
@@ -3030,24 +3127,24 @@ func (g *gatewayService) routes() http.Handler {
 		// action's own sentence, since its write has happened.
 		var actionUnforwarded actionReceiptNotForwarded
 		if errors.As(err, &actionUnforwarded) {
-			refuseAs(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": actionUnforwarded.Error(), "code": receiptNotForwardedCode})
+			sendRefusal(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": actionUnforwarded.Error(), "code": receiptNotForwardedCode})
 			return
 		}
 		var unforwarded receiptNotForwarded
 		if errors.As(err, &unforwarded) {
-			refuseAs(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": unforwarded.Error(), "code": receiptNotForwardedCode})
+			sendRefusal(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": unforwarded.Error(), "code": receiptNotForwardedCode})
 			return
 		}
 		// A seal the sink did not acknowledge (seal_sink.go): the same
 		// status and code, and the seal's own sentence.
 		var sealUnforwarded sealNotForwarded
 		if errors.As(err, &sealUnforwarded) {
-			refuseAs(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": sealUnforwarded.Error(), "code": receiptNotForwardedCode})
+			sendRefusal(w, http.StatusServiceUnavailable, codeReceiptNotForwarded, map[string]any{"error": sealUnforwarded.Error(), "code": receiptNotForwardedCode})
 			return
 		}
 		var expired *sourceReferenceExpired
 		if errors.As(err, &expired) {
-			refuseAs(w, http.StatusGone, codeSourceReferenceExpired, map[string]any{"error": expired.Error(), "code": sourceReferenceExpiredCode})
+			sendRefusal(w, http.StatusGone, codeSourceReferenceExpired, map[string]any{"error": expired.Error(), "code": sourceReferenceExpiredCode})
 			return
 		}
 		// A source whose endpoint answered 401 or 403
@@ -3061,12 +3158,12 @@ func (g *gatewayService) routes() http.Handler {
 		// with the nonce, and the nonce in its own member.
 		var nonce *sourceDPoPNonce
 		if errors.As(err, &nonce) {
-			refuseAs(w, http.StatusBadRequest, codeDPoPNonceRequired, map[string]any{"error": nonce.Error(), "code": sourceDPoPNonceCode, "dpopNonce": nonce.nonce})
+			sendRefusal(w, http.StatusBadRequest, codeDPoPNonceRequired, map[string]any{"error": nonce.Error(), "code": sourceDPoPNonceCode, "dpopNonce": nonce.nonce})
 			return
 		}
 		var refused *sourceAccessRefused
 		if errors.As(err, &refused) {
-			refuseAs(w, http.StatusForbidden, codeSourceAccessRefused, map[string]any{"error": refused.Error(), "code": sourceAccessRefusedCode,
+			sendRefusal(w, http.StatusForbidden, codeSourceAccessRefused, map[string]any{"error": refused.Error(), "code": sourceAccessRefusedCode,
 				"endpointStatus": refused.status, "endpointCode": refused.code})
 			return
 		}
@@ -3079,7 +3176,7 @@ func (g *gatewayService) routes() http.Handler {
 			if elsewhere.holder != "" {
 				w.Header().Set(instanceHeader, elsewhere.holder)
 			}
-			refuseAs(w, http.StatusConflict, codeSessionHeldElsewhere, map[string]any{"error": err.Error(), "code": sessionHeldElsewhereCode})
+			sendRefusal(w, http.StatusConflict, codeSessionHeldElsewhere, map[string]any{"error": err.Error(), "code": sessionHeldElsewhereCode})
 			return
 		}
 		var caller badRequest
@@ -3088,10 +3185,10 @@ func (g *gatewayService) routes() http.Handler {
 			if leftOpen(err.Error()) {
 				body["code"] = sessionLeftOpenCode
 			}
-			refuseAs(w, http.StatusBadRequest, refusedErrorCode(err, fallback), body)
+			sendRefusal(w, http.StatusBadRequest, refusedErrorCode(err, fallback), body)
 			return
 		}
-		refuseAs(w, http.StatusBadRequest, refusedErrorCode(err, fallback), map[string]any{"error": err.Error()})
+		sendRefusal(w, http.StatusBadRequest, refusedErrorCode(err, fallback), map[string]any{"error": err.Error()})
 	}
 	// fail answers err, a 400 of no class being request_refused
 	fail := func(w http.ResponseWriter, err error) { failAs(w, err, codeRequestRefused) }
@@ -4072,6 +4169,9 @@ func (g *gatewayService) serveOn(listener net.Listener) error {
 				_ = s.Close()
 			}
 			err = fmt.Errorf("shutdown: the %s grace expired with requests still open, and they were aborted: %w", grace, err)
+		}
+		if workerErr := g.httpWorkers.shutdown(graceCtx); workerErr != nil && err == nil {
+			err = fmt.Errorf("shutdown: HTTP workers did not exit within grace: %w", workerErr)
 		}
 		shutdown <- err
 	}()

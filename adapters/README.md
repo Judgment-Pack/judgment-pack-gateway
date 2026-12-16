@@ -996,9 +996,17 @@ the binding fixes `endpoint`, `paths`, `methods`, `headers`, and `bearer` or `cr
 and an optional `checkPath`; the engine passes them as `--endpoint=`, `--paths=`, `--methods=`,
 `--header=`, `--bearer=` or `--credential-header=`, with `--credentials=` the platform's live
 credentials file and `--check-path=` for a check, and starts the adapter as the platform's OS
-user under the source sandbox, as every engine source. It passes no `--ca-file`, `--max-output`
-or `--timeout`: the endpoint chains to the system's roots, and the adapter's own bounds lie
-inside the engine's. The envelope and the receipt are the ones above. A binding's path may be
+user under the source sandbox, as every engine source. It passes no `--ca-file`. The endpoint chains to the system's roots.
+From engine version 61 explicit binding limits set `--max-output` and `--timeout`.
+An explicit output limit also sets `--report-output-limit`. With that flag,
+exit 12 with no payload after any metadata identifies an oversized successful
+body or envelope. Without the flag, the adapter retains exit 1 for overflow.
+With `--response-header`, a bounded JSON line precedes the envelope or failure
+report and carries only selected quota metadata. The internal `--connection-worker`
+mode exchanges frames consisting of a 16-byte correlation value, four-byte
+big-endian payload length, a one-byte exit status on replies only, and the
+payload. The response length includes any metadata line. Each failure ends
+the worker. The envelope and the receipt are the ones above. A binding's path may be
 a template from engine configuration version 31; for a source with a token step, the engine
 holds a request's path or link to the same rules before it obtains a token for it.
 

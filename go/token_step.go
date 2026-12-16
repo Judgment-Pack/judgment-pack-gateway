@@ -988,6 +988,9 @@ func tokenStepAdmits(source string, spec sourceSpec, stdin []byte) error {
 // could not start or did not finish is said as runSource says it.
 func (g *gatewayService) obtainToken(ctx context.Context, timeout time.Duration, source string, spec sourceSpec) (string, int, error) {
 	run := spec
+	// A token report is never a provider acquisition or its metadata.
+	run.responseMetadata = nil
+	run.httpMaxOutput = 0
 	run.argv = append(append([]string(nil), spec.argv...), "--token-only")
 	if spec.shape == "mcp" {
 		// adapter-mcp's own flags end at its first "--" (ADR-0067).

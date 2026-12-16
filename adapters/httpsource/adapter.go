@@ -33,7 +33,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"adapters/internal/canon"
@@ -47,6 +49,10 @@ var Version = "0"
 // Config is the operator's configuration of one adapter invocation, from
 // the command line the gateway spawned it with.
 type Config struct {
+	Connection *Connection
+	// ResponseHeaders are observed only on the resource request.
+	ResponseHeaders []string
+	ProviderHeaders map[string][]string
 	// Endpoint is the base URL every request is sent under: https, or
 	// http on a loopback host only. It carries no user, no query and no
 	// fragment; a base path is allowed and the request's path follows it.
@@ -520,7 +526,11 @@ func (p *prepared) redacted(err error) error {
 	if errors.As(err, &throttled) {
 		return &Throttled{Status: throttled.Status, RetryAfter: throttled.RetryAfter, text: redact.Diagnostic(throttled.text, false, p.secrets)}
 	}
-	return errors.New(redact.Diagnostic(err.Error(), false, p.secrets))
+	safe := errors.New(redact.Diagnostic(err.Error(), false, p.secrets))
+	if errors.As(err, new(*OutputLimitError)) {
+		return &OutputLimitError{safe}
+	}
+	return safe
 }
 
 // prepare holds the configuration to its rules and reads the credentials,
@@ -593,7 +603,11 @@ func prepare(cfg Config) (*prepared, error) {
 		// there: it is reported, never followed.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}
-	identity, err := ownIdentity()
+	identityForRun := ownIdentity
+	if cfg.Connection != nil && runtime.GOOS == "linux" {
+		identityForRun = workerIdentity
+	}
+	identity, err := identityForRun()
 	if err != nil {
 		return nil, err
 	}
@@ -601,7 +615,16 @@ func prepare(cfg Config) (*prepared, error) {
 		client: client, identity: identity, loopback: base.Scheme == "http", transport: transport, signer: signer}, nil
 }
 
+// OutputLimitError identifies a refused successful body or encoded envelope.
+type OutputLimitError struct{ error }
+
 var errRedirect = errors.New("the endpoint answered with a redirect, which is not followed")
+
+// A Linux connection worker can outlive a replacement of its launch path.
+// Hash the image actually running once, never the replacement at that path.
+var workerIdentity = sync.OnceValues(func() (adapterIdentity, error) {
+	return digestImage("/proc/self/exe")
+})
 
 // ownIdentity is this adapter as the receipt names the program that
 // fetched: its name, its version, and the digest of its own executable.
@@ -613,6 +636,10 @@ func ownIdentity() (adapterIdentity, error) {
 	if err != nil {
 		return adapterIdentity{}, fmt.Errorf("the adapter's own executable could not be located for its digest: %v", err)
 	}
+	return digestImage(exe)
+}
+
+func digestImage(exe string) (adapterIdentity, error) {
 	file, err := os.Open(exe)
 	if err != nil {
 		return adapterIdentity{}, fmt.Errorf("the adapter's own executable could not be read for its digest: %v", err)
@@ -739,6 +766,16 @@ func (p *prepared) send(ctx context.Context, cfg Config, req *http.Request) (*an
 		return nil, fmt.Errorf("the endpoint could not be reached: %v", err)
 	}
 	defer resp.Body.Close()
+	if cfg.Connection != nil && resp.TLS != nil {
+		for _, cert := range resp.TLS.PeerCertificates {
+			if cert.NotAfter.Before(cfg.Connection.expires) {
+				cfg.Connection.expires = cert.NotAfter
+			}
+		}
+	}
+	if cfg.ProviderHeaders != nil {
+		p.collectQuotaHeaders(resp.Header, cfg)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cfg.MaxOutput+1))
 	if err != nil {
 		if ctx.Err() != nil {
@@ -752,7 +789,7 @@ func (p *prepared) send(ctx context.Context, cfg Config, req *http.Request) (*an
 	// class), from its first bytes alone and with no code read from them.
 	oversized := int64(len(body)) > cfg.MaxOutput
 	if oversized && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-		return nil, fmt.Errorf("the answer exceeds the output bound of %d bytes", cfg.MaxOutput)
+		return nil, &OutputLimitError{fmt.Errorf("the answer exceeds the output bound of %d bytes", cfg.MaxOutput)}
 	}
 	if oversized {
 		body = body[:cfg.MaxOutput]
@@ -797,6 +834,11 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 	httpReq, err := p.build(ctx, cfg, req)
 	if err != nil {
 		return finish(nil, err)
+	}
+	if cfg.Connection != nil {
+		if err := cfg.Connection.attach(p, httpReq); err != nil {
+			return finish(nil, err)
+		}
 	}
 	a, err := p.send(ctx, cfg, httpReq)
 	if err != nil {
@@ -1026,7 +1068,7 @@ func buildEnvelope(cfg Config, p *prepared, sent *http.Request, req Request, t r
 		return nil, err
 	}
 	if int64(len(out)) > cfg.MaxOutput {
-		return nil, fmt.Errorf("the envelope exceeds the output bound of %d bytes", cfg.MaxOutput)
+		return nil, &OutputLimitError{fmt.Errorf("the envelope exceeds the output bound of %d bytes", cfg.MaxOutput)}
 	}
 	return out, nil
 }

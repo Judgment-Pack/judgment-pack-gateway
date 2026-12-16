@@ -288,7 +288,7 @@ are the endpoint's and its path is one the binding admits, as written
 ([ADR-0040](docs/adr/0040-path-templates-and-links-on-an-http-source.md)), a credential may not be sent under `Proxy-Authorization`,
 which a proxy reads, and the platform may name no endpoint, parameter or grant beside the binding.
 The signer never reads the credential: it reads the envelope from the adapter's stdout, within the
-engine's one mebibyte and thirty seconds, and signs what it attests. This is stricter than the
+engine's default one mebibyte and thirty seconds, and signs what it attests. Engine version 61 allows a binding to raise the envelope to 8 MiB and the enclosing budget to 60 seconds. This is stricter than the
 plain form, whose `--source NAME='adapter-http …'` runs as the gateway's own user unless
 `--source-user` names another. The receipt names the URL sent to, the TLS identity the answer came
 under and the answer's validator; it does not say the API is honest, that the answer is current, or
@@ -297,6 +297,17 @@ write, so the binding's paths and methods, and a credential the API holds to rea
 the source to reads. An `http` source is never a write tool: its platform derives no write source,
 `/act` takes no write for it, the MCP server lists no tool of it, and a delegated acquisition of it
 names no tool and is refused.
+
+**Opt-in HTTP workers (engine version 61).** A reusable process retains memory
+and a transport between acquisitions. Every call still passes authentication,
+scope, route and credential checks. The worker runs under the source account
+and sandbox. The signer receives framed adapter output. Each frame has a
+fresh 128-bit correlation value and an enforced length. A worker belongs
+to one caller token and source partition. A refusal or broken exchange
+retires the worker. Operators should keep the one-shot default where each
+read must start with a fresh address lookup, trust store or process.
+Only allow quota metadata safe for the source's readers. It is unsigned
+and cannot change Gateway admission or retry headers.
 
 **An http source's token step keeps the key and the token with the platform's user; the signer
 holds the token sealed** (engine configuration version 21; gateway #421;
@@ -649,8 +660,9 @@ such bytes; about its own size for ordinary text.
 Parsing and canonicalization run before the source's timeout
 starts and are not bounded by it; their time grows with the body. `--max-request`,
 `--source-timeout` and `--source-max-output` are command-line options: under an engine
-configuration `/acquire` keeps its one-mebibyte bound, the derived sources keep the
-thirty-second timeout, and their stdout keeps its own one-mebibyte bound.
+configuration `/acquire` keeps its one-mebibyte bound, derived sources default to
+thirty seconds and one mebibyte of output. The HTTP binding may override these
+defaults at version 61. Its separate quota metadata line is at most 16 KiB.
 **The seed is opened once and judged as the file that was opened** —
 a regular file, on Unix also owned by the gateway's own user and readable by nobody else — before
 it is read through that same descriptor, so the file checked is the file loaded, and a file larger

@@ -89,7 +89,7 @@ func isStatusOK(e ast.Expr) bool {
 // codedWriters answer a refusal with the code at the argument index named;
 // codeFuncs return a code of the table (held below, at run time).
 var (
-	codedWriters = map[string]int{"refuseAs": 2, "failAs": 2, "frontRefuse": 2, "refuseUnread": 2, "refusedRPC": 2, "refusedCall": 2, "noteRefusalCode": 1, "refuseOnFrontListener": 2}
+	codedWriters = map[string]int{"refuseAs": 2, "sendRefusal": 2, "failAs": 2, "frontRefuse": 2, "refuseUnread": 2, "refusedRPC": 2, "refusedCall": 2, "noteRefusalCode": 1, "refuseOnFrontListener": 2}
 	codeFuncs    = map[string]bool{"actStepCode": true, "delegationRefusalCode": true, "refusedErrorCode": true, "relayedRefusalCode": true}
 )
 

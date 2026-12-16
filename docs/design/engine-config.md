@@ -856,7 +856,7 @@ whose one operation is `live` of the `http` shape (gateway #384,
 }
 ```
 
-The members are exactly these, `methods`, `headers`, `checkPath` and `errorCodes` optional, and
+The members are exactly these, `methods`, `headers`, `checkPath`, `errorCodes`, `maxOutputBytes`, `timeoutSeconds`, `responseHeaders` and `reuseConnections` optional, and
 exactly one of `bearer` and `credentialHeader`:
 
 - `endpoint` is the base URL every request goes under, held to the endpoint form SPEC.md §1.2a
@@ -934,12 +934,53 @@ credential and makes the request; the signer reads the envelope it writes and mi
 the plain form mints for shape `http` (SPEC.md §1.2a): `shape` `http`, the adapter named by its own
 digest, the URL sent to as `endpoint`, the request's commitment as `statement`, the answer's
 `ETag` or `Last-Modified` as `snapshot`, and the TLS peer's certificate as `peerIdentity`. The
-adapter's own bounds, a 1 MiB envelope and twenty seconds, lie inside the engine's on every
-source. The 1 MiB is on the adapter's whole answer, the envelope: an answer the endpoint did not
-say is JSON is carried in base64, which is four bytes for every three, so such an answer is
-refused above roughly three quarters of a mebibyte. No `--ca-file`, `--max-output` or `--timeout`
-is passed, so the endpoint's certificate chains to the system's roots, as a remote MCP server's
-does.
+adapter defaults to a 1 MiB envelope and twenty seconds. The engine allows 30 seconds
+for the entire source run. From engine version 61 the operator may set two integers, a response header list and a connection reuse flag on
+the binding's HTTP live operation. Older engines reject these members.
+
+- `maxOutputBytes` accepts 1 through 8388608. For example, 4194304 allows a 4 MiB
+  envelope. Both the adapter and the engine enforce this limit. The raw provider body
+  must fit, and the full encoded envelope including metadata must fit independently.
+  Base64 encoding uses four bytes per three input bytes. An oversized successful
+  answer under an explicit bound returns HTTP 400 with `code` equal to `source_failed`
+  and `reason` equal to `source_output_too_large`. No partial answer is receipted.
+- `timeoutSeconds` accepts 1 through 45 for the adapter request. The engine allows
+  the larger of 30 seconds and this value plus 15 seconds for the source, including
+  startup and token handling. The maximum enclosing budget is 60 seconds.
+
+- `responseHeaders` lists 1 to 16 distinct case-insensitive quota header names.
+  Supported names are `Retry-After`, `RateLimit`, `RateLimit-Policy`, `RateLimit-Limit`,
+  `RateLimit-Remaining`, `RateLimit-Reset`, and names beginning with `X-` and ending
+  in `-Resource-Unit`, `-Throttle-Limit-Percentage`, `-Throttle-Scope`,
+  `-Throttle-Information`, `-RateLimit-Limit`, `-RateLimit-Remaining` or `-RateLimit-Reset`.
+  Names are at most 80 bytes. The credential header is forbidden. Only enable
+  fields that are safe to disclose to every caller admitted to the source.
+
+- `reuseConnections` accepts only `true`, on HTTPS bindings with static credentials.
+  Omit it for one process per acquisition. On Linux a verified caller can reuse
+  a serial adapter worker for the same authenticated token, binding, source,
+  scope, user, command and environment. The engine keeps at most 32 workers
+  per instance. A full pool or missing caller identity selects one-shot execution
+  before dispatch. Other operating systems keep the one-shot path. Token-step
+  platforms reject the flag. A proxied request uses a fresh connection.
+  Idle workers retire after ten seconds or at the token expiry, whichever
+  comes first. A token admitted only under clock leeway uses a one-shot process.
+  An admitted request can finish within its own deadline. Each worker hashes its
+  running executable once. Replacing the executable selects a new worker.
+  Direct connections are replaced before use after a minute or a credential change. A failed exchange is never retried.
+  See [ADR-0079](../adr/0079-bounded-http-connection-reuse.md).
+
+An acquisition can return `providerHeaders` beside the result or upstream refusal.
+Its keys are lowercase and each value is an array in response order. This advisory
+metadata is outside the signed result. The adapter omits missing fields, fields
+containing a credential, fields exceeding four values, and fields with empty,
+nonprintable or longer than 512-byte values. The metadata line including its
+newline is bounded to 16 KiB. Token responses never populate it. Gateway writes
+its own HTTP retry header independently. Consumers should tolerate missing fields.
+
+No acquisition argument changes these bounds. Account for simultaneous buffers,
+decoding and retention when sizing per-scope concurrency. The adapter receives no
+`--ca-file` and trusts the system roots by default.
 
 An endpoint under a private certificate authority is reached only through the platform's
 `environment`: on Linux, `SSL_CERT_FILE` replaces the file the adapter reads the system's roots
