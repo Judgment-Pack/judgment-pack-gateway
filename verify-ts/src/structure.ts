@@ -22,6 +22,14 @@ function isDigest(v: Value | undefined): boolean {
   return isString(v) && digestForm.test(v.value);
 }
 
+// The signed admission contains no operator-only configuration material.
+export function isConfigAdmission(v: Value | undefined): boolean {
+  if (v?.type !== "object" || v.members.length !== 2 ||
+      !["admissionVersion", "configCommitment"].every(n => v.members.filter(m => m.name === n).length === 1)) return false;
+  const version = member(v, "admissionVersion");
+  return isString(version) && version.value === "1" && isDigest(member(v, "configCommitment"));
+}
+
 // A key id is §1.2's: the first 32 characters of a SHA-256 in hex, whose
 // case §1.2 leaves unstated.
 function isKeyId(v: Value | undefined): boolean {
@@ -602,6 +610,7 @@ export function structureV3(r: ObjectValue): boolean {
   const scopeSalt = member(r, "scopeSalt");
   const artifact = member(r, "artifact");
   const callRef = member(r, "callRef");
+  const admission = member(r, "admission");
   if (
     !isString(sessionId) ||
     !isFlatToken(sessionId.value) ||
@@ -631,6 +640,7 @@ export function structureV3(r: ObjectValue): boolean {
     // either kind, 64 lowercase hexadecimal characters when present
     (callRef !== undefined && !(isString(callRef) && /^[0-9a-f]{64}$/.test(callRef.value))) ||
     !isString(kind) ||
+    (admission !== undefined && !(kind.value === "acquisition" && isConfigAdmission(admission))) ||
     // that the call kept no payload (§1.3a): optional, on an acquisition
     // alone, and the one string when present
     (artifact !== undefined && !(isString(artifact) && artifact.value === "not-retained" && kind.value === "acquisition")) ||

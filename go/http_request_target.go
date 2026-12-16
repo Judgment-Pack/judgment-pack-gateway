@@ -337,6 +337,9 @@ func httpTemplatesMatch(b binding, ref, version string) (string, error) {
 	if h := b.live.http; (h.reuseConnections || h.maxOutputBytes != 0 || h.timeoutSeconds != 0 || len(h.responseHeaders) > 0) && !versionAtLeast(version, httpBoundsVersion) {
 		return httpBoundsVersion, fmt.Errorf("binding %s names HTTP controls requiring engineVersion %s", ref, httpBoundsVersion)
 	}
+	if b.live.http.batchProfile != "" && !versionAtLeast(version, httpBatchVersion) {
+		return httpBatchVersion, fmt.Errorf("binding %s names batchProfile requiring engineVersion %s", ref, httpBatchVersion)
+	}
 	for i, path := range b.live.http.paths {
 		p := httpPlaceholderOf(path)
 		switch {

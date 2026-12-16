@@ -39,6 +39,8 @@ type receiptInput struct {
 	// callRef is the call reference the binding was sent (ADR-0060), "" where
 	// its platform did not opt in: a version 3 core carries it, signed.
 	callRef string
+	// admission is fixed when this call is admitted, never read again at minting.
+	admission *configAdmission
 }
 
 // buildReceipt assembles the unsigned core. keyId and signature remain the
@@ -88,6 +90,9 @@ func buildReceipt(in receiptInput) *vObject {
 			core.set("artifact", vString(artifactNotRetained))
 		}
 		core.set(in.kind, in.detail)
+		if in.admission != nil && in.kind == "acquisition" {
+			core.set("admission", in.admission.member(core))
+		}
 	} else {
 		mac := hmac.New(sha256.New, argumentsKey(in.argumentsSeed))
 		mac.Write(append([]byte("args:"), in.arguments...))

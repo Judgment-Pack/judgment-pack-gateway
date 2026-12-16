@@ -265,7 +265,10 @@ import (
 // the scope it asks for an unknown scope from a removed one, and reads
 // removedScopeSealGraceSeconds, the seal grace after a removal (ADR-0078).
 // Version 61 admits per-binding HTTP output and timeout bounds.
-const engineVersion = httpBoundsVersion
+// Version 62 admits Graph read batches and eligible token-step HTTP reuse.
+// Version 63 binds admission evidence and allows compatible HTTP reloads.
+const httpReloadVersion = "63"
+const engineVersion = httpReloadVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -276,7 +279,7 @@ const engineVersion = httpBoundsVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -505,6 +508,8 @@ type platformConfig struct {
 	// scopeSlice marks one scope of a staying entry a re-read adds or
 	// removes (scopeSlice in multi_scope.go); never set by a read.
 	scopeSlice bool
+	// httpTokenReuse admits token-step workers only under version 62.
+	httpTokenReuse bool
 	// tokenStep is credentials.live.tokenStep (engineVersion 21,
 	// token_step.go): how the platform's http live source obtains the access
 	// token it sends; nil when the source sends a member of its file.
@@ -2122,8 +2127,11 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if b.live.http.checkPath != "" {
 				check = []string{"--check-path=" + b.live.http.checkPath}
 			}
-			spec := sourceSpec{argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
+			spec := sourceSpec{requestBatchProfile: b.live.http.batchProfile, tokenReuse: p.tokenStep != nil && versionAtLeast(cfg.version, httpBatchVersion), argv: httpSourceArgv(adapter("adapter-http"), *b.live.http, p.credentials["live"], p.tokenStep, versionAtLeast(cfg.version, mixedCaseIDVersion)), env: env, user: p.user, shape: "http", binding: p.binding, check: check, scope: p.scope, tokenStep: p.tokenStep != nil, notRetained: p.notRetained,
 				errorCodes: b.live.http.errorCodes, reuseConnections: b.live.http.reuseConnections, httpResponseHeaders: b.live.http.responseHeaders, httpMaxOutput: b.live.http.maxOutputBytes}
+			if spec.requestBatchProfile != "" && spec.httpMaxOutput == 0 {
+				spec.httpMaxOutput = 4 << 20
+			}
 			// Allow startup and token acquisition in the enclosing budget.
 			if seconds := b.live.http.timeoutSeconds; seconds > 0 {
 				spec.timeout = max(30*time.Second, time.Duration(seconds+15)*time.Second)
@@ -2131,7 +2139,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if p.tokenStep != nil && p.tokenStep.scopesByRule {
 				spec.tokenScopes = p.tokenStep.requestScope
 			}
-			if spec.tokenStep {
+			if spec.tokenStep || spec.requestBatchProfile != "" {
 				spec.requestEndpoint = b.live.http.endpoint
 				spec.requestPaths = append([]string(nil), b.live.http.paths...)
 				spec.requestMethods = append([]string(nil), b.live.http.methods...)
@@ -3401,6 +3409,7 @@ func resolveEngineConfig(cfg *engineConfig, account func(name string) (int, stri
 		if err := credentialsMatch(p.credentials, b, p.write); err != nil {
 			return nil, fmt.Errorf("platform %s: %v", p.name, err)
 		}
+		p.httpTokenReuse = versionAtLeast(cfg.version, httpBatchVersion)
 		if err := httpPlatformMatch(*p, b); err != nil {
 			return nil, fmt.Errorf("platform %s: %v", p.name, err)
 		}

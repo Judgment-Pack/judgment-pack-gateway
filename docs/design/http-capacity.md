@@ -177,3 +177,88 @@ file syncs averaged 10.373 ms combined per read, about half of the
 syncs. That run delivered 47.81 reads/s at 822.99 ms p95. The probe
 times the actual file sync and propagates its error. No durability
 requirement was relaxed.
+
+## Token-step and batch comparison
+
+The version 62 probe uses the existing acquisition harness. A local token
+endpoint verifies a freshly signed ES256 client assertion and issues an opaque
+bearer with a ten-minute lifetime. Each session has a distinct authenticated
+caller. Each cell uses a single source and provider token cache. Compare one
+GET with a [batch of 20 GETs](http-batching.md), each returning a 2 KiB JSON
+body. Both modes can use [token-step workers](../token-step-connection-reuse.md).
+
+Run from the Go module on Linux. This example checks four combinations with
+one session and four concurrent acquisitions.
+
+```sh
+GATEWAY_CAPACITY=smoke GATEWAY_CAPACITY_SANDBOX=1 go test . -count=1 -v -timeout 5m \
+  -run '^TestTokenHTTPAcquisitionCapacity$/^sessions1$/^workers4$'
+```
+
+Set the mode to `measure` for a ten-second warmup and a one-minute sample.
+Remove the session and worker selectors for the full matrix of one and five
+sessions at 4, 8, 16 and 32 concurrent acquisitions per session. Allow at
+least 45 minutes for the full matrix. Test the 32-worker instance limit
+separately from any provider rate limit. The fixture returns successful reads
+without provider throttling. Use actual inner statuses to count successful
+reads in deployments.
+
+The probe reports acquisition latency, new provider connections and total
+verified reads per second. Each acquisition contributes one receipt.
+It times the initial cold acquisition and one acquisition after forced cache
+invalidation separately. Those are individual observations. The timed rate
+excludes those probes, sealing and offline verification. A connection is
+counted when the fixture accepts a socket. A new connection after invalidation
+is required even if the old one could still carry traffic.
+
+### Version 62 development measurements
+
+Linux amd64, Go 1.26.11, four acquisitions in flight per session. The
+sandbox reported partial Landlock protection in workspace-write mode.
+This was a shared development host. Other builds overlapped the first
+comparison, and host load changed during the run. Treat these as local
+observations. There was no live provider, network transit or external
+throttling. All inner statuses in this comparison were 200. A separate
+mixed-result test covers a 429 alongside a successful response.
+
+The probe ran from the integration checkout based on `b74ece1`. Its Go
+test binary had SHA-256
+`5d6b5527a89736aa844ce9b88d5c6db807986ac0dabd8799e449e148776bb0da`.
+The adapter was built from the checkout at the start of each cell.
+The measurements preceded final validation and include development
+iterations on the normalized item size check and cache timing for
+one-shot calls. Each body here was well below the size bound, and the
+provider token remained valid throughout each timed window.
+
+| Sessions | Reads/call | Reuse | Reads/s | Receipts/s | p95 ms | New TLS | Calls per session | Cold ms | Refresh ms | RSS MiB | CPU s |
+|---:|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | false | 22.68 | 22.68 | 306.64 | 1363 | 1363 | 154.58 | 153.88 | 142.2 | 136.97 |
+| 1 | 1 | true | 38.13 | 38.13 | 151.28 | 4 | 2294 | 118.67 | 110.92 | 173.2 | 16.06 |
+| 1 | 20 | false | 624.66 | 31.23 | 194.12 | 1877 | 1877 | 175.90 | 172.41 | 119.6 | 200.1 |
+| 1 | 20 | true | 745.94 | 37.30 | 158.20 | 4 | 2241 | 120.16 | 163.98 | 177.5 | 47.09 |
+| 5 | 1 | false | 62.07 | 62.07 | 512.68 | 3736 | 743–752 | 193.41 | 146.35 | 403.0 | 468.75 |
+| 5 | 1 | true | 108.91 | 108.91 | 235.11 | 19 | 1310–1312 | 130.75 | 182.14 | 717.8 | 51.03 |
+| 5 | 20 | false | 971.92 | 48.60 | 639.72 | 2933 | 580–594 | 178.61 | 221.12 | 438.0 | 448.99 |
+| 5 | 20 | true | 2093.33 | 104.67 | 255.30 | 20 | 1258–1262 | 301.80 | 228.80 | 767.6 | 158.08 |
+
+The calls column shows the minimum and maximum per-session completions
+during the sample. Cold and refresh each time a single call outside that
+window. Each cell verified its sealed chains and exactly one provider
+call per acquisition. With reuse enabled the provider still saw a new
+connection after token invalidation.
+
+RSS is the peak summed resident memory sampled about every 250 ms across
+the test process and its visible descendants after warmup through exit.
+Shared pages can be counted more than once. CPU seconds are an approximate
+delta of Linux process user and system time including reaped children,
+from the end of warmup through the last sample. This includes the provider
+fixture, client, refresh and receipt verification. Workers still live at
+the last sample can be missing from CPU totals. These values cannot
+isolate the gateway's production CPU or memory requirements.
+
+Batch width and acquisition concurrency are separate controls. Four
+simultaneous batches of 20 require room for 80 inner reads under both
+the scope and caller limits. Choose a smaller batch when the local share
+of a shared rate budget is smaller. For capacity planning, measure
+successful inner responses, including the cost of partial batches and
+throttled items, against the deployed provider.

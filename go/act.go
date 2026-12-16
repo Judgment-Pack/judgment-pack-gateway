@@ -591,7 +591,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	if g.beforeAdmit != nil {
 		g.beforeAdmit()
 	}
-	if err := g.admitAction(sessionID, asked.value); err != nil {
+	if err := g.admitActionTarget(sessionID, asked.value, spec.target); err != nil {
 		if refused, isAct := err.(actRefusal); isAct && nonceFirst && nonceRaced(refused.reason, sessionID) {
 			return nil, actRefusal{"session", fmt.Sprintf(refusalNonceTaken, label)}
 		}
@@ -694,7 +694,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			if reason := g.sessionOpen(sessionID, asked.value); reason != "" {
 				return nil, actRefusal{"session", reason}
 			}
-			if err := g.admitAction(sessionID, asked.value); err != nil {
+			if err := g.admitActionTarget(sessionID, asked.value, spec.target); err != nil {
 				return nil, err
 			}
 			held = sessionID
@@ -1017,6 +1017,10 @@ func (g *gatewayService) sessionMintedHere(sessionID, scope string) string {
 // same judgment made before the evidence is read, so the answer names the
 // session rather than a later step; this is the one that holds.
 func (g *gatewayService) admitAction(sessionID, scope string) error {
+	return g.admitActionTarget(sessionID, scope, nil)
+}
+
+func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scopeTarget) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// the gate first, before any directory is made: a closed signer admits
@@ -1028,7 +1032,7 @@ func (g *gatewayService) admitAction(sessionID, scope string) error {
 	if !seen {
 		// opened now, as /acquire opens one: a session opened after its
 		// scope's removal is not sealed within the grace (ADR-0078 §4)
-		state = &sessionState{scope: scope, opened: time.Now()}
+		state = &sessionState{scope: scope, target: target, opened: time.Now()}
 		g.sessions[sessionID] = state
 	}
 	if state.sealed {
@@ -1036,7 +1040,7 @@ func (g *gatewayService) admitAction(sessionID, scope string) error {
 	}
 	// a session holds the receipts of one scope identifier, or of none, and
 	// an action is of its session's scope (ADR-0036, ADR-0054)
-	if state.scope != scope {
+	if state.scope != scope || state.target != target {
 		return actRefusal{"session", fmt.Sprintf(refusalActionInScope, sessionID)}
 	}
 	if !state.created {

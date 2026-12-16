@@ -49,7 +49,8 @@ var Version = "0"
 // Config is the operator's configuration of one adapter invocation, from
 // the command line the gateway spawned it with.
 type Config struct {
-	Connection *Connection
+	Connection   *Connection
+	BatchProfile string
 	// ResponseHeaders are observed only on the resource request.
 	ResponseHeaders []string
 	ProviderHeaders map[string][]string
@@ -107,11 +108,12 @@ type Config struct {
 // place of the path and the query, a link the endpoint handed out, which
 // names both (target.go).
 type Request struct {
-	Path   string
-	Link   string
-	Method string
-	Query  map[string]string
-	Body   json.RawMessage
+	Requests []BatchRead
+	Path     string
+	Link     string
+	Method   string
+	Query    map[string]string
+	Body     json.RawMessage
 }
 
 const (
@@ -136,7 +138,7 @@ const (
 )
 
 var (
-	requestMembers = map[string]bool{"path": true, "link": true, "method": true, "query": true, "body": true}
+	requestMembers = map[string]bool{"path": true, "link": true, "method": true, "query": true, "body": true, "requests": true}
 	// carriedHeaders are the response headers the result carries, by
 	// their lowercase names: what says how the answer is encoded and
 	// what the endpoint said about its currency, and nothing that could
@@ -188,6 +190,9 @@ func ParseRequest(r io.Reader) (Request, error) {
 		if !requestMembers[name] {
 			return Request{}, fmt.Errorf("request: unknown member %q", name)
 		}
+	}
+	if _, batch := members["requests"]; batch {
+		return parseBatchRequest(canonical)
 	}
 	var req Request
 	pathRaw, hasPath := members["path"]
@@ -536,6 +541,9 @@ func (p *prepared) redacted(err error) error {
 // prepare holds the configuration to its rules and reads the credentials,
 // before any request is read or any connection made.
 func prepare(cfg Config) (*prepared, error) {
+	if err := batchConfigProblem(cfg); err != nil {
+		return nil, err
+	}
 	base, err := endpointOf(cfg.Endpoint)
 	if err != nil {
 		return nil, err
@@ -666,6 +674,9 @@ type requestTarget struct {
 // link linkTarget admits.
 func (p *prepared) admits(cfg Config, req Request) (requestTarget, error) {
 	var t requestTarget
+	if req.Requests != nil {
+		return p.admitBatch(cfg, req)
+	}
 	if req.Link != "" {
 		path, rawQuery, err := linkTarget(p.base, cfg.Paths, req.Link, cfg.MixedCaseIDs)
 		if err != nil {
@@ -698,6 +709,12 @@ func (p *prepared) build(ctx context.Context, cfg Config, req Request) (*http.Re
 	t, err := p.admits(cfg, req)
 	if err != nil {
 		return nil, err
+	}
+	if req.Requests != nil {
+		req, err = batchOuter(req)
+		if err != nil {
+			return nil, err
+		}
 	}
 	target := *p.base
 	target.Path = strings.TrimSuffix(p.base.Path, "/") + t.path
@@ -807,6 +824,9 @@ func (p *prepared) send(ctx context.Context, cfg Config, req *http.Request) (*an
 
 // Acquire sends the one request and returns the envelope.
 func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
+	if req.Requests != nil {
+		cfg.MaxOutput = min(cfg.MaxOutput, int64(batchMaxOutput))
+	}
 	p, err := prepare(cfg)
 	if err != nil {
 		return nil, err
@@ -891,7 +911,12 @@ func Acquire(ctx context.Context, cfg Config, req Request) ([]byte, error) {
 		}
 		return nil, errors.New(strings.TrimSpace(redacted))
 	}
-	result, err := resultOf(a)
+	var result []byte
+	if req.Requests != nil {
+		result, err = batchResult(cfg, req, a)
+	} else {
+		result, err = resultOf(a)
+	}
 	if err != nil {
 		return finish(nil, err)
 	}
@@ -1041,7 +1066,11 @@ func buildEnvelope(cfg Config, p *prepared, sent *http.Request, req Request, t r
 	if t.link {
 		said.Query, said.RawQuery = nil, t.rawQuery
 	}
-	encoded, err := canon.EncodeJSON(said)
+	var statementValue any = said
+	if req.Requests != nil {
+		statementValue = map[string]any{"requests": req.Requests}
+	}
+	encoded, err := canon.EncodeJSON(statementValue)
 	if err != nil {
 		return nil, err
 	}

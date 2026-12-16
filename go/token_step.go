@@ -643,15 +643,18 @@ const maxSealedToken = 64 << 10
 // identifier its platform is fixed to, and, for a scope of a platform with
 // scopes, the digest of the filled token request (sourceSpec.tokenRequest).
 // A token obtained for one source is never handed to another's, nor to the
-// same scope's source filled from other parameters.
+// same scope's source filled from other parameters. Version-63 retained
+// replacements additionally partition this key by their activation counter,
+// so a rollback cannot revive an earlier activation's token or worker.
 type tokenKey struct{ source, scope, request string }
 
 // tokenCache is the sealed tokens the signer holds, in memory and nowhere
 // else, one per source. Its zero value is ready to use.
 type tokenCache struct {
 	// mu guards entries and every entry's members.
-	mu      sync.Mutex
-	entries map[tokenKey]*tokenEntry
+	mu         sync.Mutex
+	entries    map[tokenKey]*tokenEntry
+	generation uint64
 	// now is the clock, for a test; nil is time.Now.
 	now func() time.Time
 }
@@ -663,6 +666,39 @@ type tokenEntry struct {
 	sealed    string
 	refreshAt time.Time
 	flight    *tokenFlight
+	lease     *tokenWorkerLease
+}
+
+// tokenWorkerLease is trusted cache metadata, never provider JWT claims. A
+// dispatch checks admission under its read lock; invalidation immediately
+// prevents later dispatches while already admitted work may finish.
+type tokenWorkerLease struct {
+	mu         sync.RWMutex
+	valid      bool
+	generation uint64
+	refreshAt  time.Time
+	done       chan struct{}
+}
+
+func (e *tokenEntry) retireLease() {
+	if e.lease != nil {
+		e.lease.mu.Lock()
+		if e.lease.valid {
+			e.lease.valid = false
+			close(e.lease.done)
+		}
+		e.lease.mu.Unlock()
+		e.lease = nil
+	}
+}
+func (c *tokenCache) workerLease(key tokenKey, sealed string) *tokenWorkerLease {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || e.sealed != sealed || !c.clock().Before(e.refreshAt) || e.lease == nil || !c.clock().Before(e.lease.refreshAt) {
+		return nil
+	}
+	return e.lease
 }
 
 // tokenFlight is one token request. done is closed when it has ended; err
@@ -705,11 +741,13 @@ func (c *tokenCache) entryLocked(key tokenKey) *tokenEntry {
 // or refuses costs the acquisitions waiting one token request, not one
 // each in turn. A later acquisition, which did not wait on that one, tries
 // again. Waiting ends with ctx, whose error is then returned.
-func (c *tokenCache) obtain(ctx context.Context, key tokenKey, fetch func() (string, int, error)) (string, error) {
+// Conservative refresh is enabled only for version-62 binding opt-ins;
+// older and non-opted-in sources retain their original cache timing.
+func (c *tokenCache) obtain(ctx context.Context, key tokenKey, fetch func() (string, int, error), conservative ...bool) (string, error) {
 	for {
 		c.mu.Lock()
 		e := c.entryLocked(key)
-		if e.sealed != "" && c.clock().Before(e.refreshAt) {
+		if e.sealed != "" && c.clock().Before(e.refreshAt) && (len(conservative) == 0 || !conservative[0] || e.lease != nil && c.clock().Before(e.lease.refreshAt)) {
 			sealed := e.sealed
 			c.mu.Unlock()
 			return sealed, nil
@@ -729,22 +767,30 @@ func (c *tokenCache) obtain(ctx context.Context, key tokenKey, fetch func() (str
 			continue
 		}
 		f := &tokenFlight{done: make(chan struct{})}
+		e.retireLease()
 		e.sealed, e.flight = "", f
 		c.mu.Unlock()
-		return c.fly(e, f, fetch)
+		return c.fly(e, f, fetch, len(conservative) > 0 && conservative[0])
 	}
 }
 
 // fly runs the fetch of the flight f for the entry e, and ends the flight
 // with its result, whatever the fetch does.
-func (c *tokenCache) fly(e *tokenEntry, f *tokenFlight, fetch func() (string, int, error)) (sealed string, err error) {
+func (c *tokenCache) fly(e *tokenEntry, f *tokenFlight, fetch func() (string, int, error), conservative bool) (sealed string, err error) {
 	expiresIn := 0
+	started := c.clock()
 	err = errTokenFlightEnded
 	defer func() {
 		c.mu.Lock()
 		e.flight, f.err = nil, err
 		if lifetime := time.Duration(expiresIn) * time.Second; err == nil && lifetime > tokenRefreshMargin {
-			e.sealed, e.refreshAt = sealed, c.clock().Add(lifetime-tokenRefreshMargin)
+			refreshStart := c.clock()
+			if conservative {
+				refreshStart = started
+			}
+			e.sealed, e.refreshAt = sealed, refreshStart.Add(lifetime-tokenRefreshMargin)
+			c.generation++
+			e.lease = &tokenWorkerLease{valid: true, generation: c.generation, refreshAt: started.Add(lifetime - tokenRefreshMargin), done: make(chan struct{})}
 		}
 		c.mu.Unlock()
 		close(f.done)
@@ -762,6 +808,7 @@ func (c *tokenCache) drop(key tokenKey, sealed string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.entryLocked(key); e.sealed == sealed {
+		e.retireLease()
 		e.sealed = ""
 	}
 }
@@ -777,6 +824,7 @@ func (c *tokenCache) dropSources(sources map[string]bool) {
 		// key in the set of sources, and keeps its token under its name
 		// and scope (ADR-0077)
 		if sources[key.source] || sources[scopedSourceKey(key.source, key.scope)] {
+			c.entries[key].retireLease()
 			delete(c.entries, key)
 		}
 	}
@@ -849,7 +897,7 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 	defer cancel()
 	key := acquisitionTokenKey(source, spec)
 	for attempt := 0; ; attempt++ {
-		sealed, err := g.tokens.obtain(ctx, key, func() (string, int, error) { return g.obtainToken(ctx, timeout, source, spec) })
+		sealed, err := g.tokens.obtain(ctx, key, func() (string, int, error) { return g.obtainToken(ctx, timeout, source, spec) }, spec.tokenReuse && spec.reuseConnections)
 		if err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				// The deadline passed while it waited on another's token
@@ -860,6 +908,9 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 		}
 		run := spec
 		run.env = append(append([]string(nil), spec.env...), sealedTokenVariable+"="+sealed)
+		if spec.tokenReuse && spec.reuseConnections {
+			run.workerToken = g.tokens.workerLease(key, sealed)
+		}
 		result, digest, observedAt, err := g.runOnce(ctx, timeout, source, run, stdin)
 		switch exitCodeOf(err) {
 		case tokenExitRejectedBySource:
@@ -879,8 +930,26 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 			g.tokens.drop(key, sealed)
 			return nil, "", "", fmt.Errorf(errTokenRefused, source)
 		}
+		if err == nil && run.batchRead {
+			// One-shot dispatches and pool overflow use the same refusal rule.
+			if envelope, readErr := readEnvelope(result, "http"); readErr == nil && batchTokenRejected(envelope.result) {
+				g.tokens.dropBatchToken(key, sealed, run.workerToken)
+			}
+		}
 		return result, digest, observedAt, err
 	}
+}
+
+// A late rejection must not retire a replacement generation.
+func (c *tokenCache) dropBatchToken(key tokenKey, sealed string, lease *tokenWorkerLease) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || (lease != nil && e.lease != lease) || (lease == nil && e.sealed != sealed) {
+		return
+	}
+	e.retireLease()
+	e.sealed = ""
 }
 
 // acquisitionTokenKey is the key an acquisition's sealed token is kept
@@ -889,7 +958,11 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 // its filled token request, so each scope keeps its own, and a scope added
 // again with other parameters starts with none (ADR-0077 §4, gateway #719).
 func acquisitionTokenKey(source string, spec sourceSpec) tokenKey {
-	return tokenKey{source: source, scope: spec.scope, request: spec.tokenRequest}
+	request := spec.tokenRequest
+	if spec.tokenGeneration != 0 {
+		request = fmt.Sprintf("%s:%d", request, spec.tokenGeneration)
+	}
+	return tokenKey{source: source, scope: spec.scope, request: request}
 }
 
 // saySealUnusable says that the adapter did not open the sealed token an
@@ -930,6 +1003,11 @@ func (g *gatewayService) runOnce(ctx context.Context, timeout time.Duration, sou
 	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if spec.workerToken != nil {
+		if result, err, used := g.runHTTPWorker(run, timeout, source, spec, stdin); used {
+			return result, "", nowStamp(), err
+		}
+	}
 	return g.runSourceUnder(run, cancel, timeout, source, spec, stdin)
 }
 
@@ -951,6 +1029,12 @@ func tokenStepAdmits(source string, spec sourceSpec, stdin []byte) error {
 	request, ok := args.(*vObject)
 	if !ok {
 		return refused
+	}
+	if _, batch := request.get("requests"); batch {
+		if httpBatchAdmits(request, spec) != nil {
+			return refused
+		}
+		return nil
 	}
 	_, hasPath := request.get("path")
 	_, hasLink := request.get("link")
@@ -988,6 +1072,8 @@ func tokenStepAdmits(source string, spec sourceSpec, stdin []byte) error {
 // could not start or did not finish is said as runSource says it.
 func (g *gatewayService) obtainToken(ctx context.Context, timeout time.Duration, source string, spec sourceSpec) (string, int, error) {
 	run := spec
+	run.workerToken = nil
+	run.reuseConnections = false
 	// A token report is never a provider acquisition or its metadata.
 	run.responseMetadata = nil
 	run.httpMaxOutput = 0

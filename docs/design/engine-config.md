@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"35"`: version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"63"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -956,13 +956,17 @@ the binding's HTTP live operation. Older engines reject these members.
   Names are at most 80 bytes. The credential header is forbidden. Only enable
   fields that are safe to disclose to every caller admitted to the source.
 
-- `reuseConnections` accepts only `true`, on HTTPS bindings with static credentials.
+- `reuseConnections` accepts only `true`, on HTTPS bindings. Versions through 61
+  require static credentials; version 62 also permits eligible token steps.
   Omit it for one process per acquisition. On Linux a verified caller can reuse
   a serial adapter worker for the same authenticated token, binding, source,
   scope, user, command and environment. The engine keeps at most 32 workers
   per instance. A full pool or missing caller identity selects one-shot execution
   before dispatch. Other operating systems keep the one-shot path. Token-step
-  platforms reject the flag. A proxied request uses a fresh connection.
+  platforms require version 62 and verified caller and sealed-generation lifetime
+  checks; valid but ineligible tokens use one-shot execution. See
+  [token-step connection reuse](../token-step-connection-reuse.md).
+  A proxied request uses a fresh connection.
   Idle workers retire after ten seconds or at the token expiry, whichever
   comes first. A token admitted only under clock leeway uses a one-shot process.
   An admitted request can finish within its own deadline. Each worker hashes its
@@ -4309,3 +4313,19 @@ seal is recorded first by an operator-journal entry `{"kind": "removed-scope-sea
 the grace, and always with 0, the seal is refused: `scope_revoked` to a caller granted the
 scope, `no such session: <session>` to any other. `/acquire` of a removed scope runs nothing.
 Below version 60 every answer, and every seal, is as before.
+
+From engineVersion `62`, a pinned HTTP binding can opt in to independent Graph
+reads with `batchProfile: "graph-v1"`. It requires a root endpoint, bearer
+credentials, GET alone and `/v1.0/...` paths. `/acquire` arguments may then name
+1–20 independently admitted reads in `requests`. Each inner read consumes scope
+and caller rate and in-flight budget. The adapter constructs the fixed batch
+POST and signs one ordered normalized result through the ordinary receipt path.
+See [HTTP batching](http-batching.md) for arguments, results and byte bounds.
+
+## Reload scoped HTTP reads (engine version 63)
+
+A file-based signer can update retained scope parameters and compatible
+HTTP binding pins alongside platform and scope additions and removals.
+Versions 59 through 62 still refuse changes to retained scope parameters.
+Acquisitions from version 63 carry an additional signed admission commitment.
+See [reload compatibility, rollout and verification](config-admission.md).

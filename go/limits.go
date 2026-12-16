@@ -426,7 +426,8 @@ type limitPass struct {
 	before  bool
 	charged bool
 
-	holds []scopeHold
+	holds     []scopeHold
+	workHolds []scopeHold
 	// who is the caller a charge that took its holds was made as
 	who *caller
 }
@@ -643,4 +644,33 @@ func (p *limitPass) release() {
 		h.release()
 	}
 	p.holds = nil
+	for _, h := range p.workHolds {
+		h.release()
+	}
+	p.workHolds = nil
+}
+
+// holdWork charges additional independent reads to the same scope,
+// caller and shared lease. A failed extension rolls back the extension.
+func (p *limitPass) holdWork(caller *limitCallerKey, extra int) error {
+	if p.l == nil || extra <= 0 {
+		return nil
+	}
+	original := slices.Clone(p.holds)
+	added := []scopeHold{}
+	for range extra {
+		for _, base := range original {
+			hold, refused := base.s.take(caller, int64(p.l.clock()))
+			if refused != nil {
+				base.s.journal.countLimit(refused.limit)
+				for i := len(added) - 1; i >= 0; i-- {
+					added[i].giveBack()
+				}
+				return refused
+			}
+			added = append(added, hold)
+		}
+	}
+	p.workHolds = append(p.workHolds, added...)
+	return nil
 }

@@ -1,0 +1,22 @@
+[
+ {"name":"ordered reads","ok":true,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users","query":{"$top":"2"}},{"id":"b","method":"GET","path":"/v1.0/groups"}]}},
+ {"name":"empty","ok":false,"request":{"requests":[]}},
+ {"name":"null","ok":false,"request":{"requests":null}},
+ {"name":"missing ID","ok":false,"request":{"requests":[{"method":"GET","path":"/v1.0/users"}]}},
+ {"name":"duplicate ID ignoring case","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users"},{"id":"A","method":"GET","path":"/v1.0/groups"}]}},
+ {"name":"POST","ok":false,"request":{"requests":[{"id":"a","method":"POST","path":"/v1.0/users"}]}},
+ {"name":"default method","ok":false,"request":{"requests":[{"id":"a","path":"/v1.0/users"}]}},
+ {"name":"dependency","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users","dependsOn":[]}]}},
+ {"name":"headers","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users","headers":{"Authorization":"override"}}]}},
+ {"name":"body","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users","body":null}]}},
+ {"name":"raw envelope","ok":false,"request":{"requests":[{"id":"a","method":"GET","url":"/users"}]}},
+ {"name":"outer override","ok":false,"request":{"path":"/v1.0/$batch","requests":[{"id":"a","method":"GET","path":"/v1.0/users"}]}},
+ {"name":"nested","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users","requests":[]}]}},
+ {"name":"absolute URL","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"https://other.example/v1.0/users"}]}},
+ {"name":"path query","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users?x=y"}]}},
+ {"name":"encoded escape","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/%2e%2e/users"}]}},
+ {"name":"dot escape","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/../users"}]}},
+ {"name":"not authorized","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/admin"}]}},
+ {"name":"link","ok":false,"request":{"requests":[{"id":"a","method":"GET","link":"https://graph.example/v1.0/users"}]}},
+ {"name":"query type","ok":false,"request":{"requests":[{"id":"a","method":"GET","path":"/v1.0/users","query":{"$top":2}}]}}
+]

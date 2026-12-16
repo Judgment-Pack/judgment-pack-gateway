@@ -41,6 +41,7 @@ type httpOperation struct {
 	// credential's.
 	headers          []string
 	reuseConnections bool
+	batchProfile     string
 	responseHeaders  []string
 	maxOutputBytes   int64
 	timeoutSeconds   int64
@@ -64,6 +65,7 @@ type httpOperation struct {
 // KiB or more, its terminator counted, which 128 paths of 1024 bytes
 // would pass, and a binding that loads would then never start.
 const (
+	httpBatchVersion      = "62"
 	httpBoundsVersion     = "61"
 	maxHTTPOutputBytes    = 8 << 20
 	maxHTTPTimeoutSeconds = 45
@@ -86,7 +88,7 @@ var (
 var httpOperationMembers = map[string]bool{
 	"shape": true, "licence": true, "endpoint": true, "paths": true,
 	"methods": false, "headers": false, "bearer": false, "credentialHeader": false, "checkPath": false,
-	"errorCodes": false, "reuseConnections": false, "responseHeaders": false, "maxOutputBytes": false, "timeoutSeconds": false,
+	"batchProfile": false, "errorCodes": false, "reuseConnections": false, "responseHeaders": false, "maxOutputBytes": false, "timeoutSeconds": false,
 }
 
 // parseHTTPOperation holds an http operation to its shape: exactly the
@@ -247,6 +249,21 @@ func parseHTTPOperation(op *vObject, name string, o *operation) error {
 			return err
 		}
 	}
+	if raw, present := op.get("batchProfile"); present {
+		if raw != vString("graph-v1") || h.bearer == "" || len(h.methods) != 1 || h.methods[0] != "GET" {
+			return fmt.Errorf("operation %s: batchProfile requires graph-v1, bearer and GET alone", name)
+		}
+		u, _ := url.Parse(h.endpoint)
+		if u.Path != "" && u.Path != "/" {
+			return fmt.Errorf("operation %s: batchProfile requires an endpoint without a base path", name)
+		}
+		for _, path := range h.paths {
+			if !strings.HasPrefix(path, "/v1.0/") || strings.Contains(strings.ToLower(path), "$batch") {
+				return fmt.Errorf("operation %s: batchProfile requires v1.0 read paths", name)
+			}
+		}
+		h.batchProfile = "graph-v1"
+	}
 	o.http = h
 	return nil
 }
@@ -381,6 +398,12 @@ func printableASCII(s string) bool {
 // {alnumId} adds --alnum-id-case=mixed, last.
 func httpSourceArgv(adapter string, op httpOperation, credentials string, token *tokenStepConfig, mixedCaseIDs bool) []string {
 	argv := []string{adapter, "--endpoint=" + op.endpoint, httpPathsWord(op.paths), "--methods=" + strings.Join(op.methods, ","), "--credentials=" + credentials}
+	if op.batchProfile != "" {
+		argv = append(argv, "--batch-profile="+op.batchProfile)
+		if op.maxOutputBytes == 0 {
+			argv = append(argv, "--max-output=4194304", "--report-output-limit")
+		}
+	}
 	if token != nil {
 		// The token the step obtains is the bearer, in place of the member
 		// the binding names (tokenStepMatch holds the binding to bearer).
@@ -427,7 +450,7 @@ func httpPlatformMatch(p platformConfig, b binding) error {
 	if b.live == nil || b.live.http == nil {
 		return nil
 	}
-	if b.live.http.reuseConnections && p.tokenStep != nil {
+	if b.live.http.reuseConnections && p.tokenStep != nil && !p.httpTokenReuse {
 		return errors.New("reuseConnections requires static HTTP credentials")
 	}
 	if p.grant != nil {

@@ -26,8 +26,8 @@ func (c *Connection) Close() {
 }
 
 func (c *Connection) attach(p *prepared, r *http.Request) error {
-	if r.URL.Scheme != "https" || r.URL.Host != p.base.Host || p.signer != nil {
-		return errors.New("connection reuse requires a fixed HTTPS origin and static credential")
+	if r.URL.Scheme != "https" || r.URL.Host != p.base.Host {
+		return errors.New("connection reuse requires a fixed HTTPS origin")
 	}
 	proxy, err := http.ProxyFromEnvironment(r)
 	if err != nil {
