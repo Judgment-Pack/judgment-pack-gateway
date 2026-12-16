@@ -314,7 +314,15 @@ func TestDelegatedFailuresAreNoCredentialAndSendNoTokenRequest(t *testing.T) {
 		if c.signClosed {
 			s.sign.Close()
 		}
-		_, err := ObtainSealed(context.Background(), s.config(t))
+		cfg := s.config(t)
+		cfg.Observation = &Observation{}
+		_, err := ObtainSealed(context.Background(), cfg)
+		if want, ok := map[string]int{"metadata 500": 500, "signJwt 403": 403, "metadata without the flavor header": 200}[c.name]; ok && cfg.Observation.Status != want {
+			t.Fatalf("%s: status %d, want %d", c.name, cfg.Observation.Status, want)
+		}
+		if c.signClosed && cfg.Observation.Status != 0 {
+			t.Fatal("unreachable signing endpoint inherited metadata status")
+		}
 		var throttledErr *Throttled
 		if failureKind(err) != TokenNoCredential || errors.As(err, &throttledErr) || err.Error() != c.want+"; no token was requested" {
 			t.Fatalf("%s: %v", c.name, err)
@@ -356,7 +364,12 @@ func TestDelegatedThrottledAnswersAreTheTokenStepsThrottling(t *testing.T) {
 		} else {
 			s.signAnswer = answer
 		}
-		_, err := ObtainSealed(context.Background(), s.config(t))
+		cfg := s.config(t)
+		cfg.Observation = &Observation{}
+		_, err := ObtainSealed(context.Background(), cfg)
+		if cfg.Observation.Status != c.status {
+			t.Fatalf("%s: status %d, want %d", c.name, cfg.Observation.Status, c.status)
+		}
 		var throttledErr *Throttled
 		if !errors.As(err, &throttledErr) || throttledErr.Error() != c.want {
 			t.Fatalf("%s: %v", c.name, err)

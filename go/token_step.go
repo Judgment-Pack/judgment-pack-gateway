@@ -915,20 +915,20 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 		switch exitCodeOf(err) {
 		case tokenExitRejectedBySource:
 			g.tokens.drop(key, sealed)
-			return nil, "", "", fmt.Errorf(errTokenRejected, source)
+			return nil, "", "", preserveHTTPFailure(err, fmt.Errorf(errTokenRejected, source))
 		case tokenExitSealUnusable:
 			g.tokens.drop(key, sealed)
 			g.saySealUnusable(source, attempt == 0)
 			if attempt == 0 {
 				continue
 			}
-			return nil, "", "", fmt.Errorf(errTokenRefused, source)
+			return nil, "", "", preserveHTTPFailure(err, fmt.Errorf(errTokenRefused, source))
 		case tokenExitNoCredential:
 			g.tokens.drop(key, sealed)
-			return nil, "", "", fmt.Errorf(errTokenNoCredential, source)
+			return nil, "", "", preserveHTTPFailure(err, fmt.Errorf(errTokenNoCredential, source))
 		case tokenExitRefused:
 			g.tokens.drop(key, sealed)
-			return nil, "", "", fmt.Errorf(errTokenRefused, source)
+			return nil, "", "", preserveHTTPFailure(err, fmt.Errorf(errTokenRefused, source))
 		}
 		if err == nil && run.batchRead {
 			// One-shot dispatches and pool overflow use the same refusal rule.
@@ -1097,9 +1097,9 @@ func (g *gatewayService) obtainToken(ctx context.Context, timeout time.Duration,
 	}
 	switch exitCodeOf(err) {
 	case tokenExitNoCredential:
-		return "", 0, fmt.Errorf(errTokenNoCredential, source)
+		return "", 0, preserveHTTPFailure(err, fmt.Errorf(errTokenNoCredential, source))
 	case tokenExitRefused, tokenExitRejectedBySource, tokenExitSealUnusable:
-		return "", 0, fmt.Errorf(errTokenRefused, source)
+		return "", 0, preserveHTTPFailure(err, fmt.Errorf(errTokenRefused, source))
 	}
 	if err != nil {
 		return "", 0, err

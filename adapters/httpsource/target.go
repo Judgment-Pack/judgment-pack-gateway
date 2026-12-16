@@ -5,7 +5,8 @@ package httpsource
 // is a whole segment matched by a GUID and nothing else, or {numericId}, 1
 // to 32 ASCII digits, or {alnumId}, 1 to 64 lowercase ASCII letters and
 // digits (docs/adr/0045-a-delegated-subject-token-signed-by-the-credentials-api.md,
-// decision 9); and a request
+// decision 9); or the bounded ASCII {name} and {opaqueId} forms pinned by the
+// operator from engine version 64. A request
 // names its target by a path under the endpoint and a query object, or by
 // a link -- an absolute URL the endpoint itself handed out, a next page's
 // or a delta's -- which is admitted only when it names this endpoint, a
@@ -91,6 +92,39 @@ var placeholders = []placeholder{
 	{idPlaceholder, templateCheckID, isGUID},
 	{"{numericId}", "0", isNumericID},
 	{"{alnumId}", "0", isAlnumID},
+	{"{name}", "a", isHTTPName},
+	{"{opaqueId}", "a", isHTTPOpaqueID},
+}
+
+// isHTTPName admits a whole segment of 1 to 128 ASCII bytes: an alphanumeric
+// first byte, then alphanumeric, underscore, hyphen or period, with no final dot.
+func isHTTPName(s string) bool {
+	if len(s) == 0 || len(s) > 128 || !isHTTPASCIIAlnum(s[0]) || s[len(s)-1] == '.' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isHTTPASCIIAlnum(s[i]) && s[i] != '_' && s[i] != '-' && s[i] != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// isHTTPOpaqueID admits 1 to 256 ASCII alphanumeric, hyphen or underscore bytes.
+func isHTTPOpaqueID(s string) bool {
+	if len(s) == 0 || len(s) > 256 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isHTTPASCIIAlnum(s[i]) && s[i] != '-' && s[i] != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHTTPASCIIAlnum(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 // isNumericID is whether s is 1 to 32 ASCII digits and nothing else.

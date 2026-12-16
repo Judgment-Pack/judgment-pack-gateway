@@ -450,7 +450,7 @@ func (r *platformReread) repin(g *gatewayService, cfg engineConfig, bindings map
 			retiring[live] = retiringSpec{spec: retiringOf(was, next[live]), end: at.Add(time.Duration(cfg.descriptorOverlap) * time.Second)}
 		}
 	}
-	swapped := &servedSet{sources: next, scoped: scoped, limits: limits, retiring: retiring, repinned: repinned}
+	swapped := &servedSet{scopedPlatforms: scopedPlatformNames(cfg.version, cfg.platforms), sources: next, scoped: scoped, limits: limits, retiring: retiring, repinned: repinned}
 	g.assignReloadAdmission(next, current, digest)
 	g.served.Store(swapped)
 	replaced := r.flights.Load()

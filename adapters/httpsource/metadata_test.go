@@ -404,13 +404,17 @@ func TestMetadataThrottledAnswerIsTheTokenStepsThrottling(t *testing.T) {
 			t.Fatalf("%d: %v", c.status, err)
 		}
 	}
-	for _, status := range []int{404, 500, 204} {
+	cfg.Observation = &Observation{}
+	for _, status := range []int{403, 404, 500, 204} {
 		meta.answerWith(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Metadata-Flavor", "Google")
 			w.WriteHeader(status)
 		})
 		if _, err := ObtainSealed(context.Background(), cfg); !refusedWith(err, "refused the identity token request ("+strconv.Itoa(status)+")") {
 			t.Fatalf("%d: %v", status, err)
+		}
+		if cfg.Observation.Status != status {
+			t.Fatalf("metadata status %d: %+v", status, cfg.Observation)
 		}
 	}
 	if stub.tokenHits.Load() != 0 {
@@ -539,7 +543,7 @@ func TestMetadataAudienceIsHeldToItsForm(t *testing.T) {
 		if _, err := holdTokenStep(step(bad)); err == nil || err.Error() != "--federated-token-metadata-audience is 1 to 256 ASCII letters, digits and the characters . _ ~ : / @ -" {
 			t.Fatalf("%q: %v", bad, err)
 		}
-		if _, err := metadataIdentityToken(context.Background(), bad, time.Now()); !refusedWith(err, "was not asked, the audience being out of form") {
+		if _, err := metadataIdentityToken(context.Background(), bad, time.Now(), nil); !refusedWith(err, "was not asked, the audience being out of form") {
 			t.Fatalf("%q asked: %v", bad, err)
 		}
 	}
@@ -575,7 +579,7 @@ func TestMetadataAudienceIsHeldToItsForm(t *testing.T) {
 		w.Header().Set("Metadata-Flavor", "Google")
 		io.WriteString(w, identity)
 	})
-	if token, err := metadataIdentityToken(context.Background(), special, time.Now()); err != nil || token != identity {
+	if token, err := metadataIdentityToken(context.Background(), special, time.Now(), nil); err != nil || token != identity {
 		t.Fatalf("%v", err)
 	}
 	last := meta.requests[len(meta.requests)-1]

@@ -13,7 +13,8 @@ const maxMetadataLine = 16 << 10
 
 type httpMetadataError struct {
 	error
-	headers map[string][]string
+	headers    map[string][]string
+	structured bool
 }
 
 func (e *httpMetadataError) Unwrap() error { return e.error }

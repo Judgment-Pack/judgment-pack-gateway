@@ -67,10 +67,11 @@ func validateEngineSandbox(cfg engineConfig, bindings map[string]binding) error 
 		return nil
 	}
 	sources := deriveSources(cfg, bindings)
+	scoped := scopedPlatformNames(cfg.version, cfg.platforms)
 	for name := range cfg.sandbox.workspaces {
 		// a platform with scopes is selected by its source's name, which
 		// a request gives, and never by a scope's key (ADR-0077 §1)
-		if _, known, unmatched := resolveSource(sources, name, requestedScope{}); !known && !unmatched {
+		if _, known, unmatched := resolveSource(sources, name, requestedScope{}); !known && !unmatched && !scoped[name] {
 			return errors.New("sandbox-policy-invalid: workspace selector names no enabled source")
 		}
 	}
@@ -120,7 +121,7 @@ func validateEngineSandbox(cfg engineConfig, bindings map[string]binding) error 
 	// Every source is wrapped: a loader variable in a platform's environment
 	// would choose code for the source's adapter, whatever its kind.
 	for _, p := range cfg.platforms {
-		wrapped := false
+		wrapped := scoped[p.name+"/live"]
 		for name := range sources {
 			wrapped = wrapped || strings.HasPrefix(name, p.name+"/")
 		}

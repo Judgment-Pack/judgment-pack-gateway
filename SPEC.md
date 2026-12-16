@@ -2868,7 +2868,7 @@ them), `/seal` and `/verify` may answer **`429`** with `Retry-After` in whole se
 which names no scope; `/act` adds `"refusedAt": "limit"`, at step 3a (after `storage`, before the body,
 for a caller of one scope) or step 8a (after the scope step, before the session is looked up). A
 `/verify` is charged to every scope its caller reaches, all or nothing. Nothing is minted, journaled,
-stored or forwarded for such an answer. A throttled source's `429` (below) carries no `code`.
+stored or forwarded for such an answer. From version 56 a throttled source's `429` carries `source_throttled`.
 `/posture` adds the `request-limits` line, the `limits` member and `unauthenticatedRefusals`, the
 first two judged over the caller's own scopes.
 
@@ -3993,6 +3993,47 @@ name of its `continuation` in the directories `--witness-resume` and `--witness-
 sentences, and the runtime's `report` as it wrote it, with its `exit`. It
 exits `0` whenever it gave a report, as `gateway verify` does (§5a.2). The runtime is named by its
 path, version 0.28.0 or later.
+
+### Scoped HTTP reads from engine configuration version 64
+
+An explicit empty `scopes` object on a valid multi-scope platform preserves
+its scoped routing and confers no access. The configured live source name
+must match exactly. A bare platform name cannot select it. Where authorized
+to learn scope state, a caller receives `unknown_scope` for an unknown
+scope or `scope_revoked` for a known removal. Other authentication and
+nondisclosure rules, including those on `/verify`, continue to apply.
+A last removal neither seals sessions nor changes the snapshot of admitted
+calls. Seal grace and the signed version 63 admission commitment still apply.
+No acquisition receipt is issued for a refusal.
+
+[Version 64 catalog rules](docs/design/engine-config.md#idle-platforms-and-http-catalog-extensions-engine-version-64)
+govern typed paths, fixed path headers and POST body limits. A POST
+read has the same request commitment and receipt rules as other reads.
+
+For HTTP acquisition adapter failures, including token exchanges,
+`endpointStatus` is the observed HTTP status or JSON null if unavailable.
+It describes the failed exchange, which can differ from the gateway status.
+Match the following discriminators. Diagnostic sentences can change.
+Generic failures use fixed text in place of earlier adapter diagnostics.
+
+| code | reason or limit | Meaning |
+| --- | --- | --- |
+| `source_failed` | `gateway_timeout` | A deadline elapsed |
+| `source_failed` | `provider_http_error` | Unclassified HTTP error or redirect |
+| `source_failed` | `provider_invalid_response` | An observed reply could not be used |
+| `source_failed` | `provider_unavailable` | Exchange failed without an observed status |
+| `source_failed` | `source_execution_failed` | No usable adapter report |
+| `source_failed` | `source_output_too_large` | Answer exceeded the output bound |
+| `source_throttled` | — | Classified 429 or 503, retain Retry-After when available |
+| `source_access_refused` | — | Classified access refusal, retain endpointCode |
+| `source_reference_expired` | — | Classified expired reference |
+| `limit_reached` | `gateway-in-flight`, `scope-rate`, `scope-in-flight`, `caller-rate`, `caller-in-flight`, `callers` | Local admission refused before dispatch |
+
+Use `code` and `reason` together for generic adapter failures and `code`
+and `limit` together for the six local refusals. Existing specialized
+challenges retain their own codes. Only approved response metadata can
+appear in `providerHeaders`. These observations are unsigned and grant
+no authority to retry or widen access.
 
 ## 6a. Receipt forwarding
 

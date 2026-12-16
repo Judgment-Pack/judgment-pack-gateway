@@ -70,15 +70,19 @@ func metadataClient() (*http.Client, error) {
 // but a token, and none, is TokenNoCredential -- no token request is sent
 // -- by a fixed sentence that quotes nothing of it; a 429 or 503 carrying
 // the flavor header is a throttled answer (throttle.go).
-func metadataIdentityToken(ctx context.Context, audience string, now time.Time) (string, error) {
-	token, _, err := metadataIdentity(ctx, audience, now)
+func metadataIdentityToken(ctx context.Context, audience string, now time.Time, observation *Observation) (string, error) {
+	token, _, err := metadataIdentity(ctx, audience, now, observation)
 	return token, err
 }
 
 // metadataIdentity is metadataIdentityToken with the token's exp, which an
 // identity token step holds the token by (identity.go).
-func metadataIdentity(ctx context.Context, audience string, now time.Time) (string, int64, error) {
-	token, exp, err := identitytoken.Fetch(ctx, metadataBase, audience, now)
+func metadataIdentity(ctx context.Context, audience string, now time.Time, observation *Observation) (string, int64, error) {
+	token, exp, err := identitytoken.FetchObserved(ctx, metadataBase, audience, now, func(status int, timeout bool) {
+		if observation != nil {
+			*observation = Observation{Status: status, Timeout: timeout}
+		}
+	})
 	var refused *identitytoken.Refused
 	var limited *identitytoken.Throttled
 	switch {

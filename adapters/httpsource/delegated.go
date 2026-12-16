@@ -160,7 +160,7 @@ func holdDelegated(t *TokenStep) error {
 // 64 KiB read as a token endpoint's answer is. Every failure is
 // TokenNoCredential, but a 429 or 503 with the header, which is the
 // throttled answer.
-func metadataAccessToken(ctx context.Context, now time.Time) (string, error) {
+func metadataAccessToken(ctx context.Context, now time.Time, observation *Observation) (string, error) {
 	refuse := func(why string) (string, error) {
 		return "", tokenFailure(TokenNoCredential, "the token step's metadata server %s; no token was requested", why)
 	}
@@ -174,6 +174,7 @@ func metadataAccessToken(ctx context.Context, now time.Time) (string, error) {
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
 	resp, err := client.Do(req)
+	observation.observe(resp, err)
 	if err != nil {
 		if errors.Is(err, metadataclient.ErrRedirect) {
 			return refuse("answered with a redirect, which is not followed")
@@ -191,6 +192,7 @@ func metadataAccessToken(ctx context.Context, now time.Time) (string, error) {
 		return refuse(fmt.Sprintf("refused the access token request (%d)", resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
+	observation.observe(resp, err)
 	if err != nil {
 		return refuse("answered with an access token that could not be read whole")
 	}
@@ -226,7 +228,7 @@ type delegatedClaims struct {
 // sub, scope, aud and exp are the ones asked for. Every failure is
 // TokenNoCredential, but a 429 or 503, which is the throttled answer; no
 // token request follows either.
-func signDelegated(ctx context.Context, t *TokenStep, access string, now time.Time) (string, error) {
+func signDelegated(ctx context.Context, t *TokenStep, access string, now time.Time, observation *Observation) (string, error) {
 	refuse := func(why string) (string, error) {
 		return "", tokenFailure(TokenNoCredential, "the token step's credentials API %s; no token was requested", why)
 	}
@@ -253,6 +255,7 @@ func signDelegated(ctx context.Context, t *TokenStep, access string, now time.Ti
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "judgment-pack-adapter-http/"+Version)
 	resp, err := tokenClient().Do(req)
+	observation.observe(resp, err)
 	if err != nil {
 		if errors.Is(err, errRedirect) {
 			return refuse("answered with a redirect, which is not followed")
@@ -261,6 +264,7 @@ func signDelegated(ctx context.Context, t *TokenStep, access string, now time.Ti
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
+	observation.observe(resp, err)
 	if err != nil {
 		return refuse("answered with a signed JWT that could not be read whole")
 	}
@@ -340,11 +344,11 @@ func signedClaimsAre(signed string, want delegatedClaims) bool {
 // delegatedAssertion is the assertion of a step of this form: the metadata
 // access token asked for, then the claims signed under it. Both are added
 // to secrets for every diagnostic after.
-func delegatedAssertion(ctx context.Context, t *TokenStep, secrets *[]string) (string, error) {
-	access, err := metadataAccessToken(ctx, time.Now())
+func delegatedAssertion(ctx context.Context, t *TokenStep, secrets *[]string, observation *Observation) (string, error) {
+	access, err := metadataAccessToken(ctx, time.Now(), observation)
 	if err != nil {
 		return "", err
 	}
 	*secrets = append(*secrets, access)
-	return signDelegated(ctx, t, access, time.Now())
+	return signDelegated(ctx, t, access, time.Now(), observation)
 }

@@ -11,16 +11,29 @@ import (
 // Exercise the same retained target through both triggers, including atomic
 // rename. Wait for the view rather than assuming that sending SIGHUP applied it.
 func TestReloadAdmissionTriggers(t *testing.T) {
+	for _, version := range []string{"63", "64"} {
+		t.Run(version, func(t *testing.T) { checkReloadTriggers(t, version) })
+	}
+}
+
+func checkReloadTriggers(t *testing.T, version string) {
 	f, records := scopedRereadFixture(t)
 	text := func(dir string) string {
 		f.entries["records"] = records(callerScopeB + "=" + dir)
-		return f.text(t, "63", rereadCallers(), "", "records")
+		if dir == "" {
+			f.entries["records"] = records()
+		}
+		return f.text(t, version, rereadCallers(), "", "records")
 	}
-	h := f.rig(t, "63", text(dirA))
+	h := f.rig(t, version, text(dirA))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h.r.install(ctx, h.g, h.said, func(err error) { t.Error(err) })
-	for i, dir := range []string{dirB, dirC} {
+	steps := []string{dirB, dirC}
+	if version == "64" {
+		steps = []string{"", dirB}
+	}
+	for i, dir := range steps {
 		next := text(dir)
 		h.write(next)
 		if i == 0 {

@@ -79,7 +79,7 @@ func scopedSourceKey(source, scope string) string { return source + scopedSource
 // platformScopeList is the scope identifiers a platform serves, in byte
 // order: its scopes, its one scope, or none.
 func platformScopeList(p platformConfig) []string {
-	if len(p.scopes) > 0 {
+	if p.scopes != nil {
 		out := make([]string, 0, len(p.scopes))
 		for s := range p.scopes {
 			out = append(out, s)
@@ -97,7 +97,7 @@ func platformScopeList(p platformConfig) []string {
 // (limitScopeKey): "unscoped" for a platform of none.
 func platformScopeKeys(p platformConfig) []string {
 	list := platformScopeList(p)
-	if len(list) == 0 {
+	if len(list) == 0 && p.scopes == nil {
 		return []string{limitScopeKey("")}
 	}
 	keys := make([]string, len(list))
@@ -148,6 +148,10 @@ func resolveSource(sources map[string]sourceSpec, source string, asked requested
 	}
 	if spec, ok := sources[source]; ok {
 		return spec, true, false
+	}
+	// A bare platform prefix can collide with a platform containing "#".
+	if !strings.Contains(source, "/") {
+		return sourceSpec{}, false, false
 	}
 	if asked.named {
 		if spec, ok := sources[scopedSourceKey(source, asked.value)]; ok {
@@ -219,8 +223,15 @@ func parsePlatformScopes(p *vObject, name, version string, pc *platformConfig, m
 		return err
 	}
 	scopesObj, ok := scopesValue.(*vObject)
-	if !ok || len(scopesObj.names) == 0 || len(scopesObj.names) > maxPlatformScopes {
-		return fmt.Errorf("%s: scopes is an object of 1 to %d scope identifiers, each mapped to an object of its parameters", where, maxPlatformScopes)
+	minScopes := 1
+	if versionAtLeast(version, emptyScopesVersion) {
+		minScopes = 0
+	}
+	if !ok || len(scopesObj.names) < minScopes || len(scopesObj.names) > maxPlatformScopes {
+		return fmt.Errorf("%s: scopes is an object of %d to %d scope identifiers, each mapped to an object of its parameters", where, minScopes, maxPlatformScopes)
+	}
+	if len(scopesObj.names) == 0 && mcp != nil && !mcp.scoped() {
+		return fmt.Errorf("%s: scopes requires mcp to name scope or scopeFrom", where)
 	}
 	host, err := holdEndpointTemplate(t.endpoint, params, where)
 	if err != nil {
@@ -232,6 +243,24 @@ func parsePlatformScopes(p *vObject, name, version string, pc *platformConfig, m
 	for param := range params {
 		if !strings.Contains(t.endpoint, "{"+param+"}") && !strings.Contains(t.requestScope, "{"+param+"}") {
 			return fmt.Errorf("%s: scopeParameters declares %s, and no placeholder of the token step's endpoint or requestScope names it", where, param)
+		}
+	}
+	if len(scopesObj.names) == 0 {
+		// Check the static parts even without a first scope. Use a shortest
+		// valid expansion for each form. Every real expansion is checked
+		// again at admission of the configuration that supplies it.
+		values := make(map[string]string, len(params))
+		for name, form := range params {
+			values[name] = "a"
+			if form == "uuid" {
+				values[name] = "00000000-0000-0000-0000-000000000000"
+			}
+		}
+		if err := holdFilledEndpoint(fillScopeTemplate(t.endpoint, values), host); err != nil {
+			return fmt.Errorf("%s: %v", where, err)
+		}
+		if t.requestScope != "" && !requestScopeForm(fillScopeTemplate(t.requestScope, values)) {
+			return fmt.Errorf("%s: invalid requestScope template", where)
 		}
 	}
 	pc.scopeParameters = params
@@ -389,7 +418,7 @@ func scopeTokenStep(p platformConfig, scope string) *tokenStepConfig {
 // multiScopeMatch holds a platform with scopes to a binding whose one
 // operation is an http live operation (ADR-0077 §1).
 func multiScopeMatch(p platformConfig, b binding) error {
-	if len(p.scopes) == 0 {
+	if p.scopes == nil {
 		return nil
 	}
 	if b.history != nil || b.write != nil || b.live == nil || b.live.http == nil {

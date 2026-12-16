@@ -99,6 +99,12 @@ func client(base string) (*http.Client, error) {
 // the party the token is presented to verifies it. Any other answer, and
 // none, is a Refused.
 func Fetch(ctx context.Context, base, audience string, now time.Time) (token string, exp int64, err error) {
+	return FetchObserved(ctx, base, audience, now, nil)
+}
+
+// FetchObserved is Fetch with an optional exchange observer. Report only
+// status and deadline information, never headers, body or request data.
+func FetchObserved(ctx context.Context, base, audience string, now time.Time, observe func(int, bool)) (token string, exp int64, err error) {
 	refuse := func(why string) (string, int64, error) { return "", 0, &Refused{Why: why} }
 	if !AudienceForm.MatchString(audience) {
 		return refuse("was not asked, the audience being out of form")
@@ -114,6 +120,13 @@ func Fetch(ctx context.Context, base, audience string, now time.Time) (token str
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
 	resp, err := c.Do(req)
+	if observe != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		observe(status, errors.Is(err, context.DeadlineExceeded))
+	}
 	if err != nil {
 		if errors.Is(err, metadataclient.ErrRedirect) {
 			return refuse("answered with a redirect, which is not followed")
@@ -131,6 +144,9 @@ func Fetch(ctx context.Context, base, audience string, now time.Time) (token str
 		return refuse(fmt.Sprintf("refused the identity token request (%d)", resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxToken+1))
+	if observe != nil && err != nil {
+		observe(resp.StatusCode, errors.Is(err, context.DeadlineExceeded))
+	}
 	if err != nil {
 		return refuse("answered with an identity token that could not be read whole")
 	}
