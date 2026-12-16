@@ -324,7 +324,7 @@ func connect(ctx context.Context, req connectRequest, host engineHost, check fun
 			return out, err
 		}
 	}
-	entry, err := newPlatformEntry(req, ref, b, host.account)
+	entry, err := newPlatformEntry(req, ref, b, host.account, cfg.version)
 	if err != nil {
 		return out, err
 	}
@@ -673,7 +673,7 @@ func pinBinding(catalog, name string) (string, binding, error) {
 // newPlatformEntry is the platform as the configuration will hold it,
 // under the rules the parser applies to one it reads, with a credentials
 // file for exactly the operations the binding offers.
-func newPlatformEntry(req connectRequest, ref string, b binding, account func(name string) (int, string, error)) (platformConfig, error) {
+func newPlatformEntry(req connectRequest, ref string, b binding, account func(name string) (int, string, error), version string) (platformConfig, error) {
 	p := platformConfig{name: req.platform, binding: ref, user: req.user, endpoint: req.endpoint, write: req.write, credentials: map[string]string{}}
 	// Everything written into the file is written as JSON text, which
 	// carries only valid UTF-8: a byte that is not would come back as a
@@ -696,6 +696,7 @@ func newPlatformEntry(req connectRequest, ref string, b binding, account func(na
 	if err := credentialsMatch(p.credentials, b, p.write); err != nil {
 		return p, fmt.Errorf("platform %s: %v", req.platform, err)
 	}
+	p.httpTokenReuse = versionAtLeast(version, httpBatchVersion)
 	if err := httpPlatformMatch(p, b); err != nil {
 		return p, fmt.Errorf("platform %s: %v", req.platform, err)
 	}

@@ -218,6 +218,9 @@ type sourceSpec struct {
 	// request naming another is refused before a token is obtained for it
 	// (token_step.go, http_request_target.go).
 	requestEndpoint              string
+	requestBatchProfile          string
+	workerToken                  *tokenWorkerLease
+	tokenReuse                   bool
 	requestPaths, requestMethods []string
 	// requestMixedCaseIDs is whether {alnumId} admits upper-case letters
 	// in a request held before a token is obtained: set only where
@@ -1600,6 +1603,16 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	if !acquisitionHeld(spec, scope, g.reachOf(who)) {
 		return nil, g.scopeAnswerFor(source, scope, who)
+	}
+	if _, err := httpBatchWork(arguments, spec); err != nil {
+		return nil, err
+	}
+	if spec.requestBatchProfile != "" {
+		if r, ok := arguments.(*vObject); ok {
+			if _, batch := r.get("requests"); batch {
+				spec.httpMaxOutput = min(spec.httpMaxOutput, int64(4<<20))
+			}
+		}
 	}
 	// The descriptor snapshot the request names (ADR-0073 §5), once every
 	// check of the caller and its reach holds, so its answer says nothing
@@ -3381,6 +3394,17 @@ func (g *gatewayService) routes() http.Handler {
 		if spec, known, _ := resolveSource(sources, source, scope); !one && known && !strings.HasSuffix(source, "/write") &&
 			requireSession(session) == nil && acquisitionHeld(spec, scope, g.reachOf(who)) {
 			if err := chargeRequest(r, who, limitScopeKey(spec.scope)); err != nil {
+				writeLimitFailure(w, err, "", g.answerCodes)
+				return
+			}
+		}
+		if spec, known, _ := resolveSource(sources, source, scope); known && acquisitionHeld(spec, scope, g.reachOf(who)) {
+			work, err := httpBatchWork(arguments, spec)
+			if err != nil {
+				failAs(w, err, codeRequestMalformed)
+				return
+			}
+			if err := limitPassOf(r).holdWork(limitCallerOfRequest(who), work-1); err != nil {
 				writeLimitFailure(w, err, "", g.answerCodes)
 				return
 			}

@@ -1,0 +1,10 @@
+{
+  "arguments": {"requests":[{"id":"a","method":"GET","path":"/v1.0/users"},{"id":"b","method":"GET","path":"/v1.0/groups"}]},
+  "result": {"responses":[{"body":{"value":["one"]},"id":"a","retryAfter":null,"status":200},{"body":{"error":"slow"},"id":"b","retryAfter":9,"status":429}]},
+  "changes": [
+    ["first body","one","two"],
+    ["second identifier","\"b\"","\"c\""],
+    ["retry delay",":9,",":8,"],
+    ["status",":429",":503"]
+  ]
+}

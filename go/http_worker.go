@@ -27,6 +27,7 @@ type httpWorkerPool struct {
 	idle       map[*httpWorker]*time.Timer
 }
 type httpWorker struct {
+	token      *tokenWorkerLease
 	key        [32]byte
 	image      os.FileInfo
 	expires    time.Time
@@ -85,7 +86,7 @@ func (p *httpWorkerPool) retire() {
 func (p *httpWorkerPool) put(w *httpWorker) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || w.generation != p.generation {
+	if p.closed || w.generation != p.generation || !tokenLeaseEligible(w.token) {
 		w.finishFrame()
 		return
 	}
@@ -141,7 +142,7 @@ func (g *gatewayService) takeHTTPWorker(ctx context.Context, source string, spec
 	cmd.Env = sourceEnvironment(spec)
 	// Include the actual sandbox command (policy digest, workspace, user,
 	// helper, backend), binding pin and resolved environment.
-	data, err := json.Marshal([]any{source, spec.scope, spec.binding, spec.user, spec.workerCaller, cmd.Path, cmd.Args, cmd.Env})
+	data, err := json.Marshal([]any{source, spec.scope, spec.binding, spec.user, spec.workerCaller, tokenWorkerGeneration(spec), cmd.Path, cmd.Args, cmd.Env})
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +207,7 @@ func (g *gatewayService) takeHTTPWorker(ctx context.Context, source string, spec
 	}
 	g.started.Add(1)
 	started = true
-	w := &httpWorker{key: key, image: image, expires: spec.workerExpiry, generation: generation, cancel: cancel, finish: make(chan struct{}), input: input, output: output, done: make(chan struct{})}
+	w := &httpWorker{token: spec.workerToken, key: key, image: image, expires: spec.workerExpiry, generation: generation, cancel: cancel, finish: make(chan struct{}), input: input, output: output, done: make(chan struct{})}
 	go func() {
 		// Cancellation of an active exchange still kills its process group
 		// immediately. Between frames, allow the helper to finish on EOF.
@@ -231,6 +232,22 @@ func (g *gatewayService) takeHTTPWorker(ctx context.Context, source string, spec
 		p.releaseLocked()
 		p.mu.Unlock()
 	}()
+	if w.token != nil {
+		go func() {
+			select {
+			case <-w.done:
+				return
+			case <-w.token.done:
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if timer := p.idle[w]; timer != nil {
+				timer.Stop()
+				delete(p.idle, w)
+				w.finishFrame()
+			}
+		}()
+	}
 	return w, nil
 }
 
@@ -263,8 +280,18 @@ func (w *httpWorker) exchange(ctx context.Context, request []byte, limit int64) 
 }
 
 func (g *gatewayService) runHTTPWorker(ctx context.Context, timeout time.Duration, source string, spec sourceSpec, request []byte) (value, error, bool) {
-	if runtime.GOOS != "linux" || !spec.reuseConnections || spec.workerCaller == "" || !time.Now().Before(spec.workerExpiry) || spec.tokenStep || len(request) > 1<<20 {
+	if runtime.GOOS != "linux" || !spec.reuseConnections || spec.workerCaller == "" || !time.Now().Before(spec.workerExpiry) || (spec.tokenStep && (!spec.tokenReuse || spec.workerToken == nil)) || len(request) > 1<<20 {
 		return nil, nil, false
+	}
+	// Invalidation closes admission immediately; an exchange already admitted
+	// may complete under its own deadline. No cache lock spans provider I/O.
+	if lease := spec.workerToken; lease != nil {
+		if !tokenLeaseEligible(lease) {
+			return nil, &sourceNotStarted{errors.New("token generation retired before dispatch")}, true
+		}
+		if lease.refreshAt.Before(spec.workerExpiry) {
+			spec.workerExpiry = lease.refreshAt
+		}
 	}
 	w, err := g.takeHTTPWorker(ctx, source, spec)
 	if err != nil {
@@ -290,6 +317,9 @@ func (g *gatewayService) runHTTPWorker(ctx context.Context, timeout time.Duratio
 	wire := limit
 	if spec.responseMetadata != nil {
 		wire += maxMetadataLine
+	}
+	if !time.Now().Before(spec.workerExpiry) || !tokenLeaseEligible(spec.workerToken) {
+		return nil, &sourceNotStarted{errors.New("worker authorization expired before dispatch")}, true
 	}
 	code, data, err := w.exchange(ctx, request, wire)
 	if ctx.Err() != nil {
@@ -322,4 +352,20 @@ func (g *gatewayService) runHTTPWorker(ctx context.Context, timeout time.Duratio
 	}
 	keep = true
 	return result, nil, true
+}
+
+func tokenWorkerGeneration(spec sourceSpec) uint64 {
+	if spec.workerToken != nil {
+		return spec.workerToken.generation
+	}
+	return 0
+}
+
+func tokenLeaseEligible(lease *tokenWorkerLease) bool {
+	if lease == nil {
+		return true
+	}
+	lease.mu.RLock()
+	defer lease.mu.RUnlock()
+	return lease.valid && time.Now().Before(lease.refreshAt)
 }

@@ -1,0 +1,1 @@
+{"requests":[{"id":"users","method":"GET","path":"/v1.0/users","query":{"$top":"2"}},{"id":"groups","method":"GET","path":"/v1.0/groups"}]}

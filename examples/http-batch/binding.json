@@ -1,0 +1,16 @@
+{
+  "bindingVersion": "1",
+  "platform": "directory-batch",
+  "operations": {
+    "live": {
+      "shape": "http",
+      "licence": "MIT",
+      "endpoint": "https://graph.microsoft.com",
+      "paths": ["/v1.0/users", "/v1.0/groups"],
+      "methods": ["GET"],
+      "bearer": "token",
+      "batchProfile": "graph-v1",
+      "maxOutputBytes": 4194304
+    }
+  }
+}

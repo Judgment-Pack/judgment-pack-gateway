@@ -775,6 +775,13 @@ gateway serve ./store gateway.seed gateway:acme ./registry.jsonl --receipt-versi
   and every other segment as written; two placeholders, one within a segment, or any other
   brace are refused, and `--check-path` is a fixed path. `--methods`
   names the methods, `GET` and `POST`, and is `POST` alone by default.
+- `--batch-profile=graph-v1` enables the [independent read batch](../docs/design/http-batching.md)
+  on a bearer source with a root endpoint and GET-only paths under `/v1.0/`.
+  The adapter checks each inner request against those paths before token acquisition.
+  It builds the outer POST itself. A batch returns ordered `responses` in the result.
+  A single read keeps the existing HTTP result shape. The engine selects the profile
+  from a pinned version 62 binding. The [worker lifetime rules](../docs/token-step-connection-reuse.md)
+  apply to both request shapes.
 - `--alnum-id-case mixed`, which the engine gives from engine version 53 to a source whose
   `--paths` carry `{alnumId}`, has that segment admit ASCII letters of either case and digits, 1
   to 64, sent as written ([ADR-0045](../docs/adr/0045-a-delegated-subject-token-signed-by-the-credentials-api.md),

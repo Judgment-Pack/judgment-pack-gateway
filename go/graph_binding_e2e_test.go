@@ -76,7 +76,7 @@ func (g *graphAPI) handler(w http.ResponseWriter, r *http.Request) {
 // stand-in directory on loopback, the real adapter-http. It returns the
 // gateway, the directory, the token requests made so far and how many of
 // them the source check made.
-func graphGateway(t *testing.T, api *graphAPI) (server, graph *httptest.Server, tokenRequests func() int, checkTokens int) {
+func graphGateway(t *testing.T, api *graphAPI, batch ...bool) (server, graph *httptest.Server, tokenRequests func() int, checkTokens int) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -117,6 +117,9 @@ func graphGateway(t *testing.T, api *graphAPI) (server, graph *httptest.Server, 
 		t.Fatal(err)
 	}
 	binding := strings.Replace(string(shipped), `"https://graph.microsoft.com"`, `"`+graph.URL+`"`, 1)
+	if len(batch) > 0 && batch[0] {
+		binding = strings.Replace(binding, `"shape": "http"`, `"shape": "http", "batchProfile":"graph-v1"`, 1)
+	}
 	catalog := catalogWith(t, map[string]string{"microsoft-graph": binding})
 	credentials := filepath.Join(dir, "directory-live.json")
 	if err := os.WriteFile(credentials, []byte(`{"token":"member-never-sent"}`), 0o600); err != nil {
@@ -140,10 +143,14 @@ func graphGateway(t *testing.T, api *graphAPI) (server, graph *httptest.Server, 
 	if err := os.WriteFile(path, []byte(config("30")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadEngineConfig(path, accounts); err == nil || !strings.Contains(err.Error(), "a version-31 member; engineVersion 30 has none") {
+	if _, _, err := loadEngineConfig(path, accounts); err == nil || (len(batch) == 0 && !strings.Contains(err.Error(), "a version-31 member; engineVersion 30 has none")) {
 		t.Fatalf("the shipped binding under version 30: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(config("31")), 0o600); err != nil {
+	version := "31"
+	if len(batch) > 0 && batch[0] {
+		version = "62"
+	}
+	if err := os.WriteFile(path, []byte(config(version)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, bindings, err := loadEngineConfig(path, accounts)

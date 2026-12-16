@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -57,11 +58,25 @@ func TestHTTPAcquisitionCapacity(t *testing.T) {
 }
 
 func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode string) {
+	runHTTPCell(t, adapter, size, workers, sessions, mode, nil)
+}
+
+func runHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode string, step *tokenCapacity) {
 	dir := t.TempDir()
 	var hits, connections atomic.Int64
 	payload := `{"v":"` + strings.Repeat("a", size-8) + `"}`
+	arguments := `{"path":"/read","body":{}}`
+	reads := 1
+	if step != nil {
+		reads = step.reads
+		arguments, payload = step.request(payload)
+	}
 	provider := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer fixture" || r.URL.Path != "/read" {
+		ok := r.Header.Get("Authorization") == "Bearer fixture" && r.URL.Path == "/read"
+		if step != nil {
+			ok = step.accepts(r)
+		}
+		if !ok {
 			w.WriteHeader(403)
 			return
 		}
@@ -81,16 +96,34 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 		t.Fatal(err)
 	}
 	controls := ""
-	if size == 3<<20 {
+	version := "61"
+	target := `,"paths":["/read"]`
+	reuse := os.Getenv("GATEWAY_CAPACITY_COLD") != "1"
+	if step != nil {
+		version = "62"
+		reuse = step.reuse
+		target = `,"paths":["/v1.0/read"],"methods":["GET"]`
+		if reads > 1 {
+			controls += `,"batchProfile":"graph-v1"`
+		}
+	}
+	if size == 3<<20 || step != nil {
 		controls += `,"maxOutputBytes":4194304`
 	}
-	if os.Getenv("GATEWAY_CAPACITY_COLD") != "1" {
+	if reuse {
 		controls += `,"reuseConnections":true`
 	}
-	bindingText := httpLive(`,"endpoint":"` + provider.URL + `","paths":["/read"],"bearer":"KEY"` + controls)
+	bindingText := httpLive(`,"endpoint":"` + provider.URL + `","bearer":"KEY"` + target + controls)
 	catalog := catalogWith(t, map[string]string{"p": bindingText})
-	platform := platformJSONFor(t, "records", "p@"+digestOf(bindingText), "engine-docs", "", "live")
-	cfg, sources, err := load(t, atVersion(t, "61", catalog, `,"adapters":"`+abs(t, filepath.Dir(adapter))+`"`, platform))
+	ref := "p@" + digestOf(bindingText)
+	var platform string
+	credential := []byte(`{"KEY":"fixture"}`)
+	if step != nil {
+		platform, credential = step.platform(t, ref)
+	} else {
+		platform = platformJSONFor(t, "records", ref, "engine-docs", "", "live")
+	}
+	cfg, sources, err := load(t, atVersion(t, version, catalog, `,"adapters":"`+abs(t, filepath.Dir(adapter))+`"`, platform))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +148,7 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 	}
 	spec.argv = append(spec.argv, "--ca-file="+ca)
 	sources["records/live"] = spec
-	if err := os.WriteFile(cfg.platforms[0].credentials["live"], []byte(`{"KEY":"fixture"}`), 0600); err != nil {
+	if err := os.WriteFile(cfg.platforms[0].credentials["live"], credential, 0600); err != nil {
 		t.Fatal(err)
 	}
 	issuer := newIssuer(t)
@@ -144,7 +177,7 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 	client := server.Client()
 	client.Timeout = 45 * time.Second
 	acquire := func(session int) (time.Duration, error) {
-		body := fmt.Sprintf(`{"session":"probe-%d","source":"records/live","arguments":{"path":"/read","body":{}}}`, session)
+		body := fmt.Sprintf(`{"session":"probe-%d","source":"records/live","arguments":%s}`, session, arguments)
 		start := time.Now()
 		req, err := http.NewRequest("POST", server.URL+"/acquire", strings.NewReader(body))
 		if err != nil {
@@ -167,10 +200,31 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 		}
 		var out struct {
 			Receipt map[string]any
-			Result  struct{ Body struct{ V string } }
+			Result  struct {
+				Body      struct{ V string }
+				Responses []struct {
+					ID     string
+					Status json.Number
+					Body   struct{ V string }
+				}
+			}
 		}
-		if err := json.Unmarshal(data, &out); err != nil || out.Receipt["signature"] == nil || len(out.Result.Body.V) != size-8 {
+		if err := json.Unmarshal(data, &out); err != nil || out.Receipt["signature"] == nil {
 			return 0, fmt.Errorf("invalid answer or missing signature: %v", err)
+		}
+		if reads == 1 {
+			if len(out.Result.Body.V) != size-8 {
+				return 0, fmt.Errorf("wrong answer length")
+			}
+		} else {
+			if len(out.Result.Responses) != reads {
+				return 0, fmt.Errorf("wrong inner answer count")
+			}
+			for i, inner := range out.Result.Responses {
+				if inner.ID != fmt.Sprint(i+1) || inner.Status != "200" || len(inner.Body.V) != size-8 {
+					return 0, fmt.Errorf("wrong inner answer at %d", i)
+				}
+			}
 		}
 		return elapsed, nil
 	}
@@ -190,8 +244,10 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 	defer func() { stagedSync = nil }()
 	counts := make([]int, sessions)
 	for i := range sessions {
-		if _, err := acquire(i); err != nil {
+		if latency, err := acquire(i); err != nil {
 			t.Fatal(err)
+		} else if step != nil && i == 0 {
+			t.Logf("phase=cold elapsed_ms=%.2f", float64(latency)/1e6)
 		}
 		counts[i]++
 	}
@@ -239,6 +295,18 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 		if t.Failed() {
 			t.FailNow()
 		}
+		if step != nil {
+			// A successful response alone does not establish reuse. A single
+			// session has at most 32 workers and no competing partitions here.
+			opened := connections.Load() - before
+			if !reuse && opened != int64(len(times)) {
+				t.Fatalf("one-shot mode opened %d connections for %d calls", opened, len(times))
+			}
+			if reuse && runtime.GOOS == "linux" && sessions == 1 && opened >= int64(len(times)) {
+				t.Fatalf("no transport reuse: %d connections for %d calls", opened, len(times))
+			}
+			t.Logf("phase=%s useful_reads_per_second=%.2f", phase, float64(len(times)*reads)/elapsed.Seconds())
+		}
 		t.Logf("phase=%s staged_syncs=%d staged_sync_ms_per_read=%.3f", phase, syncCalls.Load()-baselineCalls, float64(syncNanos.Load()-baselineTime)/1e6/float64(len(times)))
 		slices.Sort(times)
 		pct := func(p int) float64 { return float64(times[(len(times)*p-1)/100]) / 1e6 }
@@ -249,6 +317,19 @@ func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, 
 	} else {
 		run("warmup", 10*time.Second, 1)
 		run("measure", time.Minute, 1)
+	}
+	if step != nil {
+		if step.exchanges.Load() != 1 {
+			t.Fatal("expected one shared provider token before refresh")
+		}
+		svc.tokens.dropSources(map[string]bool{"records/live": true})
+		before := connections.Load()
+		latency, err := acquire(0)
+		if err != nil || step.exchanges.Load() != 2 || connections.Load() != before+1 {
+			t.Fatalf("refresh did not establish a new authenticated connection: %v", err)
+		}
+		counts[0]++
+		t.Logf("phase=refresh elapsed_ms=%.2f", float64(latency)/1e6)
 	}
 	for i, n := range counts {
 		session := fmt.Sprintf("probe-%d", i)

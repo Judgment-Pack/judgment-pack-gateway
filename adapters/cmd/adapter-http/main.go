@@ -76,6 +76,7 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 	alnumIDCase := fs.String("alnum-id-case", "", "mixed has a path's {alnumId} segment admit upper-case letters too, case preserved (ADR-0045, Amendment A2); without it {alnumId} is lowercase letters and digits alone")
 	methods := fs.String("methods", "POST", "the methods a request may name, comma-separated: GET, POST")
 	reportLimit := fs.Bool("report-output-limit", false, "exit 12 on oversized answers and envelopes")
+	batchProfile := fs.String("batch-profile", "", "opt in to graph-v1 independent read batching")
 	maxOutput := fs.Int64("max-output", 1<<20, "bound on the envelope in bytes; keep it at or below the gateway's --source-max-output")
 	timeout := fs.Duration("timeout", 20*time.Second, "time allowed for the request. The gateway's source timeout (thirty seconds by default, or the --source-timeout given that source) starts before the adapter does, so keep this under it, with further margin for that start and for the adapter's report: the margin is what a request reaching this deadline needs to be reported rather than killed")
 	caFile := fs.String("ca-file", "", "PEM file of the only roots trusted for the endpoint, instead of the system's")
@@ -104,7 +105,7 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 		return 2
 	}
 	if fs.NArg() != 0 || *endpoint == "" || *paths == "" {
-		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--ca-file FILE] [--max-output BYTES] [--report-output-limit] [--response-header NAME]... [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-seal-scope SCOPE] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only] | --identity-token-audience AUDIENCE [--token-only]]")
+		fmt.Fprintln(stderr, "usage: adapter-http --endpoint URL --paths /A,/B [--alnum-id-case mixed] [--check [--check-path /P]] [--credentials FILE (--bearer MEMBER | --credential-header NAME=MEMBER)] [--header NAME=VALUE]... [--methods GET,POST] [--batch-profile graph-v1] [--ca-file FILE] [--max-output BYTES] [--report-output-limit] [--response-header NAME]... [--timeout D] [--error-code-at A.B (--expired-codes S:C,... | --access-codes C,...)...] [--token-endpoint URL --client-id ID (--assertion-key MEMBER [--assertion-alg RS256|PS256] [--assertion-x5t T | --assertion-x5t-s256 T] | --federated-token-file FILE [--federated-token-dir DIR] | --federated-token-metadata-audience AUDIENCE) [--token-scope S] [--token-seal-scope SCOPE] [--token-only] | --token-endpoint URL --signed-by-service-account SA --token-subject S --token-scope S [--token-scope-rule readonly] [--token-only] | --identity-token-audience AUDIENCE [--token-only]]")
 		return 2
 	}
 	if *checkPath != "" && !*check {
@@ -124,7 +125,7 @@ func runOnce(args []string, stdin io.Reader, stdout, stderr io.Writer, conn *htt
 		fmt.Fprintln(stderr, "adapter-http: --alnum-id-case is mixed")
 		return 2
 	}
-	cfg := httpsource.Config{Connection: conn,
+	cfg := httpsource.Config{Connection: conn, BatchProfile: *batchProfile,
 		MixedCaseIDs: *alnumIDCase == "mixed",
 		Endpoint:     *endpoint, Credentials: *credentials, Bearer: *bearer, CredentialHeader: *credentialHeader,
 		Headers: headers, Paths: split(*paths), Methods: split(*methods), MaxOutput: *maxOutput, CAFile: *caFile,
