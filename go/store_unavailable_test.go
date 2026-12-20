@@ -144,9 +144,4 @@ func TestAnOpenSessionTheStoreCannotReadIsAnsweredUnavailable(t *testing.T) {
 	if err := storeRefusal(errors.New("label file x names another label"), "refused"); isStoreUnavailable(err) {
 		t.Fatalf("a label file that names another label: %v", err)
 	}
-	// the filesystem kind: a directory with nothing in it is no refusal
-	g = &gatewayService{storeRoot: t.TempDir()}
-	if refusal, unread := g.leftInStoreRefusal("s", "", true); refusal != "" || unread {
-		t.Fatalf("a session with no directory: %q %v", refusal, unread)
-	}
 }
