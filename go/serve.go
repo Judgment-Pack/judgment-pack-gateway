@@ -3168,6 +3168,16 @@ func (g *gatewayService) routes() http.Handler {
 			sendRefusal(w, http.StatusServiceUnavailable, code, map[string]any{"error": err.Error()})
 			return
 		}
+		// A store that could not be read or written for a reason that is not
+		// the caller's (store_unavailable.go): 503 with Retry-After, the
+		// refusal's own sentence, and a code of its own. Nothing was taken
+		// for empty or unused, and nothing ran; the call sent again is the
+		// remedy, which 400 would tell a client not to try.
+		if isStoreUnavailable(err) {
+			w.Header().Set("Retry-After", strconv.Itoa(storeUnavailableRetryAfter))
+			sendRefusal(w, http.StatusServiceUnavailable, codeStoreUnavailable, map[string]any{"error": err.Error(), "code": storeUnavailableCode})
+			return
+		}
 		if errors.Is(err, errHTTPOutputLimit) {
 			sendRefusal(w, http.StatusBadRequest, codeSourceFailed, map[string]any{"error": err.Error(), "code": codeSourceFailed, "reason": "source_output_too_large"})
 			return

@@ -520,7 +520,7 @@ func labelFilesOf(keeper labelKeeper, scope string, sessions []string) ([]string
 func (g *gatewayService) labelledSession(label, scope string) (string, bool, error) {
 	id, err := g.labels.labelSession(scope, label)
 	if err != nil {
-		return "", false, fmt.Errorf(refusalLabelUnread, label)
+		return "", false, storeRefusal(err, fmt.Sprintf(refusalLabelUnread, label))
 	}
 	if id != "" {
 		return id, false, nil
@@ -528,7 +528,7 @@ func (g *gatewayService) labelledSession(label, scope string) (string, bool, err
 	if g.nonceLabels && nonceLabelPattern.MatchString(label) {
 		taken, err := g.nonceTaken(label)
 		if err != nil {
-			return "", false, fmt.Errorf(refusalLabelUnread, label)
+			return "", false, storeRefusal(err, fmt.Sprintf(refusalLabelUnread, label))
 		}
 		if taken {
 			return "", false, nonceRefusal(label)
@@ -546,7 +546,7 @@ func (g *gatewayService) labelledSession(label, scope string) (string, bool, err
 		}
 		taken, err := g.sessionTaken(scope, fresh)
 		if err != nil {
-			return "", false, fmt.Errorf(refusalLabelUnread, label)
+			return "", false, storeRefusal(err, fmt.Sprintf(refusalLabelUnread, label))
 		}
 		if taken {
 			continue
@@ -566,7 +566,7 @@ func (g *gatewayService) recordMinted(label, scope, id string) (string, error) {
 		return "", nonceRefusal(label)
 	}
 	if err != nil {
-		return "", fmt.Errorf(refusalLabelUnstored, label)
+		return "", storeRefusal(err, fmt.Sprintf(refusalLabelUnstored, label))
 	}
 	return recorded, nil
 }
@@ -654,7 +654,7 @@ func (g *gatewayService) sealLabelled(label, named string, asked requestedScope,
 	}
 	id, err := g.labels.labelSession(scope, label)
 	if err != nil {
-		return nil, fmt.Errorf(refusalLabelUnread, label)
+		return nil, storeRefusal(err, fmt.Sprintf(refusalLabelUnread, label))
 	}
 	if id == "" {
 		return nil, noSuch
@@ -725,8 +725,10 @@ func (g *gatewayService) unlabelledOpen() ([]string, error) {
 		if labelled[s] {
 			continue
 		}
-		if g.kind == nil && g.leftInStoreRefusal(s, "", false) == "" {
-			continue
+		if g.kind == nil {
+			if refusal, _ := g.leftInStoreRefusal(s, "", false); refusal == "" {
+				continue
+			}
 		}
 		open = append(open, s)
 	}

@@ -322,6 +322,13 @@ type pgConn struct {
 	// version is server_version_num as the server answers it to a query
 	// on this connection (pgConn.serverVersion); 0 until it is read
 	version int
+	// idleSince is when the pool took the connection back (pgPool.release),
+	// and idleHanded is whether the pool handed it out from its idle list
+	// (pgPool.acquire) rather than connected it for the operation: the
+	// operation's first statement on one that was idle is the one a dead
+	// connection fails (pgKind.transact)
+	idleSince  time.Time
+	idleHanded bool
 }
 
 // pgDial opens the TCP connection; a test replaces it.

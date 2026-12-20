@@ -3869,7 +3869,7 @@ code where the signer's answer carries one, and `signer_refused` otherwise.
 its code of the table: every refusal of `/acquire`, `/act` and `/seal` (a throttled source's
 `source_throttled`, the 401's `unauthenticated`, the scope refusal's `scope_refused`, an unknown
 source's `unknown_source` among them), the limiter's 500 (`limit_uncounted`), the waiting answer
-(`not_serving`), the front's transport refusals and its tool results with `isError`. The front
+(`not_serving`), the store's unavailability (`store_unavailable`, 503, always with its `code`), the front's transport refusals and its tool results with `isError`. The front
 relays the signer's code in a tool result. A code an answer already carried keeps its string; a
 JSON-RPC error keeps its bytes, its `code` the JSON-RPC number. Two distinctions are the line's
 alone: a request for a source the caller does not reach, or a scope identifier no platform is
@@ -3913,6 +3913,7 @@ version 56 every answer is the bytes it was.
 | `dpop_nonce_required` | signer | the source's server asks for a DPoP nonce |
 | `source_failed` | signer | the source failed, timed out or answered out of bounds |
 | `receipt_not_forwarded` | signer | the receipt sink did not acknowledge |
+| `store_unavailable` | signer | the store could not be read or written for a reason that is not the caller's, before anything ran (503, `Retry-After`) |
 | `descriptor-snapshot-not-served` | both | a descriptor snapshot not served |
 | `origin_refused` | front | an Origin not admitted |
 | `protocol_version_refused` | front | an `MCP-Protocol-Version` the front does not speak |

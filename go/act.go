@@ -35,6 +35,17 @@ type actRefusal struct {
 
 func (r actRefusal) Error() string { return r.step + ": " + r.reason }
 
+// sessionStepRefusal is err, a failure of the session step's label reads and
+// records, as the ladder answers it: the step's refusal, but for a store that
+// could not be read or written for a reason that is not the caller's, which
+// stays what it is and is answered 503 (store_unavailable.go).
+func sessionStepRefusal(err error) error {
+	if isStoreUnavailable(err) {
+		return err
+	}
+	return actRefusal{"session", err.Error()}
+}
+
 // act performs one write for an authenticated requester, or refuses it.
 func (g *gatewayService) act(sessionRaw, platformRaw, toolRaw, argumentsRaw, decisionRaw, citesRaw json.RawMessage, who *caller, actionKeyRaw ...json.RawMessage) (map[string]any, error) {
 	var members actionKeyMembers
@@ -93,7 +104,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	if g.labels != nil {
 		id, minted, err := g.labelledSession(sessionID, asked.value)
 		if err != nil {
-			return nil, actRefusal{"session", err.Error()}
+			return nil, sessionStepRefusal(err)
 		}
 		label, sessionID, labelMinted = sessionID, id, minted
 	}
@@ -520,6 +531,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 				// label minted for it is recorded before the read-back runs
 				if labelMinted {
 					if sessionID, err = g.recordMinted(label, asked.value, sessionID); err != nil {
+						// an earlier call of this key ran: never the answer
+						// that says nothing did (store_unavailable.go)
 						return nil, actRefusal{"session", err.Error()}
 					}
 				}
@@ -685,7 +698,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		recorded, err := g.recordMinted(label, asked.value, sessionID)
 		if err != nil {
 			g.abandonUnminted(sessionID)
-			return nil, actRefusal{"session", err.Error()}
+			return nil, sessionStepRefusal(err)
 		}
 		if recorded != sessionID {
 			g.abandonUnminted(sessionID)
