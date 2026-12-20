@@ -531,7 +531,9 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 				// label minted for it is recorded before the read-back runs
 				if labelMinted {
 					if sessionID, err = g.recordMinted(label, asked.value, sessionID); err != nil {
-						return nil, sessionStepRefusal(err)
+						// an earlier call of this key ran: never the answer
+						// that says nothing did (store_unavailable.go)
+						return nil, actRefusal{"session", err.Error()}
 					}
 				}
 				return g.reconcileAction(sources, sessionID, platform, spec.scope, arguments, who, key, recovery, prior.response, true)

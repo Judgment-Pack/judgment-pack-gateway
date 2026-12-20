@@ -141,7 +141,7 @@ func (g *gatewayService) leftInStore(sessionID, scope string, acquiring bool) er
 	case refusal == "":
 		return nil
 	case unread:
-		// the store could not be read: the store's fault, not the caller's
+		// the database failed or its connection did (storeFaulted)
 		return storeUnavailable{errors.New(refusal)}
 	}
 	return badRequest{errors.New(refusal)}
@@ -161,7 +161,7 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 		claim, holder, err = g.claimer.seriesHolding(sessionID)
 	}
 	switch {
-	case err != nil && faultOf(err) != faultRefused:
+	case storeFaulted(err):
 		return storeUnavailable{fmt.Errorf(refusalUnread, sessionID)}
 	case err != nil:
 		return badRequest{fmt.Errorf(refusalUnread, sessionID)}
@@ -176,14 +176,13 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 }
 
 // leftInStoreRefusal is leftInStore's refusal as a sentence, "" for none, and
-// whether it is that the store could not be read (refusalUnread), which is
-// the store's fault; every other refusal is the session's state, answered as
-// the caller's. A store's refusal of the session's name (faultRefused) is the
-// caller's.
+// whether it is that the database or its connection failed (storeFaulted);
+// every other refusal, a store's refusal of the session's name among them,
+// is answered as it was.
 func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring bool) (string, bool) {
 	refused := func(why string) (string, bool) { return fmt.Sprintf(why, sessionID), false }
 	unread := func(err error) (string, bool) {
-		return fmt.Sprintf(refusalUnread, sessionID), faultOf(err) != faultRefused
+		return fmt.Sprintf(refusalUnread, sessionID), storeFaulted(err)
 	}
 	if g.keeper != nil {
 		held, ofScope, receipts, err := g.keeper.seriesHeld(sessionID, scope)

@@ -51,7 +51,7 @@ func postFull(t *testing.T, server *httptest.Server, path, body, token string) (
 // session is still no such session.
 func TestAStoreThatCannotReadALabelIsAnsweredUnavailable(t *testing.T) {
 	g, server, _ := labelledStore(t)
-	readFailure := storeFailure(faultUnreadable, "label", errors.New("the database connection failed: the server closed the connection"))
+	readFailure := storeFailure(faultUnreadable, "label", &pgTransportError{"the server closed the connection"})
 	g.labels = failingLabels{g.labels, readFailure}
 	for _, route := range []struct{ path, body string }{
 		{"/acquire", `{"session":"nightly","source":"a","scope":"` + testScope + `","arguments":{"q":"x"}}`},
@@ -84,7 +84,7 @@ func TestAStoreThatCannotReadALabelIsAnsweredUnavailable(t *testing.T) {
 // one of them.
 func TestAStoreThatCannotReadALabelIsAnsweredUnavailableOnAct(t *testing.T) {
 	h := actScopeSetup(t)
-	h.g.labels = failingLabels{fsLabels{root: h.g.storeRoot}, storeFailure(faultUnreadable, "label", errors.New("the database connection failed: the server closed the connection"))}
+	h.g.labels = failingLabels{fsLabels{root: h.g.storeRoot}, storeFailure(faultUnreadable, "label", &pgTransportError{"the server closed the connection"})}
 	body := h.dryRunBody("act-b", "tickets-b", scopeB, strings.Repeat("a", 64), h.decisionB, h.cite("b-read", h.scopedSig), "")
 	status, header, out := postFull(t, h.server, "/act", body, h.tokenB)
 	if status != http.StatusServiceUnavailable || out["code"] != codeStoreUnavailable || header.Get("Retry-After") != "1" || out["refusedAt"] != nil {
@@ -122,7 +122,7 @@ func (f failingKeeper) seriesHeld(name, scope string) (bool, bool, bool, error) 
 // caller's, and stays a bad request.
 func TestAnOpenSessionTheStoreCannotReadIsAnsweredUnavailable(t *testing.T) {
 	for _, acquiring := range []bool{true, false} {
-		g := &gatewayService{claimer: failingClaims{err: storeFailure(faultUnreadable, "series", errors.New("the database connection failed: the server closed the connection"))}}
+		g := &gatewayService{claimer: failingClaims{err: storeFailure(faultUnreadable, "series", &pgTransportError{"the server closed the connection"})}}
 		err := g.leftInStore("s", "", acquiring)
 		if !isStoreUnavailable(err) || !strings.Contains(err.Error(), "could not be read in the store, so whether another process left receipts in it is not known") {
 			t.Fatalf("acquiring %v: a series the store cannot read: %v", acquiring, err)
@@ -134,7 +134,7 @@ func TestAnOpenSessionTheStoreCannotReadIsAnsweredUnavailable(t *testing.T) {
 		}
 	}
 	// the kind that keeps each scope's rows apart, with no claim
-	g := &gatewayService{keeper: failingKeeper{err: storeFailure(faultUnreadable, "series", errors.New("the database connection failed: the server closed the connection"))}}
+	g := &gatewayService{keeper: failingKeeper{err: storeFailure(faultUnreadable, "series", &pgTransportError{"the server closed the connection"})}}
 	if err := g.leftInStore("s", "", true); !isStoreUnavailable(err) || !strings.Contains(err.Error(), "could not be read in the store") {
 		t.Fatalf("a series the keeper cannot read: %v", err)
 	}
@@ -143,8 +143,21 @@ func TestAnOpenSessionTheStoreCannotReadIsAnsweredUnavailable(t *testing.T) {
 	if err := g.leftInStore("s", "", true); isStoreUnavailable(err) || !errors.As(err, &caller) {
 		t.Fatalf("a keeper's refusal of the name: %v", err)
 	}
-	// the filesystem kind: a session path that cannot be looked at is the
-	// store's fault; a directory with nothing in it is no refusal
+	// a statement the database answered with an error is the store's too
+	g = &gatewayService{keeper: failingKeeper{err: storeFailure(faultUnreadable, "series", &pgError{})}}
+	if err := g.leftInStore("s", "", true); !isStoreUnavailable(err) {
+		t.Fatalf("a series the database refused to read: %v", err)
+	}
+	// a state the same call meets again (a row that does not read, a file
+	// that names another label) is answered as it was, never "send it again"
+	g = &gatewayService{keeper: failingKeeper{err: storeFailure(faultUnreadable, "series", errors.New("store: a row does not read as one of this gateway's"))}}
+	if err := g.leftInStore("s", "", true); isStoreUnavailable(err) || !errors.As(err, &caller) {
+		t.Fatalf("a series that does not read: %v", err)
+	}
+	if err := storeRefusal(errors.New("label file x names another label"), "refused"); isStoreUnavailable(err) {
+		t.Fatalf("a label file that names another label: %v", err)
+	}
+	// the filesystem kind: a directory with nothing in it is no refusal
 	g = &gatewayService{storeRoot: t.TempDir()}
 	if refusal, unread := g.leftInStoreRefusal("s", "", true); refusal != "" || unread {
 		t.Fatalf("a session with no directory: %q %v", refusal, unread)

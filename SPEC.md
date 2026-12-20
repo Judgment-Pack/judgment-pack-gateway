@@ -3222,9 +3222,9 @@ status:
   `Retry-After`: the closure ends when its operator reopens admission, which the gateway does
   not know in advance.
 - **`503`** with `code` `store_unavailable`, `Retry-After: 1` and the refusal's own sentence,
-  when the store could not be read or written for a reason that is not the caller's before
-  anything ran: a session's label that it would not read or record, or a session it would not
-  read. Nothing was taken for empty or unused, and no source ran, so the call sent again is the
+  when the connection to the database failed, or the database answered with an error, before
+  the call ran anything: reading or recording a session's label, or reading a session. A
+  stored state the same call would meet again keeps the status and code it had. Nothing was taken for empty or unused, and no source ran, so the call sent again is the
   remedy. A refusal of what the caller sent keeps its status and code.
 
 A gateway whose configuration names a receipt sink (§6a) has one more answer. It is **`503`**
