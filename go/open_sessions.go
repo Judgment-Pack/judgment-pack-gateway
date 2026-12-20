@@ -136,10 +136,15 @@ func (g *gatewayService) leftInStore(sessionID, scope string, acquiring bool) er
 	if g.claimer != nil {
 		return g.heldInStore(sessionID, scope, acquiring)
 	}
-	if refusal := g.leftInStoreRefusal(sessionID, scope, acquiring); refusal != "" {
-		return badRequest{errors.New(refusal)}
+	refusal, unread := g.leftInStoreRefusal(sessionID, scope, acquiring)
+	switch {
+	case refusal == "":
+		return nil
+	case unread:
+		// the store could not be read: the store's fault, not the caller's
+		return storeUnavailable{errors.New(refusal)}
 	}
-	return nil
+	return badRequest{errors.New(refusal)}
 }
 
 // heldInStore is leftInStore where instances serve one database beside one
@@ -156,6 +161,8 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 		claim, holder, err = g.claimer.seriesHolding(sessionID)
 	}
 	switch {
+	case err != nil && faultOf(err) != faultRefused:
+		return storeUnavailable{fmt.Errorf(refusalUnread, sessionID)}
 	case err != nil:
 		return badRequest{fmt.Errorf(refusalUnread, sessionID)}
 	case claim == seriesOfOtherScope:
@@ -168,48 +175,56 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 	return nil
 }
 
-func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring bool) string {
-	refused := func(why string) string { return fmt.Sprintf(why, sessionID) }
+// leftInStoreRefusal is leftInStore's refusal as a sentence, "" for none, and
+// whether it is that the store could not be read (refusalUnread), which is
+// the store's fault; every other refusal is the session's state, answered as
+// the caller's. A store's refusal of the session's name (faultRefused) is the
+// caller's.
+func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring bool) (string, bool) {
+	refused := func(why string) (string, bool) { return fmt.Sprintf(why, sessionID), false }
+	unread := func(err error) (string, bool) {
+		return fmt.Sprintf(refusalUnread, sessionID), faultOf(err) != faultRefused
+	}
 	if g.keeper != nil {
 		held, ofScope, receipts, err := g.keeper.seriesHeld(sessionID, scope)
 		switch {
 		case err != nil:
-			return refused(refusalUnread)
+			return unread(err)
 		case !held:
-			return ""
+			return "", false
 		case acquiring && !ofScope:
 			return refused(refusalOtherScope)
 		case receipts:
 			return refused(refusalLeftOpen)
 		}
-		return ""
+		return "", false
 	}
 	if g.kind != nil {
 		// the kind's series, through the contract: no series is no receipt
 		entries, err := g.store.receipts.listEntries(sessionID)
 		switch {
 		case faultOf(err) == faultAbsent:
-			return ""
+			return "", false
 		case err != nil:
-			return refused(refusalUnread)
+			return unread(err)
 		case len(entries) > 0:
 			return refused(g.leftOpenRefusal(sessionID, scope, acquiring))
 		}
-		return ""
+		return "", false
 	}
 	path := filepath.Join(g.storeRoot, "receipts", sessionID)
 	entry, err := os.Lstat(path)
 	switch {
 	case err != nil && absent(err):
-		return ""
+		return "", false
 	case err != nil:
-		return refused(refusalUnread)
+		return unread(err)
 	case !entry.IsDir():
 		return refused(refusalNotADir)
 	}
 	dir, err := os.Open(path)
 	if err != nil {
-		return refused(refusalUnread)
+		return unread(err)
 	}
 	defer dir.Close()
 	for {
@@ -220,10 +235,10 @@ func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring b
 			}
 		}
 		if err == io.EOF {
-			return ""
+			return "", false
 		}
 		if err != nil {
-			return refused(refusalUnread)
+			return unread(err)
 		}
 	}
 }

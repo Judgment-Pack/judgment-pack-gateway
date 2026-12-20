@@ -74,9 +74,12 @@ type pgOptions struct {
 type pgPool struct {
 	dsn   pgDSN
 	slots chan struct{}
-	mu    sync.Mutex
-	idle  []*pgConn
-	done  bool
+	// now is the clock the idle bound is read by (the kind's); time.Now
+	// where a test opens a pool without one
+	now  func() time.Time
+	mu   sync.Mutex
+	idle []*pgConn
+	done bool
 	// recorded is the scope identifiers the kind over this pool has
 	// recorded in gateway.scope_identifiers, shared by its every view
 	// (pgKind.recordScopeRows)
@@ -115,6 +118,26 @@ func newPgPool(dsn pgDSN, size int) *pgPool {
 
 var errPgClosed = &pgTransportError{"the store is closed"}
 
+// pgIdleBound is how long a connection may sit idle in the pool before it
+// is closed instead of handed out. A proxy, an address translation or a
+// firewall between the gateway and the database may end a connection that
+// carried nothing for about a minute without either end being told, and the
+// keepalive (pgKeepAlive) only finds that out when something is sent; a
+// connection that is not handed out after this long is not asked to carry a
+// transaction it may not be there to carry.
+const pgIdleBound = 60 * time.Second
+
+func (p *pgPool) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// acquire hands out a connection by deadline: an idle one that has not sat
+// idle past pgIdleBound, marked idleHanded, or a fresh one. A connection
+// past the bound is closed here, and so is every one idle longer than it,
+// since the idle list is in the order of release.
 func (p *pgPool) acquire(deadline time.Time) (*pgConn, error) {
 	wait := time.NewTimer(time.Until(deadline))
 	defer wait.Stop()
@@ -129,19 +152,47 @@ func (p *pgPool) acquire(deadline time.Time) (*pgConn, error) {
 		<-p.slots
 		return nil, errPgClosed
 	}
-	if n := len(p.idle); n > 0 {
+	var stale []*pgConn
+	var handed *pgConn
+	now := p.clock()
+	for n := len(p.idle); n > 0 && handed == nil; n = len(p.idle) {
 		c := p.idle[n-1]
 		p.idle = p.idle[:n-1]
-		p.mu.Unlock()
-		return c, nil
+		if now.Sub(c.idleSince) > pgIdleBound {
+			// everything below it was released before it
+			stale = append(append(stale, c), p.idle...)
+			p.idle = nil
+			break
+		}
+		c.idleHanded = true
+		handed = c
 	}
 	p.mu.Unlock()
+	for _, c := range stale {
+		c.close()
+	}
+	if handed != nil {
+		return handed, nil
+	}
 	c, err := pgConnect(p.dsn, deadline)
 	if err != nil {
 		<-p.slots
 		return nil, err
 	}
 	return c, nil
+}
+
+// replace closes c, a connection acquire handed out, and puts a fresh one
+// in its place by deadline, keeping the slot c held. On a failure the slot
+// is given back and no connection is returned.
+func (p *pgPool) replace(c *pgConn, deadline time.Time) (*pgConn, error) {
+	c.close()
+	fresh, err := pgConnect(p.dsn, deadline)
+	if err != nil {
+		<-p.slots
+		return nil, err
+	}
+	return fresh, nil
 }
 
 func (p *pgPool) release(c *pgConn) {
@@ -156,6 +207,7 @@ func (p *pgPool) release(c *pgConn) {
 		c.close()
 		return
 	}
+	c.idleSince, c.idleHanded = p.clock(), false
 	p.idle = append(p.idle, c)
 	p.mu.Unlock()
 }
@@ -252,7 +304,9 @@ func openPgKind(o pgOptions) (*pgKind, error) {
 	if o.clock == nil {
 		o.clock = time.Now
 	}
-	k := &pgKind{pool: newPgPool(o.dsn, o.connections), row: pgNoScope, operation: o.operation, clock: o.clock, idle: pgIdleInTransaction}
+	pool := newPgPool(o.dsn, o.connections)
+	pool.now = o.clock
+	k := &pgKind{pool: pool, row: pgNoScope, operation: o.operation, clock: o.clock, idle: pgIdleInTransaction}
 	if err := k.holdsItsConditions(pgShippedMigrations()); err != nil {
 		k.close()
 		return nil, err
@@ -324,14 +378,47 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // for that transaction alone, and commits it. A failure fn returns rolls it
 // back; a commit the server answered other than COMMIT is a failure; a
 // commit whose answer never came is pgCommitUnknown.
+//
+// A connection the pool handed out from its idle list may have been ended
+// by the server or by something between, with nothing to tell the client
+// until it sends. Where the transaction's first statement, its BEGIN, fails
+// as the connection's failure on such a connection, nothing was begun and
+// nothing of fn was sent, so the transaction is tried once more on a
+// connection opened for it, within the same deadline. Nothing else is tried
+// again: not a failure of any later statement, not a commit, not a
+// connection the pool opened for this operation.
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
 	deadline := time.Now().Add(k.operation)
 	c, err := k.pool.acquire(deadline)
 	if err != nil {
 		return err
 	}
-	defer k.pool.release(c)
-	return k.transactOn(c, deadline, mode, fn)
+	defer func() {
+		if c != nil {
+			k.pool.release(c)
+		}
+	}()
+	err = k.begin(c, deadline, mode)
+	if err != nil && c.idleHanded && isTransportFailure(err) && time.Now().Before(deadline) {
+		var fresh *pgConn
+		if fresh, err = k.pool.replace(c, deadline); err != nil {
+			c = nil
+			return err
+		}
+		c = fresh
+		err = k.begin(c, deadline, mode)
+	}
+	if err != nil {
+		return err
+	}
+	return k.runBegun(c, mode, fn)
+}
+
+// isTransportFailure is whether err is a failure of the connection itself
+// (pgTransportError).
+func isTransportFailure(err error) bool {
+	var transport *pgTransportError
+	return errors.As(err, &transport)
 }
 
 // pgSettings are every transaction's settings: its scope, its search path,
@@ -441,10 +528,23 @@ func (k *pgKind) settings(c *pgConn) error {
 	return err
 }
 
-// transactOn is transact on c, a connection the caller holds, by deadline.
-// A write transaction of a kind that holds the start lease holds the lease
-// last, after fn's statements and just before the commit (holdFence).
+// transactOn is transact on c, a connection the caller holds, by deadline,
+// and never tried again on another: a caller's own connection is its own
+// (a held lock, a long cursor, a rate's connection), and what it did before
+// is not this function's to repeat. A write transaction of a kind that holds
+// the start lease holds the lease last, after fn's statements and just
+// before the commit (holdFence).
 func (k *pgKind) transactOn(c *pgConn, deadline time.Time, mode pgMode, fn func(pgTx) error) error {
+	if err := k.begin(c, deadline, mode); err != nil {
+		return err
+	}
+	return k.runBegun(c, mode, fn)
+}
+
+// begin sets c's deadline and sends the transaction's BEGIN, its first
+// statement. A failure of either marks c broken; nothing else has been sent
+// on c for the transaction when it fails.
+func (k *pgKind) begin(c *pgConn, deadline time.Time, mode pgMode) error {
 	if mode.write && k.heldToRecord && !k.pool.recorded.holds(k.row) {
 		return errScopeNotRecorded
 	}
@@ -452,6 +552,15 @@ func (k *pgKind) transactOn(c *pgConn, deadline time.Time, mode pgMode, fn func(
 		c.broken = true
 		return pgTransport(err)
 	}
+	if _, err := c.exec(mode.begin()); err != nil {
+		c.broken = true
+		return err
+	}
+	return nil
+}
+
+// runBegun is the rest of transactOn, on a connection that has begun.
+func (k *pgKind) runBegun(c *pgConn, mode pgMode, fn func(pgTx) error) error {
 	defer func() {
 		if !c.broken {
 			if c.conn.SetDeadline(time.Time{}) != nil {
@@ -459,10 +568,6 @@ func (k *pgKind) transactOn(c *pgConn, deadline time.Time, mode pgMode, fn func(
 			}
 		}
 	}()
-	if _, err := c.exec(mode.begin()); err != nil {
-		c.broken = true
-		return err
-	}
 	if err := k.settings(c); err != nil {
 		k.rollback(c)
 		return err

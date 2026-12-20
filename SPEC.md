@@ -3221,6 +3221,11 @@ status:
   the gateway's admission is closed (`docs/design/mcp-server.md`, "Rotation"). It carries no
   `Retry-After`: the closure ends when its operator reopens admission, which the gateway does
   not know in advance.
+- **`503`** with `code` `store_unavailable`, `Retry-After: 1` and the refusal's own sentence,
+  when the store could not be read or written for a reason that is not the caller's before
+  anything ran: a session's label that it would not read or record, or a session it would not
+  read. Nothing was taken for empty or unused, and no source ran, so the call sent again is the
+  remedy. A refusal of what the caller sent keeps its status and code.
 
 A gateway whose configuration names a receipt sink (§6a) has one more answer. It is **`503`**
 with `code` `receipt_not_forwarded` beside the fixed sentence of §6a, and it is the one refused

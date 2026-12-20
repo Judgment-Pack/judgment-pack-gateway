@@ -64,6 +64,7 @@ const (
 	codeDPoPNonceRequired        = sourceDPoPNonceCode
 	codeSourceFailed             = "source_failed"
 	codeReceiptNotForwarded      = receiptNotForwardedCode
+	codeStoreUnavailable         = storeUnavailableCode
 	codeSnapshotNotServed        = descriptorSnapshotNotServedCode
 	codeOriginRefused            = "origin_refused"
 	codeProtocolVersionRefused   = "protocol_version_refused"
@@ -103,7 +104,7 @@ var refusalCodeTable = []string{
 	codeMethodNotAllowed, codeLimitReached, codeLimitUncounted, codeAdmissionClosed,
 	codeInstanceStopping, codeNotServing, codeSourceThrottled, codeSourceAccessRefused,
 	codeSourceReferenceExpired, codeDPoPNonceRequired, codeSourceFailed, codeReceiptNotForwarded,
-	codeSnapshotNotServed, codeOriginRefused, codeProtocolVersionRefused, codeMessageTooLarge,
+	codeStoreUnavailable, codeSnapshotNotServed, codeOriginRefused, codeProtocolVersionRefused, codeMessageTooLarge,
 	codeMessageUnreadable, codeMessageMalformed, codeTransportSessionRequired,
 	codeTransportSessionUnknown, codeNotAcceptable, codeSessionsFull, codeLifecycleRefused,
 	codeMethodNotFound, codeParamsInvalid, codeFrontFull, codeCallRateReached,

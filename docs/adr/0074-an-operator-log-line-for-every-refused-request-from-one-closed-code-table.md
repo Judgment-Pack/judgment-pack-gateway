@@ -115,6 +115,7 @@ hyphenated `descriptor-snapshot-not-served`.
 | `dpop_nonce_required` | signer | the source asked for a DPoP nonce (400) |
 | `source_failed` | signer | the source failed, did not finish in time, left its output open, exceeded the output bound or returned no canonical JSON value (400) |
 | `receipt_not_forwarded` | signer | the receipt sink did not acknowledge a receipt, an action receipt or a seal (503) |
+| `store_unavailable` | signer | the store could not be read or written for a reason that is not the caller's, so the call was refused before anything ran: a label or a session the store would not read, a label it would not record (503 with `Retry-After`); a store's refusal of what the caller sent stays the code it was |
 | `descriptor-snapshot-not-served` | both | signer: the snapshot named is not served (409). front: the call's snapshot is not held (409 tool result) |
 | `origin_refused` | front | an Origin not admitted (403) |
 | `protocol_version_refused` | front | an `MCP-Protocol-Version` other than the one the front speaks (400) |
