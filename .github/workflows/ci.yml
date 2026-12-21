@@ -259,11 +259,15 @@ jobs:
       # whole lane when a path is unmapped or the mapping, dev.json or the runner changed. A push to
       # main runs the whole lane, and only that run is what a release is held to.
       - name: Checks
+        id: checks
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           SKIP: ${{ steps.lane.outputs.skip }}
+          # The runner writes each step's whole output here; its summary shows a failed step's
+          # first lines only.
+          JPDEV_LOGDIR: ${{ runner.temp }}/check-logs
         run: |
           set -o pipefail
           if [ "$EVENT" = pull_request ]; then
@@ -273,6 +277,16 @@ jobs:
           else
             scripts/dev/check.sh --all --skip "$SKIP" | tee "${RUNNER_TEMP}/checks.log"
           fi
+      # A failed lane keeps each step's whole output, so that a test failing past the summary's
+      # first lines can be named. Nothing is kept of a lane that passed.
+      - name: Keep the steps' output of a failed lane
+        if: failure() && steps.checks.conclusion == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: check-logs-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/check-logs
+          if-no-files-found: warn
+          retention-days: 7
       # The lane's evidence, on a push to main only: every setup step passed, read from its
       # summary, with the commit's inputs, the runner and the toolchains.
       - name: Record exact CI inputs and coverage
