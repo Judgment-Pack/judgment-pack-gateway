@@ -218,11 +218,11 @@ func (j *actionJournal) holdKeyIndex(first actionKeyFirstScope) error {
 // else's request then finds the key closed or finds it taken. A sender other than
 // the actor never makes a record, so one that finds none is refused. It is not a
 // statement about the target beyond this gateway's dispatch.
-func (g *gatewayService) closedAnswer(journal *actionJournal, claim *actionClaim, first actionKeyFirstScope, indexed bool, delegated *delegatedSender) error {
+func (g *gatewayService) closedAnswer(journal keyJournal, claim actionEntry, first actionKeyFirstScope, indexed bool, delegated *delegatedSender) error {
 	if delegated != nil && delegated.kind != "actor" && !indexed {
 		return refuse(refusalActorOnly, "no evidence is retained under this key that a sender other than the run's actor can reach")
 	}
-	if err := syncActionDirectory(claim.root); err != nil {
+	if err := claim.settle(); err != nil {
 		return actRefusal{"action-key", err.Error()}
 	}
 	g.actionStepped("close-durable")

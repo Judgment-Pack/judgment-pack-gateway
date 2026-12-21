@@ -368,9 +368,10 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			use: use,
 		})
 	}
-	var claim *actionClaim
-	// namespace is the key's entry, which a single-use record's take names
+	var claim actionEntry
+	// namespace is the key's entry
 	var namespace string
+	actions := g.actions()
 	var closedKey func() error
 	attempt, begun := 0, false
 	if key != "" {
@@ -383,7 +384,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		if err != nil {
 			return nil, actRefusal{"action-key", err.Error()}
 		}
-		journal, openErr := openScopedActionJournal(g.storeRoot, spec.scope)
+		journal, openErr := actions.journal(spec.scope)
 		if openErr != nil {
 			return nil, actRefusal{"action-key", openErr.Error()}
 		}
@@ -471,9 +472,9 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			g.actionStepped("index-durable")
 		}
 		if reconcile || foreign {
-			claim, err = journal.openReservation(namespace, fingerprint, scope)
+			claim, err = journal.openEntry(namespace, fingerprint, scope)
 		} else {
-			claim, err = journal.reserveScoped(namespace, fingerprint, scope)
+			claim, err = journal.reserveEntry(namespace, fingerprint, scope)
 		}
 		if err != nil {
 			return nil, actRefusal{"action-key", err.Error()}
@@ -492,12 +493,12 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 				return refuse(refusalActorOnly, "no evidence is retained under this key that a sender other than the run's actor can reach")
 			}
 			// Its maker may have died before syncing it, and this says it is so.
-			if err := syncActionDirectory(claim.root); err != nil {
+			if err := claim.settle(); err != nil {
 				return actRefusal{"action-key", err.Error()}
 			}
 			return refuse(refusalKeyClosed, "a reconciling request closed this key, and nothing under it was or will be dispatched")
 		}
-		if !claim.fresh {
+		if !claim.made() {
 			if claim.closed() {
 				return nil, closedKey()
 			}
@@ -517,7 +518,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			}
 			// Retained evidence answers before admission: a replay, a
 			// conflict or an invalid entry opens no session of its own.
-			saved, readErr := claim.read("action.json", actionJournalResponseLimit)
+			saved, readErr := claim.answer()
 			if readErr == nil {
 				prior, err := g.readActionResponse(saved, who, key, recovery.digest(), arguments, canonicalRequest)
 				if err != nil {
@@ -618,7 +619,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			if err := use.holdAge(); err != nil {
 				return nil, err
 			}
-			if err := use.holdUnused(g.storeRoot, claim, namespace); err != nil {
+			if err := use.holdUnusedIn(actions, claim); err != nil {
 				return nil, err
 			}
 		}
@@ -749,11 +750,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		// A single-use record is taken for the key just before its dispatch
 		// marker (ADR-0085): a write refused before here takes nothing, and
 		// no marker is ever written without the take before it.
-		if err := use.take(g.storeRoot, claim, namespace); err != nil {
+		var takeRefused recordTakeRefused
+		if err = claim.claimDispatchTaking(attempt, delegationMember, credential, use); errors.As(err, &takeRefused) {
 			g.abandonUnminted(sessionID)
-			return nil, err
-		}
-		if err = claim.claimDispatchUnder(attempt, delegationMember, credential); errors.Is(err, errActionKeyClosed) {
+			return nil, takeRefused.err
+		} else if errors.Is(err, errActionKeyClosed) {
 			// A reconciling request closed the key after this one read it: nothing
 			// was sent, and nothing will be under this key.
 			g.abandonUnminted(sessionID)
@@ -955,17 +956,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		// record may outlive the receipt it cites (#352 L4). On failure the
 		// record is not written, and the dispatch marker keeps the key
 		// uncertain: a retry reads back and never sends again.
-		if err = syncActionEvidence(g.storeRoot, sessionID); err != nil {
-			return nil, err
-		}
-		raw, err := json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
+		//
 		// Whole or not at all: a partial record would refuse the key for good, and
 		// a record that is not there leaves the dispatch marker unanswered, which
 		// reads back and never sends again (#352 L4).
-		if err = claim.publish("action.json", raw, actionJournalResponseLimit); err != nil {
+		if err = claim.recordAnswer(sessionID, out); err != nil {
 			return nil, err
 		}
 	}
