@@ -296,6 +296,11 @@ func storeRotate(o sealOpenOptions, newStore, newRegistry string, stamp func() s
 		if err := carryContinuedJournal(o.store, newStore, o.engineVersion, made, key, stamp); err != nil {
 			return nil, nil, err
 		}
+		// and the takes of single-use records, some of which it may have
+		// carried before it stopped (ADR-0085)
+		if err := carryRecordTakes(o.store, newStore); err != nil {
+			return nil, nil, err
+		}
 		if err := markRotated(o.registry, made); err != nil {
 			return nil, nil, err
 		}
@@ -382,6 +387,12 @@ func storeRotate(o sealOpenOptions, newStore, newRegistry string, stamp func() s
 	} else if _, there, err := readJournalPath(newStore, operatorJournal+".jsonl"); there || err != nil {
 		return sealed, nil, fmt.Errorf("the new store holds an operator journal, and the store rotated from writes none; the store is not rotated")
 	}
+	// a record taken in the old store stays taken in the new one (ADR-0085):
+	// the takes go before the new registry, whose presence a rerun reads as
+	// the rest made
+	if err := carryRecordTakes(o.store, newStore); err != nil {
+		return sealed, nil, err
+	}
 	if err := writeNewRegistry(newRegistry, line); err != nil {
 		return sealed, nil, fmt.Errorf("the new registry: %w", err)
 	}
@@ -395,7 +406,8 @@ func storeRotate(o sealOpenOptions, newStore, newRegistry string, stamp func() s
 // the directory may be absent, or hold nothing but what a rotation stopped
 // by a crash leaves in it -- the new registry, which the rerun holds to the
 // old one, its key history, or the file either is written to before it is
-// renamed into place -- and the new registry, if there, is held under the
+// renamed into place, the operator journal, and the takes of single-use
+// records carried -- and the new registry, if there, is held under the
 // hold.
 func newStoreFree(newStore, newRegistry string) error {
 	info, err := os.Lstat(newStore)
@@ -417,6 +429,9 @@ func newStoreFree(newStore, newRegistry string) error {
 		path := filepath.Join(newStore, e.Name())
 		history := keyHistoryBeside(filepath.Clean(newRegistry))
 		if e.Name() == journalsDir && e.IsDir() && newJournalsFree(path) {
+			continue
+		}
+		if e.Name() == "actions" && e.IsDir() && newRecordTakesFree(path) {
 			continue
 		}
 		if path != filepath.Clean(newRegistry) && path != newRegistryTemp(newRegistry) && path != history && path != newRegistryTemp(history) {
