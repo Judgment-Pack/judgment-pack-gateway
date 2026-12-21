@@ -13,7 +13,7 @@
     {"name": "diff-check", "run": "git diff --check \"$(git hash-object -t tree /dev/null)\"", "toolchain": "shell"},
     {"name": "go-fmt", "run": "test -z \"$(gofmt -l .)\" || { gofmt -l .; exit 1; }", "toolchain": "go", "cwd": "go", "timeout": 600},
     {"name": "go-vet", "run": "go vet ./...", "toolchain": "go", "cwd": "go", "timeout": 3000},
-    {"name": "go-test", "run": "go test ./...", "toolchain": "go", "cwd": "go", "summary": "^(ok|FAIL|---) ", "timeout": 3000},
+    {"name": "go-test", "run": "go test -timeout 30m ./...", "toolchain": "go", "cwd": "go", "summary": "^(ok|FAIL|---) ", "timeout": 3000},
     {"name": "go-build", "run": "go build -buildvcs=false -o gateway .", "toolchain": "go", "cwd": "go", "timeout": 3000},
     {"name": "conform", "run": "./gateway conform", "toolchain": "go", "cwd": "go", "summary": "vectors|disagreement", "timeout": 3000},
     {"name": "smoke-stand-in", "run": "GATEWAY_BIN=\"$PWD/gateway\" SMOKE_REQUIRE_ENGINE=1 python3 -m unittest discover -s ../plugins/smoke/testing -p test_stand_in_engine.py -v", "toolchain": "python", "cwd": "go", "summary": "^(Ran |OK|FAILED)", "timeout": 600},

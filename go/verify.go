@@ -286,6 +286,9 @@ type seal struct {
 	// either kind; "" for a seal of a form that names none.
 	scopeDigest string
 	salted      bool
+	// line is the place of the seal's line in the registry, which the order
+	// of a session's hand-over lines is read against (SPEC.md §3h).
+	line int
 }
 
 // sealSigningInput is spelled out by SPEC.md §3: the seal context prefix, then
@@ -1002,6 +1005,19 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 			})
 		}
 	}
+	// SPEC.md §3h: each session's hand-over records and take-up lines,
+	// held to the store and to their order; a session handed over whose
+	// lines hold is observed handed-over, or, under --ordinary-seals-only,
+	// found so.
+	handoverFindings, handoverObservations := judgeHandovers(walk, handoverStore{
+		held: inStore, counts: counts, signatures: signatures, results: results,
+		removed: func(sessionID string) bool {
+			s, sealed := seals[sessionID]
+			return sealed && ret.sessionRemoved(sessionID, s)
+		},
+	}, ordinarySealsOnly)
+	rep.Findings = append(rep.Findings, handoverFindings...)
+	rep.Observations = append(rep.Observations, handoverObservations...)
 
 	// SPEC.md §4 steps 5, 6 and 8: for each version 3 action receipt that
 	// passed the ladder, its citations resolve against what was enumerated --

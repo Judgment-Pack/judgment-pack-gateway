@@ -111,3 +111,13 @@ both parts is held by a test.
   is there, and with no candidate every action receipt that passed is
   `decision-record-mismatch` (§4 step 6). With a trailing separator, the
   platform resolves the link and the walk goes on below it.
+- **A take-up line naming an earlier record than its session's latest has a
+  record.** §3h gives a take-up line the first record before it whose digest
+  is its `handoverDigest`, so such a line is not `takeup-without-handover`:
+  where an earlier take-up line has that record it is `handover-taken-twice`,
+  and the latest record, which no take-up line then names, is
+  `handover-not-taken-up`, both at once (§3h, "any of them may stand beside
+  another"). A take-up line that does not load is no line at all, so its
+  record is `handover-not-taken-up` and not a finding of the take-up line:
+  `corpus/stores/handover-takeup-of-an-earlier-record.json`,
+  `corpus/stores/handover-takeup-forged.json`.
