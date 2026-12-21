@@ -4487,7 +4487,8 @@ one refuses a version-65 file by its version. A router that sends new sessions o
 whose `/ready` answers `200`, and a session's calls to the instance `Gateway-Instance` names even
 while it is not ready, serves a roll-out without a caller meeting a refusal for a session the old
 instance holds. Give the old instance a termination grace above its stop's longest run:
-`drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release.
+`drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release;
+with `handOver` (version 66, below), `operationSeconds` more for the hand-over records.
 
 ## A hand-over record at the stop (ADR-0084; engine version 66)
 
@@ -4531,11 +4532,17 @@ With it:
   `receiptSink.seals` is on, each record is delivered first, as the `"3"` envelope of kind
   `"session-handover"` whose member `handover` is the record, and appended only once the sink
   acknowledges it. stderr names how many sessions were handed over and how many were left open.
-- **What happens instead.** A crash, a second stop signal, a stop that ends with requests still
-  open, or a lost lease: no record is written. A sink that does not acknowledge a record, an
-  append that fails, or the bound passing: that session's record, or the batch's, is not
-  appended. Each session without a record is left open, and sealed after the interruption by
+- **What happens instead.** A crash, a kill at the end of the orchestrator's grace, a second
+  stop signal, a stop that ends with requests still open, or a lost lease: no record is written.
+  A signer that refuses a record or does not sign it within the bound, a sink that does not
+  acknowledge it, an append that fails, or the bound passing: that session's record, or the
+  batch's, is not appended, and stderr names each session left open so and why. A key service
+  that signs seals is given a lifetime of its own for the records, ending at their bound. Each session without a record is left open, and sealed after the interruption by
   `gateway seal-open` or a start with `sealOpenAtStart`, as before.
+
+The records take up to `operationSeconds` after the requests have ended and before the release:
+give the orchestrator's grace for a stop more than `drainSeconds`, twice `operationSeconds` and
+20 seconds. A kill before the records are written is a crash: the sessions are left open.
 
 No instance takes a record up in this version: a session handed over is sealed after the
 interruption as one left open is, and the store verifies `ok`, the session reported with the

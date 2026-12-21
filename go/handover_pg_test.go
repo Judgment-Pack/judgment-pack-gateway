@@ -7,7 +7,8 @@ import (
 // An instance marks its own row once, by the database's clock, with its
 // stop bound, fenced on the row: a second mark writes nothing, and so does
 // a mark once the row has run out. The renewal and the release leave the
-// mark as it is; a take of the row clears it.
+// mark as it is. (That a take of the row writes it NULL is
+// TestTheTakeOfALeaseRowWritesEachColumnAndNoStoppingMark's.)
 func TestAPostgresInstanceMarksItsOwnRowOnceByTheDatabasesClock(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)

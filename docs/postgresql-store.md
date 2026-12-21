@@ -646,7 +646,10 @@ records itself as the session's holder when it admits the call, before the sourc
   admission while the instance stops, and a second signal ends the process at once. The stop's
   longest run is `drainSeconds`, then `operationSeconds`, then 15 seconds for the requests still
   open and 5 for the release: give the orchestrator's grace period for a stop more than
-  `drainSeconds`, `operationSeconds` and 20 seconds.
+  `drainSeconds`, `operationSeconds` and 20 seconds. With `handOver` (below) the hand-over
+  records take up to `operationSeconds` more before the release: give it more than
+  `drainSeconds`, twice `operationSeconds` and 20 seconds. A kill before the records are written
+  is a crash: the sessions are left open.
 - **A hand-over at the stop** (`handOver`, engine version 66,
   [ADR-0084](adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md),
   decision 3; docs/design/engine-config.md, "A hand-over record at the stop"). `storage.handOver`,
@@ -664,9 +667,10 @@ records itself as the session's holder when it admits the call, before the sourc
   no seal held, and every receipt acknowledged by the receipt sink, where one is named; with
   `receiptSink.seals` each record is acknowledged by the sink before it is appended. The records
   are appended under the registry's lock, fenced on the instance's row, within
-  `operationSeconds`. A crash, a second signal, a stop with requests still open, a lost lease, a
-  sink that does not acknowledge, or a failed append writes no record for the session, which is
-  left open as at any stop. No instance takes a record up yet: a session handed over is sealed
+  `operationSeconds`. A crash or a kill, a second signal, a stop with requests still open, a lost
+  lease, a signer that does not sign the record within the bound, a sink that does not
+  acknowledge it, or a failed append writes no record for the session, which is left open as at
+  any stop; stderr names each session left open so, and why. No instance takes a record up yet: a session handed over is sealed
   after the interruption ("Sealing the sessions an instance left open", below), and verifies `ok`
   with the observations `handed-over` and `sealed-after-interruption`.
 

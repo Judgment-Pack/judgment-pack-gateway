@@ -4307,8 +4307,12 @@ under engine version 35, no seal is delivered.
 `receiptSink.seals` delivers each hand-over record (§3h) it writes at a clean stop, before it
 appends it, as the `deliveryVersion` `"3"` envelope of kind `"session-handover"` whose member
 `handover` is the record, and appends it only once the sink acknowledges it by its digest. A
-record the sink does not acknowledge is not appended, and its session is left open. A take-up
-line is not delivered.
+record the sink does not acknowledge is not appended, and its session is left open. A record the
+sink acknowledged may still never be appended: the append fails, or the registry already seals
+or names one of the sessions appended with it, and the whole append is refused. A sink may
+therefore hold a hand-over record, and later a seal made after the interruption, for a session
+the registry never handed over: the registry, not the sink, says whether a session was handed
+over. A take-up line is not delivered.
 
 **What is not forwarded.** These are unchanged:
 - an action's receipt minted by `/act`;
