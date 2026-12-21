@@ -26,6 +26,20 @@ package main
 // the session is read; the read sees who holds it again, in its own
 // snapshot, so a session taken up meanwhile is not sealed.
 //
+// A session handed over (ADR-0084, decision 3). Before a session is read,
+// its sealer records itself at the series' next turn in
+// gateway.series_holders where a take-up could meet it there: each session a
+// loadable hand-over record names in the registry read first, and, where
+// this configuration has storage.handOver on, each series another instance
+// held whose row has ended and that holds a receipt -- a record appended
+// after that first read is one a taker may already be using. A taker that
+// takes the turn first holds the session, which is not sealed; one after it
+// signs nothing. Once the turn is held the session's hand-over records and
+// take-up lines are read again, and its seal's append refuses where the
+// registry, read in the append under its lock, holds others: a record or a
+// take-up line appended since the sealer's read is a hand-over it did not
+// judge, and the session is left open, named, for the next run.
+//
 // What is read, and where. Nothing read is written anywhere: the judgment
 // is the filesystem kind's (sealOpenUnder, the verifier's own ladder) of
 // the sessions as this kind holds them (pgSealOpenStore). The scope
@@ -46,7 +60,9 @@ package main
 // the append it serialises (pgLog.appendJudged), each refused where the
 // registry, read again in the append's transaction under its lock, holds a
 // seal for its session (appendSeal): where another instance's start sealed
-// the session since it was judged, --all passes over it.
+// the session since it was judged, --all passes over it. It is refused, and
+// named, where that read holds other hand-over records or take-up lines of
+// the session than the sealer judged (sealAfterInterruptionHeld).
 
 import (
 	"bytes"
@@ -104,10 +120,26 @@ type pgSealOpenStore struct {
 	// up or not (handedOverIn): its sealer records its turn before it reads
 	// it (sealerTurn)
 	handedOver map[string]bool
+	// takeable is whether its sealer also records its turn before it reads
+	// each series a taker could take up, whatever the registry read first
+	// named: where this configuration has storage.handOver on, in the
+	// several-instances mode (ADR-0084, decision 3)
+	takeable bool
 	// registry is the registry the seals are appended to, whose latest
-	// lines of a handed-over session its sealer reads once its turn is held
+	// lines of a session its sealer reads once its turn is held
 	// (heldToTakeup)
 	registry *registryWriter
+	// lines holds each session's hand-over records and take-up lines as
+	// read once its sealer's turn was held, which its seal's append holds
+	// the registry to (linesRead)
+	lines map[string][]handoverLine
+}
+
+// linesRead is the session's hand-over records and take-up lines read once
+// its sealer's turn was held, and whether they were read so.
+func (st *pgSealOpenStore) linesRead(sessionID string) ([]handoverLine, bool) {
+	lines, read := st.lines[sessionID]
+	return lines, read
 }
 
 // handedOverIn notes the sessions the registry's walk names in a loadable
@@ -147,7 +179,11 @@ var sealOpenRecordsRead func()
 // removal that runs beside it, never writes, and a session it removes is
 // sealed, never one seal-open judges (ADR-0072 §4).
 func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
-	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k)}
+	// a configuration with storage.handOver on records the sealer's turn of
+	// each series a taker could take up; only a sealer's store does, never
+	// a taker's read of one session (pgKind.readTakeUp)
+	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k),
+		takeable: k.takesUp(), lines: map[string][]handoverLine{}}
 	var recorded []string
 	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
 		var err error
@@ -262,19 +298,26 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 	if !held {
 		return sessionReading{}, fmt.Sprintf("session %s is not in the store", sessionID), nil
 	}
-	// a handed-over session's sealer takes the series' next turn first: a
-	// taker that took it, or takes it after, signs nothing, and one that
-	// took it first holds the session, which is not sealed
-	if st.handedOver[sessionID] {
-		held, err := st.kind.sealerTurn(row, sessionID)
+	// a handed-over session's sealer takes the series' next turn first, and
+	// so does one of a series a taker could take up where this
+	// configuration hands over: a taker that takes it after signs nothing,
+	// and one that took it first holds the session, which is not sealed.
+	// The session's lines read once the turn is held are what its seal's
+	// append holds the registry to.
+	if handed := st.handedOver[sessionID]; handed || st.takeable {
+		held, err := st.kind.sealerTurn(row, sessionID, !handed)
 		if err != nil {
 			return sessionReading{}, "", err
 		}
 		if !held {
 			return sessionReading{}, fmt.Sprintf(refusalSealHeldElsewhere, sessionID), nil
 		}
-		if refusal, err := st.heldToTakeup(row, sessionID); err != nil || refusal != "" {
+		refusal, lines, err := st.heldToTakeup(row, sessionID)
+		if err != nil || refusal != "" {
 			return sessionReading{}, refusal, err
+		}
+		if st.lines != nil {
+			st.lines[sessionID] = lines
 		}
 	}
 	view := st.kind.ofRow(row)
@@ -350,20 +393,26 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 	}, "", nil
 }
 
-// heldToTakeup holds the sealer of a handed-over session, its turn held,
-// to the session's latest line in the registry, read now: where that is a
-// take-up line, the instance it names goes on in the session while it holds
-// a turn of it and its row of the start lease is live, and the session is
-// refused (pgKind.sealerHeldToTakeup). It answers the refusal, "" to go on.
-func (st *pgSealOpenStore) heldToTakeup(row, sessionID string) (string, error) {
+// heldToTakeup holds the sealer of a session, its turn held, to the
+// session's latest line in the registry, read now: where that is a take-up
+// line, the instance it names goes on in the session while it holds a turn
+// of it and its row of the start lease is live, and the session is refused
+// (pgKind.sealerHeldToTakeup). It answers the refusal, "" to go on, and the
+// session's hand-over records and take-up lines as read.
+func (st *pgSealOpenStore) heldToTakeup(row, sessionID string) (string, []handoverLine, error) {
 	if st.registry == nil {
-		return "", errors.New("a handed-over session is sealed only where its latest lines in the registry are read")
+		return "", nil, errors.New("a handed-over session is sealed only where its latest lines in the registry are read")
 	}
-	holder, err := st.registry.latestTakeupHolder(sessionID)
-	if err != nil || holder == "" {
-		return "", err
+	lines, err := st.registry.sessionLinesNow(sessionID)
+	if err != nil {
+		return "", nil, err
 	}
-	return st.kind.sealerHeldToTakeup(row, sessionID, holder)
+	holder := latestTakeupOf(lines)
+	if holder == "" {
+		return "", lines, nil
+	}
+	refusal, err := st.kind.sealerHeldToTakeup(row, sessionID, holder)
+	return refusal, lines, err
 }
 
 // payload is the bytes the kind holds under a payload's name in the
@@ -493,6 +542,10 @@ func sealOpenPostgresHeld(o sealOpenOptions, stamp func() string, said io.Writer
 	}
 	kind.instance = instanceForKey(&spec, sig.publicKey(), o.authority)
 	kind.instance.labels = o.labels
+	// storage.handOver: the sealer records its turn of each series a taker
+	// could take up, as a start of this configuration does
+	// (pgSealOpenStore.takeable)
+	kind.handOver = spec.handOver
 	if kind.instance.keyHistory, err = kind.servedKeyHistory(o.keyHistoryVersion); err != nil {
 		kind.close()
 		return nil, nil, err

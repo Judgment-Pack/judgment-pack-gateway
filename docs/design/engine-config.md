@@ -4528,7 +4528,10 @@ With it:
   has no acquisition or action in flight and no receipt whose write failed, and has every receipt
   acknowledged by the receipt sink, where one is named. The records are appended in batches of at
   most 64, each one append under the registry's lock, judged against the registry in the append's
-  transaction and fenced on the instance's row, all within `operationSeconds`. Where
+  transaction and fenced on the instance's row, all within `operationSeconds`. A session the
+  registry already seals, or names in a line other than this instance's own take-up line as its
+  latest, is left out of its batch, left open and named on stderr once; the batch's other records
+  and the later batches are appended. Where
   `receiptSink.seals` is on, each record is delivered first, as the `"3"` envelope of kind
   `"session-handover"` whose member `handover` is the record, and appended only once the sink
   acknowledges it. stderr names how many sessions were handed over and how many were left open.
@@ -4579,7 +4582,11 @@ sealed after the interruption at the record's count.
 
 A session handed over and never taken up is sealed after the interruption as one left open is:
 `gateway seal-open`, and a start with `sealOpenAtStart`, record their own turn at the series' next
-turn before they read it, so a take-up and the seal meet at that turn and the second gives way.
+turn before they read it, so a take-up and the seal meet at that turn and the second gives way:
+each session a record names in the registry as they first read it, and, where their own
+configuration sets `handOver`, each series another instance held whose row has ended and that
+holds a receipt. The seal's append is refused, and the session left open and named, where the
+registry then holds a record or a take-up line of the session the sealer did not read.
 The store verifies `ok`, the session reported with the observation `handed-over`, and
 `sealed-after-interruption` where it was sealed so. Under `--ordinary-seals-only` the record is
 the finding `handed-over`. Until it is sealed, `gateway verify` reports the session

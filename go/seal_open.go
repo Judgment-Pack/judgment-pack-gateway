@@ -79,6 +79,25 @@ type sealOpenTarget struct {
 	// salt is the scope salt every receipt of the session carries beside
 	// scope (ADR-0042); "" for receipts an earlier release minted.
 	salt string
+	// lines is the session's hand-over records and take-up lines as the
+	// judgment read them: in the registry the sealer walked, or where the
+	// kind read them again once the sealer's turn was held, as then
+	// (sealOpenLinesRead). The seal's append refuses where the registry
+	// holds others (sealAfterInterruptionHeld).
+	lines []handoverLine
+}
+
+// refusalSealLinesChanged is a session the registry named, in the seal's
+// append, by a hand-over record or a take-up line appended since the
+// session was judged: it may have been taken up since, and is not sealed
+// from the count read before (ADR-0084, decision 3).
+const refusalSealLinesChanged = "session %s is named by a hand-over record or a take-up line appended to the registry since it was judged; it is not sealed, and the next gateway seal-open judges it again"
+
+// sealOpenLinesRead is a kind whose sealer reads a session's hand-over
+// records and take-up lines again once its turn is held (pgSealOpenStore):
+// those lines, and whether it read them.
+type sealOpenLinesRead interface {
+	linesRead(sessionID string) ([]handoverLine, bool)
 }
 
 // sealOpenRead is a session that could not be read: no answer, so nothing is
@@ -214,7 +233,13 @@ func sealOpenJudge(st sealOpenStore, authority string, walk *registryWalk, ret *
 			scope, salt = held.scope, held.salt
 		}
 	}
-	return &sealOpenTarget{sessionID: sessionID, count: result.count, head: head, scope: scope, salt: salt}, "", nil
+	lines, _ := sessionLines(walk, nil, sessionID)
+	if again, ok := st.(sealOpenLinesRead); ok {
+		if read, held := again.linesRead(sessionID); held {
+			lines = read
+		}
+	}
+	return &sealOpenTarget{sessionID: sessionID, count: result.count, head: head, scope: scope, salt: salt, lines: lines}, "", nil
 }
 
 // sealOpenUnder seals what may be sealed -- the session named, or with ""
@@ -288,6 +313,9 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 	}
 	var sealed []*vObject
 	for _, t := range targets {
+		if sealOpenBeforeAppend != nil {
+			sealOpenBeforeAppend(t.sessionID)
+		}
 		if sink != nil {
 			if sinkDown || !sink.deliver(st, t) {
 				sinkDown = true
@@ -302,7 +330,13 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 				return sealed, refused, fmt.Errorf("session %s: the seal's forwarding could not be recorded, so it was not sealed: %w", t.sessionID, err)
 			}
 		}
-		record, err := writer.sealAfterInterruptionOfScope(t.sessionID, t.count, t.head, stamp(), via, t.scope, t.salt)
+		record, err := writer.sealAfterInterruptionHeld(t.sessionID, t.count, t.head, stamp(), via, t.scope, t.salt, &t.lines)
+		if errors.Is(err, errSealLinesChanged) {
+			// handed over or taken up since it was judged: left open, and
+			// judged again by the next run
+			refused = append(refused, fmt.Sprintf(refusalSealLinesChanged, t.sessionID))
+			continue
+		}
 		if errors.Is(err, errSessionAlreadySealed) {
 			// sealed since it was judged: on the PostgreSQL kind, where
 			// instances serve beside one another, by another instance's
@@ -325,6 +359,10 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 	}
 	return sealed, refused, nil
 }
+
+// sealOpenBeforeAppend, where a test sets it, runs once every session was
+// judged and before each seal is delivered and appended.
+var sealOpenBeforeAppend func(sessionID string)
 
 // sealOpenAtStart is the switch at a gateway's start (sealOpenAtStart,
 // --seal-open-at-start): the registry held, before anything is served, each

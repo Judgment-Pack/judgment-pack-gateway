@@ -345,32 +345,38 @@ func (w *registryWriter) takeupRead(sessionID string) (takeupReading, error) {
 	return out, nil
 }
 
-// latestTakeupHolder is the holderDigest of the session's latest loadable
-// line of the two kinds, where that line is a take-up line; "" where it is a
-// record, or no line names the session. It is read in this writer's walk
-// and what was appended since, as a seal's append reads the registry
-// (judgeWith): whole where the line the walk ended at is not found again. A
-// sealer reads it once its turn is held (pgSealOpenStore.heldToTakeup).
-func (w *registryWriter) latestTakeupHolder(sessionID string) (string, error) {
+// sessionLinesNow is the session's loadable hand-over records and take-up
+// lines, in registry order, read in this writer's walk and what was
+// appended since, as a seal's append reads the registry (judgeWith): whole
+// where the line the walk ended at is not found again. A sealer reads them
+// once its turn is held (pgSealOpenStore.heldToTakeup).
+func (w *registryWriter) sessionLinesNow(sessionID string) ([]handoverLine, error) {
 	if w.read == nil {
-		return "", errors.New("a handed-over session's lines are read only from a registry several instances append to")
+		return nil, errors.New("a handed-over session's lines are read only from a registry several instances append to")
 	}
 	w.switching.Lock()
 	defer w.switching.Unlock()
 	key := w.signing.key()
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
-	holder := ""
+	var lines []handoverLine
 	_, err := w.read.judgeWith(w.log.readLog, key.held(), func(walk, kept *registryWalk) {
-		lines, _ := sessionLines(walk, kept, sessionID)
-		if n := len(lines); n > 0 && lines[n-1].takeup {
-			holder = lines[n-1].holderDigest
-		}
+		lines, _ = sessionLines(walk, kept, sessionID)
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return holder, nil
+	return lines, nil
+}
+
+// latestTakeupOf is the holderDigest of the latest of a session's lines,
+// where that line is a take-up line; "" where it is a record, or there is
+// none.
+func latestTakeupOf(lines []handoverLine) string {
+	if n := len(lines); n > 0 && lines[n-1].takeup {
+		return lines[n-1].holderDigest
+	}
+	return ""
 }
 
 // takeupLine is the signed take-up line (SPEC.md §3h) of the record of

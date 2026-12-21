@@ -733,11 +733,26 @@ records itself as the session's holder when it admits the call, before the sourc
   up one record append one take-up line between them. A session handed over and never taken up is
   sealed after the interruption ("Sealing the sessions an instance left open", below), whose
   sealer records its turn at the series' next turn first, and verifies `ok` with the
-  observations `handed-over` and `sealed-after-interruption`. Once its turn is recorded, the
-  sealer reads the session's latest registry line: where that is a take-up line, and the
+  observations `handed-over` and `sealed-after-interruption`. The sealer records that turn for
+  each session a hand-over record names in the registry as it first reads it, and, where its own
+  configuration sets `handOver`, for each series another instance held whose row has ended and
+  that holds a receipt, so a record appended after that first read meets the turn too: one more
+  row of `gateway.series_holders` for each such session it judges, sealed or not. A session it
+  then does not seal (its receipts are not whole, the sink does not acknowledge, its lines
+  changed) keeps that turn: while the sealer's row of the start lease lives, other instances
+  answer the session `409` and do not take it up, and another `gateway seal-open` refuses it as
+  held elsewhere. A command's row ends when the command exits. An instance started with
+  `sealOpenAtStart` is a sealer that goes on serving: stop or restart that instance before the
+  session is sealed by another run. Once its turn is recorded, the
+  sealer reads the session's latest registry lines: where the latest is a take-up line, and the
   instance it names holds a turn of the session, the session is sealed only once that
   instance's row of the start lease has ended. A later row of `gateway.series_holders` does not
-  make it the sealer's.
+  make it the sealer's. The seal's append, under the registry's lock, is refused where the
+  session's hand-over records and take-up lines are not those the sealer read: a record or a
+  take-up line appended since may be a take-up the sealer did not judge, so the session is left
+  open and named, `session <id> is named by a hand-over record or a take-up line appended to the
+  registry since it was judged; it is not sealed, and the next gateway seal-open judges it
+  again`, and the next run judges it with those lines.
 
   **What `handOver` asks of the database.** Set it only where both of these hold; without them a
   failover alone can fork a session once records are taken up:
@@ -895,6 +910,9 @@ are sealed (exit 1 for the command); a session that cannot be read stops the com
 start, with nothing sealed. Seals are appended to the registry by its one serialised append, each
 judged in the append's transaction and refused where the registry holds a seal for its session
 already; a session another instance's start sealed since it was judged is passed over by `--all`.
+A seal is also refused, and its session named and left open, where that append finds a hand-over
+record or a take-up line of the session the sealer did not judge ("A hand-over at the stop",
+above); without `handOver` on any instance no such line is written, and nothing changes.
 
 ## Upgrading from v0.29.0
 
