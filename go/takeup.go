@@ -345,6 +345,34 @@ func (w *registryWriter) takeupRead(sessionID string) (takeupReading, error) {
 	return out, nil
 }
 
+// latestTakeupHolder is the holderDigest of the session's latest loadable
+// line of the two kinds, where that line is a take-up line; "" where it is a
+// record, or no line names the session. It is read in this writer's walk
+// and what was appended since, as a seal's append reads the registry
+// (judgeWith): whole where the line the walk ended at is not found again. A
+// sealer reads it once its turn is held (pgSealOpenStore.heldToTakeup).
+func (w *registryWriter) latestTakeupHolder(sessionID string) (string, error) {
+	if w.read == nil {
+		return "", errors.New("a handed-over session's lines are read only from a registry several instances append to")
+	}
+	w.switching.Lock()
+	defer w.switching.Unlock()
+	key := w.signing.key()
+	w.read.mu.Lock()
+	defer w.read.mu.Unlock()
+	holder := ""
+	_, err := w.read.judgeWith(w.log.readLog, key.held(), func(walk, kept *registryWalk) {
+		lines, _ := sessionLines(walk, kept, sessionID)
+		if n := len(lines); n > 0 && lines[n-1].takeup {
+			holder = lines[n-1].holderDigest
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	return holder, nil
+}
+
 // takeupLine is the signed take-up line (SPEC.md §3h) of the record of
 // sessionID, taken up by the instance holder at takenUpAt and signed by key,
 // the key that signs seals: exactly its members, alg where the key is a

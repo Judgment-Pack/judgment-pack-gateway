@@ -350,3 +350,55 @@ func TestAPostgresSealOpenOfAHandedOverSessionTakesItsTurnFirst(t *testing.T) {
 		t.Fatal("a take-up line after the seal")
 	}
 }
+
+// gateway seal-open holds its turn to the session's latest registry line
+// (#749). An instance took the session up and goes on in it; a row of the
+// holder table after its turn, naming an instance whose row has ended, as
+// the run-time login can insert, lets the sealer take a turn, and does not
+// make the session the sealer's: while the instance the take-up line names
+// holds its turn and its start lease is live, the session is refused and
+// not sealed, and the instance goes on in it. Once that instance's row has
+// ended, the session is sealed after the interruption at the rows' count.
+func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	config, cfg := takeupPgConfig(t, db, dir, "engine.json")
+	var said bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &said)
+	o1 := takeupPgAcquire(t, serverA, `{"session":"o-1","source":"plain","arguments":{"q":"x"}}`)
+	handOverPgAt(t, a, serverA)
+	b, serverB := takeupPgInstance(t, cfg, &said)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			serverB.Close()
+			b.stop(&bytes.Buffer{})
+		}
+	})
+	if taken := takeupPgAcquire(t, serverB, `{"session":"o-1","source":"plain","arguments":{"q":"y"}}`); taken != o1 {
+		t.Fatalf("the label o-1 named %s, then %s", o1, taken)
+	}
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ('none', $1, 2, $2)`,
+		o1, "instance-"+strings.Repeat("e", 32))
+	var stdout, stderr bytes.Buffer
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 1 ||
+		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealTakenUpElsewhere, o1)) || stdout.Len() != 0 {
+		t.Fatalf("seal-open of a session another live instance took up: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	if registry := pgRegistryText(t, db); strings.Contains(registry, `"finalCount"`) {
+		t.Fatalf("a seal in the registry:\n%s", registry)
+	}
+	if again := takeupPgAcquire(t, serverB, `{"session":"o-1","source":"plain","arguments":{"q":"z"}}`); again != o1 {
+		t.Fatalf("the instance that took o-1 up goes on in %s", again)
+	}
+	// the instance stops without handing the session over: its row ends
+	serverB.Close()
+	b.stop(&said)
+	stopped = true
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":3`) {
+		t.Fatalf("seal-open once the instance stopped: %d %q %q", code, stdout.String(), stderr.String())
+	}
+}

@@ -2,13 +2,15 @@ package main
 
 // The kind's part of a take-up (takeup.go; ADR-0084, decision 4): step 1's
 // settle, step 5's read, step 7's turn, and the sealer's turn of a seal after
-// an interruption of a handed-over session (decision 3). gateway.series_holders
-// is read and written here only to refuse: a holder the record does not name,
-// or a turn another instance or a sealer took first, refuses the take-up, and
-// nothing in the table permits one (the run-time login inserts into it).
+// an interruption of a handed-over session (decision 3), held to the session's
+// latest take-up line. gateway.series_holders is read and written here only to
+// refuse: a holder the record does not name, or a turn another instance or a
+// sealer took first, refuses the take-up, and nothing in the table permits one
+// (the run-time login inserts into it).
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 )
 
@@ -230,4 +232,70 @@ func (k *pgKind) sealerTurn(row, name string) (bool, error) {
 		return false, pgFailure("seal-turn", true, err)
 	}
 	return held, nil
+}
+
+// sealerHeldToTakeup holds a sealer whose turn is held (sealerTurn) to the
+// session's latest signed line, where that is a take-up line naming the
+// instance of holderDigest (ADR-0084, decisions 3 and 4): in one write
+// transaction of the series' scope, fenced on this process's row, that
+// instance is looked for among those holding a turn of the series. One
+// holding a turn whose row of the start lease is live may still sign into
+// the session: it is not sealed, whatever later row of the holder table let
+// the sealer take its turn, and the refusal says so. One whose row has ended
+// is held FOR UPDATE (pgStartLeaseSettle), so every write of it has ended,
+// or fails at its fence, before the session is read. One holding no turn
+// lost it and signs nothing: a taker signs only once its turn commits
+// (claimTakeUp), and none takes one once the sealer's is held, so the
+// sealer's read of the line, after its turn, finds every taker's line that
+// a turn followed. It answers the refusal, "" to go on.
+func (k *pgKind) sealerHeldToTakeup(row, name, holderDigest string) (string, error) {
+	view := k.ofRow(row)
+	me := k.fence
+	refusal := ""
+	err := view.transact(pgWriteCommitted, func(tx pgTx) error {
+		refusal = ""
+		turns, err := tx.exec(`SELECT holder FROM gateway.series_holders WHERE scope = $1 AND series = $2`, view.row, name)
+		if err != nil {
+			return err
+		}
+		leases, err := tx.exec(pgStartLeaseRows)
+		if err != nil {
+			return err
+		}
+		live := map[string]bool{}
+		for _, r := range leases.rows {
+			on, ok := pgBool(r[5])
+			if !ok {
+				return errors.New("store: a row of the start lease did not read")
+			}
+			live[string(r[0])] = on
+		}
+		holder, on := takeupLineHolder(pgNames(turns), live, name, holderDigest)
+		switch {
+		case holder == "" || holder == me:
+			return nil
+		case on:
+			refusal = fmt.Sprintf(refusalSealTakenUpElsewhere, name)
+			return nil
+		}
+		_, err = tx.exec(pgStartLeaseSettle, holder)
+		return err
+	})
+	if err != nil {
+		return "", pgFailure("seal-turn", true, err)
+	}
+	return refusal, nil
+}
+
+// takeupLineHolder is the instance, of those holding a turn of the series
+// sessionID (turns), that a take-up line's holderDigest names, and whether
+// its row of the start lease is live (live, by holder); "" where none of
+// them is that instance.
+func takeupLineHolder(turns []string, live map[string]bool, sessionID, holderDigest string) (string, bool) {
+	for _, holder := range turns {
+		if handoverHolderDigest(holder, sessionID) == holderDigest {
+			return holder, live[holder]
+		}
+	}
+	return "", false
 }

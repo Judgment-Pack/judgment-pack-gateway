@@ -733,7 +733,11 @@ records itself as the session's holder when it admits the call, before the sourc
   up one record append one take-up line between them. A session handed over and never taken up is
   sealed after the interruption ("Sealing the sessions an instance left open", below), whose
   sealer records its turn at the series' next turn first, and verifies `ok` with the
-  observations `handed-over` and `sealed-after-interruption`.
+  observations `handed-over` and `sealed-after-interruption`. Once its turn is recorded, the
+  sealer reads the session's latest registry line: where that is a take-up line, and the
+  instance it names holds a turn of the session, the session is sealed only once that
+  instance's row of the start lease has ended. A later row of `gateway.series_holders` does not
+  make it the sealer's.
 
   **What `handOver` asks of the database.** Set it only where both of these hold; without them a
   failover alone can fork a session once records are taken up:

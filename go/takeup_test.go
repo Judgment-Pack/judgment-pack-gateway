@@ -656,3 +656,61 @@ func TestTheTakeUpRefusalsRememberedAreBounded(t *testing.T) {
 		t.Fatal("a key never remembered refuses")
 	}
 }
+
+// A sealer reads a handed-over session's latest line once its turn is held
+// (#749): the holder a take-up line names while that line is the latest,
+// read past the writer's walk, and none once a record follows it. Of the
+// instances holding a turn of the series, the one that line names is found
+// by its digest, with whether its row of the start lease is live; one
+// holding no turn is none.
+func TestASealerFindsTheInstanceTheSessionsLatestTakeUpLineNames(t *testing.T) {
+	fixTakeupStamp(t)
+	fx := newTakeupFixture(t)
+	log := &memJudgedLog{data: []byte(fx.record + "\n")}
+	g, _ := takerOver(t, fx, log, "C", "A")
+	latest := func(want string) {
+		t.Helper()
+		if got, err := g.registry.latestTakeupHolder("s1"); err != nil || got != want {
+			t.Fatalf("the latest take-up line names %q (%v), not %q", got, err, want)
+		}
+	}
+	latest("")
+	if _, err := log.appendRecord([]byte(fx.takeup + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	b := handoverHolderDigest(handoverHolders["B"], "s1")
+	latest(b)
+	if other, err := g.registry.latestTakeupHolder("s2"); err != nil || other != "" {
+		t.Fatalf("another session: %q %v", other, err)
+	}
+	sig1, _ := topLevelSignature(fx.second)
+	h, _ := takerOver(t, fx, log, "B", "")
+	h.sessions["s1"] = &sessionState{index: 2, prev: sig1}
+	var said bytes.Buffer
+	if handed, _ := h.handOverSessions(handoverHolders["B"], time.Now().Add(time.Minute), func() string { return "2026-07-31T00:00:01Z" }, &said); handed != 1 {
+		t.Fatalf("B hands the session over: %q", said.String())
+	}
+	latest("")
+
+	turns := []string{handoverHolders["C"], handoverHolders["B"], "instance-" + strings.Repeat("f", 32)}
+	for _, tc := range []struct {
+		name     string
+		live     map[string]bool
+		digest   string
+		holder   string
+		holdLive bool
+	}{
+		{name: "live", live: map[string]bool{handoverHolders["B"]: true}, digest: b, holder: handoverHolders["B"], holdLive: true},
+		{name: "ended", live: map[string]bool{handoverHolders["B"]: false, turns[2]: true}, digest: b, holder: handoverHolders["B"]},
+		{name: "no row of the lease", live: map[string]bool{}, digest: b, holder: handoverHolders["B"]},
+		{name: "no turn", live: map[string]bool{handoverHolders["D"]: true}, digest: handoverHolderDigest(handoverHolders["D"], "s1")},
+		{name: "of another session", live: map[string]bool{handoverHolders["B"]: true}, digest: handoverHolderDigest(handoverHolders["B"], "s2")},
+	} {
+		if holder, on := takeupLineHolder(turns, tc.live, "s1", tc.digest); holder != tc.holder || on != tc.holdLive {
+			t.Fatalf("%s: %q live %v", tc.name, holder, on)
+		}
+	}
+	if refusal, err := (&pgSealOpenStore{}).heldToTakeup("none", "s1"); err == nil || refusal != "" {
+		t.Fatalf("a sealer that reads no registry: %q %v", refusal, err)
+	}
+}

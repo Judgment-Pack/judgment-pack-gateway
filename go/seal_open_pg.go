@@ -81,6 +81,7 @@ func sealOpenOnKindSink(kind *pgKind, authority string, writer *registryWriter, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("the store's sessions could not be read, and nothing was sealed: %v", err)
 	}
+	st.registry = writer
 	return sealOpenUnderSink(st, authority, writer, data, session, via, stamp, sink)
 }
 
@@ -103,6 +104,10 @@ type pgSealOpenStore struct {
 	// up or not (handedOverIn): its sealer records its turn before it reads
 	// it (sealerTurn)
 	handedOver map[string]bool
+	// registry is the registry the seals are appended to, whose latest
+	// lines of a handed-over session its sealer reads once its turn is held
+	// (heldToTakeup)
+	registry *registryWriter
 }
 
 // handedOverIn notes the sessions the registry's walk names in a loadable
@@ -121,6 +126,12 @@ func (st *pgSealOpenStore) handedOverIn(walk *registryWalk) {
 // refusalSealHeldElsewhere is a session named to seal that another live
 // instance holds.
 const refusalSealHeldElsewhere = "session %s is held by another gateway instance serving this database, whose start lease is live; it is not sealed"
+
+// refusalSealTakenUpElsewhere is a handed-over session whose latest
+// registry line is another instance's take-up line, where that instance
+// holds a turn of the session and its start lease is live: a later row of
+// the holder table does not make it the sealer's (#749).
+const refusalSealTakenUpElsewhere = "session %s was taken up, by its latest line in the registry, by another gateway instance serving this database that holds a turn of it and whose start lease is live; a later holder of it in gateway.series_holders is not taken for that instance, and it is not sealed"
 
 // sealOpenRecordsRead, where a test sets it, runs once seal-open has read
 // the removal records and the scope identifiers, before it lists each
@@ -262,6 +273,9 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 		if !held {
 			return sessionReading{}, fmt.Sprintf(refusalSealHeldElsewhere, sessionID), nil
 		}
+		if refusal, err := st.heldToTakeup(row, sessionID); err != nil || refusal != "" {
+			return sessionReading{}, refusal, err
+		}
 	}
 	view := st.kind.ofRow(row)
 	receipts := map[string][]byte{}
@@ -334,6 +348,22 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 			admissions: st.admissions,
 		},
 	}, "", nil
+}
+
+// heldToTakeup holds the sealer of a handed-over session, its turn held,
+// to the session's latest line in the registry, read now: where that is a
+// take-up line, the instance it names goes on in the session while it holds
+// a turn of it and its row of the start lease is live, and the session is
+// refused (pgKind.sealerHeldToTakeup). It answers the refusal, "" to go on.
+func (st *pgSealOpenStore) heldToTakeup(row, sessionID string) (string, error) {
+	if st.registry == nil {
+		return "", errors.New("a handed-over session is sealed only where its latest lines in the registry are read")
+	}
+	holder, err := st.registry.latestTakeupHolder(sessionID)
+	if err != nil || holder == "" {
+		return "", err
+	}
+	return st.kind.sealerHeldToTakeup(row, sessionID, holder)
 }
 
 // payload is the bytes the kind holds under a payload's name in the
