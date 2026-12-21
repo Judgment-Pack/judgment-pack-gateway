@@ -413,11 +413,13 @@ func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 	// a renewal of that instance that commits between the sealer's read of
 	// its row and the sealer's hold of it makes the row live again: the
 	// sealer reads it again once it holds it, and refuses
-	taker := `(SELECT holder FROM gateway.series_holders WHERE scope = 'none' AND series = $1 AND turn = 1)`
+	taker := b.kind.fence
 	revived := 0
 	sealerBeforeSettle = func() {
 		revived++
-		asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = pg_catalog.clock_timestamp(), expires = pg_catalog.clock_timestamp() + interval '30 seconds' WHERE holder = `+taker, o1)
+		if rows := asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = pg_catalog.clock_timestamp(), expires = pg_catalog.clock_timestamp() + interval '30 seconds' WHERE holder = $1 RETURNING holder`, taker); len(rows.rows) != 1 {
+			t.Fatalf("the taker's row was not made live: %v", rows.rows)
+		}
 	}
 	t.Cleanup(func() { sealerBeforeSettle = nil })
 	stdout.Reset()
@@ -430,7 +432,9 @@ func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 		t.Fatalf("a seal in the registry:\n%s", registry)
 	}
 	sealerBeforeSettle = nil
-	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET expires = pg_catalog.clock_timestamp() WHERE holder = `+taker, o1)
+	if rows := asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET expires = pg_catalog.clock_timestamp() WHERE holder = $1 RETURNING holder`, taker); len(rows.rows) != 1 {
+		t.Fatalf("the taker's row was not ended: %v", rows.rows)
+	}
 	stdout.Reset()
 	stderr.Reset()
 	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":3`) {
