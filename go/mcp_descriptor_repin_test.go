@@ -257,12 +257,13 @@ func TestBelowVersion55TheFrontNamesNoSnapshot(t *testing.T) {
 	}
 }
 
-// The front relays the code of the three refusals a caller recovers from,
+// The front relays the code of the four refusals a caller recovers from,
 // and no other code of the signer's.
 func TestTheFrontRelaysTheRecoverableRefusalCodes(t *testing.T) {
 	for answer, want := range map[string]string{
 		`{"error":"x","code":"session_held_elsewhere"}`:         "session_held_elsewhere",
 		`{"error":"x","code":"session_left_open"}`:              "session_left_open",
+		`{"error":"x","code":"session_handing_over"}`:           "session_handing_over",
 		`{"error":"x","code":"descriptor-snapshot-not-served"}`: "descriptor-snapshot-not-served",
 		`{"error":"x","code":"receipt_not_forwarded"}`:          "",
 		`{"error":"x"}`: "",
