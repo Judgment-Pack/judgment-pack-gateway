@@ -1926,10 +1926,12 @@ not its line count → **`continuation-count-mismatch`**; otherwise `previousDig
 rotations end at → **`continuation-key-mismatch`**. That registry is walked as a gateway walks its own
 (§3b): from the key its first `key-continuation` names as `previous`, where it holds one, and from the
 key pinned otherwise; a walk that finds one of §3b's findings ends at no key, and is that finding too.
-The keyId that registry's last seal states -- its last line that is one JSON object holding a string
-`sessionId` and a string `keyId`, and no rotation statement or store continuation -- must also be the
-key in force at that line, or the link is **`continuation-key-mismatch`**: a registry that never rotated
-is so held to the key its seals name, and one holding no seal to its walk's last key alone. Each link
+The keyId that registry's last keyed line states -- its last line that is one JSON object holding a
+string `sessionId` and a string `keyId`, and no rotation statement or store continuation: its last
+seal, or a hand-over record or take-up line after it (§3h), which names the key in force at its line
+as a seal does -- must also be the key in force at that line, or the link is
+**`continuation-key-mismatch`**: a registry that never rotated is so held to the key its seals and
+§3h's lines name, and one holding none of them to its walk's last key alone. Each link
 is checked pairwise: the store before is verified under its own pin, in its own run, and this run
 reads its registry for the link alone. Each is `{status}`, and the verdict then fails. `--previous`
 is given at most once, naming one registry: a second is a usage error. Each store is verified on its own,
@@ -2330,15 +2332,22 @@ seal.
 `"session-takeup"` is read as that line and as nothing else: never as a seal of any form, a rotation
 statement or a store continuation. It loads (§4 step 2) when it holds exactly its members above, the
 optional ones only as the tables say, no name twice, each of the form given, its `keyId` is the key
-current at its line in §3b's walk, its `alg` names that key's algorithm (none for an Ed25519 key), and
-its signature verifies under that key over its prefix. A line that is not so loads nothing and is no
+current at its line in §3b's walk, its `alg` names that key's algorithm (none for an Ed25519 key),
+its signature verifies under that key over its prefix, and the line, its bytes before its `0x0A` less
+one `0x0D` just before it, is exactly `canon` of its object, the signature among its members. No other
+spelling of the same members loads, so every copy of a record that loads has the digest its take-up
+line names: the take-up relies on it (§6, `/acquire`). A line that is not so loads nothing and is no
 finding, as a seal that does not load is none: a forged line, one with a member more or less, one of
-the other kind's members, and one signed under the other kind's prefix among them.
+the other kind's members, one signed under the other kind's prefix, and one spelled otherwise among
+them. So a record or take-up line that is damaged, or does not verify, is no finding: under
+`--ordinary-seals-only` a store whose record and take-up line the database's owner both damaged
+verifies as a session never handed over, as one whose owner deleted both lines does (ADR-0084, §9).
 
 **What a verifier finds.** For each session, its **lines** are the records and take-up lines that load
 and name it, in registry order. Its lines **before the seal** are those before its first loaded seal,
 all of them where no seal loads for it. A record's **digest** is `"sha256:"` and the lowercase
-hexadecimal SHA-256 of its registry line, its bytes before its `0x0A`. Of a take-up line before the
+hexadecimal SHA-256 of its registry line, its bytes before its `0x0A` less one `0x0D` just before it:
+`canon` of the record (Loading). Of a take-up line before the
 seal, its **record** is the first record before it, among the lines before the seal, whose digest is
 its `handoverDigest`. The **line after** a line before the seal is the next line before the seal, or,
 for the last of them, the session's first loaded seal, where one loads. Each of these is found of the
@@ -2380,10 +2389,13 @@ held by callers or by the receipt sink (§6a), prove it. This is why `storage.ha
 default, and why every handed-over session is marked to a verifier.
 
 **Older verifiers.** A verifier written before this section reads either line as a line that is not a
-rotation statement, and so as a seal (§4 step 2), which loads nothing: it reports nothing of either,
-and verifies the session as before, so a session handed over, taken up and sealed is `ok` to it
+rotation statement, and so as a seal (§4 step 2). A record or a take-up line holds no `finalCount` and
+no `sealedAt`, so as a seal it loads nothing: such a verifier reports nothing of either, and verifies
+the session as before, so a session handed over, taken up and sealed is `ok` to it
 where it is `ok` here, and a hand-over that does not hold goes unreported. That is the path the store
-continuation took (§3d, "Older verifiers").
+continuation took (§3d, "Older verifiers"). A line of either kind that also holds a seal's members is
+no line a gateway writes: such a verifier may load it as a seal of §3's form, whose signature does not
+cover `kind`, where a verifier of this section loads nothing of it.
 
 ## 4. Registry-anchored verification
 
