@@ -611,8 +611,10 @@ func (l *pgStartLease) renew() error {
 // renewedBack is what a renewal the database acknowledged answers: nil, or,
 // where it found the database went back (acknowledged), errDatabaseWentBack.
 // From that finding on, the instance takes up no handed-over session
-// (ADR-0084, decision 4, step 2), the kind writes no receipt
-// (pgKind.wentBack), and keep reports the finding as it reports a lost
+// (ADR-0084, decision 4, step 2), the kind makes no series and writes no
+// receipt (pgKind.wentBack), the gateway admits, seals and hands over
+// nothing (gatewayService.kindWentBackRefusal), and keep reports the
+// finding as it reports a lost
 // lease, so the instance stops serving every session it holds, with or
 // without storage.handOver (#740): its count and chain head of each are
 // in memory, and the store may no longer hold the receipts they end with.

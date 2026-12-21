@@ -25,9 +25,10 @@ func followsPgCount(t *testing.T, db *pgTestDB, series string) int64 {
 // An instance holds a session of three receipts, each written at its index
 // and chained from the one before; the store then goes back, its newest
 // receipt in the session gone (#740). The next receipt's write is refused
-// with nothing written and answered session_left_open; the session stops
-// at the instance: a call after it runs no source, a seal is refused and
-// appends nothing. Once the instance is stopped, gateway seal-open seals
+// with nothing written and answered as a failed receipt write,
+// request_refused, its source having run; the session stops at the
+// instance: a call after it runs no source and is refused
+// session_left_open, a seal is refused and appends nothing. Once the instance is stopped, gateway seal-open seals
 // what the store holds, and the export's verdict is ok, the session sealed
 // after an interruption at the count the store holds.
 func TestAPostgresReceiptPastALostRowIsRefusedAndStopsItsSession(t *testing.T) {
@@ -76,7 +77,13 @@ func TestAPostgresReceiptPastALostRowIsRefusedAndStopsItsSession(t *testing.T) {
 		}
 	}
 	started := s.service.started.Load()
-	refused("the call that meets the store gone back", "/acquire", `{"session":"f-1","source":"plain","arguments":{"q":"w"}}`)
+	code, got := post(t, server, "/acquire", `{"session":"f-1","source":"plain","arguments":{"q":"w"}}`)
+	if code != http.StatusBadRequest || got["code"] == sessionLeftOpenCode || !strings.Contains(fmt.Sprint(got["error"]), "does not follow") {
+		t.Fatalf("the call that meets the store gone back: %d %v", code, got)
+	}
+	if n := followsPgCount(t, db, "f-1"); n != 2 || pgRegistryText(t, db) != before {
+		t.Fatalf("the call that meets the store gone back: the session holds %d receipts, or the registry changed", n)
+	}
 	refused("a call after it", "/acquire", `{"session":"f-1","source":"plain","arguments":{"q":"v"}}`)
 	if s.service.started.Load() != started+1 {
 		t.Fatalf("%d sources ran after the store went back", s.service.started.Load()-started)
@@ -95,9 +102,10 @@ func TestAPostgresReceiptPastALostRowIsRefusedAndStopsItsSession(t *testing.T) {
 	}
 }
 
-// A receipt written behind the instance's back in its session: one past
-// the next index refuses the next write as not following, with nothing
-// written, and stops the session; one at the next index is refused by the
+// A receipt written behind the instance's back in its session: one at the
+// index after the next refuses the next write as not following, with
+// nothing written, answered request_refused, and stops the session, the
+// call after it refused session_left_open; one at the next index is refused by the
 // write's create-once as on main (faultTaken), nothing written, and does
 // not stop it.
 func TestAPostgresReceiptPastARowWrittenBehindTheInstanceIsRefused(t *testing.T) {
@@ -116,14 +124,18 @@ func TestAPostgresReceiptPastARowWrittenBehindTheInstanceIsRefused(t *testing.T)
 	behind := func(series, name string) {
 		asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ('none', $1, $2, $3)`, series, name, []byte("{}\n"))
 	}
-	// past the next index
+	// at the index after the next
 	behind("b-1", "2")
 	code, got := post(t, server, "/acquire", `{"session":"b-1","source":"plain","arguments":{"q":"y"}}`)
-	if code != http.StatusBadRequest || got["code"] != sessionLeftOpenCode || got["error"] != fmt.Sprintf(refusalWentBack, "b-1") {
-		t.Fatalf("a write before a row past it: %d %v", code, got)
+	if code != http.StatusBadRequest || got["code"] == sessionLeftOpenCode || !strings.Contains(fmt.Sprint(got["error"]), "does not follow") {
+		t.Fatalf("a write before a row after it: %d %v", code, got)
 	}
 	if n := followsPgCount(t, db, "b-1"); n != 2 {
 		t.Fatalf("b-1 holds %d entries", n)
+	}
+	code, got = post(t, server, "/acquire", `{"session":"b-1","source":"plain","arguments":{"q":"z"}}`)
+	if code != http.StatusBadRequest || got["code"] != sessionLeftOpenCode || got["error"] != fmt.Sprintf(refusalWentBack, "b-1") {
+		t.Fatalf("a call after it: %d %v", code, got)
 	}
 	// at the next index
 	behind("b-2", "1")
@@ -145,8 +157,10 @@ func TestAPostgresReceiptPastARowWrittenBehindTheInstanceIsRefused(t *testing.T)
 // With storage.handOver off, in the single-instance mode, a renewal that
 // reads its row's renewed earlier than it acknowledged finds the database
 // went back: it reports the loss keep stops the instance for, and from
-// then no receipt is written, in the session the instance holds nor in a
-// new one, each call answered session_left_open with nothing written.
+// then nothing is admitted or sealed, in the session the instance holds
+// nor in a new one: each call is refused before its source runs, 503
+// instance_stopping as the stop refuses it, no receipt is written and no
+// series made, and the seal appends nothing.
 func TestAPostgresRenewalReadingAnEarlierRenewalStopsMintingWithoutHandOver(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -178,13 +192,28 @@ func TestAPostgresRenewalReadingAnEarlierRenewalStopsMintingWithoutHandOver(t *t
 	if !errors.Is(err, errDatabaseWentBack) || !errors.Is(s.lease.loss(err), errDatabaseWentBack) {
 		t.Fatalf("the renewal: %v", err)
 	}
-	for _, session := range []string{"c-1", "c-2"} {
-		code, got := post(t, server, "/acquire", `{"session":"`+session+`","source":"plain","arguments":{"q":"y"}}`)
-		if code != http.StatusBadRequest || got["code"] != sessionLeftOpenCode || got["error"] != fmt.Sprintf(refusalWentBack, session) {
-			t.Fatalf("a call into %s after the database went back: %d %v", session, code, got)
+	before := pgRegistryText(t, db)
+	started := s.service.started.Load()
+	for _, call := range []struct{ path, body string }{
+		{"/acquire", `{"session":"c-1","source":"plain","arguments":{"q":"y"}}`},
+		{"/acquire", `{"session":"c-2","source":"plain","arguments":{"q":"y"}}`},
+		{"/seal", `{"session":"c-1"}`},
+	} {
+		code, got := post(t, server, call.path, call.body)
+		if code != http.StatusServiceUnavailable || !strings.HasPrefix(fmt.Sprint(got["error"]), "this gateway instance is stopping") {
+			t.Fatalf("%s %s after the database went back: %d %v", call.path, call.body, code, got)
 		}
+	}
+	if s.service.started.Load() != started {
+		t.Fatal("a source ran after the database went back")
 	}
 	if followsPgCount(t, db, "c-1") != 1 || followsPgCount(t, db, "c-2") != 0 {
 		t.Fatal("a receipt was written after the database went back")
+	}
+	if rows := asOwnerIn(t, db, pgNoScope, `SELECT name FROM gateway.series WHERE name = 'c-2'`); len(rows.rows) != 0 {
+		t.Fatal("a series was made after the database went back")
+	}
+	if pgRegistryText(t, db) != before {
+		t.Fatal("the registry changed after the database went back")
 	}
 }

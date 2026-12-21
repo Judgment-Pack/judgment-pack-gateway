@@ -820,9 +820,20 @@ func (b pgBlobs) listBlobs() ([]string, error) {
 
 type pgIndexed struct{ k *pgKind }
 
+// databaseWentBack is whether a renewal of the start lease found the
+// database went back (wentBack, wentBackFinder).
+func (k *pgKind) databaseWentBack() bool {
+	return k.wentBack != nil && k.wentBack.Load()
+}
+
 func (x pgIndexed) makeSeries(series string) (bool, error) {
 	if !validStoreName(series) {
 		return false, pgRefused("make-series", "not a series' name")
+	}
+	// once the database was found gone back no session is begun: a series
+	// made here would be left empty, its first receipt refused (#740)
+	if x.k.databaseWentBack() {
+		return false, storeFailure(faultNotFollowing, "make-series", fmt.Errorf("store: the series %s is not made: the database was found gone back", series))
 	}
 	made := false
 	err := x.k.transact(pgWriteCommitted, func(tx pgTx) error {
@@ -851,11 +862,13 @@ var errPgSeriesNotOfScope = errors.New("store: no series of this name in this sc
 var errPgNotFollowing = errors.New("store: the entry does not follow the last one its series holds")
 
 // pgEntryFollowing reads, in a chained create's transaction and after its
-// insert, the series' count and the entry at $3, the index before ("-1" at
-// index 0, which no entry is named).
-const pgEntryFollowing = `SELECT pg_catalog.count(*)::int8,
-		(SELECT p.data FROM gateway.entries p WHERE p.scope = $1 AND p.series = $2 AND p.name = $3)
-		FROM gateway.entries e WHERE e.scope = $1 AND e.series = $2`
+// insert, the entry at $3, the index before ("-1" at index 0, which no
+// entry is named), and whether an entry is at $4, the index after: two
+// point lookups of the entries' primary key (series, name), the scope
+// matched as the row-level policy matches it, never a scan of the series
+// (entryFollows says what they prove).
+const pgEntryFollowing = `SELECT (SELECT p.data FROM gateway.entries p WHERE p.scope = $1 AND p.series = $2 AND p.name = $3),
+		EXISTS (SELECT 1 FROM gateway.entries n WHERE n.scope = $1 AND n.series = $2 AND n.name = $4)`
 
 // createIndexed writes the entry and the names it holds in one
 // transaction (ADR-0072 §2): a row for each session it cites first, in the
@@ -868,9 +881,9 @@ const pgEntryFollowing = `SELECT pg_catalog.count(*)::int8,
 // the writer answers by retaining the payload again.
 //
 // A chained entry, a receipt, is held to follow the last one the series
-// holds (#740): after its insert, in the same transaction, the series holds
-// exactly index + 1 entries and the one at index - 1 carries the signature
-// the receipt chains from (entryFollows). A database that lost commits it
+// holds (#740): after its insert, in the same transaction, the entry at
+// index - 1 carries the signature the receipt chains from and none is at
+// index + 1 (entryFollows). A database that lost commits it
 // acknowledged, at a failover, and an instance that still holds the
 // session's count in memory would otherwise write past a gap; the write is
 // refused instead, faultNotFollowing, and nothing of it is kept. An entry
@@ -921,19 +934,19 @@ func (x pgIndexed) createIndexed(series string, index int64, data []byte, held h
 		if !held.chained {
 			return nil
 		}
-		if x.k.wentBack != nil && x.k.wentBack.Load() {
+		if x.k.databaseWentBack() {
 			return errPgNotFollowing
 		}
-		following, err := tx.exec(pgEntryFollowing, x.k.row, series, strconv.FormatInt(index-1, 10))
+		following, err := tx.exec(pgEntryFollowing, x.k.row, series, strconv.FormatInt(index-1, 10), strconv.FormatInt(index+1, 10))
 		if err != nil {
 			return err
 		}
 		if len(following.rows) != 1 {
-			return errors.New("store: the series' count did not read")
+			return errors.New("store: the entries around the new one did not read")
 		}
-		count, ok := pgInt8(following.rows[0][0])
-		prev := following.rows[0][1]
-		if !ok || !entryFollows(index, count, prev, prev != nil, held.head) {
+		prev := following.rows[0][0]
+		next, ok := pgBool(following.rows[0][1])
+		if !ok || !entryFollows(index, prev, prev != nil, next, held.head) {
 			return errPgNotFollowing
 		}
 		return nil

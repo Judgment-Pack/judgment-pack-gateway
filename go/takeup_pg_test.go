@@ -275,7 +275,8 @@ func TestAPostgresTakeUpRefusesAReplayedRecordAHolderTableOrRowsThatDoNotMatch(t
 // A renewal that reads its own row's renewed earlier than it acknowledged
 // finds the database went back: from then on the instance takes up no
 // session, and says so; the renewal reports the finding, which stops the
-// instance as a lost lease does (#740).
+// instance as a lost lease does, and the instance admits nothing more
+// (#740).
 func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -306,11 +307,16 @@ func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 		t.Fatalf("the guard: %q", b.kind.takeups.stopped())
 	}
 	before := pgRegistryText(t, db)
-	if code, got := post(t, serverB, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusBadRequest || got["error"] != fmt.Sprintf(refusalNotTakenUp, w1) {
+	// the instance stops (#740): the call is refused as its stop refuses
+	// one, before anything is read or taken up for its session
+	if code, got := post(t, serverB, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusServiceUnavailable || !strings.HasPrefix(fmt.Sprint(got["error"]), "this gateway instance is stopping") {
 		t.Fatalf("a take-up after the database went back: %d %v", code, got)
 	}
-	if pgRegistryText(t, db) != before {
-		t.Fatal("a take-up line was appended")
+	b.service.mu.Lock()
+	_, taken := b.service.sessions[w1]
+	b.service.mu.Unlock()
+	if taken || pgRegistryText(t, db) != before {
+		t.Fatal("the session was taken up, or a take-up line was appended")
 	}
 }
 

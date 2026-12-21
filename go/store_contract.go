@@ -136,8 +136,8 @@ type capturePinner interface {
 // index 0). A kind whose acknowledged writes can be lost under a writer
 // that goes on (the PostgreSQL kind, at a failover to a replica that had
 // not received them) writes such an entry only where, in the write's own
-// transaction, the series then holds exactly index + 1 entries and the one
-// at index - 1 carries head (entryFollows); otherwise it writes nothing and
+// transaction, the entry at index - 1 is there and carries head and no
+// entry is at index + 1 (entryFollows); otherwise it writes nothing and
 // answers faultNotFollowing. The filesystem kind, one process on one
 // disk, takes them and keeps nothing of them.
 type heldNames struct {
@@ -147,12 +147,27 @@ type heldNames struct {
 	head    string
 }
 
-// entryFollows is whether an entry at index, once written, follows the
-// last one its series holds (heldNames.chained): the series holds count
-// entries with it, exactly index + 1, and the entry at index - 1, prev
-// where there is one, carries head as its signature.
-func entryFollows(index, count int64, prev []byte, prevThere bool, head string) bool {
-	if count != index+1 {
+// entryFollows is whether an entry at index follows the last one its
+// series holds (heldNames.chained), read by two point lookups of the
+// series' key: the entry at index - 1, prev where prevThere, carries head
+// as its signature (nothing is looked up at index 0), and no entry is at
+// index + 1 (nextThere). The write's create-once refuses an entry at index
+// itself before this (faultTaken).
+//
+// What the two lookups prove: the series does not end before index - 1,
+// and the entry the new one chains from is the one this writer signed
+// there; and the series does not go on at index + 1. A database that lost
+// commits it acknowledged loses them newest first, so in a series it loses
+// a run of its last entries, which the lookup at index - 1 meets; another
+// writer's entry at index + 1 is met by the lookup there. What they do not
+// prove, which a count of the series' entries did: that no entry is at
+// index + 2 or beyond while none is at index + 1, and that none below
+// index - 1 is missing. No chained write makes either -- each is written
+// only after the one before it is there -- and a database that went back
+// leaves neither, so either is the work of a party writing or removing
+// rows in the store itself.
+func entryFollows(index int64, prev []byte, prevThere, nextThere bool, head string) bool {
+	if nextThere {
 		return false
 	}
 	if index == 0 {
@@ -160,6 +175,16 @@ func entryFollows(index, count int64, prev []byte, prevThere bool, head string) 
 	}
 	signature, ok := topLevelSignature(prev)
 	return prevThere && ok && signature == head
+}
+
+// wentBackFinder is a kind that can find its database went back under a
+// writer that goes on: a renewal of the start lease that read its row
+// renewed earlier than a renewal the database acknowledged (the PostgreSQL
+// kind, pgStartLease.renewedBack). From that finding it makes no series and
+// writes no chained entry (faultNotFollowing), and the gateway admits and
+// seals nothing (gatewayService.kindWentBackRefusal).
+type wentBackFinder interface {
+	databaseWentBack() bool
 }
 
 // indexedSpace keeps entries made once at an index within a series: a
