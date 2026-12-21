@@ -4579,7 +4579,11 @@ sealed after the interruption at the record's count.
 
 A session handed over and never taken up is sealed after the interruption as one left open is:
 `gateway seal-open`, and a start with `sealOpenAtStart`, record their own turn at the series' next
-turn before they read it, so a take-up and the seal meet at that turn and the second gives way.
+turn before they read it, so a take-up and the seal meet at that turn and the second gives way:
+each session a record names in the registry as they first read it, and, where their own
+configuration sets `handOver`, each series another instance held whose row has ended and that
+holds a receipt. The seal's append is refused, and the session left open and named, where the
+registry then holds a record or a take-up line of the session the sealer did not read.
 The store verifies `ok`, the session reported with the observation `handed-over`, and
 `sealed-after-interruption` where it was sealed so. Under `--ordinary-seals-only` the record is
 the finding `handed-over`. Until it is sealed, `gateway verify` reports the session

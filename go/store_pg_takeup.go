@@ -198,8 +198,13 @@ func (k *pgKind) claimTakeUp(name, scope string, h *takeUpHolding, count int64, 
 // decision 3): a take-up and a seal meet at that turn's key, and the
 // second gives way. It answers whether this process holds the turn; a
 // series another live instance holds, or whose turn another took first, is
-// not held.
-func (k *pgKind) sealerTurn(row, name string) (bool, error) {
+// not held. Where takeable is set -- a session no hand-over record named in
+// the registry the sealer read first -- the turn is recorded only where a
+// taker could take the series up (settleTakeUp): another instance its
+// holder, that instance's row not live, and a receipt held. A series not in
+// the scope, of no holder, or of no receipt is answered held with nothing
+// written, and read as it is without the turn.
+func (k *pgKind) sealerTurn(row, name string, takeable bool) (bool, error) {
 	view := k.ofRow(row)
 	me := k.fence
 	if me == "" {
@@ -212,9 +217,12 @@ func (k *pgKind) sealerTurn(row, name string) (bool, error) {
 		switch {
 		case err != nil:
 			return err
+		case h == nil && takeable:
+			held = true
+			return nil
 		case h == nil || h.live && h.holder != me:
 			return nil
-		case h.holder == me:
+		case h.holder == me || takeable && (h.holder == "" || !h.receipts):
 			held = true
 			return nil
 		}

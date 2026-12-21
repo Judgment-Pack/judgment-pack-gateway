@@ -670,8 +670,8 @@ func TestASealerFindsTheInstanceTheSessionsLatestTakeUpLineNames(t *testing.T) {
 	g, _ := takerOver(t, fx, log, "C", "A")
 	latest := func(want string) {
 		t.Helper()
-		if got, err := g.registry.latestTakeupHolder("s1"); err != nil || got != want {
-			t.Fatalf("the latest take-up line names %q (%v), not %q", got, err, want)
+		if lines, err := g.registry.sessionLinesNow("s1"); err != nil || latestTakeupOf(lines) != want {
+			t.Fatalf("the latest take-up line names %q (%v), not %q", latestTakeupOf(lines), err, want)
 		}
 	}
 	latest("")
@@ -680,8 +680,8 @@ func TestASealerFindsTheInstanceTheSessionsLatestTakeUpLineNames(t *testing.T) {
 	}
 	b := handoverHolderDigest(handoverHolders["B"], "s1")
 	latest(b)
-	if other, err := g.registry.latestTakeupHolder("s2"); err != nil || other != "" {
-		t.Fatalf("another session: %q %v", other, err)
+	if other, err := g.registry.sessionLinesNow("s2"); err != nil || len(other) != 0 {
+		t.Fatalf("another session: %v %v", other, err)
 	}
 	sig1, _ := topLevelSignature(fx.second)
 	h, _ := takerOver(t, fx, log, "B", "")
@@ -710,7 +710,72 @@ func TestASealerFindsTheInstanceTheSessionsLatestTakeUpLineNames(t *testing.T) {
 			t.Fatalf("%s: %q live %v", tc.name, holder, on)
 		}
 	}
-	if refusal, err := (&pgSealOpenStore{}).heldToTakeup("none", "s1"); err == nil || refusal != "" {
+	if refusal, _, err := (&pgSealOpenStore{}).heldToTakeup("none", "s1"); err == nil || refusal != "" {
 		t.Fatalf("a sealer that reads no registry: %q %v", refusal, err)
+	}
+}
+
+// A seal after an interruption is held to the session's hand-over records
+// and take-up lines as its sealer judged them (ADR-0084, decision 3): read
+// in the append under the registry's lock, a record or a take-up line
+// appended since refuses it, with nothing appended, and the seal judged with
+// them is appended.
+func TestASealAfterAnInterruptionIsHeldToTheSessionsLinesAsJudged(t *testing.T) {
+	fx := newTakeupFixture(t)
+	log := &memJudgedLog{}
+	g, _ := takerOver(t, fx, log, "C", "A")
+	w := g.registry
+	judged, err := w.sessionLinesNow("s1")
+	if err != nil || len(judged) != 0 {
+		t.Fatalf("the lines of a session no line names: %v %v", judged, err)
+	}
+	seal := func(lines []handoverLine) error {
+		_, err := w.sealAfterInterruptionHeld("s1", 1, fx.head, "2026-07-31T00:00:02Z", sealedViaCommand, "", "", &lines)
+		return err
+	}
+	for _, line := range []string{fx.record, fx.takeup} {
+		if _, err := log.appendRecord([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		before := log.bytes()
+		if err := seal(judged); !errors.Is(err, errSealLinesChanged) || !bytes.Equal(log.bytes(), before) {
+			t.Fatalf("a seal judged before a line it did not read: %v\n%s", err, log.bytes())
+		}
+		if judged, err = w.sessionLinesNow("s1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := seal(judged); err != nil {
+		t.Fatalf("a seal judged with the session's lines: %v", err)
+	}
+	walk, err := engineWalk(log.bytes(), newSigningKey(newSeedSigner(corpusSeed(t))).held())
+	if err != nil || walk.seals["s1"].finalCount != 1 || len(walk.handovers) != 2 {
+		t.Fatalf("the registry: %v %+v", err, walk.handovers)
+	}
+}
+
+// gateway seal-open leaves open, and names, a session its seal's append
+// finds handed over since the session was judged (ADR-0084, decision 3):
+// nothing is appended, and the next run, judging the session with its
+// record, seals it.
+func TestSealOpenLeavesASessionHandedOverSinceItWasJudgedOpen(t *testing.T) {
+	fx := newTakeupFixture(t)
+	log := &memJudgedLog{}
+	g, _ := takerOver(t, fx, log, "C", "A")
+	t.Cleanup(func() { sealOpenBeforeAppend = nil })
+	sealOpenBeforeAppend = func(string) {
+		sealOpenBeforeAppend = nil
+		if _, err := log.appendRecord([]byte(fx.record + "\n")); err != nil {
+			t.Error(err)
+		}
+	}
+	stamp := func() string { return "2026-07-31T00:00:02Z" }
+	sealed, refused, err := sealOpenUnder(fsSealOpenStore{fx.store}, fx.authority, g.registry, log.bytes(), "s1", sealedViaCommand, stamp)
+	if err != nil || len(sealed) != 0 || !slices.Equal(refused, []string{fmt.Sprintf(refusalSealLinesChanged, "s1")}) || string(log.bytes()) != fx.record+"\n" {
+		t.Fatalf("a seal over a record appended since the judgment: %v %v %v\n%s", sealed, refused, err, log.bytes())
+	}
+	sealed, refused, err = sealOpenUnder(fsSealOpenStore{fx.store}, fx.authority, g.registry, log.bytes(), "s1", sealedViaCommand, stamp)
+	if err != nil || len(sealed) != 1 || len(refused) != 0 || !strings.Contains(string(canon(sealed[0])), `"finalCount":1`) {
+		t.Fatalf("the next run: %v %v %v", sealed, refused, err)
 	}
 }

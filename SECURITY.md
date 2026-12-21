@@ -1061,7 +1061,11 @@ record, one take-up line is appended and the other instance is answered `409` an
 A seal after an interruption of a session whose latest registry line is a take-up line goes on
 only once the instance that line names, where it holds a turn of the session, has no live row of
 the start lease: a later holder row the run-time login inserts does not make the session the
-sealer's while that instance still signs into it.
+sealer's while that instance still signs into it. A sealer whose read of the registry came before
+a session's record does not seal over a take-up that follows it: with `storage.handOver` on in its
+configuration it holds the series' next turn before it reads the session, so a later taker signs
+nothing, and in any configuration its seal's append, under the registry's lock, is refused where
+a record or a take-up line of the session was appended since the sealer read it.
 A take-up line whose append's outcome is not known is followed by no receipt; the session is
 then left open and sealed after the interruption. Not answered inside the database (ADR-0084,
 decision 9): the owner role, or a database that loses acknowledged commits at a failover, removing

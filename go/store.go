@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -368,37 +369,20 @@ func (r *registryRead) at(from int64, data []byte, walk *registryWalk) {
 	r.offset, r.last, r.walk = from+int64(len(data)), bytes.Clone(data[start:]), walk
 }
 
-// judge reads, through read, what the cursor has not walked of the log, in
-// the append's transaction, and walks it as engineWalk walks the registry,
-// refusing as it refuses: it answers whether the log holds a seal of
-// sessionID and the bytes read past the cursor. The cursor moves past them
-// where they end a line: they are committed (the append's lock is held,
-// and the read is at READ COMMITTED), and stay in the log whatever this
-// append comes to.
-func (r *registryRead) judge(read func(from int64) ([]byte, error), own heldKey, sessionID string) (bool, []byte, error) {
-	return r.judgeBy(read, own, func(w *registryWalk) bool {
-		_, sealed := w.seals[sessionID]
-		return sealed
-	})
-}
-
-// judgeBy is judge, answering whether holds is true of the walk of what was
-// read since the cursor or of the walk kept before it: a seal's judge asks
-// whether either seals its session, a hand-over's (handover_write.go)
-// whether either seals or hands over one of its sessions.
-func (r *registryRead) judgeBy(read func(from int64) ([]byte, error), own heldKey, holds func(*registryWalk) bool) (bool, []byte, error) {
-	sealed := false
-	more, err := r.judgeWith(read, own, func(walk, kept *registryWalk) {
-		sealed = holds(walk) || kept != nil && holds(kept)
-	})
-	return sealed, more, err
-}
-
-// judgeWith is judgeBy giving judge the walk of what was read past the
-// cursor and the walk kept before it, nil where the log was read whole,
-// before the kept walk takes the new one in. Where the line that ended at
-// the cursor is not found again in its place, the log is read whole, as at
-// the first seal, and the reading is lost for good (lost).
+// judgeWith reads, through read, what the cursor has not walked of the log,
+// in the append's transaction, and walks it as engineWalk walks the
+// registry, refusing as it refuses; it gives judge the walk of what was read
+// past the cursor and the walk kept before it, nil where the log was read
+// whole, before the kept walk takes the new one in, and answers the bytes
+// read past the cursor. The cursor moves past them where they end a line:
+// they are committed (the append's lock is held, and the read is at READ
+// COMMITTED), and stay in the log whatever this append comes to. A seal's
+// append asks whether either walk seals its session, and whether the
+// session's hand-over records and take-up lines are those its sealer judged
+// (sealLinesHeld); a hand-over's (handover_write.go) whether either seals or
+// hands over one of its sessions. Where the line that ended at the cursor is
+// not found again in its place, the log is read whole, as at the first seal,
+// and the reading is lost for good (lost).
 func (r *registryRead) judgeWith(read func(from int64) ([]byte, error), own heldKey, judge func(walk, kept *registryWalk)) ([]byte, error) {
 	if r.walk != nil {
 		data, err := read(r.offset - int64(len(r.last)))
@@ -672,6 +656,18 @@ func (w *registryWriter) sealAfterInterruption(sessionID string, finalCount int6
 // sealVersion "2" (ADR-0036); scope "" is the eight members of §3c, as
 // before.
 func (w *registryWriter) sealAfterInterruptionOfScope(sessionID string, finalCount int64, head, sealedAt, via, scope, salt string) (*vObject, error) {
+	return w.sealAfterInterruptionHeld(sessionID, finalCount, head, sealedAt, via, scope, salt, nil)
+}
+
+// sealAfterInterruptionHeld is sealAfterInterruptionOfScope where judged,
+// when it is not nil, is the session's hand-over records and take-up lines
+// as the sealer judged it (sealOpenTarget.lines): the registry, read in the
+// append under its lock, must still hold exactly those lines of the session,
+// or the seal is refused with errSealLinesChanged and nothing is appended
+// (ADR-0084, decision 3). A record or a take-up line appended since the
+// sealer's read is a hand-over the sealer did not judge, whose taker may
+// mint past the count the sealer read.
+func (w *registryWriter) sealAfterInterruptionHeld(sessionID string, finalCount int64, head, sealedAt, via, scope, salt string, judged *[]handoverLine) (*vObject, error) {
 	// what a reader would not load is not written (SPEC.md §3c)
 	if finalCount < 1 || finalCount > maxSafeInteger || !isLowerHexOfLen(head, 128) ||
 		!witnessTimeForm.MatchString(sealedAt) || (via != sealedViaCommand && via != sealedViaStart) {
@@ -683,7 +679,7 @@ func (w *registryWriter) sealAfterInterruptionOfScope(sessionID string, finalCou
 	if salt != "" && (scope == "" || !isScopeSalt(salt)) {
 		return nil, fmt.Errorf("a seal after an interruption names a scope salt of 64 lowercase hexadecimal characters with a scope identifier, or none")
 	}
-	return w.appendSeal(sessionID, func(key *signingKey) (*vObject, error) {
+	return w.appendSealHeld(sessionID, judged, func(key *signingKey) (*vObject, error) {
 		record := newObject()
 		record.set("finalCount", vInt(finalCount))
 		record.set("headSignature", vString(head))
@@ -709,6 +705,21 @@ func (w *registryWriter) sealAfterInterruptionOfScope(sessionID string, finalCou
 // for the session.
 var errSessionAlreadySealed = errors.New("session already sealed")
 
+// errSealLinesChanged is a seal after an interruption refused because the
+// registry, read in the append, names the session in a hand-over record or
+// a take-up line the sealer did not judge (sealAfterInterruptionHeld).
+var errSealLinesChanged = errors.New("the session's hand-over records and take-up lines in the registry are not those the sealer judged")
+
+// sealLinesHeld is the refusal of a seal whose session's lines of the two
+// kinds, as the append reads them, are not judged; nil where they are, or
+// where judged is nil.
+func sealLinesHeld(sessionID string, lines []handoverLine, judged *[]handoverLine) error {
+	if judged == nil || slices.Equal(lines, *judged) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", errSealLinesChanged, sessionID)
+}
+
 // judgedAppendLog is a log that several writers append to -- the PostgreSQL
 // kind's, where instances serve one database beside one another
 // (docs/adr/0035-several-instances-on-one-postgresql-database.md, option
@@ -731,14 +742,21 @@ var afterSealJudged func()
 // appendSeal appends the record a session's seal is, once the registry,
 // read as the verifier reads it, holds no seal for the session.
 func (w *registryWriter) appendSeal(sessionID string, build func(*signingKey) (*vObject, error)) (*vObject, error) {
+	return w.appendSealHeld(sessionID, nil, build)
+}
+
+// appendSealHeld is appendSeal where judged, when it is not nil, is the
+// session's lines of the two kinds the registry must still hold
+// (sealLinesHeld), read as the seal's own judgment reads it.
+func (w *registryWriter) appendSealHeld(sessionID string, judged *[]handoverLine, build func(*signingKey) (*vObject, error)) (*vObject, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, err
 	}
 	w.switching.Lock()
 	defer w.switching.Unlock()
 	key := w.signing.key()
-	if judged, ok := w.log.(judgedAppendLog); ok {
-		return w.appendSealJudged(judged, sessionID, key, build)
+	if log, ok := w.log.(judgedAppendLog); ok {
+		return w.appendSealJudged(log, sessionID, judged, key, build)
 	}
 	// the registry is read as the verifier reads it (readRegistryBytes): a
 	// registry that is there and cannot be read -- a link to nothing, a
@@ -758,7 +776,7 @@ func (w *registryWriter) appendSeal(sessionID string, build func(*signingKey) (*
 	// The registry is walked from its first key (SPEC.md §3b), so a session
 	// sealed under a key this gateway rotated from stays sealed, and a walk
 	// that does not hold, or ends at another key, seals nothing.
-	line, boundary, record, err := w.sealLine(existing, sessionID, key, build)
+	line, boundary, record, err := w.sealLine(existing, sessionID, judged, key, build)
 	if err != nil {
 		return nil, err
 	}
@@ -783,18 +801,25 @@ func (w *registryWriter) appendSeal(sessionID string, build func(*signingKey) (*
 // registry is judged in the append's transaction, under its lock
 // (judgedAppendLog), as read and walked since the writer's last reading of
 // it (registryRead).
-func (w *registryWriter) appendSealJudged(log judgedAppendLog, sessionID string, key *signingKey, build func(*signingKey) (*vObject, error)) (*vObject, error) {
+func (w *registryWriter) appendSealJudged(log judgedAppendLog, sessionID string, judged *[]handoverLine, key *signingKey, build func(*signingKey) (*vObject, error)) (*vObject, error) {
 	var record *vObject
 	boundary := 0
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
 	n, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
-		sealed, more, err := w.read.judge(read, key.held(), sessionID)
+		sealed := false
+		var lines []handoverLine
+		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {
+			lines, sealed = sessionLines(walk, kept, sessionID)
+		})
 		if err != nil {
 			return nil, err
 		}
 		if sealed {
 			return nil, fmt.Errorf("%w: %s", errSessionAlreadySealed, sessionID)
+		}
+		if err := sealLinesHeld(sessionID, lines, judged); err != nil {
+			return nil, err
 		}
 		// what is read ends where the log does, after the cursor, which
 		// ends a line (registryRead)
@@ -825,15 +850,19 @@ func (w *registryWriter) appendSealJudged(log judgedAppendLog, sessionID string,
 // walked as the verifier walks it, it must hold no seal for the session. It
 // answers the line that appends the record build makes, the offset in it
 // where the record starts, and the record.
-func (w *registryWriter) sealLine(existing []byte, sessionID string, key *signingKey, build func(*signingKey) (*vObject, error)) ([]byte, int, *vObject, error) {
+func (w *registryWriter) sealLine(existing []byte, sessionID string, judged *[]handoverLine, key *signingKey, build func(*signingKey) (*vObject, error)) ([]byte, int, *vObject, error) {
 	// sealed as the verifier loads a seal, never as any parseable line
 	// naming the session (appendSeal)
 	walk, err := engineWalk(existing, key.held())
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	if _, sealed := walk.seals[sessionID]; sealed {
+	lines, sealed := sessionLines(walk, nil, sessionID)
+	if sealed {
 		return nil, 0, nil, fmt.Errorf("%w: %s", errSessionAlreadySealed, sessionID)
+	}
+	if err := sealLinesHeld(sessionID, lines, judged); err != nil {
+		return nil, 0, nil, err
 	}
 	return recordLine(existing, key, build)
 }

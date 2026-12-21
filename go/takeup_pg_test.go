@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -450,5 +451,146 @@ func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 	stderr.Reset()
 	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":3`) {
 		t.Fatalf("seal-open once the instance stopped: %d %q %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// sealOpenPgTurns is the holders of the series name's turns in
+// gateway.series_holders, of no scope, by turn.
+func sealOpenPgTurns(t *testing.T, db *pgTestDB, name string) []string {
+	t.Helper()
+	rows := asOwnerIn(t, db, pgNoScope, `SELECT holder FROM gateway.series_holders WHERE scope = 'none' AND series = $1 ORDER BY turn`, name)
+	return pgNames(rows)
+}
+
+// gateway seal-open, its configuration with storage.handOver on, records its
+// turn of a series a taker could take up before it reads the session,
+// whatever its first read of the registry named (ADR-0084, decision 3). The
+// session is handed over after the sealer read the registry and before it
+// lists the series; the sealer takes the series' next turn, and a call into
+// the session at another instance before the seal's append is answered 409
+// and signs nothing. The seal is at the record's count, and the export
+// verifies with no count-exceeds-seal.
+func TestAPostgresSealOpenTakesItsTurnOfASessionHandedOverAfterItsRead(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	config, cfg := takeupPgConfig(t, db, dir, "engine.json")
+	var said bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &said)
+	c, serverC := takeupPgInstance(t, cfg, &said)
+	stopC := sync.OnceFunc(func() { serverC.Close(); c.stop(&said) })
+	t.Cleanup(stopC)
+	o1 := takeupPgAcquire(t, serverA, `{"session":"o-1","source":"plain","arguments":{"q":"x"}}`)
+	handed := ""
+	setHook(t, &sealOpenRecordsRead, func() {
+		sealOpenRecordsRead = nil
+		handed = handOverPgAt(t, a, serverA)
+	})
+	answer := 0
+	setHook(t, &sealOpenBeforeAppend, func(string) {
+		sealOpenBeforeAppend = nil
+		answer, _ = post(t, serverC, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"y"}}`)
+	})
+	var stdout, stderr bytes.Buffer
+	if code := cmdSealOpenAt([]string{"--config", config, "--all"}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":1`) {
+		t.Fatalf("seal-open of a session handed over after its read: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(handed, "stop: 1 sessions handed over by a hand-over record") {
+		t.Fatalf("a's stop: %s", handed)
+	}
+	if answer != http.StatusConflict {
+		t.Fatalf("a call into the session at another instance after the sealer's turn: %d\n%s", answer, said.String())
+	}
+	if turns := sealOpenPgTurns(t, db, o1); len(turns) != 1 || turns[0] == c.kind.fence {
+		t.Fatalf("the series' turns: %v", turns)
+	}
+	if registry := pgRegistryText(t, db); strings.Contains(registry, `"kind":"session-takeup"`) {
+		t.Fatalf("a take-up line:\n%s", registry)
+	}
+	rows := asOwnerIn(t, db, pgNoScope, `SELECT pg_catalog.count(*)::int8 FROM gateway.entries WHERE scope = 'none' AND series = $1`, o1)
+	if n, ok := pgInt8(rows.rows[0][0]); !ok || n != 1 {
+		t.Fatalf("the session's receipts: %v", rows.rows)
+	}
+	if code, got := post(t, serverC, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"z"}}`); code != http.StatusBadRequest || got["error"] != "session is sealed in the registry: "+o1 {
+		t.Fatalf("a call into the session once sealed: %d %v", code, got)
+	}
+	stopC()
+	t.Chdir(dir)
+	verdict := sealOpenPgVerdict(t, dir, config, "export")
+	if !bytes.Contains(verdict, []byte(`"ok":true`)) || bytes.Contains(verdict, []byte("count-exceeds-seal")) ||
+		!bytes.Contains(verdict, []byte(`"observation":"handed-over"`)) {
+		t.Fatalf("the export's verdict: %s", verdict)
+	}
+}
+
+// gateway seal-open, its configuration with storage.handOver off, records
+// no turn of a session its first read of the registry names in no record,
+// and its seal's append holds the registry to the session's lines as it
+// judged them (ADR-0084, decision 3). The session is handed over after the
+// sealer read the registry; another instance takes it up and mints into it
+// after the sealer read its rows. The seal is refused and named, nothing is
+// appended and no turn recorded, and the taker goes on. Once the taker has
+// stopped, the next seal-open seals the session at the rows' count, and the
+// export verifies with no count-exceeds-seal.
+func TestAPostgresSealOpenRefusesASessionTakenUpSinceItWasJudged(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	config, cfg := takeupPgConfig(t, db, dir, "engine.json")
+	text, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer := filepath.Join(dir, "seal.json")
+	off := bytes.Replace(text, []byte(`"handOver":true`), []byte(`"handOver":false`), 1)
+	if bytes.Equal(off, text) {
+		t.Fatal("the configuration names no storage.handOver")
+	}
+	if err := os.WriteFile(sealer, off, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &said)
+	c, serverC := takeupPgInstance(t, cfg, &said)
+	stopC := sync.OnceFunc(func() { serverC.Close(); c.stop(&said) })
+	t.Cleanup(stopC)
+	o1 := takeupPgAcquire(t, serverA, `{"session":"o-1","source":"plain","arguments":{"q":"x"}}`)
+	setHook(t, &sealOpenRecordsRead, func() {
+		sealOpenRecordsRead = nil
+		handOverPgAt(t, a, serverA)
+	})
+	answer := 0
+	setHook(t, &sealOpenBeforeAppend, func(string) {
+		sealOpenBeforeAppend = nil
+		answer, _ = post(t, serverC, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"y"}}`)
+	})
+	var stdout, stderr bytes.Buffer
+	if code := cmdSealOpenAt([]string{"--config", sealer, "--session", o1}, &stdout, &stderr, nowStamp); code != 1 || stdout.Len() != 0 ||
+		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealLinesChanged, o1)) {
+		t.Fatalf("seal-open of a session taken up since it was judged: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	if answer != http.StatusOK {
+		t.Fatalf("the take-up at another instance: %d\n%s", answer, said.String())
+	}
+	if registry := pgRegistryText(t, db); strings.Contains(registry, `"finalCount"`) || strings.Count(registry, `"kind":"session-takeup"`) != 1 {
+		t.Fatalf("the registry:\n%s", registry)
+	}
+	if turns := sealOpenPgTurns(t, db, o1); len(turns) != 1 || turns[0] != c.kind.fence {
+		t.Fatalf("the series' turns: %v, the taker %s", turns, c.kind.fence)
+	}
+	// the taker goes on in the session
+	if code, got := post(t, serverC, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"z"}}`); code != http.StatusOK {
+		t.Fatalf("the taker's next call: %d %v", code, got)
+	}
+	stopC()
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", sealer, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":3`) {
+		t.Fatalf("seal-open once the taker stopped: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	t.Chdir(dir)
+	verdict := sealOpenPgVerdict(t, dir, config, "export")
+	if !bytes.Contains(verdict, []byte(`"ok":true`)) || bytes.Contains(verdict, []byte("count-exceeds-seal")) {
+		t.Fatalf("the export's verdict: %s", verdict)
 	}
 }
