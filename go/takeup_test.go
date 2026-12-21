@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -456,6 +457,49 @@ func TestAKeyServiceSignsTheTakeUpLine(t *testing.T) {
 		}
 		if alg := strings.Count(string(log.bytes()), `"alg":"ES256"`); (alg == 2) != (k.algorithm() == algES256) {
 			t.Fatalf("%s: the lines' alg: %s", k.algorithm(), log.bytes())
+		}
+	}
+}
+
+// Step 2 is held again inside the append, both halves: a renewal that finds
+// the database gone back after the step was held, and before the append,
+// stops that take-up, and nothing is appended.
+func TestARenewalThatFindsTheDatabaseGoneBackBeforeTheAppendStopsTheTakeUp(t *testing.T) {
+	standInKeyService(t)
+	k := mustKeyServiceSigner(t, ksVersion1)
+	k.bindLife(context.Background())
+	log := &memJudgedLog{}
+	w, err := newRegistryWriterOnWith(log, "registry", testSeed, newSignerHolder(k), func() (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.appendHandovers([]handoverOut{{sessionID: "s1", count: 2, head: strings.Repeat("ab", 64)}}, func(key *signingKey, out handoverOut) (*vObject, error) {
+		return handoverRecord(key, out, handoverHolders["A"], stopStamp)
+	}, nil, func(id string, why error) { t.Fatalf("%s: %v", id, why) }, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	at, err := w.takeupRead("s1")
+	if err != nil || at.found != takeupFromRecord {
+		t.Fatalf("the read: %v %v", at.found, err)
+	}
+	before := string(log.bytes())
+	w.read.guard = &takeupGuard{}
+	w.read.guard.stop(takeupLeaseWentBack)
+	signed := false
+	if _, err := w.appendTakeup("s1", at, func(key *signingKey) (*vObject, error) {
+		signed = true
+		return takeupLine(key, at.record, "s1", handoverHolders["B"], stopStamp)
+	}); !errors.Is(err, errTakeupStopped) || signed || string(log.bytes()) != before {
+		t.Fatalf("an append after the database went back: %v, signed %v, the registry %s", err, signed, log.bytes())
+	}
+}
+
+// A nonce's first use that races a session left open is answered the one
+// nonce refusal with storage.handOver on as without it (SPEC.md §6).
+func TestANonceRacingASessionNotTakenUpIsAnsweredAsRaced(t *testing.T) {
+	for _, sentence := range []string{refusalLeftOpen, refusalNotTakenUp} {
+		if !nonceRaced(fmt.Sprintf(sentence, "s1"), "s1") {
+			t.Fatalf("not read as a race: %s", sentence)
 		}
 	}
 }

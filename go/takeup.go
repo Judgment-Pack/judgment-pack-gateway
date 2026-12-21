@@ -337,7 +337,9 @@ func (w *registryWriter) appendTakeup(sessionID string, at takeupReading, line f
 			return nil, err
 		}
 		switch {
-		case w.read.lost:
+		case w.read.lost || w.read.guard.stopped() != "":
+			// step 2 again, both halves: the walk, and a renewal that
+			// found the database gone back since the step was held
 			return nil, errTakeupStopped
 		case found == takeupSealed:
 			return nil, errTakeupSealed
