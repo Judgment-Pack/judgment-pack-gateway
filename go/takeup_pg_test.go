@@ -407,13 +407,24 @@ func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 		t.Fatalf("the instance that took o-1 up goes on in %s", again)
 	}
 	// the instance stops without handing the session over: its row ends
+	taker := b.kind.fence
+	if taker == "" {
+		t.Fatal("the taking instance names no row of the start lease")
+	}
 	serverB.Close()
 	b.stop(&said)
 	stopped = true
 	// a renewal of that instance that commits between the sealer's read of
 	// its row and the sealer's hold of it makes the row live again: the
 	// sealer reads it again once it holds it, and refuses
-	taker := b.kind.fence
+	// a process that starts takes over the expired row of the least name,
+	// which could be the taker's, and then no row names the taker; a spare
+	// expired row of a lesser name is the one the sealer takes
+	if rows := asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, renewed, expires, stopping_since, stopping_seconds)
+		SELECT $2, several, key_id, authority, labels, key_history, renewed, expires, NULL, NULL FROM gateway.start_lease WHERE holder = $1
+		RETURNING holder`, taker, "instance-"+strings.Repeat("0", 32)); len(rows.rows) != 1 {
+		t.Fatalf("the taker's row is not in the start lease: %v", rows.rows)
+	}
 	revived := 0
 	sealerBeforeSettle = func() {
 		revived++
