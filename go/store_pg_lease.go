@@ -202,7 +202,7 @@ const (
 			EXISTS (SELECT 1 FROM gateway.start_lease l WHERE l.holder = h.holder AND l.expires > pg_catalog.clock_timestamp()),
 			EXISTS (SELECT 1 FROM gateway.start_lease l, (SELECT pg_catalog.clock_timestamp() AS now) n
 				WHERE l.holder = h.holder AND l.expires > n.now AND l.stopping_since <= n.now
-				AND n.now < l.stopping_since + (pg_catalog.least(l.stopping_seconds, 1800) + 30) * interval '1 second')
+				AND n.now < l.stopping_since + (LEAST(l.stopping_seconds, 1800) + 30) * interval '1 second')
 		FROM gateway.series s CROSS JOIN LATERAL (
 			SELECT t.holder, t.turn FROM gateway.series_holders t WHERE t.scope = s.scope AND t.series = s.name
 			UNION ALL SELECT s.holder, 0::int8

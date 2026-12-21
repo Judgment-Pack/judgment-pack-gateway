@@ -514,8 +514,8 @@ func TestThePostgresKindReadsNoDatabaseClock(t *testing.T) {
 			}
 		}
 	}
-	if read != 10 {
-		t.Errorf("%d of the start lease's statements read the database's clock; rows, hold expired, take over, take new, renew, release, fence, live count, series holder and series holders do", read)
+	if read != 11 {
+		t.Errorf("%d of the start lease's statements read the database's clock; rows, hold expired, take over, take new, renew, release, mark stopping, fence, live count, series holder and series holders do", read)
 	}
 	// the shared request rates (ADR-0061): their lease reads it, on their
 	// table, by clock_timestamp() alone

@@ -449,7 +449,7 @@ func TestTheStoppingMarksBoundIsTheDatabasesAndCapped(t *testing.T) {
 		t.Fatalf("the cap is %d", pgStoppingSecondsCap)
 	}
 	for _, want := range []string{
-		fmt.Sprintf("pg_catalog.least(l.stopping_seconds, %d) + %d", pgStoppingSecondsCap, int(pgStartLeasePeriod/time.Second)),
+		fmt.Sprintf("LEAST(l.stopping_seconds, %d) + %d", pgStoppingSecondsCap, int(pgStartLeasePeriod/time.Second)),
 		"l.expires > n.now AND l.stopping_since <= n.now",
 		"(SELECT pg_catalog.clock_timestamp() AS now) n",
 	} {
