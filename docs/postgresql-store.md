@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 14 (below) is the last of this release.
+0010. Schema version 15 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -358,6 +358,29 @@ one-way as 0010 is: a v0.47.0 gateway refuses a database at schema version 14, b
 by its `gateway store migrate` alike, and going back means restoring a backup. Stop every
 instance and back the database up, then run `gateway store migrate` once before the instances of
 this release start.
+
+Schema version 15 (migration 0015, [ADR-0084](adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md),
+decision 3) adds the stopping mark to `gateway.start_lease`, two columns with no default:
+
+- `stopping_since timestamptz`, the database's time when an instance marked its own row as
+  stopping, finite;
+- `stopping_seconds integer`, that instance's stop bound in whole seconds, not negative.
+
+Both are NULL on a row not marked, and a row holds both or neither:
+
+```sql
+CHECK ((stopping_since IS NULL) = (stopping_seconds IS NULL))
+```
+
+A mark is its holder's alone. The take of a row writes both NULL, the takeover of an expired row
+("Several instances on one database") and a new row's take alike, so an instance that takes over
+a stopped instance's row never inherits its mark. A row from before reads NULL in both. The grants
+are unchanged: the run-time login holds UPDATE on the table already ("What the run-time login may
+do"). Migration 0015 is one-way as 0010 is: a gateway whose migrations end at version 14 (v0.52.0
+and earlier) refuses a database at schema version 15, by its start and by its
+`gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
+back the database up, then run `gateway store migrate` once before the instances of this release
+start.
 
 ## One instance per database
 
