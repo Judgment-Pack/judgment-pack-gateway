@@ -25,9 +25,8 @@ deciders: maintainer
 > - **Chosen here:** the journal's operations as one contract in Go, `actionSpace`, with each
 >   operation's atomicity stated and the filesystem kind behind it unchanged (option 11); the
 >   tables' outline; six slices, of which this record is the first.
-> - **Left to the maintainer:** whether the first-scope index (and a delegated subject's record) is
->   kept per scope identifier's journal, as the filesystem kind keeps it, or shared by every scope
->   ("Open question").
+> - **The first-scope index** (and a delegated subject's record) is kept per scope, as the
+>   filesystem kind keeps it per journal ("The first-scope index").
 
 ## Context and problem statement
 
@@ -208,7 +207,7 @@ named in "Slices".
 | `gateway.action_entries` | an entry: a key's reservation (intent, and the delegated scope it was reserved in), or a delegated subject's first scope | `(scope, name)` | scoped |
 | `gateway.action_records` | an entry's named records: the answer, the record-use mark, each not-dispatched answer | `(scope, entry, name)` | scoped |
 | `gateway.action_attempts` | attempt n's dispatch marker or close, naming the instance that holds it, and under a delegation the admission and the credential's digest | `(namespace, attempt)`, the one dispatch claim | scoped |
-| `gateway.action_key_index` | a key's first scope | see "Open question" | see "Open question" |
+| `gateway.action_key_index` | a key's first scope | `(scope, key)` | scoped |
 | `gateway.record_takes` | a single-use record's take, naming its entry and the mark's nonce | `(id)` | none: a take is the store's (ADR-0085, decision 8) |
 
 Every table is insert-only for the run-time role: SELECT and INSERT, no UPDATE, DELETE or TRUNCATE.
@@ -217,7 +216,7 @@ two journals never hold one reservation's namespace and `(namespace, attempt)` i
 the store. The migration login, acting as the owner, removes a scope's rows with the scope
 (`gateway store remove-scope`, slice 5).
 
-### Open question (for the maintainer)
+### The first-scope index
 
 The design brought to this record gave the first-scope index no scope column, on the premise that
 the filesystem kind shares it across scopes. The filesystem kind does not share it: each scope identifier's journal keeps its
@@ -225,18 +224,17 @@ own `index/` (`go/act_scope.go:351-356`, `go/action_key_index.go:138-150`), and 
 subject's record is an entry of that journal (`go/action_journal.go:314-344`). Only the takes
 are shared (`actions/used/`). The options:
 
-- (A) **recommended**: index rows carry the scope, under the scope policy, as the reservations do.
+- (A) **chosen**: index rows carry the scope, under the scope policy, as the reservations do.
   A key's first scope is per journal, as on the filesystem kind, and goes with its scope.
 - (B) no scope column, the journal's name (`scopedActionJournalName`, or none) in the key. The same
   behaviour as (A); the rows (a key, an issuer and subject) are readable across scopes, which the
   filesystem kind's files are to its one process too.
 - (C) no scope column and one index for the store, keyed by the key's hash alone: a key that took a
   first scope in one scope identifier is then refused (`action-key-scope-conflict`) in every other,
-  where the filesystem kind admits it. A change of behaviour, so not chosen without the
-  maintainer's word.
+  where the filesystem kind admits it. A change of behaviour: rejected.
 
-Slices 2 and 3 do not depend on the answer: the contract's index methods are a journal's, and the
-table's key is slice 3's to write once it is given.
+(A) is chosen on the rule the other decisions follow: the PostgreSQL kind does what the filesystem
+kind does. The contract's index methods are a journal's, and slice 3 writes the table's key so.
 
 ### Slices
 
