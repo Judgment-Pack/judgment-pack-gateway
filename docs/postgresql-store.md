@@ -580,10 +580,10 @@ records itself as the session's holder when it admits the call, before the sourc
   that holds receipts is refused as one another process left open, `400`, until it is sealed
   after the interruption ("Sealing the sessions an instance left open", below). Two instances that
   take up one session at once are not both admitted: the second is answered `409`. A stopping
-  instance's `503` says so: another instance serves the call sent again, and continues a session
-  this one held, with its receipts, only once this one has handed it over; a session that holds
-  receipts and was not handed over is not continued, so the caller acquires into a new session.
-  `drainSeconds` (below) lets a stopping instance serve the sessions it holds for a while first.
+  instance's `503` says so: another instance serves the call sent again once this one has
+  stopped, unless the call's session holds receipts already, which no other instance continues,
+  so the caller acquires into a new session. (`drainSeconds`, below, lets a stopping instance
+  serve the sessions it holds for a while first.)
 - **What a caller does at a roll-out.** A session that spans several calls meets one of two
   refusals when its instance is replaced. `409`, held by another instance: a live instance holds
   the session, and `Gateway-Instance` names it; send the call there, or send it again in a new
@@ -615,9 +615,9 @@ records itself as the session's holder when it admits the call, before the sourc
   call and a seal into a session it holds open as it did, and every other call is answered `503`
   `instance_stopping` with `Retry-After`, nothing admitted: a new session is never recorded as
   held by an instance that drains. The drain ends at the bound, or earlier once the instance holds
-  no open session; a session still open then is left open, as at any stop. The stop above follows:
-  the acquisitions admitted finish within `operationSeconds`, and the lease is released. A
-  maintenance closure (SIGUSR1) during the drain closes everything, SIGUSR2 does not reopen
+  no open session and is serving no seal, the seal's forward to a receipt sink included; a session
+  still open then is left open, as at any stop. The stop above follows: the acquisitions admitted
+  finish within `operationSeconds`, and the lease is released. A maintenance closure (SIGUSR1) during the drain closes everything, SIGUSR2 does not reopen
   admission while the instance stops, and a second signal ends the process at once. The stop's
   longest run is `drainSeconds`, then `operationSeconds`, then 15 seconds for the requests still
   open and 5 for the release: give the orchestrator's grace period for a stop more than
@@ -630,10 +630,11 @@ records itself as the session's holder when it admits the call, before the sourc
   instance that waits for the start lease, as every route answers then. It is served on `listen`,
   outside the request limits. The operator's router should send new sessions only to instances
   whose `/ready` answers `200`; send a session's calls to the instance `Gateway-Instance` names,
-  even while that instance is not ready; send a call answered `503` `instance_stopping` again
-  after `Retry-After`, in the same session; and give the old instance a termination grace above
-  the stop's longest run. A platform that moves all traffic by revision should leave
-  `drainSeconds` at 0.
+  even while that instance is not ready, where it serves them while it drains; send a call
+  answered `503` `instance_stopping` again after `Retry-After` as a new session at another
+  instance, since no instance continues a session that holds receipts once its holder has
+  stopped; and give the old instance a termination grace above the stop's longest run. A platform
+  that moves all traffic by revision should leave `drainSeconds` at 0.
 - **A migration, and `gateway store remove-scope`,** run with every instance stopped: each holds the
   start lease's lock and every row of it, and is refused while any instance's lease is live.
 - **No instance older than v0.31.0 runs beside one of v0.31.0, or after it.** v0.31.0 seals a

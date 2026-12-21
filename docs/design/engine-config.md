@@ -4427,7 +4427,8 @@ With it, the stop signal first starts a drain of at most that long, before the s
 From the signal on, the instance serves a call and a seal into a session it holds in memory, open,
 as it did; every other call is answered `503` `instance_stopping` with `Retry-After`, nothing
 admitted, as the stop answers it. The drain ends at the bound, or earlier once the instance holds
-no open session. The stop follows: the acquisitions admitted wait for `operationSeconds`, and the
+no open session and is serving no seal: a seal's forward to the receipt sink is waited for, not cut
+by the stop. The stop follows: the acquisitions admitted wait for `operationSeconds`, and the
 lease is released. A maintenance closure (SIGUSR1) during the drain closes everything, SIGUSR2 does
 not reopen admission while the instance stops, and a second stop signal ends the process at once.
 Without the member, or with 0, the stop is the stop of version 25 and after, exactly.

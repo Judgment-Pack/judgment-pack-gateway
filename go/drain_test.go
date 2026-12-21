@@ -1,10 +1,10 @@
 package main
 
 // The drain of a stopping instance and GET /ready (ADR-0084, decision 6):
-// storage.drainSeconds, the gate's drain state, the sentence of
-// instance_stopping and the readiness route. The instance's side of the
-// stop is exercised on a service of the filesystem kind, since the drain
-// reads the sessions the service holds in memory and nothing of the store.
+// storage.drainSeconds, the gate's drain state and the readiness route. The
+// instance's side of the stop is exercised on a service of the filesystem
+// kind, since the drain reads the sessions the service holds in memory and
+// nothing of the store.
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -92,25 +93,6 @@ func TestTheStopIsHandedTheDrainOfItsConfigurationAlone(t *testing.T) {
 	}
 	if cfg.storage.operation != pgDefaultOperation {
 		t.Fatalf("the drain moved the operation's bound to %s", cfg.storage.operation)
-	}
-}
-
-// The sentence of a refusal of a stopping instance of the several-instances
-// mode says that another instance continues a session only once this one
-// has handed it over; the one-instance mode's sentence is as it was.
-func TestTheStoppingSentenceSaysWhenAnotherInstanceContinuesASession(t *testing.T) {
-	several := gateStopped{several: true}.Error()
-	for _, want := range []string{"is stopping and admits nothing more", "nothing was admitted", "only once this one has handed it over", "acquire into a new session"} {
-		if !strings.Contains(several, want) {
-			t.Errorf("the sentence %q lacks %q", several, want)
-		}
-	}
-	if strings.Contains(several, "unless its session holds receipts already") {
-		t.Errorf("the sentence still says no instance continues a session: %q", several)
-	}
-	one := gateStopped{}.Error()
-	if !strings.Contains(one, "the instance that takes over serves it") || strings.Contains(one, "handed it over") {
-		t.Errorf("the one-instance sentence changed: %q", one)
 	}
 }
 
@@ -492,4 +474,159 @@ func TestAWaitingInstanceAnswersReadyNotServing(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable || body["code"] != codeNotServing || resp.Header.Get("Retry-After") != strconv.Itoa(retryAfterOf(2*time.Second)) {
 		t.Fatalf("waiting: %d %v Retry-After %q", resp.StatusCode, body, resp.Header.Get("Retry-After"))
 	}
+}
+
+// --- the last seal of a drain ----------------------------------------------
+
+// slowSealSink is a sealSinkService whose sink holds the seal's delivery,
+// the second it is sent (the session's one receipt is the first), until
+// released or until the sender gives up. arrived closes when the seal
+// reaches it; release lets it be acknowledged.
+func slowSealSink(t *testing.T) (sink *standInSink, g *gatewayService, server *httptest.Server, arrived <-chan struct{}, release func()) {
+	t.Helper()
+	sink, g, server, _ = sealSinkService(t)
+	g.forwarder.attemptTimeout = 20 * time.Second
+	reached, let := make(chan struct{}), make(chan struct{})
+	var reachedOnce, letOnce sync.Once
+	release = func() { letOnce.Do(func() { close(let) }) }
+	t.Cleanup(release)
+	sink.setAnswer(func(n int, digest string, w http.ResponseWriter, r *http.Request) {
+		if n == 1 {
+			reachedOnce.Do(func() { close(reached) })
+			select {
+			case <-let:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = io.WriteString(w, `{"acknowledged":"`+digest+`"}`)
+	})
+	return sink, g, server, reached, release
+}
+
+// sealAsync sends /seal and gives back its answer when it comes.
+func sealAsync(server *httptest.Server, session string) <-chan sealAnswer {
+	answered := make(chan sealAnswer, 1)
+	go func() {
+		resp, err := http.Post(server.URL+"/seal", "application/json", strings.NewReader(`{"session":"`+session+`"}`))
+		if err != nil {
+			answered <- sealAnswer{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		answered <- sealAnswer{status: resp.StatusCode, body: body}
+	}()
+	return answered
+}
+
+// waitDraining waits for the stop signal to reach the service's drain.
+func waitDraining(t *testing.T, g *gatewayService) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		draining := g.draining
+		g.mu.Unlock()
+		if draining {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the stop signal never started the drain")
+}
+
+type sealAnswer struct {
+	status int
+	body   map[string]any
+	err    error
+}
+
+// The last seal of a drain: its session is sealed in the registry, so no
+// session is held open, while the seal is still on its way to the receipt
+// sink, outside the gateway's lock and under the service's lifetime, which
+// the stop ends. The drain does not end under it, and nor does the stop: the
+// caller is answered the seal, forwarded, and not the seal's fixed refusal
+// for a seal the registry holds already.
+func TestTheLastSealOfADrainIsForwardedBeforeTheStopEndsTheLifetime(t *testing.T) {
+	sink, g, server, arrived, release := slowSealSink(t)
+	acquireOK(t, server, "last", "a0")
+	answered := sealAsync(server, "last")
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached the sink")
+	}
+
+	signal, done, said := stopAfter(g, time.Minute)
+	signal()
+	waitDraining(t, g)
+	// the session is sealed: no session is held open, and the seal is not
+	// yet acknowledged; several polls of the drain pass over it
+	if open, _ := g.drainWork(); open != 0 {
+		t.Fatalf("%d sessions are held open under the seal", open)
+	}
+	select {
+	case <-done:
+		t.Fatalf("the stop ended while the last seal was on its way to the sink: %s", said.String())
+	case got := <-answered:
+		t.Fatalf("the seal was answered before the sink acknowledged it: %d %v %v", got.status, got.body, got.err)
+	case <-time.After(6 * drainPollEvery):
+	}
+
+	release()
+	got := <-answered
+	if got.err != nil || got.status != http.StatusOK || got.body["sessionId"] != "last" || got.body["finalCount"] != float64(1) {
+		t.Fatalf("the last seal of the drain: %d %v %v", got.status, got.body, got.err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the stop did not end once the seal was answered: %s", said.String())
+	}
+	if seals, _ := sealsSince(t, sink, 0); len(seals) != 1 {
+		t.Fatalf("the sink was sent %d seals, want 1", len(seals))
+	}
+	if pending := markedPending(t, fsSealForwarding{g.storeRoot}); len(pending) != 0 {
+		t.Fatalf("the seal is still marked pending forwarding: %v", pending)
+	}
+	if !strings.Contains(said.String(), "the drain ended: no session is held open") {
+		t.Fatalf("the stop did not say how the drain ended: %q", said.String())
+	}
+}
+
+// The wait for the last seal is bounded by the drain's bound: a sink that
+// does not answer cannot keep the instance from stopping. The drain ends at
+// its bound, the stop follows, and the seal, which the registry holds and
+// the store marks, is refused with its fixed sentence, as at any stop, to be
+// delivered by the seal asked again.
+func TestTheDrainBoundEndsADrainWhoseLastSealIsStuck(t *testing.T) {
+	sink, g, server, arrived, _ := slowSealSink(t)
+	acquireOK(t, server, "stuck", "a0")
+	answered := sealAsync(server, "stuck")
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached the sink")
+	}
+	signal, done, said := stopAfter(g, 400*time.Millisecond)
+	signal()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("a seal the sink does not answer kept the drain past its bound: %s", said.String())
+	}
+	got := <-answered
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	refusedSealUnforwarded(t, "the stuck seal", got.status, got.body)
+	if pending := markedPending(t, fsSealForwarding{g.storeRoot}); len(pending) != 1 || pending[0] != "stuck" {
+		t.Fatalf("the stuck seal is not marked pending: %v", pending)
+	}
+	if !strings.Contains(said.String(), "the drain ended at its bound of 400ms") {
+		t.Fatalf("the stop did not say the drain ended at its bound: %q", said.String())
+	}
+	_ = sink
 }

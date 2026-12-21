@@ -26,10 +26,10 @@ type unavailable struct{ error }
 // (ADR-0084), a call into a session it does not hold open. The call is sent
 // again, and the instance that takes the database over serves it -- or,
 // where instances serve it beside one another (several), another of them
-// does -- unless its session holds receipts, which another instance
-// continues only once this one has handed it over; retryAfter is the
-// seconds the HTTP answer's Retry-After says, the lease's renewal interval,
-// within which a waiting instance takes a released lease.
+// does -- unless its session holds receipts, which no other instance
+// continues; retryAfter is the seconds the HTTP answer's Retry-After says,
+// the lease's renewal interval, within which a waiting instance takes a
+// released lease.
 type gateStopped struct {
 	retryAfter int
 	several    bool
@@ -37,7 +37,7 @@ type gateStopped struct {
 
 func (s gateStopped) Error() string {
 	if s.several {
-		return "this gateway instance is stopping and admits nothing more; nothing was admitted; another instance serving this database serves the call sent again, and continues a session this one held, with its receipts, only once this one has handed it over; a session that holds receipts and was not handed over is not continued, so acquire into a new session"
+		return "this gateway instance is stopping and admits nothing more; nothing was admitted; another instance serving this database serves the call sent again once this one has stopped, unless its session holds receipts already: no other instance continues such a session, so acquire into a new session"
 	}
 	return "this gateway instance is stopping and admits nothing more; nothing was admitted; send the call again, and the instance that takes over serves it, unless its session holds receipts already: no other instance continues such a session, so acquire into a new session"
 }

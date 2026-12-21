@@ -497,6 +497,12 @@ type gatewayService struct {
 	// into a session this instance holds open is admitted as before, and
 	// every other call is refused as the stop refuses it.
 	draining bool
+	// sealing, under mu, is how many /seal calls are being served, from the
+	// first check of the session to the answer, the forward of the seal to
+	// the receipt sink included: that forward runs outside mu, under the
+	// service's lifetime, so the drain does not end while one is served
+	// (drainWork), and the stop does not cut the last seal's forward short.
+	sealing int
 	// ready is whether GET /ready is served (drainVersion, ADR-0084)
 	ready bool
 	// reports is where the gate's transitions are said, on the signer's
@@ -997,12 +1003,17 @@ func (g *gatewayService) beginDrain(retryAfter int) int {
 	return g.openSessionsLocked()
 }
 
-// openSessions is how many sessions the instance holds in memory, open
-// (neither sealed nor ended).
-func (g *gatewayService) openSessions() int {
+// drainWork is what keeps a drain going: how many sessions the instance
+// holds in memory, open (neither sealed nor ended), and how many /seal calls
+// it is serving. A seal marks its session sealed under mu and forwards the
+// seal to the receipt sink after, outside it, so the session is no longer
+// open while its seal is still on the way to the sink: the drain waits for
+// that call to answer, within its bound, before the stop's cancel can end the
+// forward and refuse a seal the registry holds already.
+func (g *gatewayService) drainWork() (open, sealing int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.openSessionsLocked()
+	return g.openSessionsLocked(), g.sealing
 }
 
 func (g *gatewayService) openSessionsLocked() int {
@@ -2921,6 +2932,14 @@ func (g *gatewayService) sealSession(sessionID string) (map[string]any, error) {
 // be one to every caller, whatever scope the request names: /registry serves
 // every seal to anyone (SPEC.md §6; ADR-0037, decision 3; kept by ADR-0041).
 func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string]any, error) {
+	g.mu.Lock()
+	g.sealing++
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.sealing--
+		g.mu.Unlock()
+	}()
 	if err := requireSession(sessionID); err != nil {
 		return nil, badRequest{err}
 	}

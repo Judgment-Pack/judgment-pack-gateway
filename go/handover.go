@@ -500,8 +500,8 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	g.cancel()
 }
 
-// drainPollEvery is how often the drain looks for the last open session to
-// have ended.
+// drainPollEvery is how often the drain looks for the last open session, or
+// the last seal being served, to have ended.
 const drainPollEvery = 50 * time.Millisecond
 
 // drainSessions is the drain of ADR-0084 (decision 6), from the first stop
@@ -509,7 +509,9 @@ const drainPollEvery = 50 * time.Millisecond
 // into a session it does not hold open is refused as the stop refuses it
 // (nothing admitted, Retry-After), while a call or a seal into a session it
 // holds open is served as before. It ends at the bound, or earlier once the
-// instance holds no open session, and the stop of drainOnStop follows. It
+// instance holds no open session and is serving no seal (drainWork: the last
+// seal's forward to the receipt sink is waited for, not cut by the stop that
+// follows), and the stop of drainOnStop follows. It
 // returns false where the service's lifetime ended meanwhile (a lost lease,
 // a serving failure), when there is nothing to stop.
 func (g *gatewayService) drainSessions(s serveStop) bool {
@@ -520,7 +522,8 @@ func (g *gatewayService) drainSessions(s serveStop) bool {
 	poll := time.NewTicker(drainPollEvery)
 	defer poll.Stop()
 	for {
-		if open = g.openSessions(); open == 0 {
+		open, sealing := g.drainWork()
+		if open == 0 && sealing == 0 {
 			fmt.Fprintln(s.said, "stop: the drain ended: no session is held open")
 			return true
 		}
