@@ -647,6 +647,39 @@ records itself as the session's holder when it admits the call, before the sourc
   longest run is `drainSeconds`, then `operationSeconds`, then 15 seconds for the requests still
   open and 5 for the release: give the orchestrator's grace period for a stop more than
   `drainSeconds`, `operationSeconds` and 20 seconds.
+- **A hand-over at the stop** (`handOver`, engine version 66,
+  [ADR-0084](adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md),
+  decision 3; docs/design/engine-config.md, "A hand-over record at the stop"). `storage.handOver`,
+  `true` or `false`, is read in this mode alone and refused with `"instances": "one"`; without it,
+  or `false`, nothing here changes. With it, the stop signal first marks the instance's own row of
+  `gateway.start_lease` as stopping (schema version 15, above): `stopping_since` the database's
+  now, `stopping_seconds` the stop bound, `drainSeconds` plus twice `operationSeconds`. While
+  the row is live and the mark counts -- by the database's clock, from `stopping_since` to
+  `stopping_since` plus `stopping_seconds`, read as at most 1,800, plus 30 seconds -- every other
+  instance with the member on answers a call into, or a seal of, that instance's sessions `503`
+  `session_handing_over` with `Retry-After` 10, naming no instance, instead of `409`. The
+  instance never clears its mark; the next take of its row does. Once serving has ended and
+  before the lease is released, the instance writes one signed hand-over record (SPEC.md §3h)
+  into the registry for each session it holds open with at least one receipt, nothing in flight,
+  no seal held, and every receipt acknowledged by the receipt sink, where one is named; with
+  `receiptSink.seals` each record is acknowledged by the sink before it is appended. The records
+  are appended under the registry's lock, fenced on the instance's row, within
+  `operationSeconds`. A crash, a second signal, a stop with requests still open, a lost lease, a
+  sink that does not acknowledge, or a failed append writes no record for the session, which is
+  left open as at any stop. No instance takes a record up yet: a session handed over is sealed
+  after the interruption ("Sealing the sessions an instance left open", below), and verifies `ok`
+  with the observations `handed-over` and `sealed-after-interruption`.
+
+  **What `handOver` asks of the database.** Set it only where both of these hold; without them a
+  failover alone can fork a session once records are taken up:
+  - **The database loses no acknowledged commit at a failover.** Every transaction of the gateway
+    commits with `synchronous_commit` `on`, so a commit is acknowledged only once the standbys
+    named in `synchronous_standby_names` hold it. Name a synchronous standby and fail over only to
+    one, or use a service whose failover loses no acknowledged commit.
+  - **After a failover that may have lost commits, every instance stops, and the open sessions
+    are sealed after the interruption** (`gateway seal-open`, or a start with `sealOpenAtStart`)
+    before any instance serves again. A restart alone is not enough: a restarted instance could
+    act on a record written before the loss.
 - **`GET /ready`** (engine version 65) answers a router's probe, with no token and no body read,
   and names no session, scope, caller or key: `200` `{"ready":true}` while the instance serves with
   admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from the

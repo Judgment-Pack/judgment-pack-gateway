@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"65"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"66"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -2338,6 +2338,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `connectorUser` | integer uid, 1 to 2147483646, from version 53: beside root, the owner the connection string's socket form is held to ([postgresql-store.md](../postgresql-store.md), "The socket form") | outside the range, not an integer, below version 53, beside a TCP host, a platform's user, a `grant.user` or the MCP server's user |
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
 | `drainSeconds` | integer, 0 to 600, from version 65, with `instances` `"several"` alone; 0, the stop as it was, without it ("A drain at the stop and GET /ready", below) | outside the range, not an integer, at version 64 or earlier, without `"several"` |
+| `handOver` | `true` or `false`, from version 66, with `instances` `"several"` alone; `false` without it ("A hand-over record at the stop", below) | not a boolean, at version 65 or earlier, without `"several"`, beside a `receiptSink` with `seals` and no `deliveryVersion` `"3"` |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at
 the start and by `gateway export --config`; a variable is read at the start and removed from the
@@ -2898,7 +2899,8 @@ version 48, which the refusal journal takes; the call reference takes 49.
 
 Under `"3"`, the sink is sent one `POST` per record, the canonical JSON of
 `{deliveryVersion, kind, digest, ...}`:
-- `kind` is `"acquisition-receipt"`, `"action-receipt"`, `"seal"` or `"refusal-entry"`;
+- `kind` is `"acquisition-receipt"`, `"action-receipt"`, `"seal"` or `"refusal-entry"`, and
+  from version 66, with `storage.handOver`, `"session-handover"`;
 - `digest` is `sha256:` and the lowercase hexadecimal SHA-256 over
   `judgment-pack-gateway/sink-delivery/3:`, the kind, a line feed, and the record's line without
   its line feed: the receipt's under `receipts/`, the seal's in the registry, or the entry's in its
@@ -2906,7 +2908,8 @@ Under `"3"`, the sink is sent one `POST` per record, the canonical JSON of
   nothing it is sent, and every acquisition is refused `503` `receipt_not_forwarded`;
 - an acquisition receipt carries `receipt`, `payloadDigest` and, where `payload` is on and the
   source keeps its payload, `payload`; an action receipt carries `actionReceipt`; a seal `seal`;
-  a refusal entry `journal` and `entry`.
+  a refusal entry `journal` and `entry`; a hand-over record `handover`, the record whole, its
+  digest taken over its registry line.
 
 The acknowledgment is `{"acknowledged":"<digest>"}`. Action receipts are held as acquisition
 receipts are: `/act` answers only once its receipt, and every earlier receipt of its session, is
@@ -3894,7 +3897,7 @@ version 56 every answer is the bytes it was.
 | `session_refused` | signer | the session's name or state, or the `Gateway-Session` header |
 | `session_held_elsewhere` | signer | a session another live instance holds |
 | `session_left_open` | signer | an interrupted session still open |
-| `session_handing_over` | signer | the session's holder is handing its sessions over; the call is sent again after `Retry-After` (503). The signer does not send it yet; the front relays it |
+| `session_handing_over` | signer | the session's holder is handing its sessions over; the call is sent again after `Retry-After` (503). The signer sends it from version 66 with `storage.handOver` ("A hand-over record at the stop", below); the front relays it |
 | `trail_refused` | signer | the request's trail |
 | `publisher_policy_refused` | signer | a publisher policy |
 | `evidence_refused` | signer | `/act`'s decision, citations, approvals, record or consistency |
@@ -4485,3 +4488,67 @@ whose `/ready` answers `200`, and a session's calls to the instance `Gateway-Ins
 while it is not ready, serves a roll-out without a caller meeting a refusal for a session the old
 instance holds. Give the old instance a termination grace above its stop's longest run:
 `drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release.
+
+## A hand-over record at the stop (ADR-0084; engine version 66)
+
+Version 66 adds `storage`'s optional `handOver`, `true` or `false`, `false` without it. It is read
+with `"instances": "several"` alone and refused in the one-instance mode, whatever its value. Before
+setting it, read the database's two duties in [postgresql-store.md](../postgresql-store.md),
+"Several instances on one database": without them a failover alone can fork a session.
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "instances": "several",
+  "drainSeconds": 60,
+  "handOver": true
+}
+```
+
+With it:
+
+- **The stopping mark.** At the first stop signal, before the drain, the instance marks its own row
+  of `gateway.start_lease`: `stopping_since`, the database's now, and `stopping_seconds`, its stop
+  bound, `drainSeconds` plus twice `operationSeconds`. The write is fenced on the row, and made
+  once. The instance never clears its mark; the next take of the row writes it NULL. Where the
+  mark cannot be written, stderr says so and the stop goes on without it.
+- **The answer `session_handing_over`.** Another instance with `handOver` on answers a call into,
+  or a seal of, a session whose holder's row is live and marked `503` `session_handing_over`, with
+  `Retry-After` the lease's renewal interval in whole seconds (10), before the source runs and
+  before anything is written, and names no instance. A mark counts while the database's now is
+  at or after `stopping_since` and before `stopping_since` plus `stopping_seconds`, read as at most
+  1,800, plus the lease's period, 30 seconds. Past that, before it, or from an instance with the
+  member off, the answer is `409` `session_held_elsewhere` as before.
+- **The records.** Once serving has ended (the drain, the wait for acquisitions in flight, and
+  every request answered) and before the lease is released, while the lease's renewal still runs,
+  the instance writes a signed hand-over record (SPEC.md §3h) for each session it holds in memory
+  that is open, neither sealed nor holding a seal for the receipt sink, holds at least one receipt,
+  has no acquisition or action in flight and no receipt whose write failed, and has every receipt
+  acknowledged by the receipt sink, where one is named. The records are appended in batches of at
+  most 64, each one append under the registry's lock, judged against the registry in the append's
+  transaction and fenced on the instance's row, all within `operationSeconds`. Where
+  `receiptSink.seals` is on, each record is delivered first, as the `"3"` envelope of kind
+  `"session-handover"` whose member `handover` is the record, and appended only once the sink
+  acknowledges it. stderr names how many sessions were handed over and how many were left open.
+- **What happens instead.** A crash, a second stop signal, a stop that ends with requests still
+  open, or a lost lease: no record is written. A sink that does not acknowledge a record, an
+  append that fails, or the bound passing: that session's record, or the batch's, is not
+  appended. Each session without a record is left open, and sealed after the interruption by
+  `gateway seal-open` or a start with `sealOpenAtStart`, as before.
+
+No instance takes a record up in this version: a session handed over is sealed after the
+interruption as one left open is, and the store verifies `ok`, the session reported with the
+observations `handed-over` and `sealed-after-interruption`. Under `--ordinary-seals-only` the
+record is the finding `handed-over`. Until it is sealed, `gateway verify` reports the session
+`unregistered-session`, as any session left open.
+
+Refused by name, `engine configuration: …`: `storage.handOver` in a file of version 65 or earlier
+(`is a version-66 member`), without `instances` `"several"`, or not `true` or `false`; and beside a
+`receiptSink` with `seals` and no `deliveryVersion` `"3"`, which has no envelope for a record.
+
+**Upgrading.** A version 65 file loads unchanged under a gateway of this version, and with
+`handOver` absent or `false` the gateway answers and writes exactly what version 65 does. A
+gateway older than this one refuses a version-66 file by its version. Set the member on every
+instance of a database: an instance without it answers a marked holder's sessions `409`, as
+before.

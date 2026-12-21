@@ -95,7 +95,7 @@ hyphenated `descriptor-snapshot-not-served`.
 | `session_refused` | signer | a session name or state refused, the `Gateway-Session` header's form and its match; `/act` step `session` |
 | `session_held_elsewhere` | signer | another live instance holds the session (409) |
 | `session_left_open` | signer | an interrupted session that is still open (400) |
-| `session_handing_over` | signer | 503 with `Retry-After`: the session's holder is handing its sessions over and the call is sent again in the same session (ADR-0084; the signer does not send it yet). The front relays it and does not resend |
+| `session_handing_over` | signer | 503 with `Retry-After`: the session's holder is handing its sessions over and the call is sent again in the same session (ADR-0084; the signer sends it from engine version 66 with `storage.handOver`). The front relays it and does not resend |
 | `trail_refused` | signer | the request's trail refused |
 | `publisher_policy_refused` | signer | a publisher policy refused the acquisition |
 | `evidence_refused` | signer | `/act` steps `decision`, `cites`, `approvals`, `record`, `consistency` |
