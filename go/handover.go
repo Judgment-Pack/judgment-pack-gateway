@@ -30,6 +30,13 @@ package main
 //     its checks, or during the drain -- a second signal ends the process
 //     at once: a lease it held then expires as a crashed instance's does.
 //
+//   - with storage.drainSeconds (engineVersion 65, ADR-0084; several-instances
+//     mode only), the stop signal first starts a drain of at most that long:
+//     the instance keeps serving the sessions it holds open, answers every
+//     other call 503 instance_stopping, and GET /ready answers 503; it ends
+//     the drain earlier once it holds no open session, and the stop above
+//     follows.
+//
 // Sessions the stopped instance left open stay open: the next instance does
 // not continue them (SPEC.md §6). They are sealed after the interruption
 // (SPEC.md §3c; ADR-0035, the third step; seal_open_pg.go) by the next start
@@ -195,7 +202,7 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 		}
 	}
 	return serveUntilStopped(started.service, cfg, delegation, started.keep, serveStop{
-		stopped: r.stopped, restore: r.restore, drain: cfg.storage.operation,
+		stopped: r.stopped, restore: r.restore, drain: cfg.storage.operation, hold: cfg.storage.drain,
 		retryAfter: retryAfterOf(r.every), listener: listener, frontListener: frontListener, said: r.said,
 	})
 }
@@ -477,6 +484,9 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	if s.restore != nil {
 		s.restore()
 	}
+	if s.hold > 0 && !g.drainSessions(s) {
+		return
+	}
 	drained, pending := g.closeForStop(s.retryAfter)
 	fmt.Fprintf(s.said, "stop: admitting nothing more; waiting up to %s for %d acquisitions in flight, then releasing the start lease\n", s.drain, pending)
 	limit := time.NewTimer(s.drain)
@@ -488,6 +498,41 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	case <-g.ctx.Done():
 	}
 	g.cancel()
+}
+
+// drainPollEvery is how often the drain looks for the last open session to
+// have ended.
+const drainPollEvery = 50 * time.Millisecond
+
+// drainSessions is the drain of ADR-0084 (decision 6), from the first stop
+// signal: the instance is stopping, so GET /ready answers 503 and a call
+// into a session it does not hold open is refused as the stop refuses it
+// (nothing admitted, Retry-After), while a call or a seal into a session it
+// holds open is served as before. It ends at the bound, or earlier once the
+// instance holds no open session, and the stop of drainOnStop follows. It
+// returns false where the service's lifetime ended meanwhile (a lost lease,
+// a serving failure), when there is nothing to stop.
+func (g *gatewayService) drainSessions(s serveStop) bool {
+	open := g.beginDrain(s.retryAfter)
+	fmt.Fprintf(s.said, "stop: draining for up to %s: serving the %d sessions held open, and admitting nothing else\n", s.hold, open)
+	limit := time.NewTimer(s.hold)
+	defer limit.Stop()
+	poll := time.NewTicker(drainPollEvery)
+	defer poll.Stop()
+	for {
+		if open = g.openSessions(); open == 0 {
+			fmt.Fprintln(s.said, "stop: the drain ended: no session is held open")
+			return true
+		}
+		select {
+		case <-limit.C:
+			fmt.Fprintf(s.said, "stop: the drain ended at its bound of %s with %d sessions still open; they are left open\n", s.hold, open)
+			return true
+		case <-g.ctx.Done():
+			return false
+		case <-poll.C:
+		}
+	}
 }
 
 // shareRefusalLog gives the service the waiting answer's logger where there

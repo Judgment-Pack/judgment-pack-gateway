@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"64"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"65"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -2337,6 +2337,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `startWaitSeconds` | integer, 1 to 3600, from version 25; without it the start does not wait (below) | outside the range, not an integer, at version 24 |
 | `connectorUser` | integer uid, 1 to 2147483646, from version 53: beside root, the owner the connection string's socket form is held to ([postgresql-store.md](../postgresql-store.md), "The socket form") | outside the range, not an integer, below version 53, beside a TCP host, a platform's user, a `grant.user` or the MCP server's user |
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
+| `drainSeconds` | integer, 0 to 600, from version 65, with `instances` `"several"` alone; 0, the stop as it was, without it ("A drain at the stop and GET /ready", below) | outside the range, not an integer, at version 64 or earlier, without `"several"` |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at
 the start and by `gateway export --config`; a variable is read at the start and removed from the
@@ -3491,7 +3492,7 @@ configuration may carry a top-level `limits` member. Below that version it is re
   the request is authenticated as (a delegated request by its authenticated sender).
 - **`beforeScope`** is `{"inFlight": n}`, 1 to 65536, the gateway-wide cap on requests not yet tied to
   a scope. Without it, a configured `limits` holds **1024**. Every route is under it but `/publickey`
-  and `/publickey/history`; `/registry` is under it. A request takes a slot when its headers have
+  and `/publickey/history`, and from version 65 `/ready`; `/registry` is under it. A request takes a slot when its headers have
   arrived and gives it back once its token is read, so a slow client holds none: the listener cuts
   headers after 10 seconds and the whole request, body included, after 30.
 - **What is counted.** `/acquire`, `/act` (a dry-run among them), `/seal` and `/verify`, at the first
@@ -3905,7 +3906,7 @@ version 56 every answer is the bytes it was.
 | `limit_reached` | signer | a request limit (429) |
 | `limit_uncounted` | signer | a request the limiter could not count (500) |
 | `admission_closed` | both | admission closed for maintenance |
-| `instance_stopping` | signer | the instance is stopping; another serves the call sent again |
+| `instance_stopping` | signer | the instance is stopping; another serves the call sent again (from version 65 a stopping instance that drains still serves the sessions it holds open, and refuses every other call so) |
 | `not_serving` | signer | the instance waits for the start lease |
 | `source_throttled` | signer | the source's endpoint answered 429 or 503 |
 | `source_access_refused` | signer | the source's endpoint refused the source's credential |
@@ -4403,3 +4404,55 @@ For rollback, restore the previous compatible catalog and configuration
 together before starting the older binaries. Earlier versions require
 at least one scope per multi-scope platform. Keep the service offline if
 there is no authorized scope to restore.
+
+## A drain at the stop and GET /ready (ADR-0084; engine version 65)
+
+Version 65 adds `storage`'s optional `drainSeconds`, an integer from 0 to 600, and the open route
+`GET /ready`. `drainSeconds` is read with `"instances": "several"` alone: in the one-instance mode a
+waiting instance serves nothing while the old one holds the lease, so a longer drain only keeps new
+sessions waiting, and the member is refused there whatever its value. The operator's page is
+[postgresql-store.md](../postgresql-store.md), "Several instances on one database".
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "instances": "several",
+  "drainSeconds": 60
+}
+```
+
+With it, the stop signal first starts a drain of at most that long, before the stop of
+[A start that waits for the start lease](#a-start-that-waits-for-the-start-lease-engine-version-25).
+From the signal on, the instance serves a call and a seal into a session it holds in memory, open,
+as it did; every other call is answered `503` `instance_stopping` with `Retry-After`, nothing
+admitted, as the stop answers it. The drain ends at the bound, or earlier once the instance holds
+no open session. The stop follows: the acquisitions admitted wait for `operationSeconds`, and the
+lease is released. A maintenance closure (SIGUSR1) during the drain closes everything, SIGUSR2 does
+not reopen admission while the instance stops, and a second stop signal ends the process at once.
+Without the member, or with 0, the stop is the stop of version 25 and after, exactly.
+
+`GET /ready` takes no token, reads no body and names no session, scope, caller or key:
+
+| Answer | When |
+|---|---|
+| `200` `{"ready":true}` | serving with admission open |
+| `503`, `Retry-After`, `{"code":"instance_stopping","error":…}` | from the stop signal on, draining or not |
+| `503`, no `Retry-After`, `{"code":"admission_closed","error":…}` | admission closed for maintenance |
+| `503`, `Retry-After`, `{"code":"not_serving","error":…}` | the instance waits for the start lease, as every route answers then |
+
+It is outside the request limits, as `/publickey` is, so a full cap never turns a probe away. Its
+`error` sentences are fixed and say nothing of a session. The route is served on `listen`; the
+second listener of `mcp.signer.listen` does not answer it.
+
+Refused by name, `engine configuration: …`: `storage.drainSeconds` in a file of version 64 or
+earlier (`is a version-65 member`), without `instances` `"several"`, outside 0 to 600, or not an
+integer.
+
+**Upgrading.** A version 64 file loads unchanged under a gateway of this version. To drain at the
+stop, raise `engineVersion` to `"65"` and add `drainSeconds` to `storage`; a gateway older than this
+one refuses a version-65 file by its version. A router that sends new sessions only to instances
+whose `/ready` answers `200`, and a session's calls to the instance `Gateway-Instance` names even
+while it is not ready, serves a roll-out without a caller meeting a refusal for a session the old
+instance holds. Give the old instance a termination grace above its stop's longest run:
+`drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release.

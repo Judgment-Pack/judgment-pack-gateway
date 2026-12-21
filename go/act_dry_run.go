@@ -247,8 +247,8 @@ func (g *gatewayService) dryRunAct(in dryRunInput) (map[string]any, error) {
 func (g *gatewayService) previewAdmission(sessionID, scope string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.gate.closed {
-		return g.closedRefusal()
+	if refused := g.gateRefusal(sessionID); refused != nil {
+		return refused
 	}
 	if state, seen := g.sessions[sessionID]; seen && state.sealed {
 		return actRefusal{"session", "session is sealed: " + sessionID}
