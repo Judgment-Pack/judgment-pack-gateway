@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -273,7 +274,9 @@ func TestAPostgresTakeUpRefusesAReplayedRecordAHolderTableOrRowsThatDoNotMatch(t
 
 // A renewal that reads its own row's renewed earlier than it acknowledged
 // finds the database went back: from then on the instance takes up no
-// session, and says so.
+// session, and says so; the renewal reports the finding, which stops the
+// instance as a lost lease does, and the instance admits nothing more
+// (#740).
 func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -289,18 +292,31 @@ func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 	// within ten minutes after renewed (0006_instances.sql), and the row
 	// stays live, its expires the lease's period after the take
 	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = renewed - interval '1 minute' WHERE holder = $1`, b.kind.fence)
-	if err := b.lease.renew(); err != nil {
-		t.Fatal(err)
+	err := b.lease.renew()
+	if err == nil {
+		// the instance's own renewal read it first and reported it
+		select {
+		case err = <-b.lost:
+		default:
+		}
+	}
+	if !errors.Is(err, errDatabaseWentBack) {
+		t.Fatalf("the renewal: %v", err)
 	}
 	if b.kind.takeups.stopped() != takeupLeaseWentBack {
 		t.Fatalf("the guard: %q", b.kind.takeups.stopped())
 	}
 	before := pgRegistryText(t, db)
-	if code, got := post(t, serverB, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusBadRequest || got["error"] != fmt.Sprintf(refusalNotTakenUp, w1) {
+	// the instance stops (#740): the call is refused as its stop refuses
+	// one, before anything is read or taken up for its session
+	if code, got := post(t, serverB, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusServiceUnavailable || !strings.HasPrefix(fmt.Sprint(got["error"]), "this gateway instance is stopping") {
 		t.Fatalf("a take-up after the database went back: %d %v", code, got)
 	}
-	if pgRegistryText(t, db) != before {
-		t.Fatal("a take-up line was appended")
+	b.service.mu.Lock()
+	_, taken := b.service.sessions[w1]
+	b.service.mu.Unlock()
+	if taken || pgRegistryText(t, db) != before {
+		t.Fatal("the session was taken up, or a take-up line was appended")
 	}
 }
 

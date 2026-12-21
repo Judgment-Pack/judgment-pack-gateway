@@ -96,11 +96,14 @@ const (
 // lease ran out still holds its row, or while a removal or a migration holds
 // the lease's lock; errStartLeaseLost is a lease an instance no longer
 // holds; errInstanceMismatch is a start in the several-instances mode whose
-// key id or authority is not that of the instances serving.
+// key id or authority is not that of the instances serving;
+// errDatabaseWentBack is a renewal that found the database lost a commit it
+// acknowledged, which stops the instance as a lost lease does (#740).
 var (
 	errStartLeaseHeld   = errors.New("start-lease-held")
 	errStartLeaseLost   = errors.New("start-lease-lost")
 	errInstanceMismatch = errors.New("instance-mismatch")
+	errDatabaseWentBack = errors.New("database-went-back")
 )
 
 // pgStartLeaseLock is the transaction advisory lock every take of a row of
@@ -576,9 +579,7 @@ func (l *pgStartLease) closeOwn() {
 //
 // A renewal that reads its row's renewed earlier than the one the take or
 // the last acknowledged renewal wrote finds that the database went back: a
-// commit it acknowledged is gone. From then the instance takes up no
-// handed-over session (ADR-0084, decision 4, step 2), and the renewal goes
-// on.
+// commit it acknowledged is gone (renewedBack).
 func (l *pgStartLease) renew() error {
 	sent := time.Now()
 	held := false
@@ -604,10 +605,30 @@ func (l *pgStartLease) renew() error {
 	if !held {
 		return fmt.Errorf("%w: gateway instance %s's start lease expired or another instance holds it", errStartLeaseLost, l.holder)
 	}
-	if l.acknowledged(sent, before, after) && l.kind != nil {
-		l.kind.takeups.stop(takeupLeaseWentBack)
+	return l.renewedBack(l.acknowledged(sent, before, after))
+}
+
+// renewedBack is what a renewal the database acknowledged answers: nil, or,
+// where it found the database went back (acknowledged), errDatabaseWentBack.
+// From that finding on, the instance takes up no handed-over session
+// (ADR-0084, decision 4, step 2), the kind makes no series and writes no
+// receipt (pgKind.wentBack), the gateway admits, seals and hands over
+// nothing (gatewayService.kindWentBackRefusal), and keep reports the
+// finding as it reports a lost
+// lease, so the instance stops serving every session it holds, with or
+// without storage.handOver (#740): its count and chain head of each are
+// in memory, and the store may no longer hold the receipts they end with.
+func (l *pgStartLease) renewedBack(wentBack bool) error {
+	if !wentBack {
+		return nil
 	}
-	return nil
+	if l.kind != nil {
+		l.kind.takeups.stop(takeupLeaseWentBack)
+		if l.kind.wentBack != nil {
+			l.kind.wentBack.Store(true)
+		}
+	}
+	return fmt.Errorf("%w: gateway instance %s's renewal read its row of the start lease renewed earlier than a renewal the database acknowledged: the database lost commits it acknowledged; the instance stops, and signs no further receipt", errDatabaseWentBack, l.holder)
 }
 
 // acknowledged takes in a renewal the database acknowledged, sent at sent,
@@ -643,17 +664,27 @@ func (l *pgStartLease) keep(ctx context.Context, lost func(error)) {
 			return
 		case <-ticker.C:
 		}
-		err := l.renew()
-		switch {
-		case err == nil:
-		case errors.Is(err, errStartLeaseLost):
-			lost(err)
-			return
-		case !time.Now().Before(l.heldUntil().Add(-l.every)):
-			lost(fmt.Errorf("%w: gateway instance %s's start lease could not be renewed and runs out within %s: %v", errStartLeaseLost, l.holder, l.every, err))
+		if loss := l.loss(l.renew()); loss != nil {
+			lost(loss)
 			return
 		}
 	}
+}
+
+// loss is what keep reports of a renewal's outcome err, nil where the
+// renewal goes on: a lease gone, a database found gone back
+// (renewedBack), or a renewal that failed with less than one interval of
+// the lease certainly left.
+func (l *pgStartLease) loss(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errStartLeaseLost), errors.Is(err, errDatabaseWentBack):
+		return err
+	case !time.Now().Before(l.heldUntil().Add(-l.every)):
+		return fmt.Errorf("%w: gateway instance %s's start lease could not be renewed and runs out within %s: %v", errStartLeaseLost, l.holder, l.every, err)
+	}
+	return nil
 }
 
 // markStopping writes this instance's stopping mark on its row, with the

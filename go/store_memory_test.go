@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,7 +42,13 @@ type memoryKind struct {
 	// broken, when set, is a disk that keeps nothing more: every write
 	// after it fails as not made durable
 	broken bool
+	// wentBack, when set, is a database found gone back, as a renewal of
+	// the PostgreSQL kind's lease finds it (wentBackFinder): no series is
+	// made and no chained entry written
+	wentBack atomic.Bool
 }
+
+func (k *memoryKind) databaseWentBack() bool { return k.wentBack.Load() }
 
 func newMemoryKind(clock func() time.Time) *memoryKind {
 	if clock == nil {
@@ -130,6 +137,9 @@ func (x memoryIndexed) makeSeries(series string) (bool, error) {
 	if !validStoreName(series) {
 		return false, memoryRefused("make-series", "memory: not a series' name")
 	}
+	if x.k.wentBack.Load() {
+		return false, storeFailure(faultNotFollowing, "make-series", fmt.Errorf("memory: the series %s is not made: the store was found gone back", series))
+	}
 	x.k.mu.Lock()
 	defer x.k.mu.Unlock()
 	if _, there := x.k.series[series]; there {
@@ -142,7 +152,10 @@ func (x memoryIndexed) makeSeries(series string) (bool, error) {
 	return true, nil
 }
 
-func (x memoryIndexed) createIndexed(series string, index int64, data []byte, _ heldNames) error {
+// createIndexed holds a chained entry to follow the series' last one, as
+// the PostgreSQL kind does (heldNames): what a test takes away from a
+// series behind a writer that goes on is a store that went back.
+func (x memoryIndexed) createIndexed(series string, index int64, data []byte, held heldNames) error {
 	if !validStoreName(series) {
 		return memoryRefused("create", "memory: not a series' name")
 	}
@@ -158,6 +171,16 @@ func (x memoryIndexed) createIndexed(series string, index int64, data []byte, _ 
 	}
 	if err := x.k.brokenWrite("create"); err != nil {
 		return err
+	}
+	if held.chained {
+		if x.k.wentBack.Load() {
+			return storeFailure(faultNotFollowing, "create", fmt.Errorf("memory: %s/%s: the store was found gone back", series, name))
+		}
+		prev, there := entries[strconv.FormatInt(index-1, 10)]
+		_, next := entries[strconv.FormatInt(index+1, 10)]
+		if !entryFollows(index, prev, there, next, held.head) {
+			return storeFailure(faultNotFollowing, "create", fmt.Errorf("memory: %s/%s does not follow the series' last entry", series, name))
+		}
 	}
 	entries[name] = copyBytes(data)
 	return nil

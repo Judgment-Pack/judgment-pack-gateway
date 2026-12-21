@@ -250,15 +250,23 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 // gateway's lock and marks each one chosen handedOver there, before its
 // record is made, so none is minted into or sealed after it, and none is
 // chosen twice.
+//
+// Once the kind found the database went back (kindWentBack, #740) it
+// writes no record: a record carries the session's count and head from
+// memory, which the store may no longer hold, and the instance that took it
+// up would continue the chain past a gap. It looks again before each batch,
+// so a finding while records are written stops the rest; the sessions not
+// handed over are left open, as at any failed append.
 func (g *gatewayService) handOverSessions(holder string, deadline time.Time, stamp func() string, said io.Writer) (handed, open int) {
 	g.mu.Lock()
+	wentBack := g.kindWentBack()
 	var outs []handoverOut
 	for id, state := range g.sessions {
 		if state.sealed || state.handedOver {
 			continue
 		}
 		open++
-		if !handoverEligible(state) {
+		if wentBack || !handoverEligible(state) {
 			continue
 		}
 		state.handedOver = true
@@ -293,7 +301,14 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 	sign := func(key *signingKey, out handoverOut) (*vObject, error) {
 		return handoverRecord(key, out, holder, stamp())
 	}
+	if wentBack {
+		fmt.Fprintln(said, "stop: no hand-over record is written: the database was found gone back, and the store may not hold the receipts this instance counts; the sessions held open are left open, to be sealed after the interruption with gateway seal-open")
+	}
 	for start := 0; start < len(outs) && time.Now().Before(deadline); start += handoverBatch {
+		if g.kindWentBack() {
+			fmt.Fprintln(said, "stop: the database was found gone back while the hand-over records were written; the sessions not yet handed over are left open")
+			break
+		}
 		ids, err := g.registry.appendHandovers(outs[start:min(start+handoverBatch, len(outs))], sign, deliver, leave, deadline)
 		handed += len(ids)
 		if err != nil {

@@ -882,11 +882,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			}
 			return nil
 		}
-		stored, signature, err := g.store.stampHolding(core, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited})
+		// written as every receipt is (writeReceipt): a failure marks the
+		// session for no hand-over record, and one that does not follow the
+		// store stops the session at this instance
+		stored, signature, _, err := g.writeReceipt(g.store, sessionID, state, core, nil, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited}, nil)
 		if err != nil {
-			// the receipt may be in the store past this process's count: no
-			// hand-over record for the session (sessionState.stampFailed)
-			state.stampFailed = true
 			return nil, err
 		}
 		if g.forwarder != nil && g.forwarder.v3 {
@@ -1045,6 +1045,10 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 	if refused := g.gateRefusal(sessionID); refused != nil {
 		return refused
 	}
+	// nor, once the database was found gone back, any action (#740)
+	if refused := g.kindWentBackRefusal(); refused != nil {
+		return refused
+	}
 	state, seen := g.sessions[sessionID]
 	if !seen {
 		// opened now, as /acquire opens one: a session opened after its
@@ -1056,6 +1060,11 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 		return actRefusal{"session", "session is sealed: " + sessionID}
 	}
 	if refused := g.handedOverRefusal(state); refused != nil {
+		return refused
+	}
+	// a session stopped at this instance at a receipt's write that did not
+	// follow the store runs no action more (writeReceipt)
+	if refused := wentBackRefusal(sessionID, state); refused != nil {
 		return refused
 	}
 	// a session holds the receipts of one scope identifier, or of none, and

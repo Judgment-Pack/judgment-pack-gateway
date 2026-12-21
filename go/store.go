@@ -260,8 +260,11 @@ func (s *store) stampInto(core *vObject, before func() error, holds receiptHolds
 	// removed between its put and the write (a kind that holds it by a
 	// foreign key refuses the write, and writes nothing of it) is retained
 	// again and the receipt written again, payloadRetries times at most
-	// (ADR-0072 §2).
-	held := heldNames{payload: holds.payload, cites: citedSessions(holds.cites)}
+	// (ADR-0072 §2). It continues the session's chain from the receipt it
+	// names as its previous one: a kind that can lose what it acknowledged
+	// writes it only where the series ends just before it (#740).
+	head, _ := memberString(core, "prevSignature")
+	held := heldNames{payload: holds.payload, cites: citedSessions(holds.cites), chained: true, head: head}
 	for again := 0; ; again++ {
 		err := s.receipts.createIndexed(string(sessionID), int64(index), body, held)
 		if err == nil {

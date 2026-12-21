@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -88,6 +89,91 @@ type sessionState struct {
 	// past the count this process holds, so no hand-over record is written
 	// for the session.
 	stampFailed bool
+	// wentBack is set, under mu, where a receipt's write into the session
+	// was refused as one that does not follow the last receipt the store
+	// holds in it (faultNotFollowing, #740; writeReceipt): from then this
+	// instance neither mints into the session nor seals it
+	// (wentBackRefusal).
+	wentBack bool
+}
+
+// wentBackRefusal is the refusal of a mint into, or a seal of, a session
+// this instance stopped at a receipt's write that did not follow the store
+// (sessionState.wentBack), under the gateway's lock; nil for any other.
+func wentBackRefusal(sessionID string, state *sessionState) error {
+	if !state.wentBack {
+		return nil
+	}
+	return badRequest{fmt.Errorf(refusalWentBack, sessionID)}
+}
+
+// writeReceipt is every chained receipt write of the gateway, the
+// acquisition's and the action's, and so of every path that mints a
+// receipt through them -- approval records, delegated and batch calls among
+// them: it writes core into st as stampOwningAfter does, running before
+// once the receipt is signed and holding what holds names. relock, where
+// not nil, takes the gateway's lock, which the caller released for the
+// write; otherwise the caller holds it throughout.
+//
+// On a failure, under the lock, the session gets no hand-over record
+// (sessionState.stampFailed), and a write that did not follow the store
+// (faultNotFollowing, #740) stops the session at this instance
+// (sessionState.wentBack) and says so once: the receipt signed for the
+// call is written nowhere, the count and head in memory stay those of the
+// receipt before it, and from then the session is refused at admission
+// and at its seal (wentBackRefusal). The call that met the failure is
+// answered err, as a failed receipt write is answered: its source has
+// run, so it is not answered session_left_open, which says the source did
+// not run and which the MCP front answers by sending the call again in a
+// new session.
+func (g *gatewayService) writeReceipt(st *store, sessionID string, state *sessionState, core *vObject, before func() error, holds receiptHolds, relock func()) (*vObject, string, bool, error) {
+	stored, signature, made, err := st.stampOwningAfter(core, before, holds)
+	if relock != nil {
+		relock()
+	}
+	if err == nil {
+		return stored, signature, made, nil
+	}
+	state.stampFailed = true
+	if faultOf(err) == faultNotFollowing && !state.wentBack {
+		state.wentBack = true
+		if g.reports != nil {
+			g.reports.controlf("serve: session %s stops at this instance: its receipt at index %d does not follow the last receipt the store holds in it, or the database was found gone back; nothing was written, no further receipt is signed in it, and it is not sealed here: stop every instance and seal it with gateway seal-open (%v)", sessionID, state.index, err)
+		}
+	}
+	return nil, "", false, err
+}
+
+// kindWentBack is whether the store's kind found the database went back
+// (wentBackFinder): a renewal of the start lease read its row renewed
+// earlier than a renewal the database acknowledged (#740). The instance
+// stops from then (pgStartLease.renewedBack).
+func (g *gatewayService) kindWentBack() bool {
+	finder, ok := g.kind.(wentBackFinder)
+	return ok && finder.databaseWentBack()
+}
+
+// kindWentBackRefusal is, under the gateway's lock, the refusal of every
+// call admitted, and every seal, once the kind found the database went
+// back (kindWentBack); nil before. It comes before anything is read or
+// made for the call's session, so it says the same of a session this
+// instance holds, one it never signed in, and a new one. It is the stop's
+// refusal, 503 instance_stopping with the lease's renewal interval as its
+// Retry-After: the instance is stopping (keep reports the finding, and
+// serving ends), it admits nothing more, and another instance serves the
+// call sent again, unless its session holds receipts, which no other
+// instance continues -- this one hands none over (handOverSessions). It is
+// not store_unavailable, which says the same instance serves the call sent
+// again a second later, nor session_left_open, which the MCP front answers
+// by sending the call again to this instance in a new session.
+func (g *gatewayService) kindWentBackRefusal() error {
+	if !g.kindWentBack() {
+		return nil
+	}
+	if g.stopping != nil {
+		return unavailable{*g.stopping}
+	}
+	return unavailable{gateStopped{retryAfter: cmp.Or(g.handOverRetryAfter, retryAfterOf(pgStartLeaseRenewal)), several: g.claimer != nil, handOver: g.taker != nil}}
 }
 
 // scopeSaltOf is the session's scope salt, drawn the first time it is
@@ -1046,10 +1132,13 @@ func (g *gatewayService) drainWork() (open, sealing int) {
 	return g.openSessionsLocked(), g.sealing
 }
 
+// openSessionsLocked counts the sessions a drain waits for: neither sealed
+// nor stopped at this instance (sessionState.wentBack), which no call seals
+// here.
 func (g *gatewayService) openSessionsLocked() int {
 	n := 0
 	for _, state := range g.sessions {
-		if !state.sealed {
+		if !state.sealed && !state.wentBack {
 			n++
 		}
 	}
@@ -2188,18 +2277,14 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if !spec.notRetained {
 		holds = receiptHolds{payload: resultDigest, retain: retainPayload}
 	}
-	stored, signature, made, err := st.stampOwningAfter(core, retainPayload, holds)
-	if err != nil {
+	stored, signature, made, err := g.writeReceipt(st, sessionID, state, core, retainPayload, holds, func() {
 		if !locked {
 			g.mu.Lock()
 			locked = true
 		}
-		state.stampFailed = true
+	})
+	if err != nil {
 		return nil, err
-	}
-	if !locked {
-		g.mu.Lock()
-		locked = true
 	}
 	// Held for the sink in the hold that stamped it, so the session's
 	// receipts are held, and delivered, in the order of their indexes.
@@ -2890,6 +2975,10 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 	if refused := g.gateRefusal(sessionID); refused != nil {
 		return refused
 	}
+	// nor, once the database was found gone back, anything at all (#740)
+	if refused := g.kindWentBackRefusal(); refused != nil {
+		return refused
+	}
 	state, seen := g.sessions[sessionID]
 	if !seen {
 		// A session this process does not hold is taken up only where the
@@ -2926,6 +3015,9 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 		return badRequest{fmt.Errorf("session is sealed: %s", sessionID)}
 	}
 	if refused := g.handedOverRefusal(state); refused != nil {
+		return refused
+	}
+	if refused := wentBackRefusal(sessionID, state); refused != nil {
 		return refused
 	}
 	state.inFlight++
@@ -3039,6 +3131,12 @@ func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string
 func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vObject, *forwardQueue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// once the database was found gone back nothing is sealed, nor a
+	// session taken up to be sealed: the count a seal would sign is this
+	// instance's memory, which the store may no longer hold (#740)
+	if refused := g.kindWentBackRefusal(); refused != nil {
+		return nil, nil, refused
+	}
 	state, seen := g.sessions[sessionID]
 	if seen && !reach.holds(state.scope) {
 		return nil, nil, badRequest{fmt.Errorf("no such session: %s", sessionID)}
@@ -3076,6 +3174,9 @@ func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vOb
 			state.inFlight, sessionID)}
 	}
 	if refused := g.handedOverRefusal(state); refused != nil {
+		return nil, nil, refused
+	}
+	if refused := wentBackRefusal(sessionID, state); refused != nil {
 		return nil, nil, refused
 	}
 	// A session is not sealed while a receipt of it is unacknowledged: one
