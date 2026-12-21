@@ -495,7 +495,7 @@ func (j *actionJournal) has(namespace string) bool {
 const actionScopeLimit = 16 << 10
 
 func actionJournalName(name string) bool {
-	if name == "intent.json" || name == "action.json" || name == "response.json" || name == "scope.json" {
+	if name == "intent.json" || name == "action.json" || name == "response.json" || name == "scope.json" || name == recordUseMark {
 		return true
 	}
 	for n := 1; n <= actionDispatchAttempts; n++ {

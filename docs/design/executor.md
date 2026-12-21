@@ -200,6 +200,16 @@ file whole — so the record judged is the record named:
     refused, `argument "<pointer>" is reached by no binding`, naming the first value refused. This
     is what refuses another `action` of a dispatcher tool, an operation added to a list, a member
     the policy does not name, or an object in place of an array the policy shapes.
+    From engine configuration version 67
+    ([ADR-0085](../adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)),
+    after those: **`policy-record-age`**, when the policy sets `maxRecordAgeSeconds`, the record's
+    `at` is RFC 3339 in UTC with `Z` (otherwise it is refused whatever the clock); and
+    **`policy-approvals`**, when the policy sets `requireApproval`, the request's approval
+    citations all resolved and one is of a kind the policy names. The record's age itself, and
+    `policy-record-used` under `singleUse`, are checked later, only for a write that would be
+    sent: after the named-grant check and before the session is admitted, against the gateway's
+    clock and the store's action journal; the record is taken for the key just before its
+    dispatch marker, and a take another key made refuses it there too.
 
 A refused request executes nothing and mints nothing. The refusal names which step refused, in
 `refusedAt`. A refusal at steps 8 to 11 names the check and never a value of the record's —

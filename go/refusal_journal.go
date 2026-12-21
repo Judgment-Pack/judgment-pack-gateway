@@ -79,7 +79,7 @@ var refusalReasons = map[string]map[string]bool{
 	"/acquire": setOf("session", "source", "scope", "trail", "body", "publisher-policy", "grant", "delegation"),
 	"/act": setOf("session", "platform", "tool", writeRequestersStep, "arguments", "action-key", "decision", "cites", "approvals",
 		"record", "consistency", "policy-bind", "policy-signed", "policy-packs", "policy-reviewed", "policy-outcome", "policy-handoff",
-		"receipt-version", "dry-run", "scope-identifier", "delegation", "grant"),
+		"policy-approvals", "policy-record-age", "policy-record-used", "receipt-version", "dry-run", "scope-identifier", "delegation", "grant"),
 	"/seal": setOf("session", "scope", "body"),
 }
 

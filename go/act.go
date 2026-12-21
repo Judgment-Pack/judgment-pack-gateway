@@ -330,6 +330,10 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	if !present || !(found[recordHex] || foundExact[recordHex]) {
 		return nil, actRefusal{"decision", fmt.Sprintf("no candidate under the decision-record directory has the digest %s", decision.recordDigest)}
 	}
+	// use is what a policy's singleUse and maxRecordAgeSeconds hold the
+	// write to where it would be sent (ADR-0085), nil for a policy that
+	// sets neither, and for a tool with no policy.
+	var use *recordUse
 	if policy != nil {
 		var signed sidecarEvidence
 		for dir := range recordDirs {
@@ -341,9 +345,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		// The arguments held are those that will be sent: applyKey above has
 		// set the idempotency argument, and a closed policy reaches that one
 		// member, holding the key, as the gateway's.
-		if err := holdToPolicy(recorded, decision, cites, arguments, policy, signed, recovery.supplied(key)); err != nil {
+		madeAt, err := holdToPolicy(recorded, decision, cites, arguments, policy, signed, recovery.supplied(key), approvalEvidence{approvals, approvalsResolved})
+		if err != nil {
 			return nil, err
 		}
+		use = newRecordUse(policy, platform, tool, spec.scope, decision.recordDigest, madeAt)
 	}
 
 	request := newObject()
@@ -359,16 +365,19 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			sessionID: sessionID, scope: asked.value, platform: platform, source: source, tool: tool,
 			spec: spec, who: who, decision: decision, exact: exact, cites: cites, policy: policy,
 			approvals: approvals, approvalsResolved: approvalsResolved, request: request, canonicalRequest: canonicalRequest,
+			use: use,
 		})
 	}
 	var claim *actionClaim
+	// namespace is the key's entry, which a single-use record's take names
+	var namespace string
 	var closedKey func() error
 	attempt, begun := 0, false
 	if key != "" {
 		// One request per key at a time in this process; other keys proceed
 		// concurrently. The durable reservation and the dispatch marker hold
 		// one key exclusive across processes and restarts on their own.
-		namespace := g.actionNamespaceIn(who, key, spec.scope)
+		namespace = g.actionNamespaceIn(who, key, spec.scope)
 		defer g.actionLocks.lock(namespace)()
 		fingerprint, err := actionFingerprintWith(platform, tool, arguments, decisionV, citesV, approvals, spec, recovery, sources[platform+"/live"])
 		if err != nil {
@@ -597,6 +606,22 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		if delegated != nil && spec.grant == nil {
 			return nil, grantRefused(refusalGrantUnknown, fmt.Sprintf("platform %s names no connection grant, and a delegated write is admitted only under one", requestText(platform)))
 		}
+		// A record past its age, or one another key took, is refused before
+		// a session is admitted or a delegation counted (ADR-0085). Only a
+		// write that would be sent is held to them: a key's retained answer,
+		// or its record of an uncertain dispatch, is read above whatever the
+		// record's age, and never hidden by it.
+		if use != nil {
+			if use.id != "" && claim == nil {
+				return nil, actRefusal{"action-key", recordUseNoKey}
+			}
+			if err := use.holdAge(); err != nil {
+				return nil, err
+			}
+			if err := use.holdUnused(g.storeRoot, claim, namespace); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// The judgment is there. What follows is the acquisition path with an
 	// action's claims: admission, the executor as a source, one receipt in
@@ -721,6 +746,13 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		if delegated != nil {
 			credential = delegated.credential.digest
 		}
+		// A single-use record is taken for the key just before its dispatch
+		// marker (ADR-0085): a write refused before here takes nothing, and
+		// no marker is ever written without the take before it.
+		if err := use.take(g.storeRoot, claim, namespace); err != nil {
+			g.abandonUnminted(sessionID)
+			return nil, err
+		}
 		if err = claim.claimDispatchUnder(attempt, delegationMember, credential); errors.Is(err, errActionKeyClosed) {
 			// A reconciling request closed the key after this one read it: nothing
 			// was sent, and nothing will be under this key.
@@ -737,6 +769,10 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			}
 		} else if err != nil {
 			return nil, actRefusal{"action-key", err.Error()}
+		} else if use != nil && use.id != "" {
+			if err := recordUseCrash("dispatch-marked"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// About to record uncertainty for a marker found: that marker may have been

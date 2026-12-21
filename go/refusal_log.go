@@ -148,8 +148,12 @@ var actStepCodes = map[string]string{
 	"policy-reviewed":   codePolicyRefused,
 	"policy-outcome":    codePolicyRefused,
 	"policy-handoff":    codePolicyRefused,
+	"policy-approvals":  codePolicyRefused,
+	"policy-record-age": codePolicyRefused,
 	"delegation":        codeDelegationRefused,
 	"grant":             codeGrantRefused,
+	// a record another action key took (ADR-0085)
+	"policy-record-used": codePolicyRefused,
 }
 
 // actStepCode is the code of an /act refusal at step; a step the map does

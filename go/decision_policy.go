@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A write held to its decision (docs/adr/0011-hold-a-write-to-its-decision.md).
@@ -29,8 +30,11 @@ import (
 // the policy itself fixes, which must be an array or an object, an array of
 // at most so many elements, whether the arguments may hold anything those
 // lists do not name, and which runtime keys, if any, one of which must have
-// signed the record. digest names the policy as configured, and is what an
-// action receipt carries.
+// signed the record; from engineVersion 67 (ADR-0085), whether one action key
+// alone may act on a signed record under the tool, how old the record may be
+// by its own time, and which approval kinds a resolved citation must be of.
+// digest names the policy as configured, and is what an action receipt
+// carries.
 type decisionPolicy struct {
 	outcomes []string
 	packs    []string // empty when the member is absent: any pack
@@ -40,8 +44,25 @@ type decisionPolicy struct {
 	shape    []heldShape    // engineVersion 10 (ADR-0018): containers the arguments must hold
 	closed   bool           // engineVersion 9 (ADR-0016): every argument reached by a pointer of bind, fix or shape
 	signers  []recordSigner // empty when requireSignedRecord is absent: no signature read
-	digest   string
+	// singleUse (engineVersion 67, ADR-0085): the first action key that acts
+	// on a record under the tool takes it, and no other key acts on it there
+	singleUse bool
+	// maxAge (engineVersion 67, ADR-0085): how long after the time the
+	// signed record states a write may still rely on it; 0 when absent
+	maxAge time.Duration
+	// approvalKinds (engineVersion 67, gateway #622): the kinds of which at
+	// least one resolved approval citation must be among the request's;
+	// empty when requireApproval is absent
+	approvalKinds []string
+	digest        string
 }
+
+// The bounds of maxRecordAgeSeconds (ADR-0085): a minute, twice the clock
+// allowance a record's time is read with (tokenLeeway), up to a leap year.
+const (
+	minRecordAgeSeconds = 60
+	maxRecordAgeSeconds = 366 * 24 * 60 * 60
+)
 
 // factBinding is one entry of a policy's bind: a JSON pointer into the
 // request's arguments and one into the record's facts, whose two values
@@ -77,7 +98,8 @@ type heldShape struct {
 // which no array can arrive, so a larger bound would hold nothing more.
 const maxShapeLength = maxArgumentValues
 
-var decisionPolicyMembers = map[string]bool{"outcomes": true, "packs": false, "reviewed": false, "bind": false, "fix": false, "shape": false, "closed": false, "requireSignedRecord": false}
+var decisionPolicyMembers = map[string]bool{"outcomes": true, "packs": false, "reviewed": false, "bind": false, "fix": false, "shape": false, "closed": false, "requireSignedRecord": false,
+	"singleUse": false, "maxRecordAgeSeconds": false, "requireApproval": false}
 
 // parseDecisionPolicies reads a platform's decisionPolicy member: an object
 // keyed by write tool name, each a policy. Whether each tool is one the
@@ -300,7 +322,47 @@ func parseDecisionPolicy(v value, where, version string) (*decisionPolicy, error
 			policy.signers = append(policy.signers, recordSigner{keyID: keyIDFor(raw), key: ed25519.PublicKey(raw)})
 		}
 	}
+	if err := parseRecordUse(obj, policy, where, version); err != nil {
+		return nil, err
+	}
 	return policy, nil
+}
+
+// parseRecordUse reads the members engineVersion 67 adds (ADR-0085):
+// singleUse a boolean, maxRecordAgeSeconds an integer from 60 to 31622400,
+// requireApproval a non-empty array of approval kinds, "single" or
+// "standing", none twice. An earlier version refuses each by name. singleUse
+// true and maxRecordAgeSeconds need requireSignedRecord: what one record is,
+// and the time it states, are a signer's only where a trusted key signed its
+// exact bytes; a record anyone who writes the directory can write is a new
+// record at every byte, and states whatever time its writer likes.
+func parseRecordUse(obj *vObject, policy *decisionPolicy, where, version string) error {
+	for _, name := range []string{"singleUse", "maxRecordAgeSeconds", "requireApproval"} {
+		if _, present := obj.get(name); present && !versionAtLeast(version, recordUseVersion) {
+			return fmt.Errorf("%s: %s is a version-%s member; engineVersion %s has no %s", where, name, recordUseVersion, version, name)
+		}
+	}
+	if v, present := obj.get("singleUse"); present {
+		b, ok := v.(vBool)
+		if !ok {
+			return fmt.Errorf("%s: singleUse, when present, is a boolean", where)
+		}
+		policy.singleUse = bool(b)
+	}
+	seconds, present, err := integerMember(obj, "maxRecordAgeSeconds")
+	if present && (err != nil || seconds < minRecordAgeSeconds || seconds > maxRecordAgeSeconds) {
+		return fmt.Errorf("%s: maxRecordAgeSeconds is an integer from %d to %d", where, minRecordAgeSeconds, maxRecordAgeSeconds)
+	}
+	policy.maxAge = time.Duration(seconds) * time.Second
+	if (policy.singleUse || policy.maxAge > 0) && len(policy.signers) == 0 {
+		return fmt.Errorf("%s: singleUse and maxRecordAgeSeconds hold a write to a record a trusted runtime key signed, and the policy sets no requireSignedRecord", where)
+	}
+	if _, present := obj.get("requireApproval"); present {
+		if policy.approvalKinds, err = policyList(obj, "requireApproval", where, func(s string) bool { return s == approvalSingle || s == approvalStanding }, `"single" or "standing"`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // policyList is a required-when-present list of a policy: a non-empty array
@@ -478,20 +540,46 @@ func sameCitations(a, b []citation) bool {
 // record judged is the record named. The arguments are those that will be
 // sent, the idempotency argument the gateway set among them (applyKey runs
 // first); supplied is that argument, nil when it set none, and a closed
-// policy reaches it as the gateway's.
-func holdToPolicy(data []byte, claimed decision, cites []citation, arguments value, policy *decisionPolicy, signed sidecarEvidence, supplied *gatewayArgument) error {
+// policy reaches it as the gateway's. approved is the request's approval
+// citations as step 16a left them: approved.resolved only where every one
+// resolved. From engineVersion 67 (ADR-0085) a policy's requireApproval is
+// held after reviewed, and a policy with maxRecordAgeSeconds has the time the
+// record states read there; madeAt is that time, for the check of its age
+// that a write makes where it would send (recordUse.holdAge), and zero for a
+// policy without the member.
+func holdToPolicy(data []byte, claimed decision, cites []citation, arguments value, policy *decisionPolicy, signed sidecarEvidence, supplied *gatewayArgument, approved approvalEvidence) (madeAt time.Time, err error) {
 	record, why := readRuntimeRecord(data)
 	if record == nil {
-		return actRefusal{"record", why + "; a tool held to a decision policy acts only on a runtime evaluation record"}
+		return time.Time{}, actRefusal{"record", why + "; a tool held to a decision policy acts only on a runtime evaluation record"}
 	}
 	// Whose record it is comes before anything in it is compared: a record
 	// no trusted key signed is not judged further, so a hand-written one
 	// learns nothing of which of the policy's checks it would fail.
 	if len(policy.signers) > 0 {
 		if err := holdToSignature(record, claimed.recordDigest, signed, policy.signers); err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
+	if err := holdToRecordPolicy(record, claimed, cites, arguments, policy, supplied); err != nil {
+		return time.Time{}, err
+	}
+	if policy.maxAge > 0 {
+		at, ok := runtimeRecordTime(record.obj)
+		if !ok {
+			return time.Time{}, actRefusal{"policy-record-age", recordTimeUnread}
+		}
+		madeAt = at
+	}
+	if len(policy.approvalKinds) > 0 && !approved.satisfies(policy.approvalKinds) {
+		return time.Time{}, actRefusal{"policy-approvals", approvalRequired}
+	}
+	return madeAt, nil
+}
+
+// holdToRecordPolicy is holdToPolicy's steps after the signature: the claims
+// held to the record, and the record and the arguments held to the policy,
+// as they were before engineVersion 67.
+func holdToRecordPolicy(record *runtimeRecord, claimed decision, cites []citation, arguments value, policy *decisionPolicy, supplied *gatewayArgument) error {
 	// The request's claims, held to the record they name (option A of
 	// ADR-0011): a request whose claims do not match its record is refused.
 	if record.packDigest != claimed.packDigest {

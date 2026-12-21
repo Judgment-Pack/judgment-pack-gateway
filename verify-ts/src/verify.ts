@@ -2295,7 +2295,7 @@ const refusalReasons: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["/acquire", new Set(["session", "source", "scope", "trail", "body", "publisher-policy", "grant", "delegation"])],
   ["/act", new Set(["session", "platform", "tool", writeRequestersStep, "arguments", "action-key", "decision", "cites", "approvals",
     "record", "consistency", "policy-bind", "policy-signed", "policy-packs", "policy-reviewed", "policy-outcome", "policy-handoff",
-    "receipt-version", "dry-run", "scope-identifier", "delegation", "grant"])],
+    "policy-approvals", "policy-record-age", "policy-record-used", "receipt-version", "dry-run", "scope-identifier", "delegation", "grant"])],
   ["/seal", new Set(["session", "scope", "body"])],
 ]);
 const limitCountNames = ["scope-rate", "scope-in-flight", "caller-rate", "caller-in-flight", "callers"];

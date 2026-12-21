@@ -155,6 +155,10 @@ type dryRunInput struct {
 	approvalsResolved                        bool
 	request                                  *vObject
 	canonicalRequest                         []byte
+	// use is what the policy's singleUse and maxRecordAgeSeconds hold the
+	// write to (ADR-0085), nil for neither: a dry-run reports a record past
+	// its age, or taken by any key, and takes nothing
+	use *recordUse
 }
 
 // dryRunAct is the rest of a dry-run (ADR-0054, decision 2): the publisher
@@ -169,6 +173,12 @@ func (g *gatewayService) dryRunAct(in dryRunInput) (map[string]any, error) {
 	}
 	if delegated != nil && spec.grant == nil {
 		return nil, grantRefused(refusalGrantUnknown, fmt.Sprintf("platform %s names no connection grant, and a delegated write is admitted only under one", requestText(in.platform)))
+	}
+	if err := in.use.holdAge(); err != nil {
+		return nil, err
+	}
+	if err := in.use.holdUnused(g.storeRoot, nil, ""); err != nil {
+		return nil, err
 	}
 	if err := g.previewAdmission(in.sessionID, in.scope); err != nil {
 		return nil, err

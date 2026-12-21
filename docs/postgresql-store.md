@@ -255,7 +255,7 @@ place:
 | Asked for | Where it is refused | Why |
 |---|---|---|
 | `witness` | the configuration's load | its files are beside the registry on disk |
-| a platform's `write: true`; `/act` | the configuration's load; `/act` answers 501 | an action keeps its journal and evidence on disk |
+| a platform's `write: true`; `/act` | the configuration's load; `/act` answers 501 | an action keeps its journal and evidence on disk; so does a decision policy's take of a record under `singleUse` ([ADR-0085](adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)), which this kind has no table for: engine version 67 adds no schema version, and the policy's `singleUse`, `maxRecordAgeSeconds` and `requireApproval` are reached on this kind only once `/act` is |
 | `/verify` | answers 501 | it verifies the store on disk: export the store and verify the export |
 | `gateway remove-artifact --config`, `gateway remove-scope --config` | the command | they keep removal records, and remove files, on disk; on this kind `gateway store remove-scope` removes a scope identifier's rows ("Removing one scope identifier's rows"), and `gateway store retain` an acknowledged session's ("Retention by acknowledgment") |
 | `gateway rotate-key` | the start refuses a rotation under way beside the seed | the rotation keeps the registry at a path; on this kind `gateway store rotate-key` rotates the key, every instance stopped ("Rotating the signing key") |

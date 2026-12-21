@@ -783,7 +783,9 @@ func kept(why string) verdict { return verdict{why: why} }
 func (c *journalCompaction) compactEntry(e os.DirEntry) error {
 	name := e.Name()
 	switch {
-	case name == actionIndexDirectory:
+	case name == actionIndexDirectory, name == recordUseDirectory:
+		// the takes of single-use records (ADR-0085) are no entries, and
+		// nothing here retires one: a record taken stays taken
 		return nil
 	case isStaging(e):
 		c.kept++

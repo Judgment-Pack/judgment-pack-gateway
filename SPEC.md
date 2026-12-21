@@ -445,7 +445,14 @@ container the value there must be, `{"pointer", "type": "object"}` or
 524288 (`docs/adr/0018-a-policy-holds-a-containers-shape.md`), and
 `requireSignedRecord`, the Ed25519 public keys of the
 runtimes whose signature of the record it requires
-(`docs/adr/0012-hold-a-write-to-a-signed-record.md`). Before an action through
+(`docs/adr/0012-hold-a-write-to-a-signed-record.md`), and, from engine
+configuration version 67, `singleUse`, whether one action key alone may act on
+a record under the tool, `maxRecordAgeSeconds`, an integer from 60 to 31622400,
+how long after the time the record states a write may rely on it, the two only
+beside `requireSignedRecord`, and `requireApproval`, the approval kinds of
+which a resolved citation is required (§6, "`/act`: one key per signed record,
+a record's age, a required approval";
+`docs/adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md`). Before an action through
 such a tool is sent, the gateway requires the decision record to be a runtime
 evaluation record (§4 step 8); when `requireSignedRecord` is given, and before
 any other check of the record, a readable line of the runtime's signature
@@ -474,7 +481,8 @@ reaches its container and covers nothing under it — an array's element reached
 by its index pointer or by a pointer covering the array; and, for a request
 with an `actionKey` to a tool whose `actionRecovery` names an
 `idempotencyArgument` (§1.2b), the top-level member of that name reached while
-it holds the key, which the gateway set, and nothing else reached by it. It
+it holds the key, which the gateway set, and nothing else reached by it; and,
+under the members of version 67, what §6 states of them. It
 refuses the request otherwise, with nothing sent and nothing minted. `reviewed`
 holds the record to whatever reviewed-set lock was current when it was written,
 not to particular bytes: a pack that is edited and locked again yields records
@@ -482,10 +490,12 @@ with `"reviewed": true` and a new pack digest, which a policy without `packs`
 admits. `packs` is what holds a write to particular
 reviewed packs. `policy` is then `"sha256:"` + hex of SHA-256 over `canon` of
 the policy object as configured (§1.1), every member of it included, `fix`,
-`shape` and `closed` as much as the others. For a policy without `fix` that is
+`shape`, `closed`, `singleUse`, `maxRecordAgeSeconds` and `requireApproval` as
+much as the others. For a policy without `fix` that is
 its RFC 8785 form too, since its member names are then the fixed ASCII names
 above and its only numbers are a shape's `maxLength`, integers from 0 to 524288,
-which RFC 8785 writes as `canon` does; a fixed value may hold integers and
+and `maxRecordAgeSeconds`, an integer from 60 to 31622400, which RFC 8785 writes
+as `canon` does; a fixed value may hold integers and
 member names of any script, and the digest is `canon`'s, whose order of names
 outside the Basic Multilingual Plane is not RFC 8785's.
 The receipt carries the policy's digest and never the policy. A verifier checks
@@ -3600,6 +3610,52 @@ Every citation resolves or the action is refused. The receipt then carries `acti
 true`. A dry-run resolves alike and its receipt carries the member too. `approvals` itself is
 unchanged, so the key's approved content and identity are those of the same request without the
 directory. Without the member, and below version 52, `/act` is as above, byte for byte.
+
+### `/act`: one key per signed record, a record's age, a required approval
+
+ADR-0085 adds three members to a decision policy (§1.2a, `policy`), read from engine configuration
+version 67 (`recordUseVersion`) and refused by name below it; each is off unless set. `singleUse` and
+`maxRecordAgeSeconds` are refused at the configuration's load in a policy without
+`requireSignedRecord`, and `requireApproval` for a write with no approval-record directory (the
+gateway's for a write of none, the platform's own for a scoped one). On the PostgreSQL storage kind
+a write platform is refused at the load, so none of them is reached there.
+
+**One key per record.** Under `singleUse` a signed record is acted on under the tool by one action
+key: the **take** of the record, named by the platform, the tool and `decision.recordDigest`, is the
+store's. Where a write would be sent — after the publisher policy and the named-grant check, before
+the session is admitted — a take by another key refuses the request `400` at `policy-record-used`:
+"the decision record was relied on already by another action key under this tool, and the tool's
+decision policy lets one action key alone act on a record". After admission, immediately before the
+key's dispatch marker, the gateway takes the record for the key, exclusively, and a take another key
+made first refuses it there with the same sentence, nothing sent. A request under the key that took
+the record is answered as every request under a key is: from its first result, from its record of an
+uncertain dispatch, or, where nothing was sent, by sending it once. A request that names no
+`actionKey` is refused at `action-key`. A refusal before the take takes nothing; from the take on the
+record is the key's, whatever the write's outcome, and a key closed after its take leaves the record
+taken. A take is never removed by the gateway: journal compaction and a scope's removal leave it, a
+store rotation carries it into the new store. Records acted on before the policy set the member are
+not known to have been.
+
+**A record's age.** Under `maxRecordAgeSeconds` the record must state `at`, RFC 3339 in UTC with
+`Z`, or the request is refused at `policy-record-age` whatever the clock. Where a write would be
+sent, beside the check above, the request is refused `400` at `policy-record-age` when the gateway's
+clock is more than `maxRecordAgeSeconds` after `at` ("the decision record is older than the tool's
+decision policy lets a write rely on"), or more than 30 seconds before it ("the decision record
+states a time later than the gateway's clock, and a write does not rely on a record from later than
+now"). The clock is the engine's own. A request answered from a key's first result, or its record of
+an uncertain dispatch, is answered whatever the record's age.
+
+**A required approval.** Under `requireApproval`, a non-empty array of `"single"` and `"standing"`,
+none twice, the request must cite approvals that all resolved (above) and one of a kind the policy
+names, or it is refused `400` at `policy-approvals`: "the tool's decision policy requires a resolved
+approval of a kind it names, and the request cites none". A citation that does not resolve never
+satisfies it.
+
+The three refusals are checked after the policy's other checks and name no directory, record or key.
+A dry-run takes nothing and reports each: a record taken by any key, its own key's included, a record
+too old or from later than now, an approval missing. No receipt member is added: `action.policy`
+commits the three members, and with none of them set, and below version 67, `/act`, its receipts and
+the store are as above, byte for byte.
 
 ### Who may ask for a write
 

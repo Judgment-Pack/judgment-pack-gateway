@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"unicode/utf8"
 )
 
@@ -284,6 +285,9 @@ func parseApprovalRecords(obj *vObject, version string) (string, error) {
 // identifier names its own, so that no scope's citations stay unresolved
 // while the gateway's are resolved.
 func approvalRecordsApart(gateway string, platforms []platformConfig, nested func(a, b string) bool) error {
+	if err := approvalsRequiredResolve(gateway, platforms); err != nil {
+		return err
+	}
 	for i, p := range platforms {
 		if p.approvalRecords == "" {
 			if gateway != "" && p.write && p.scope != "" {
@@ -319,4 +323,32 @@ func holdApprovalRecords(dir string, host engineHost) error {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
 	return holdDecisionRecords(dir, host)
+}
+
+// approvalsRequiredResolve refuses a decision policy that sets
+// requireApproval (gateway #622) on a write that has no approval-record
+// directory to resolve a citation in: there no citation resolves, and the
+// policy would admit no write at all. A write fixed to a scope identifier
+// resolves in its platform's directory alone, every other in the gateway's.
+func approvalsRequiredResolve(gateway string, platforms []platformConfig) error {
+	for _, p := range platforms {
+		dir := gateway
+		if p.scope != "" {
+			dir = p.approvalRecords
+		}
+		if dir != "" {
+			continue
+		}
+		tools := make([]string, 0, len(p.policies))
+		for tool := range p.policies {
+			tools = append(tools, tool)
+		}
+		sort.Strings(tools)
+		for _, tool := range tools {
+			if len(p.policies[tool].approvalKinds) > 0 {
+				return fmt.Errorf("engine configuration: platform %s: decisionPolicy.%s: requireApproval holds a write to an approval cited and resolved in an approval-record directory, and the write has none (approvalRecords)", p.name, requestText(tool))
+			}
+		}
+	}
+	return nil
 }
