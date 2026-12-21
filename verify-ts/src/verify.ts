@@ -1179,7 +1179,7 @@ export function verifyStore(
     // §3h: a hand-over record or a take-up line is read as that line and
     // as nothing else, never as a seal
     if (isHandoverKind(read)) {
-      const h = handoverLineOf(read, line.exact?.digest ?? sha256Hex(bytes), current, lineAt);
+      const h = handoverLineOf(read, bytes, current, lineAt);
       if (h !== null) {
         budget.charge(entryCost + size(h.sessionId) + size(h.head) + 3 * size(h.holderDigest), "the registry's hand-over lines");
         handovers.push(h);

@@ -6,6 +6,8 @@
 // line, over a prefix of its own. A verdict holds each session's lines to
 // the store and to their order.
 
+import * as crypto from "node:crypto";
+
 import { recordAlg, verifyByAlg } from "./alg.ts";
 import type { Alg } from "./alg.ts";
 import { canonical } from "./canon.ts";
@@ -50,10 +52,11 @@ export function isHandoverKind(v: Value | null): v is ObjectValue {
 // members, the optional ones only as its form allows, no name twice, each
 // of its form, its key id the current key's at its line, its alg that key's
 // algorithm, and its signature verifying under that key over its own prefix
-// and the canonical form of everything but the signature. lineDigest is the
-// hex SHA-256 of the line's bytes before its line feed. Any other line is
-// null: it loads nothing and is no finding.
-export function handoverLineOf(v: ObjectValue, lineDigest: string, current: ReachedKey, at: number): HandoverLine | null {
+// and the canonical form of everything but the signature; and the line, its
+// bytes before its line feed less one carriage return, is the canonical form
+// of the whole object. Any other line is null: it loads nothing and is no
+// finding.
+export function handoverLineOf(v: ObjectValue, line: Uint8Array, current: ReachedKey, at: number): HandoverLine | null {
   const kind = member(v, "kind");
   const takeup = kind?.type === "string" && kind.value === takeupKind;
   const alg: Alg | null = recordAlg(v, "alg");
@@ -93,6 +96,14 @@ export function handoverLineOf(v: ObjectValue, lineDigest: string, current: Reac
   ) {
     return null;
   }
+  // the line is the canonical form of its object (§1.1), its one trailing
+  // carriage return taken off as the registry's reading takes it, and loads
+  // in no other spelling: a record's digest is then its content's, so no
+  // copy of it that loads has another digest than its take-up line names
+  const whole = canonical(v);
+  if (whole === null || Buffer.compare(Buffer.from(whole), Buffer.from(line)) !== 0) {
+    return null;
+  }
   if (keyId !== current.keyId || alg !== current.alg) {
     return null;
   }
@@ -108,7 +119,7 @@ export function handoverLineOf(v: ObjectValue, lineDigest: string, current: Reac
     head,
     holderDigest,
     ...(scopeDigest !== undefined && { scopeDigest }),
-    ...(takeup ? { names } : { digest: "sha256:" + lineDigest }),
+    ...(takeup ? { names } : { digest: "sha256:" + crypto.createHash("sha256").update(whole).digest("hex") }),
   };
 }
 

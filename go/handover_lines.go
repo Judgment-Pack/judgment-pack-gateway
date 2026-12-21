@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 )
 
 // The hand-over record and the take-up line (ADR-0084, decision 2; SPEC.md
@@ -78,8 +79,11 @@ func handoverHolderDigest(holder, sessionID string) string {
 }
 
 // handoverLineDigest is a record's digest: "sha256:" and the lowercase hex
-// of SHA-256 over its registry line, its bytes before its line feed.
+// of SHA-256 over its registry line, its bytes before its line feed, less a
+// carriage return just before it: the canonical form of the record, the
+// only spelling of it that loads.
 func handoverLineDigest(line string) string {
+	line = strings.TrimSuffix(line, "\r")
 	sum := sha256.Sum256([]byte(line))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -154,6 +158,13 @@ func handoverLineOf(obj *vObject, line string) (handoverLine, string, []byte, bo
 			h.scopeDigest = scopeDigest
 		}
 		h.digest = handoverLineDigest(line)
+	}
+	// the line is the canonical form of its object (§1.1), less a carriage
+	// return before its line feed, and loads in no other spelling: a
+	// record's digest is then its content's, so no copy of it that loads
+	// has another digest than the one its take-up line names
+	if strings.TrimSuffix(line, "\r") != string(canon(obj)) {
+		return handoverLine{}, "", nil, false
 	}
 	signature, _ := hex.DecodeString(signatureHex)
 	return h, keyID, signature, true
