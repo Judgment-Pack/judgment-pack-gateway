@@ -62,6 +62,25 @@ func handOverPgAt(t *testing.T, s *kindStart, server *httptest.Server) string {
 	return said.String()
 }
 
+// takeupPgAcquire posts body to server's /acquire, holds the answer to 200,
+// and answers the session id its receipt names. From labelsVersion the
+// session a request names is a label in its scope's namespace, mapped to a
+// minted id (ADR-0051): the store's series, the registry's lines, gateway
+// seal-open and the refusals name that id, never the label.
+func takeupPgAcquire(t *testing.T, server *httptest.Server, body string) string {
+	t.Helper()
+	code, got := post(t, server, "/acquire", body)
+	if code != http.StatusOK {
+		t.Fatalf("%s: %d %v", body, code, got)
+	}
+	receipt, _ := got["receipt"].(map[string]any)
+	id, _ := receipt["sessionId"].(string)
+	if !mintedSessionPattern.MatchString(id) {
+		t.Fatalf("%s: the receipt's session id is not a minted one: %v", body, got)
+	}
+	return id
+}
+
 // pgRegistryText is the registry the database holds.
 func pgRegistryText(t *testing.T, db *pgTestDB) string {
 	t.Helper()
@@ -88,16 +107,12 @@ func TestAPostgresSessionHandedOverIsTakenUpContinuedAndSealedAndVerifies(t *tes
 	b, serverB := takeupPgInstance(t, cfg, &said)
 	stopB := sync.OnceFunc(func() { serverB.Close(); b.stop(&said) })
 	t.Cleanup(stopB)
-	for _, body := range []string{
-		`{"session":"t-1","source":"plain","arguments":{"q":"x"}}`,
-		`{"session":"t-1","source":"plain","arguments":{"q":"y"}}`,
-		`{"session":"t-2","source":"screening-a","scope":"scope-a","arguments":{"q":"x"}}`,
-	} {
-		if code, got := post(t, serverA, "/acquire", body); code != http.StatusOK {
-			t.Fatalf("%s: %d %v", body, code, got)
-		}
+	t1 := takeupPgAcquire(t, serverA, `{"session":"t-1","source":"plain","arguments":{"q":"x"}}`)
+	if again := takeupPgAcquire(t, serverA, `{"session":"t-1","source":"plain","arguments":{"q":"y"}}`); again != t1 {
+		t.Fatalf("the label t-1 named %s, then %s", t1, again)
 	}
-	heads := sealOpenPgHeads(t, db, map[string]string{"t-1": "", "t-2": "scope-a"})
+	t2 := takeupPgAcquire(t, serverA, `{"session":"t-2","source":"screening-a","scope":"scope-a","arguments":{"q":"x"}}`)
+	heads := sealOpenPgHeads(t, db, map[string]string{t1: "", t2: "scope-a"})
 	if stopped := handOverPgAt(t, a, serverA); !strings.Contains(stopped, "stop: 2 sessions handed over by a hand-over record") {
 		t.Fatalf("a's stop: %s", stopped)
 	}
@@ -109,18 +124,19 @@ func TestAPostgresSessionHandedOverIsTakenUpContinuedAndSealedAndVerifies(t *tes
 		t.Fatalf("the registry after the take-up:\n%s", registry)
 	}
 	// the first receipt chains from the record's head, at its count
-	rows := asOwnerIn(t, db, pgNoScope, `SELECT data FROM gateway.entries WHERE scope = 'none' AND series = 't-1' AND name = '2'`)
-	if len(rows.rows) != 1 || !bytes.Contains(rows.rows[0][0], []byte(`"callIndex":2`)) || !bytes.Contains(rows.rows[0][0], []byte(`"prevSignature":"`+heads["t-1"].head+`"`)) {
+	rows := asOwnerIn(t, db, pgNoScope, `SELECT data FROM gateway.entries WHERE scope = 'none' AND series = $1 AND name = '2'`, t1)
+	if len(rows.rows) != 1 || !bytes.Contains(rows.rows[0][0], []byte(`"callIndex":2`)) || !bytes.Contains(rows.rows[0][0], []byte(`"prevSignature":"`+heads[t1].head+`"`)) {
 		t.Fatalf("the receipt after the take-up: %s", rows.rows)
 	}
-	if code, got := post(t, serverB, "/seal", `{"session":"t-2"}`); code != http.StatusOK {
+	// a label is looked up in the namespace the seal names (sealLabelled)
+	if code, got := post(t, serverB, "/seal", `{"session":"t-2","scope":"scope-a"}`); code != http.StatusOK {
 		t.Fatalf("a seal of a session handed over: %d %v", code, got)
 	}
 	if code, got := post(t, serverB, "/seal", `{"session":"t-1"}`); code != http.StatusOK {
 		t.Fatalf("the seal of the session taken up: %d %v", code, got)
 	}
 	walk, err := engineWalk([]byte(pgRegistryText(t, db)), edKey(ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey)))
-	if err != nil || walk.seals["t-1"].finalCount != 3 || walk.seals["t-2"].finalCount != 1 || len(walk.handovers) != 4 {
+	if err != nil || walk.seals[t1].finalCount != 3 || walk.seals[t2].finalCount != 1 || len(walk.handovers) != 4 {
 		t.Fatalf("the registry: %v %+v", err, walk.handovers)
 	}
 
@@ -128,7 +144,7 @@ func TestAPostgresSessionHandedOverIsTakenUpContinuedAndSealedAndVerifies(t *tes
 	var third bytes.Buffer
 	c, serverC := takeupPgInstance(t, cfg, &third)
 	before := pgRegistryText(t, db)
-	if code, got := post(t, serverC, "/acquire", `{"session":"t-1","source":"plain","arguments":{"q":"w"}}`); code != http.StatusBadRequest || got["error"] != "session is sealed in the registry: t-1" {
+	if code, got := post(t, serverC, "/acquire", `{"session":"t-1","source":"plain","arguments":{"q":"w"}}`); code != http.StatusBadRequest || got["error"] != "session is sealed in the registry: "+t1 {
 		t.Fatalf("a call into the sealed session at a third instance: %d %v", code, got)
 	}
 	serverC.Close()
@@ -156,9 +172,7 @@ func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 	_, cfg := takeupPgConfig(t, db, dir, "engine.json")
 	var said bytes.Buffer
 	a, serverA := takeupPgInstance(t, cfg, &said)
-	if code, got := post(t, serverA, "/acquire", `{"session":"r-1","source":"plain","arguments":{"q":"x"}}`); code != http.StatusOK {
-		t.Fatalf("%d %v", code, got)
-	}
+	r1 := takeupPgAcquire(t, serverA, `{"session":"r-1","source":"plain","arguments":{"q":"x"}}`)
 	handOverPgAt(t, a, serverA)
 	var servers []*httptest.Server
 	var starts []*kindStart
@@ -191,7 +205,7 @@ func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 	if registry := pgRegistryText(t, db); won != 1 || started != 1 || strings.Count(registry, `"kind":"session-takeup"`) != 1 {
 		t.Fatalf("%d took up, %d sources ran: %v %v\n%s", won, started, answers[0], answers[1], registry)
 	}
-	rows := asOwnerIn(t, db, pgNoScope, `SELECT pg_catalog.count(*)::int8 FROM gateway.entries WHERE scope = 'none' AND series = 'r-1'`)
+	rows := asOwnerIn(t, db, pgNoScope, `SELECT pg_catalog.count(*)::int8 FROM gateway.entries WHERE scope = 'none' AND series = $1`, r1)
 	if n, ok := pgInt8(rows.rows[0][0]); !ok || n != 2 {
 		t.Fatalf("the session holds %v receipts", rows.rows)
 	}
@@ -208,24 +222,21 @@ func TestAPostgresTakeUpRefusesAReplayedRecordAHolderTableOrRowsThatDoNotMatch(t
 	_, cfg := takeupPgConfig(t, db, dir, "engine.json")
 	var said bytes.Buffer
 	a, serverA := takeupPgInstance(t, cfg, &said)
-	for _, body := range []string{
-		`{"session":"m-1","source":"plain","arguments":{"q":"x"}}`,
-		`{"session":"m-2","source":"plain","arguments":{"q":"x"}}`,
-		`{"session":"m-2","source":"plain","arguments":{"q":"y"}}`,
-		`{"session":"m-3","source":"plain","arguments":{"q":"x"}}`,
-	} {
-		if code, got := post(t, serverA, "/acquire", body); code != http.StatusOK {
-			t.Fatalf("%s: %d %v", body, code, got)
-		}
+	m1 := takeupPgAcquire(t, serverA, `{"session":"m-1","source":"plain","arguments":{"q":"x"}}`)
+	m2 := takeupPgAcquire(t, serverA, `{"session":"m-2","source":"plain","arguments":{"q":"x"}}`)
+	if again := takeupPgAcquire(t, serverA, `{"session":"m-2","source":"plain","arguments":{"q":"y"}}`); again != m2 {
+		t.Fatalf("the label m-2 named %s, then %s", m2, again)
 	}
+	m3 := takeupPgAcquire(t, serverA, `{"session":"m-3","source":"plain","arguments":{"q":"x"}}`)
 	handOverPgAt(t, a, serverA)
 	b, serverB := takeupPgInstance(t, cfg, &said)
 	t.Cleanup(func() { serverB.Close(); b.stop(&bytes.Buffer{}) })
-	refused := func(name, session string) {
+	// the call names the label; the refusal names the session's id
+	refused := func(name, label, id string) {
 		t.Helper()
 		before, started := pgRegistryText(t, db), b.service.started.Load()
-		code, got := post(t, serverB, "/acquire", `{"session":"`+session+`","source":"plain","arguments":{"q":"z"}}`)
-		if code != http.StatusBadRequest || got["error"] != fmt.Sprintf(refusalNotTakenUp, session) {
+		code, got := post(t, serverB, "/acquire", `{"session":"`+label+`","source":"plain","arguments":{"q":"z"}}`)
+		if code != http.StatusBadRequest || got["code"] != "session_left_open" || got["error"] != fmt.Sprintf(refusalNotTakenUp, id) {
 			t.Fatalf("%s: %d %v", name, code, got)
 		}
 		if pgRegistryText(t, db) != before || b.service.started.Load() != started {
@@ -238,23 +249,26 @@ func TestAPostgresTakeUpRefusesAReplayedRecordAHolderTableOrRowsThatDoNotMatch(t
 	}
 	record := ""
 	for line := range strings.SplitSeq(pgRegistryText(t, db), "\n") {
-		if strings.Contains(line, `"sessionId":"m-1"`) && strings.Contains(line, `"kind":"session-handover"`) {
+		if strings.Contains(line, `"sessionId":"`+m1+`"`) && strings.Contains(line, `"kind":"session-handover"`) {
 			record = line
 		}
+	}
+	if record == "" {
+		t.Fatalf("no hand-over record of m-1 (%s) in the registry", m1)
 	}
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.log_records (log, start, data)
 		SELECT 'registry', pg_catalog.max(stop), $1 FROM gateway.log_records WHERE log = 'registry'`, []byte(record+"\n"))
 	serverB.Close()
 	b.stop(&said)
 	b, serverB = takeupPgInstance(t, cfg, &said)
-	refused("a record replayed after its take-up", "m-1")
+	refused("a record replayed after its take-up", "m-1", m1)
 	// m-2: a receipt removed, so the rows do not match the record's count
-	asOwnerIn(t, db, pgNoScope, `DELETE FROM gateway.entries WHERE scope = 'none' AND series = 'm-2' AND name = '1'`)
-	refused("a receipt removed", "m-2")
+	asOwnerIn(t, db, pgNoScope, `DELETE FROM gateway.entries WHERE scope = 'none' AND series = $1 AND name = '1'`, m2)
+	refused("a receipt removed", "m-2", m2)
 	// m-3: the holder table names another instance at the next turn
-	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ('none', 'm-3', 1, $1)`,
-		"instance-"+strings.Repeat("e", 32))
-	refused("the holder table names another holder", "m-3")
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ('none', $1, 1, $2)`,
+		m3, "instance-"+strings.Repeat("e", 32))
+	refused("the holder table names another holder", "m-3", m3)
 }
 
 // A renewal that reads its own row's renewed earlier than it acknowledged
@@ -267,13 +281,14 @@ func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 	_, cfg := takeupPgConfig(t, db, dir, "engine.json")
 	var said bytes.Buffer
 	a, serverA := takeupPgInstance(t, cfg, &said)
-	if code, got := post(t, serverA, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"x"}}`); code != http.StatusOK {
-		t.Fatalf("%d %v", code, got)
-	}
+	w1 := takeupPgAcquire(t, serverA, `{"session":"w-1","source":"plain","arguments":{"q":"x"}}`)
 	handOverPgAt(t, a, serverA)
 	b, serverB := takeupPgInstance(t, cfg, &said)
 	t.Cleanup(func() { serverB.Close(); b.stop(&bytes.Buffer{}) })
-	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = renewed - interval '1 hour' WHERE holder = $1`, b.kind.fence)
+	// renewed moved back a minute, expires left: the table holds expires
+	// within ten minutes after renewed (0006_instances.sql), and the row
+	// stays live, its expires the lease's period after the take
+	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = renewed - interval '1 minute' WHERE holder = $1`, b.kind.fence)
 	if err := b.lease.renew(); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +296,7 @@ func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 		t.Fatalf("the guard: %q", b.kind.takeups.stopped())
 	}
 	before := pgRegistryText(t, db)
-	if code, got := post(t, serverB, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusBadRequest || got["error"] != fmt.Sprintf(refusalNotTakenUp, "w-1") {
+	if code, got := post(t, serverB, "/acquire", `{"session":"w-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusBadRequest || got["error"] != fmt.Sprintf(refusalNotTakenUp, w1) {
 		t.Fatalf("a take-up after the database went back: %d %v", code, got)
 	}
 	if pgRegistryText(t, db) != before {
@@ -299,21 +314,20 @@ func TestAPostgresSealOpenOfAHandedOverSessionTakesItsTurnFirst(t *testing.T) {
 	config, cfg := takeupPgConfig(t, db, dir, "engine.json")
 	var said bytes.Buffer
 	a, serverA := takeupPgInstance(t, cfg, &said)
-	if code, got := post(t, serverA, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"x"}}`); code != http.StatusOK {
-		t.Fatalf("%d %v", code, got)
-	}
+	o1 := takeupPgAcquire(t, serverA, `{"session":"o-1","source":"plain","arguments":{"q":"x"}}`)
 	handOverPgAt(t, a, serverA)
 	var stdout, stderr bytes.Buffer
-	if code := cmdSealOpenAt([]string{"--config", config, "--session", "o-1"}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":1`) {
+	// gateway seal-open names a session by its id
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":1`) {
 		t.Fatalf("seal-open of a session handed over: %d %q %q", code, stdout.String(), stderr.String())
 	}
-	rows := asOwnerIn(t, db, pgNoScope, `SELECT pg_catalog.count(*)::int8 FROM gateway.series_holders WHERE scope = 'none' AND series = 'o-1' AND turn = 1`)
+	rows := asOwnerIn(t, db, pgNoScope, `SELECT pg_catalog.count(*)::int8 FROM gateway.series_holders WHERE scope = 'none' AND series = $1 AND turn = 1`, o1)
 	if n, ok := pgInt8(rows.rows[0][0]); !ok || n != 1 {
 		t.Fatalf("the sealer's turn: %v", rows.rows)
 	}
 	b, serverB := takeupPgInstance(t, cfg, &said)
 	t.Cleanup(func() { serverB.Close(); b.stop(&bytes.Buffer{}) })
-	if code, got := post(t, serverB, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusBadRequest || got["error"] != "session is sealed in the registry: o-1" {
+	if code, got := post(t, serverB, "/acquire", `{"session":"o-1","source":"plain","arguments":{"q":"y"}}`); code != http.StatusBadRequest || got["error"] != "session is sealed in the registry: "+o1 {
 		t.Fatalf("a call into the session sealed after its hand-over: %d %v", code, got)
 	}
 	if strings.Contains(pgRegistryText(t, db), `"kind":"session-takeup"`) {
