@@ -63,7 +63,7 @@ surrogate, and neither survives being written into a document each language
 re-parses with its own defaults. Accepting vectors carry `expectedHex`; refusing
 vectors carry `reject: true`.
 
-**`stores/*.json`** — 60 vectors, each a complete store (a `path → text` map plus
+**`stores/*.json`** — 83 vectors, each a complete store (a `path → text` map plus
 the registry text) and its expected `(ok, findings)`. There is one per status an
 implementation can emit. Two of them, `key-mismatch` and `unsupported-version`,
 exist because a second implementation pointed out that those statuses were
@@ -180,6 +180,30 @@ rows of
 [`../testdata/interruption-seal/cases.json`](../testdata/interruption-seal/cases.json),
 which both implementations run, hold more over these stores — a receipt taken away or torn
 after the seal, a registry edited beside it — and are not conformance.
+
+Twenty-three hold the hand-over record and the take-up line (`SPEC.md` §3h; ADR-0084, decision
+2), each over the three receipts of `valid-sealed`, its registry lines written from `TEST-SEED` by
+`go/handover_vectors_test.go`, and each stating its observations. Five verify: a session handed over
+at count 1, taken up, continued and sealed by a seal of §3's form, observed `handed-over` on receipt
+0 (`handover-taken-up`), and the same under `--ordinary-seals-only`, the finding `handed-over`
+(`ordinary-seals-only-handover-taken-up`); two hand-overs in a row (`handover-taken-up-twice`); a
+record no take-up line names, sealed after the interruption (`handover-sealed-after-interruption`);
+and a take-up line whose taker signed nothing, sealed after the interruption
+(`handover-taker-signed-nothing`). One holds each finding of §3h: `handover-session-missing`,
+`handover-rollback`, `handover-head-mismatch`, `handover-scope-mismatch`, `takeup-without-handover`,
+`takeup-mismatch`, `handover-taken-twice` and `handover-not-taken-up`, each named for its finding;
+`handover-not-taken-up` again where the line after a record is another record
+(`handover-not-taken-up-before-a-record`); and `handover-order` three times, a line after the seal, a record of another holder than the take-up
+line before it, and a record's count below an earlier line's (`handover-order-after-the-seal`,
+`handover-order-holder`, `handover-order-count-below`). Five hold a line that loads nothing: a
+record another key signed and one with a member more, each before a seal of §3's form, which verify
+(`handover-record-forged`, `handover-record-member-more`), and a take-up line another key signed,
+one with a member more and one signed under the record's prefix, each `handover-not-taken-up`
+(`handover-takeup-forged`, `handover-takeup-member-more`,
+`handover-takeup-under-the-record-prefix`). The last takes up an earlier record than the session's
+latest, `handover-taken-twice` and `handover-not-taken-up` (`handover-takeup-of-an-earlier-record`).
+A verifier written before §3h reads every line of either kind as a seal that loads nothing, and
+disagrees with each vector that finds something or observes `handed-over`.
 
 **`observations` and `ordinarySealsOnly`.** A vector that states observations gives them in
 `expected` as `observations`, each `{"sessionId", "callIndex", "observation"}` (`SPEC.md`
