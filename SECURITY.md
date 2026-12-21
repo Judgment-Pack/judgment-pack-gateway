@@ -1062,7 +1062,9 @@ removed, added or changed fail the count, the head or the ladder. The login can 
 copy of a session's signed record line after that record's take-up line: no instance takes it up,
 since the take-up line already names its digest, and `gateway verify` reports `handover-order`.
 The session's holder then does not hand it over again at its stop, and it is left open, to be
-sealed after the interruption. That is a denial and a verifier finding, not a forgery. Of two
+sealed after the interruption. A copy appended between a sealer's read of the session and its
+seal's append refuses that seal, and the login can repeat it for as long as it appends. That is
+a denial and a verifier finding, not a forgery. Of two
 instances taking up one record, one take-up line is appended and the other instance is answered
 `409` and signs nothing.
 A seal after an interruption of a session whose latest registry line is a take-up line goes on

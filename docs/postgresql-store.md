@@ -737,7 +737,13 @@ records itself as the session's holder when it admits the call, before the sourc
   each session a hand-over record names in the registry as it first reads it, and, where its own
   configuration sets `handOver`, for each series another instance held whose row has ended and
   that holds a receipt, so a record appended after that first read meets the turn too: one more
-  row of `gateway.series_holders` for each such session it seals. Once its turn is recorded, the
+  row of `gateway.series_holders` for each such session it judges, sealed or not. A session it
+  then does not seal (its receipts are not whole, the sink does not acknowledge, its lines
+  changed) keeps that turn: while the sealer's row of the start lease lives, other instances
+  answer the session `409` and do not take it up, and another `gateway seal-open` refuses it as
+  held elsewhere. A command's row ends when the command exits. An instance started with
+  `sealOpenAtStart` is a sealer that goes on serving: stop or restart that instance before the
+  session is sealed by another run. Once its turn is recorded, the
   sealer reads the session's latest registry lines: where the latest is a take-up line, and the
   instance it names holds a turn of the session, the session is sealed only once that
   instance's row of the start lease has ended. A later row of `gateway.series_holders` does not
