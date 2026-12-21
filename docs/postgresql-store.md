@@ -411,6 +411,33 @@ expiry, and infinity.
   `FOR KEY SHARE`, and only where the row is its own with more than 11 seconds of the lease left
   by the database's clock, read once the row is held; otherwise the write fails with
   `start-lease-lost` and writes nothing. A renewal does not wait on the instance's own writes.
+- **A database that went back.** A failover to a replica that had not received the newest
+  commits loses commits the database acknowledged, while the instance still holds each session's
+  count and its last receipt's signature in memory. Two checks keep it from signing past the
+  loss, in both modes and with `handOver` or without:
+  - *Every receipt's write follows the session's last receipt.* In the write's own transaction,
+    after its insert, the session holds exactly the receipts up to the new one, and the one
+    before carries the signature the new one chains from. Otherwise nothing is written, the call
+    is answered `400` `session_left_open`, and the session stops at the instance: no further
+    receipt is signed in it, a `/seal` of it is answered the same way, a drain does not wait for
+    it, and the diagnostics say so once. A receipt already there at the index is refused as
+    before, and does not stop the session.
+  - *A renewal that reads back.* A renewal that reads its row's `renewed` earlier than one the
+    database acknowledged stops the instance as a lost lease does: from that renewal on no
+    receipt is written, and the instance stops serving and exits 1 with `database-went-back`.
+
+  Neither check proves that nothing was lost. A loss shorter than one renewal interval
+  (10 seconds) holds no renewal of the instance's own row, so the renewal does not see it; in a
+  session with no call since, it is seen only at that session's next write, and a `/seal` of the
+  session before then seals the count the instance holds, the verifier reporting the receipts
+  the store lacks. Receipts answered to callers and then lost are in no export; a seal made
+  afterwards counts what the store holds.
+
+  **After a failover that may have lost commits**, whether or not an instance stopped on its own:
+  stop every instance, seal every open session after the interruption (`gateway seal-open`, or
+  one start with `sealOpenAtStart`), and only then let any instance serve. A restart alone is not
+  enough: a session the store holds open is left open by every instance, and one an instance
+  still holds in memory is continued from memory.
 - **A stop** (SIGINT or SIGTERM; an interrupt on Windows) drains the instance and then expires
   the lease. From the signal on, each acquisition is answered `503`, with `Retry-After: 10` and
   the error `this gateway instance is stopping and admits nothing more; …`, and nothing more is
@@ -698,9 +725,9 @@ records itself as the session's holder when it admits the call, before the sourc
     before any instance serves again. A restart alone is not enough: a restarted instance could
     act on a record written before the loss. An instance that sees a loss stops taking sessions
     up on its own -- the registry line it last walked not found again, or a renewal of its own
-    lease row reading an earlier `renewed` than one the database acknowledged -- and its
-    diagnostics say so once; that is a refusal of the instance, not a check that a loss was
-    seen, and the duty stands.
+    lease row reading an earlier `renewed` than one the database acknowledged, which stops the
+    instance too ("A database that went back", above) -- and its diagnostics say so once; that
+    is a refusal of the instance, not a check that a loss was seen, and the duty stands.
 - **`GET /ready`** (engine version 65) answers a router's probe, with no token and no body read,
   and names no session, scope, caller or key: `200` `{"ready":true}` while the instance serves with
   admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from the
