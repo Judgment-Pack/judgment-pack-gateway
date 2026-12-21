@@ -186,12 +186,17 @@ var pgDefinitions = []pgDefinition{
 	{"start_lease", "column", "labels", `boolean NOT NULL DEFAULT false`},
 	{"start_lease", "column", "renewed", `timestamp with time zone NOT NULL`},
 	{"start_lease", "column", "several", `boolean NOT NULL`},
+	{"start_lease", "column", "stopping_seconds", `integer`},
+	{"start_lease", "column", "stopping_since", `timestamp with time zone`},
 	{"start_lease", "constraint", "start_lease_authority_check", `CHECK ((octet_length(authority) >= 1))`},
 	{"start_lease", "constraint", "start_lease_check", `CHECK ((isfinite(renewed) AND isfinite(expires) AND (expires >= renewed) AND (expires <= (renewed + '00:10:00'::interval))))`},
 	{"start_lease", "constraint", "start_lease_holder_check", `CHECK ((holder ~ '^instance-[0-9a-f]{32}$'::text))`},
 	{"start_lease", "constraint", "start_lease_key_history_check", `CHECK ((key_history = ANY (ARRAY['1'::text, '2'::text])))`},
 	{"start_lease", "constraint", "start_lease_key_id_check", `CHECK ((key_id ~ '^[0-9a-f]{32}$'::text))`},
 	{"start_lease", "constraint", "start_lease_pkey", `PRIMARY KEY (holder)`},
+	{"start_lease", "constraint", "start_lease_stopping_check", `CHECK (((stopping_since IS NULL) = (stopping_seconds IS NULL)))`},
+	{"start_lease", "constraint", "start_lease_stopping_seconds_check", `CHECK ((stopping_seconds >= 0))`},
+	{"start_lease", "constraint", "start_lease_stopping_since_check", `CHECK (isfinite(stopping_since))`},
 	{"start_lease", "index", "start_lease_pkey", `CREATE UNIQUE INDEX start_lease_pkey ON gateway.start_lease USING btree (holder)`},
 }
 
