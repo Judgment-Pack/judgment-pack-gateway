@@ -278,6 +278,11 @@ const emptyScopesVersion = "64"
 // (ADR-0084 decision 7). An earlier version relays the refusal as before.
 const frontResendVersion = "65"
 
+// Version 65 also (ADR-0084) adds storage.drainSeconds, a stopping
+// instance's drain in the several-instances mode, and the open route GET
+// /ready: one version, the two changes of one release.
+const drainVersion = frontResendVersion
+
 const engineVersion = frontResendVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -3311,7 +3316,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), nonceLabels: versionAtLeast(cfg.version, nonceLabelVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp), scopeAnswers: versionAtLeast(cfg.version, scopeAnswersVersion), removedScopeSealGrace: cfg.removedScopeSealGrace}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), nonceLabels: versionAtLeast(cfg.version, nonceLabelVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, ready: versionAtLeast(cfg.version, drainVersion), answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp).at(cfg.version), scopeAnswers: versionAtLeast(cfg.version, scopeAnswersVersion), removedScopeSealGrace: cfg.removedScopeSealGrace}
 }
 
 // maxKeySetBytes bounds the issuer's key file.

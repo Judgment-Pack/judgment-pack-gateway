@@ -513,6 +513,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 		service.refusalLog = newRefusalLogger(roleSigner, reportsWriter{service})
 	}
 	service.answerCodes = opts.answerCodes
+	service.ready = opts.ready
 	service.scopeAnswers = opts.scopeAnswers
 	service.sealGrace = time.Duration(opts.removedScopeSealGrace) * time.Second
 	service.frontReach = opts.frontReach
@@ -808,6 +809,11 @@ type serveStop struct {
 	// only then does the service's lifetime end. Zero ends it at once,
 	// which kills every source in flight.
 	drain time.Duration
+	// hold, where it is not zero, is storage.drainSeconds (ADR-0084): before
+	// the gate closes for the stop, the instance keeps serving the sessions
+	// it holds open for up to hold, or until it holds none, and admits
+	// nothing else. Only with drain, on the PostgreSQL kind.
+	hold time.Duration
 	// retryAfter is the seconds a call refused during the drain is told to
 	// wait; restore, run as the drain begins, gives the stop signals back
 	// their default, so that a second one ends the process at once.
@@ -1247,6 +1253,9 @@ type serveOptions struct {
 	// refusalLog is whether a refused request writes its line on stderr
 	// (refusalLogVersion, ADR-0074); false from flags
 	refusalLog bool
+	// ready is whether GET /ready is served (drainVersion, ADR-0084); false
+	// from flags
+	ready bool
 	// answerCodes is whether a refusal answer that carries no code gains
 	// its code of the closed table (refusalLogVersion, ADR-0074 §7);
 	// false from flags

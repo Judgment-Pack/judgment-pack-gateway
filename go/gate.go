@@ -21,13 +21,15 @@ var errAdmissionClosed = errors.New("admission is closed for maintenance; nothin
 // signer's HTTP surface answers 503.
 type unavailable struct{ error }
 
-// gateStopped is the refusal of a gate closed for the instance's stop
-// (handover.go): the call is sent again, and the instance that takes the
-// database over serves it -- or, where instances serve it beside one
-// another (several), another of them does -- unless its session holds
-// receipts, which no other instance continues; retryAfter is the seconds
-// the HTTP answer's Retry-After says, the lease's renewal interval, within
-// which a waiting instance takes a released lease.
+// gateStopped is the refusal of a call a stopping instance does not admit
+// (handover.go): the gate closed for the stop, or, while the instance drains
+// (ADR-0084), a call into a session it does not hold open. The call is sent
+// again, and the instance that takes the database over serves it -- or,
+// where instances serve it beside one another (several), another of them
+// does -- unless its session holds receipts, which no other instance
+// continues; retryAfter is the seconds the HTTP answer's Retry-After says,
+// the lease's renewal interval, within which a waiting instance takes a
+// released lease.
 type gateStopped struct {
 	retryAfter int
 	several    bool

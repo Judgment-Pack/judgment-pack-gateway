@@ -489,8 +489,22 @@ type gatewayService struct {
 	// under mu, which admission holds.
 	gate admissionGate
 	// stopping, once set under mu, is the instance's stop (handover.go):
-	// the gate is closed for it and is not reopened.
+	// the gate is closed for it and is not reopened, or, while draining,
+	// closes once the drain ends.
 	stopping *gateStopped
+	// draining, under mu and with stopping set, is the drain of ADR-0084,
+	// from the first stop signal until the gate closes for the stop: a call
+	// into a session this instance holds open is admitted as before, and
+	// every other call is refused as the stop refuses it.
+	draining bool
+	// sealing, under mu, is how many /seal calls are being served, from the
+	// first check of the session to the answer, the forward of the seal to
+	// the receipt sink included: that forward runs outside mu, under the
+	// service's lifetime, so the drain does not end while one is served
+	// (drainWork), and the stop does not cut the last seal's forward short.
+	sealing int
+	// ready is whether GET /ready is served (drainVersion, ADR-0084)
+	ready bool
 	// reports is where the gate's transitions are said, on the signer's
 	// stderr unless a test gives it another writer (reportsOut)
 	reports    *diagnosticStream
@@ -961,6 +975,57 @@ func (g *gatewayService) closedRefusal() error {
 	return unavailable{errAdmissionClosed}
 }
 
+// gateRefusal is the refusal of a call into sessionID by the gate, under mu,
+// or nil: a closed gate refuses every call, and a draining instance refuses
+// every call into a session it does not hold in memory, open (ADR-0084,
+// decision 6), as the stop refuses it, with nothing admitted and nothing
+// of the session read or recorded.
+func (g *gatewayService) gateRefusal(sessionID string) error {
+	if g.gate.closed {
+		return g.closedRefusal()
+	}
+	if g.draining {
+		if state, held := g.sessions[sessionID]; !held || state.sealed {
+			return unavailable{*g.stopping}
+		}
+	}
+	return nil
+}
+
+// beginDrain starts the drain at the first stop signal (ADR-0084): the
+// instance is stopping from here, and the gate stays open for the sessions
+// it holds open alone. It returns how many sessions it holds open.
+func (g *gatewayService) beginDrain(retryAfter int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stopping = &gateStopped{retryAfter: retryAfter, several: g.claimer != nil}
+	g.draining = true
+	return g.openSessionsLocked()
+}
+
+// drainWork is what keeps a drain going: how many sessions the instance
+// holds in memory, open (neither sealed nor ended), and how many /seal calls
+// it is serving. A seal marks its session sealed under mu and forwards the
+// seal to the receipt sink after, outside it, so the session is no longer
+// open while its seal is still on the way to the sink: the drain waits for
+// that call to answer, within its bound, before the stop's cancel can end the
+// forward and refuse a seal the registry holds already.
+func (g *gatewayService) drainWork() (open, sealing int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.openSessionsLocked(), g.sealing
+}
+
+func (g *gatewayService) openSessionsLocked() int {
+	n := 0
+	for _, state := range g.sessions {
+		if !state.sealed {
+			n++
+		}
+	}
+	return n
+}
+
 // closeForStop closes the signer's gate for the instance's stop
 // (handover.go): from here nothing is admitted, the refusal says the
 // instance is stopping, and the gate is not reopened. It returns the
@@ -970,6 +1035,7 @@ func (g *gatewayService) closeForStop(retryAfter int) (<-chan struct{}, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.stopping = &gateStopped{retryAfter: retryAfter, several: g.claimer != nil}
+	g.draining = false
 	c, fresh := g.gate.closeLocked()
 	g.gateReports().closed(c, fresh, g.gate.pending)
 	return c.done, g.gate.pending
@@ -2784,9 +2850,10 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
-	// nothing, whatever the request carries
-	if g.gate.closed {
-		return g.closedRefusal()
+	// nothing, whatever the request carries; nor does a draining one admit
+	// a session it does not hold open
+	if refused := g.gateRefusal(sessionID); refused != nil {
+		return refused
 	}
 	state, seen := g.sessions[sessionID]
 	if !seen {
@@ -2865,6 +2932,14 @@ func (g *gatewayService) sealSession(sessionID string) (map[string]any, error) {
 // be one to every caller, whatever scope the request names: /registry serves
 // every seal to anyone (SPEC.md §6; ADR-0037, decision 3; kept by ADR-0041).
 func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string]any, error) {
+	g.mu.Lock()
+	g.sealing++
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.sealing--
+		g.mu.Unlock()
+	}()
 	if err := requireSession(sessionID); err != nil {
 		return nil, badRequest{err}
 	}
@@ -3060,7 +3135,60 @@ func (g *gatewayService) handler() http.Handler {
 	// (platform_reread.go); below it, as before
 	// from refusalLogVersion the line of a refused request is written
 	// after its answer, outside everything that may answer it (ADR-0074)
-	return refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes())))
+	return g.readyHandler(refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes()))))
+}
+
+// readyRoute is GET /ready (drainVersion, ADR-0084, decision 6): the
+// instance's readiness for a router's new sessions, open as /publickey is.
+// It reads no body, takes no token and names nothing: no session, scope,
+// caller or key.
+const readyRoute = "/ready"
+
+// readyHandler answers GET /ready from the instance's state, outside the
+// request limits and the refusal log: a probe is neither a call nor a
+// refusal to count, and one the cap turned away would take a serving
+// instance out of rotation. A gateway that does not serve the route, and
+// every other path and method, passes to next.
+func (g *gatewayService) readyHandler(next http.Handler) http.Handler {
+	if !g.ready {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != readyRoute || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		status, retryAfter, code, text := g.readiness()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		}
+		body := []byte(`{"ready":true}`)
+		if code != "" {
+			body, _ = json.Marshal(map[string]any{"code": code, "error": text})
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	})
+}
+
+// readiness is what GET /ready answers: 200 while serving with admission
+// open; 503 with Retry-After and instance_stopping from the stop signal on,
+// whether the instance drains or has closed its gate for the stop; 503
+// admission_closed, with no Retry-After, while the gate is closed for
+// maintenance, which an operator reopens at a time the gateway cannot know.
+// The stop comes first: an instance that stops is not ready, closed or not.
+func (g *gatewayService) readiness() (status, retryAfter int, code, text string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case g.stopping != nil:
+		return http.StatusServiceUnavailable, g.stopping.retryAfter, codeInstanceStopping, "this gateway instance is stopping; send new sessions to another instance"
+	case g.gate.closed:
+		return http.StatusServiceUnavailable, 0, codeAdmissionClosed, "admission is closed for maintenance on this gateway instance; send new sessions to another instance"
+	}
+	return http.StatusOK, 0, "", ""
 }
 
 func (g *gatewayService) routes() http.Handler {
@@ -4136,8 +4264,8 @@ func (g *gatewayService) readinessLine(addr net.Addr) string {
 // The limits a listener other hosts can reach is served under, beside the
 // read timeouts every listener has. An idle connection is closed after a
 // minute and a request's headers are bounded, as the MCP server's are
-// (mcp_http.go). The answers of /registry, /publickey and /publickey/history,
-// the three that need no token, are each written within openRouteWriteTimeout. The bound is per
+// (mcp_http.go). The answers of /registry, /publickey, /publickey/history and
+// /ready, the four that need no token, are each written within openRouteWriteTimeout. The bound is per
 // answer, never the server's WriteTimeout: that would count a handler's own
 // run against its answer, and an /acquire or /act has no fixed longest run
 // -- a source runs to its timeout, which --source-timeout sets up to
@@ -4150,7 +4278,7 @@ const (
 )
 
 // openRoutes are the endpoints that answer a caller with no token.
-var openRoutes = map[string]bool{"/registry": true, "/publickey": true, keyHistoryRoute: true}
+var openRoutes = map[string]bool{"/registry": true, "/publickey": true, keyHistoryRoute: true, readyRoute: true}
 
 // httpServer is serveOn's server for a listener bound at addr, which is
 // what /posture reports of the listener, from either form of serve. A

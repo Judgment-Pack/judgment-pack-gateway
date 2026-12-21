@@ -46,6 +46,11 @@ type storageSpec struct {
 	// one another, each session held by the instance that admitted its
 	// first call; false, the default, keeps one instance per database.
 	several bool
+	// drain is storage.drainSeconds (engineVersion 65, ADR-0084): how long a
+	// stopping instance keeps serving the sessions it holds, refusing every
+	// other call, before the stop of handover.go; zero, the default, is the
+	// stop as it was. Only in the several-instances mode.
+	drain time.Duration
 	// version is the configuration's engineVersion: from
 	// storeSocketLoginVersion the connection string may take the socket
 	// form (pgsocket.go).
@@ -69,7 +74,7 @@ type storageSpec struct {
 	byCommand bool
 }
 
-var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false}
+var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false, "drainSeconds": false}
 
 // maxConnectorUID bounds storage.connectorUser: a uid the kernel reports,
 // short of the 32-bit value that means none.
@@ -80,6 +85,9 @@ const maxConnectorUID = 1<<31 - 2
 // and the takeover of a crashed one's lease, with room for an orchestrator
 // that stops the old instance late.
 const maxStartWait = 3600 * time.Second
+
+// maxDrain bounds storage.drainSeconds (ADR-0084).
+const maxDrain = 600
 
 // storageEnvironmentName is the form of a variable's name the member takes:
 // what every shell and platform reads as one.
@@ -172,6 +180,22 @@ func parseStorage(v value, version string) (*storageSpec, error) {
 			return nil, errors.New(`storage.instances is "one", one instance per database, or "several", instances serving the database beside one another`)
 		}
 		spec.several = mode == "several"
+	}
+	if _, present := obj.get("drainSeconds"); present {
+		if !versionAtLeast(version, drainVersion) {
+			return nil, fmt.Errorf("storage.drainSeconds is a version-%s member; engineVersion %s has no storage.drainSeconds", drainVersion, version)
+		}
+		if !spec.several {
+			return nil, errors.New(`storage.drainSeconds is for storage.instances "several": a stopping instance of the one-instance mode serves nothing while the next one waits for the lease`)
+		}
+		n, _, err := integerMember(obj, "drainSeconds")
+		if err != nil {
+			return nil, errors.New("storage.drainSeconds must be an integer")
+		}
+		if n < 0 || n > maxDrain {
+			return nil, fmt.Errorf("storage.drainSeconds %d is outside 0 to %d", n, maxDrain)
+		}
+		spec.drain = time.Duration(n) * time.Second
 	}
 	if _, present := obj.get("connectorUser"); present {
 		if !versionAtLeast(version, storeSocketLoginVersion) {

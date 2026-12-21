@@ -113,6 +113,10 @@ const pgStartLeaseLock = 0x6761746577617973 // "gateways" in ASCII, a constant o
 // $3 the mode (several); $4 the key id; $5 the authority; $6 whether the
 // instance reads sessions by label (labels, schema version 9); $7 the
 // version of the key history it answers (key_history, schema version 12).
+// The take of a row, over an expired one or new, writes the stopping mark
+// (stopping_since and stopping_seconds, schema version 15; ADR-0084,
+// decision 3) NULL: a mark is its holder's alone, and a row taken over
+// never carries its last holder's.
 const (
 	// pgStartLeaseRows reads every row and holds nothing: its holder, its
 	// mode, key id and authority, the whole seconds it has left, whether it
@@ -126,17 +130,19 @@ const (
 	// (55P03). The one-instance mode's take makes it first.
 	pgStartLeaseHoldExpired = `SELECT holder FROM gateway.start_lease
 		WHERE expires <= pg_catalog.clock_timestamp() FOR UPDATE NOWAIT`
-	// pgStartLeaseTakeOver takes one expired row that no write holds.
+	// pgStartLeaseTakeOver takes one expired row that no write holds, and
+	// sets each of its columns: its last holder's stopping mark is cleared.
 	pgStartLeaseTakeOver = `WITH old AS MATERIALIZED (SELECT holder FROM gateway.start_lease
 			WHERE expires <= pg_catalog.clock_timestamp() ORDER BY holder LIMIT 1 FOR UPDATE SKIP LOCKED)
 		UPDATE gateway.start_lease l SET holder = $1, several = $3, key_id = $4, authority = $5, labels = $6, key_history = $7,
-			renewed = n.now, expires = n.now + $2::interval
+			renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
 		FROM old, (SELECT pg_catalog.clock_timestamp() AS now) n
 		WHERE l.holder = old.holder
 		RETURNING l.holder`
-	// pgStartLeaseTakeNew takes a new row, where no expired one is free.
-	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, renewed, expires)
-		SELECT $1, $3, $4, $5, $6, $7, n.now, n.now + $2::interval FROM (SELECT pg_catalog.clock_timestamp() AS now) n
+	// pgStartLeaseTakeNew takes a new row, where no expired one is free,
+	// naming each of its columns: the stopping mark is written NULL.
+	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, renewed, expires, stopping_since, stopping_seconds)
+		SELECT $1, $3, $4, $5, $6, $7, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
 		RETURNING holder`
 	// pgStartLeaseRenew renews the holder's row while it is live. As the
 	// fence, it holds the row first and reads the clock after: a renewal

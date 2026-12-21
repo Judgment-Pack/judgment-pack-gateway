@@ -2998,7 +2998,7 @@ and on one that is not loopback only with `--accept-unauthenticated-callers` bes
 loopback address, or, from engine configuration version 19, an address that is not loopback
 where the configuration also has an `identity` and `acceptOtherHostsOverPlainHTTP: true` and
 has neither `witness` nor `mcp` (`docs/design/engine-config.md`). Every endpoint of such a
-listener but `/registry` and `/publickey` holds its caller to a token, which crosses plain
+listener but `/registry`, `/publickey` and, from engine configuration version 65, `/ready` holds its caller to a token, which crosses plain
 HTTP: the gateway terminates no TLS on either form.
 
 | Method | Path        | Body / result |
@@ -3007,7 +3007,7 @@ HTTP: the gateway terminates no TLS on either form.
 | POST   | `/seal`     | `{session, scope}`, `scope` optional and read only where some source is fixed to a scope identifier, as `/acquire` reads it ("Caller scope identifiers", below) → seals the session's final count; returns the seal record. A session this process does not hold is refused `400`: one sealed in the registry as sealed, the registry read as for `/acquire` (one that cannot be read refuses), one the store holds receipts in, or holds as anything but a directory, or cannot show, as `/acquire` refuses it — its count is not sealed from the store, for the reason `/acquire` does not continue it; `gateway seal-open`, with the gateway stopped — or, where gateway instances serve one store beside one another, once the instance that held it no longer serves — seals it as a seal made after an interruption (§3c) — and any other as no such session. Where gateway instances serve one store beside one another, a session another instance holds while that instance still serves is refused `409` with the fixed sentence `/acquire` gives, and is not sealed. From the version and with the member `/acquire` names, such a session whose holder has marked its row as stopping is refused `503` `session_handing_over` as `/acquire` refuses it, and a session its stopped holder handed over (§3h) is taken up by `/acquire`'s steps and sealed at once from the record's count. |
 
 **Request limits (engine configuration version 44, ADR-0057).** Where the configuration carries
-`limits` (`docs/design/engine-config.md`), any route but `/publickey` and `/publickey/history`
+`limits` (`docs/design/engine-config.md`), any route but `/publickey`, `/publickey/history` and `/ready`
 may answer **`429`** with `Retry-After: 1` and
 `{"error":"limit: the gateway has as many requests in flight that are not yet tied to a scope as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"gateway-in-flight"}`
 while the gateway-wide cap is full, before its token is read. `/acquire`, `/act` (a dry-run among
@@ -3100,6 +3100,7 @@ written then verifies what is minted now. `gateway verify` takes
 | GET    | `/publickey`| → `{algorithm, keyId, publicKey, authority}`: for an Ed25519 key `algorithm` is `"ed25519"` and `publicKey` its 64 lowercase hexadecimal characters, as before; for a P-256 key (§1.5, engine configuration version 40) `algorithm` is `"ES256"`, `publicKey` its compressed point in 66, and `keyId` its key id. The value is the record's `alg` identifier for P-256 and the legacy string `"ed25519"` for Ed25519, which is not an `alg` value and is not changed. Convenience only — a verifier that obtains the key here and then audits this same gateway has checked consistency, not authenticity (§5). |
 | GET    | `/publickey/history` | → canon of `{keyHistoryVersion, keys}`, every key the registry proves the gateway signed under, each later key with the two statements of the rotation to it, carried across a store rotation (§3e). A history that cannot be read or does not hold is answered `500` with `{"error":"the key history could not be read; the gateway says why on its stderr"}`, never in part. |
 | GET    | `/publickey/admission/{keyId}` | → the key admission (§3g) whose `admittedKeyId` is `keyId`, its line without its `0x0A`, from engine configuration version 53 with `receiptKeyWindow`; `404` `{"error":"no admission names the key id"}` where the store holds none, and for a `keyId` not of 32 lowercase hexadecimal characters. |
+| GET    | `/ready`    | → the instance's readiness for a router's new sessions, from engine configuration version 65 (ADR-0084; `docs/design/engine-config.md`): `200` `{"ready":true}` while it serves with admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from its stop signal on, whether it drains or not; `503` `{"code":"admission_closed","error":…}` with no `Retry-After` while admission is closed for maintenance; `503` `{"code":"not_serving","error":…}` from an instance that waits for the start lease, as every route answers then. It takes no token, reads no body and names no session, scope, caller or key, and is no part of the request limits. |
 
 A `source` is an operator-configured subprocess that reads the canonical arguments on
 stdin and emits a JSON result on stdout. The gateway attaches no transport of its own
@@ -3170,7 +3171,7 @@ configuration does not grant its subject`; neither names a scope identifier or t
 They, and the claim's form refusal, are answered before the route reads the request on every
 route that takes a token, but the witness's `/witness/*` routes: those verify the token under
 the same identity, do not read the claim, and carry no scope data. `/registry`,
-`/publickey`, `/publickey/history` and `/publickey/admission/{keyId}` take no token.
+`/publickey`, `/publickey/history`, `/publickey/admission/{keyId}` and `/ready` take no token.
 A claim wider than the entry is refused, never narrowed. A request under a delegation (§11)
 carries no claim and its subject is the issuing host's statement: it reaches the sources of no
 scope identifier where its subject's claimless token would, and never a scope identifier, unless
