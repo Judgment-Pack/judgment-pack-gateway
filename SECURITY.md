@@ -1042,7 +1042,9 @@ live row: the only effect is that the row's sessions are answered `503` `session
 instead of `409` `session_held_elsewhere` by instances with the member on, until
 `stopping_since` plus at most 1,800 seconds plus 30 by the database's clock, or until the row
 expires or is taken, which clears the mark. A mark dated ahead of the database's now does not
-count. Both answers admit nothing.
+count. The same login can write `stopping_since` again, later, and so keep a live row's mark
+counting past that bound for as long as it rewrites it: callers are answered `503`
+`session_handing_over` for longer instead of `409`. Both answers admit nothing.
 
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in
@@ -1056,8 +1058,13 @@ after it commits, and only then signs a receipt, chained from the record's head 
 The run-time login signs nothing, so it makes no record, take-up line or seal. What it can write
 refuses a take-up and grants none: a copy of an old record is not the session's latest line once
 a take-up line names it; a holder table naming another holder fails the holder check; rows
-removed, added or changed fail the count, the head or the ladder. Of two instances taking up one
-record, one take-up line is appended and the other instance is answered `409` and signs nothing.
+removed, added or changed fail the count, the head or the ladder. The login can also append a
+copy of a session's signed record line after that record's take-up line: no instance takes it up,
+since the take-up line already names its digest, and `gateway verify` reports `handover-order`.
+The session's holder then does not hand it over again at its stop, and it is left open, to be
+sealed after the interruption. That is a denial and a verifier finding, not a forgery. Of two
+instances taking up one record, one take-up line is appended and the other instance is answered
+`409` and signs nothing.
 A seal after an interruption of a session whose latest registry line is a take-up line goes on
 only once the instance that line names, where it holds a turn of the session, has no live row of
 the start lease: a later holder row the run-time login inserts does not make the session the
