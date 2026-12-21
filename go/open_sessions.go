@@ -50,6 +50,12 @@ import (
 // session's state is the same.
 const (
 	refusalLeftOpen = "session %s was left open by another process: the store holds receipts in it that this process did not mint, and no seal closes it; its chain is not continued from an empty memory, nor is it sealed here from a count on disk, so acquire into a new session (gateway verify reports this one unregistered-session, and observes it session-open while its receipts are whole; gateway seal-open, with the gateway stopped, seals it as sealed after an interruption)"
+	// refusalWentBack is the answer in a session this instance stopped at a
+	// receipt's write that did not follow the last receipt the store holds
+	// in it, or after its lease's renewal found the database gone back
+	// (#740): its count and head are this instance's memory, and the store
+	// does not end where they do. It is answered as a session left open.
+	refusalWentBack = "session %s is left open at this instance: the store does not hold the receipts this instance signed in it as this instance holds them, since the database lost commits it acknowledged or another process wrote into the session; its chain is not continued past what the store holds, nor is it sealed here from this instance's count, so acquire into a new session (gateway verify reports this one unregistered-session, and observes it session-open while the receipts the store holds are whole; gateway seal-open, with every instance stopped, seals it as sealed after an interruption)"
 	refusalNotADir  = "session %s is in the store as something other than a session directory, which this process did not make; nothing is taken up there"
 	refusalUnread   = "session %s could not be read in the store, so whether another process left receipts in it is not known; it is refused rather than taken for empty"
 	// refusalOtherScope is an acquisition's into a session whose receipts
@@ -103,12 +109,12 @@ type sessionHandingOver struct {
 	retryAfter int
 }
 
-// leftOpen reports whether text is refusalLeftOpen, or with
-// storage.handOver on refusalNotTakenUp (takeup.go), for some session: its
-// fixed words before and after the session id, which is a session id's
+// leftOpen reports whether text is refusalLeftOpen, with storage.handOver
+// on refusalNotTakenUp (takeup.go), or refusalWentBack, for some session:
+// its fixed words before and after the session id, which is a session id's
 // characters alone and so cannot carry them.
 func leftOpen(text string) bool {
-	for _, sentence := range []string{refusalLeftOpen, refusalNotTakenUp} {
+	for _, sentence := range []string{refusalLeftOpen, refusalNotTakenUp, refusalWentBack} {
 		i := strings.Index(sentence, "%s")
 		if strings.HasPrefix(text, sentence[:i]) && strings.HasSuffix(text, sentence[i+2:]) {
 			return true

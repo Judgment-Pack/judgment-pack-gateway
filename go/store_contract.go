@@ -51,6 +51,13 @@ const (
 	// there when the entry was written -- removed while the call ran -- and
 	// nothing was written (ADR-0072 §2).
 	faultCitedGone storeFault = "cited-gone"
+	// faultNotFollowing: an entry that continues its series' chain
+	// (heldNames.chained) does not follow the last one the series holds --
+	// the series holds fewer entries than its index, or more, or the one
+	// before it carries another signature -- and nothing was written: the
+	// store went back under a writer that goes on, or another wrote into
+	// the series (#740).
+	faultNotFollowing storeFault = "not-following"
 )
 
 // storeError is every failure a kind reports.
@@ -123,9 +130,36 @@ type capturePinner interface {
 // writes them with the entry, in its transaction, and refuses the entry
 // where one is gone (faultPayloadGone, faultCitedGone); the filesystem
 // kind takes them and keeps nothing of them.
+//
+// chained marks an entry that continues its series' chain, a receipt, and
+// head is the signature of the entry at index - 1 it chains from ("" at
+// index 0). A kind whose acknowledged writes can be lost under a writer
+// that goes on (the PostgreSQL kind, at a failover to a replica that had
+// not received them) writes such an entry only where, in the write's own
+// transaction, the series then holds exactly index + 1 entries and the one
+// at index - 1 carries head (entryFollows); otherwise it writes nothing and
+// answers faultNotFollowing. The filesystem kind, one process on one
+// disk, takes them and keeps nothing of them.
 type heldNames struct {
 	payload string
 	cites   []string
+	chained bool
+	head    string
+}
+
+// entryFollows is whether an entry at index, once written, follows the
+// last one its series holds (heldNames.chained): the series holds count
+// entries with it, exactly index + 1, and the entry at index - 1, prev
+// where there is one, carries head as its signature.
+func entryFollows(index, count int64, prev []byte, prevThere bool, head string) bool {
+	if count != index+1 {
+		return false
+	}
+	if index == 0 {
+		return true
+	}
+	signature, ok := topLevelSignature(prev)
+	return prevThere && ok && signature == head
 }
 
 // indexedSpace keeps entries made once at an index within a series: a
@@ -138,7 +172,8 @@ type indexedSpace interface {
 	// createIndexed makes the entry at index, holding what held names, or
 	// refuses with faultTaken when one is there: an entry is never
 	// replaced. Into a series never made it writes nothing and answers
-	// faultAbsent.
+	// faultAbsent. A kind that checks a chained entry (heldNames) refuses
+	// one that does not follow with faultNotFollowing, after those.
 	createIndexed(series string, index int64, data []byte, held heldNames) error
 	// listSeries names every series, sorted.
 	listSeries() ([]string, error)

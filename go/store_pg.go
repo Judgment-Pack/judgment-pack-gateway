@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -249,6 +250,11 @@ type pgKind struct {
 	// (takeup.go): one for the kind and every view of it, which the
 	// lease's renewal and the registry's reading stop alike
 	takeups *takeupGuard
+	// wentBack is set, for the kind and every view of it, once a renewal of
+	// the start lease found the database went back (pgStartLease.renew):
+	// from then no receipt is written (createIndexed), and the instance
+	// stops as a lost lease stops it
+	wentBack *atomic.Bool
 	// row is the view's scope as its rows hold it and as its transactions
 	// set it (pgRowScope)
 	row       string
@@ -314,7 +320,7 @@ func openPgKind(o pgOptions) (*pgKind, error) {
 	}
 	pool := newPgPool(o.dsn, o.connections)
 	pool.now = o.clock
-	k := &pgKind{pool: pool, row: pgNoScope, operation: o.operation, clock: o.clock, idle: pgIdleInTransaction, takeups: &takeupGuard{}}
+	k := &pgKind{pool: pool, row: pgNoScope, operation: o.operation, clock: o.clock, idle: pgIdleInTransaction, takeups: &takeupGuard{}, wentBack: &atomic.Bool{}}
 	if err := k.holdsItsConditions(pgShippedMigrations()); err != nil {
 		k.close()
 		return nil, err
@@ -839,6 +845,18 @@ func (x pgIndexed) makeSeries(series string) (bool, error) {
 // of the kind's scope, so the citation rows inserted before it go too.
 var errPgSeriesNotOfScope = errors.New("store: no series of this name in this scope")
 
+// errPgNotFollowing ends a chained create's transaction when its entry does
+// not follow the last one the series holds, or the database was found gone
+// back: nothing of the write is kept.
+var errPgNotFollowing = errors.New("store: the entry does not follow the last one its series holds")
+
+// pgEntryFollowing reads, in a chained create's transaction and after its
+// insert, the series' count and the entry at $3, the index before ("-1" at
+// index 0, which no entry is named).
+const pgEntryFollowing = `SELECT pg_catalog.count(*)::int8,
+		(SELECT p.data FROM gateway.entries p WHERE p.scope = $1 AND p.series = $2 AND p.name = $3)
+		FROM gateway.entries e WHERE e.scope = $1 AND e.series = $2`
+
 // createIndexed writes the entry and the names it holds in one
 // transaction (ADR-0072 §2): a row for each session it cites first, in the
 // sessions' name order, then the entry, naming the payload its write
@@ -848,6 +866,16 @@ var errPgSeriesNotOfScope = errors.New("store: no series of this name in this sc
 // removed what it names -- and then the write is refused and nothing of it
 // is kept: faultCitedGone naming the session, or faultPayloadGone, which
 // the writer answers by retaining the payload again.
+//
+// A chained entry, a receipt, is held to follow the last one the series
+// holds (#740): after its insert, in the same transaction, the series holds
+// exactly index + 1 entries and the one at index - 1 carries the signature
+// the receipt chains from (entryFollows). A database that lost commits it
+// acknowledged, at a failover, and an instance that still holds the
+// session's count in memory would otherwise write past a gap; the write is
+// refused instead, faultNotFollowing, and nothing of it is kept. An entry
+// there at the index already is refused by the insert first (faultTaken),
+// as before, and one into a series of another scope (faultAbsent).
 func (x pgIndexed) createIndexed(series string, index int64, data []byte, held heldNames) error {
 	if !validStoreName(series) {
 		return pgRefused("create", "not a series' name")
@@ -890,6 +918,24 @@ func (x pgIndexed) createIndexed(series string, index int64, data []byte, held h
 		if len(rows.rows) != 1 {
 			return errPgSeriesNotOfScope
 		}
+		if !held.chained {
+			return nil
+		}
+		if x.k.wentBack != nil && x.k.wentBack.Load() {
+			return errPgNotFollowing
+		}
+		following, err := tx.exec(pgEntryFollowing, x.k.row, series, strconv.FormatInt(index-1, 10))
+		if err != nil {
+			return err
+		}
+		if len(following.rows) != 1 {
+			return errors.New("store: the series' count did not read")
+		}
+		count, ok := pgInt8(following.rows[0][0])
+		prev := following.rows[0][1]
+		if !ok || !entryFollows(index, count, prev, prev != nil, held.head) {
+			return errPgNotFollowing
+		}
 		return nil
 	})
 	switch {
@@ -898,6 +944,8 @@ func (x pgIndexed) createIndexed(series string, index int64, data []byte, held h
 	case errors.Is(err, errPgSeriesNotOfScope):
 		// no series of this name in this scope: nothing was written
 		return pgAbsent("create")
+	case errors.Is(err, errPgNotFollowing):
+		return storeFailure(faultNotFollowing, "create", fmt.Errorf("store: %s/%s does not follow the last entry the series holds, or the database went back; nothing was written", series, name))
 	case pgCode(err) == pgUniqueViolation:
 		return storeFailure(faultTaken, "create", fmt.Errorf("store: %s/%s is taken", series, name))
 	case pgCode(err) == pgForeignKeyViolation && pgConstraint(err) == "entry_citations_cited_fkey" && citing != "":

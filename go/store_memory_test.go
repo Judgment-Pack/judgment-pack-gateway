@@ -142,7 +142,10 @@ func (x memoryIndexed) makeSeries(series string) (bool, error) {
 	return true, nil
 }
 
-func (x memoryIndexed) createIndexed(series string, index int64, data []byte, _ heldNames) error {
+// createIndexed holds a chained entry to follow the series' last one, as
+// the PostgreSQL kind does (heldNames): what a test takes away from a
+// series behind a writer that goes on is a store that went back.
+func (x memoryIndexed) createIndexed(series string, index int64, data []byte, held heldNames) error {
 	if !validStoreName(series) {
 		return memoryRefused("create", "memory: not a series' name")
 	}
@@ -158,6 +161,12 @@ func (x memoryIndexed) createIndexed(series string, index int64, data []byte, _ 
 	}
 	if err := x.k.brokenWrite("create"); err != nil {
 		return err
+	}
+	if held.chained {
+		prev, there := entries[strconv.FormatInt(index-1, 10)]
+		if !entryFollows(index, int64(len(entries))+1, prev, there, held.head) {
+			return storeFailure(faultNotFollowing, "create", fmt.Errorf("memory: %s/%s does not follow the series' last entry", series, name))
+		}
 	}
 	entries[name] = copyBytes(data)
 	return nil

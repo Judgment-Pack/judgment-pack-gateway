@@ -88,6 +88,41 @@ type sessionState struct {
 	// past the count this process holds, so no hand-over record is written
 	// for the session.
 	stampFailed bool
+	// wentBack is set, under mu, where a receipt's write into the session
+	// was refused as one that does not follow the last receipt the store
+	// holds in it (faultNotFollowing, #740): from then this instance
+	// neither mints into the session nor seals it (wentBackRefusal).
+	wentBack bool
+}
+
+// wentBackRefusal is the refusal of a mint into, or a seal of, a session
+// this instance stopped at a receipt's write that did not follow the store
+// (sessionState.wentBack), under the gateway's lock; nil for any other.
+func wentBackRefusal(sessionID string, state *sessionState) error {
+	if !state.wentBack {
+		return nil
+	}
+	return badRequest{fmt.Errorf(refusalWentBack, sessionID)}
+}
+
+// stampRefusal is a receipt's write's failure err into sessionID as the
+// call that met it is answered, under the gateway's lock. A write that did
+// not follow the store (faultNotFollowing) stops the session at this
+// instance, says so once, and is answered refusalWentBack: the receipt
+// signed for the call is written nowhere and answered to no one, and the
+// count and head in memory stay those of the receipt before it. Any other
+// failure is err.
+func (g *gatewayService) stampRefusal(sessionID string, state *sessionState, err error) error {
+	if faultOf(err) != faultNotFollowing {
+		return err
+	}
+	if !state.wentBack {
+		state.wentBack = true
+		if g.reports != nil {
+			g.reports.controlf("serve: session %s stops at this instance: its receipt at index %d does not follow the last receipt the store holds in it, or the database was found gone back; nothing was written, no further receipt is signed in it, and it is not sealed here: stop every instance and seal it with gateway seal-open (%v)", sessionID, state.index, err)
+		}
+	}
+	return wentBackRefusal(sessionID, state)
 }
 
 // scopeSaltOf is the session's scope salt, drawn the first time it is
@@ -1046,10 +1081,13 @@ func (g *gatewayService) drainWork() (open, sealing int) {
 	return g.openSessionsLocked(), g.sealing
 }
 
+// openSessionsLocked counts the sessions a drain waits for: neither sealed
+// nor stopped at this instance (sessionState.wentBack), which no call seals
+// here.
 func (g *gatewayService) openSessionsLocked() int {
 	n := 0
 	for _, state := range g.sessions {
-		if !state.sealed {
+		if !state.sealed && !state.wentBack {
 			n++
 		}
 	}
@@ -2195,7 +2233,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 			locked = true
 		}
 		state.stampFailed = true
-		return nil, err
+		return nil, g.stampRefusal(sessionID, state, err)
 	}
 	if !locked {
 		g.mu.Lock()
@@ -2928,6 +2966,9 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 	if refused := g.handedOverRefusal(state); refused != nil {
 		return refused
 	}
+	if refused := wentBackRefusal(sessionID, state); refused != nil {
+		return refused
+	}
 	state.inFlight++
 	g.gate.admitLocked()
 	return nil
@@ -3076,6 +3117,9 @@ func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vOb
 			state.inFlight, sessionID)}
 	}
 	if refused := g.handedOverRefusal(state); refused != nil {
+		return nil, nil, refused
+	}
+	if refused := wentBackRefusal(sessionID, state); refused != nil {
 		return nil, nil, refused
 	}
 	// A session is not sealed while a receipt of it is unacknowledged: one

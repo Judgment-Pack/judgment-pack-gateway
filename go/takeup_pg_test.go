@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -273,7 +274,8 @@ func TestAPostgresTakeUpRefusesAReplayedRecordAHolderTableOrRowsThatDoNotMatch(t
 
 // A renewal that reads its own row's renewed earlier than it acknowledged
 // finds the database went back: from then on the instance takes up no
-// session, and says so.
+// session, and says so; the renewal reports the finding, which stops the
+// instance as a lost lease does (#740).
 func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -289,8 +291,16 @@ func TestAPostgresInstanceWhoseDatabaseWentBackTakesNothingUp(t *testing.T) {
 	// within ten minutes after renewed (0006_instances.sql), and the row
 	// stays live, its expires the lease's period after the take
 	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = renewed - interval '1 minute' WHERE holder = $1`, b.kind.fence)
-	if err := b.lease.renew(); err != nil {
-		t.Fatal(err)
+	err := b.lease.renew()
+	if err == nil {
+		// the instance's own renewal read it first and reported it
+		select {
+		case err = <-b.lost:
+		default:
+		}
+	}
+	if !errors.Is(err, errDatabaseWentBack) {
+		t.Fatalf("the renewal: %v", err)
 	}
 	if b.kind.takeups.stopped() != takeupLeaseWentBack {
 		t.Fatalf("the guard: %q", b.kind.takeups.stopped())
