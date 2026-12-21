@@ -3894,6 +3894,7 @@ version 56 every answer is the bytes it was.
 | `session_refused` | signer | the session's name or state, or the `Gateway-Session` header |
 | `session_held_elsewhere` | signer | a session another live instance holds |
 | `session_left_open` | signer | an interrupted session still open |
+| `session_handing_over` | signer | the session's holder is handing its sessions over; the call is sent again after `Retry-After` (503). The signer does not send it yet; the front relays it |
 | `trail_refused` | signer | the request's trail |
 | `publisher_policy_refused` | signer | a publisher policy |
 | `evidence_refused` | signer | `/act`'s decision, citations, approvals, record or consistency |
@@ -4333,6 +4334,27 @@ HTTP binding pins alongside platform and scope additions and removals.
 Versions 59 through 62 still refuse changes to retained scope parameters.
 Acquisitions from version 63 carry an additional signed admission commitment.
 See [reload compatibility, rollout and verification](config-admission.md).
+
+## The MCP front resends a refused call once (ADR-0084; engine version 65)
+
+From version 65 (`frontResendVersion` in `go/engine.go`; `go/mcp_resend.go`) the front resends one
+kind of refusal. A `tools/call` the front forwarded to `/acquire` in its own receipt session, the
+one it generated for the transport session and not one the call names in `_meta`, is refused by the
+signer before the source runs with `409` `session_held_elsewhere` or `400` `session_left_open`. A
+session drawn a moment before cannot be either, so the front draws a new receipt session, keeps it
+for the transport session's later calls, and sends the call once more within the same forward slot
+and deadline. What that answer says is the call's answer; a second refusal is relayed, not
+resent. The result names the new session in `session` as every result does, and `resentFrom`
+names the session the call was refused in. A diagnostics line says so. The caller's run is then
+split over two sessions: `resentFrom` names the split and does not join the two, and each session
+verifies on its own.
+
+Nothing else is resent: not a call that names its session, not `engine.seal`, not another code of
+the signer's, not an answer that did not arrive (a receipt may have been minted), and not a call
+that presents a DPoP proof, which the signer has remembered. A `503` `session_handing_over` is
+relayed with its status, its `code` and `retryAfterSeconds`, the signer's `Retry-After`, and the
+front keeps its session, so the caller sends the call again after that many seconds. Below version
+65 the front relays every one of these refusals and resends none.
 
 ## Idle platforms and HTTP catalog extensions (engine version 64)
 

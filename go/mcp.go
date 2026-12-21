@@ -115,7 +115,10 @@ type mcpTool struct {
 // over stdio one per process. It carries the receipt session generated for
 // it, its rate window, and whether it has been initialized.
 type mcpSession struct {
-	id             string
+	id string
+	// receiptSession is the session a call that names none runs in: drawn
+	// at the session's start, and replaced, under the server's lock, by a
+	// resend (mcp_resend.go)
 	receiptSession string
 	lastUsed       time.Time
 	windowStart    time.Time
@@ -1095,7 +1098,13 @@ func overload(session, reason string) map[string]any {
 // whatever becomes of the call; the shape; the gate; and a place in the
 // queue, whose wait starts here. What passes is returned as work.
 func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDelegation, req mcpRequest) mcpOutcome {
+	// the front's own receipt session, read under the lock a resend replaces
+	// it under (mcp_resend.go)
+	s.mu.Lock()
 	session := sess.receiptSession
+	s.mu.Unlock()
+	// whether the call runs in that session and not one the caller named
+	ownSession := true
 	var name, namedSnapshot string
 	var arguments json.RawMessage
 	var invalid *jsonrpcError
@@ -1113,6 +1122,7 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 			} else {
 				if ok {
 					json.Unmarshal(named, &session)
+					ownSession = false
 				}
 				// from descriptorRepinVersion, the snapshot the call was
 				// listed under (ADR-0073 §6); before it the member is
@@ -1249,8 +1259,18 @@ func (s *mcpServer) admitCall(sess *mcpSession, token string, delegation mcpDele
 		return s.refusedCall(req.id, tool, codeFrontFull, overload(session, "the engine's front is full; nothing was forwarded"))
 	}
 	deadline := time.Now().Add(s.queueWait)
+	// the transport session a refused acquisition may be resent in a new
+	// receipt session of, from frontResendVersion: a call in the front's
+	// own session, never one the caller named and never a seal
+	// nor a call that presents a DPoP proof: the signer remembers the proof
+	// it was sent and refuses it a second time, and this front never sends a
+	// proof twice
+	var resend *mcpSession
+	if ownSession && !tool.seal && versionAtLeast(s.cfg.version, frontResendVersion) && (relay == nil || relay.proof == "") {
+		resend = sess
+	}
 	return mcpOutcome{run: func(ctx context.Context) mcpOutcome {
-		return s.runCall(ctx, token, relay, passed, req.id, tool, held, session, arguments, generation, wake, deadline)
+		return s.runCall(ctx, token, relay, passed, req.id, tool, held, session, resend, arguments, generation, wake, deadline)
 	}}
 }
 
@@ -1301,7 +1321,7 @@ func (s *mcpServer) heldSnapshot(t mcpTable, sess *mcpSession, tool mcpTool, nam
 // gate has reopened since), and when it gets its slot, where the gate's
 // last word counts it as dispatching under the closure's own lock. A seal
 // is woken by nothing (a nil channel never fires).
-func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, passed []passedHeader, id json.RawMessage, tool mcpTool, held heldSnapshot, session string, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
+func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, passed []passedHeader, id json.RawMessage, tool mcpTool, held heldSnapshot, session string, resend *mcpSession, arguments json.RawMessage, generation uint64, wake <-chan struct{}, deadline time.Time) mcpOutcome {
 	closedMeanwhile := func() mcpOutcome {
 		return s.refusedCall(id, tool, codeAdmissionClosed, overload(session, "admission closed for maintenance while the call waited; nothing was forwarded"))
 	}
@@ -1360,6 +1380,7 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 
 	var path string
 	var body []byte
+	var acquireBody func(session string) []byte
 	if tool.seal {
 		path = "/seal"
 		// a server fixed to a scope identifier names it on every seal, so the
@@ -1384,7 +1405,6 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		}
 		// the arguments are the client's bytes, inside the wrapper, never
 		// decoded and re-encoded on the way: the signer's parser judges them
-		sessionJSON, _ := json.Marshal(session)
 		sourceJSON, _ := json.Marshal(tool.platform + "/live")
 		toolJSON, _ := json.Marshal(tool.tool)
 		// the scope identifier is the server's or the tool's platform's
@@ -1409,9 +1429,37 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		if held.digest != "" {
 			snapshotMember = `,"descriptorSnapshot":"` + held.digest + `"`
 		}
-		body = []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}` + snapshotMember + `}`)
+		// the body for a session: the resend's differs from the first send's
+		// in the session alone
+		acquireBody = func(session string) []byte {
+			sessionJSON, _ := json.Marshal(session)
+			return []byte(`{"session":` + string(sessionJSON) + `,"source":` + string(sourceJSON) + scopeMember + delegationMember + `,"arguments":{"tool":` + string(toolJSON) + `,"arguments":` + string(bytes.TrimSpace(arguments)) + `}` + snapshotMember + `}`)
+		}
+		body = acquireBody(session)
 	}
-	status, answer, err := s.forward(ctx, path, token, relay, passed, body)
+	// one deadline for the call's forward slot, whatever is sent in it: a
+	// resend is made within what the first send left of it
+	ctx, cancelForward := context.WithTimeout(ctx, s.forwardTimeout)
+	defer cancelForward()
+	status, header, answer, err := s.forward(ctx, path, token, relay, passed, body)
+	// the front's own session refused as held elsewhere or left open: both
+	// refusals come before the source runs, so the call is sent once more,
+	// in a new session, and what that answers is the call's answer
+	// (ADR-0084 decision 7)
+	resentFrom := ""
+	if resend != nil && err == nil && resendRefusal(status, answer) {
+		resentFrom = session
+		session = s.replaceReceiptSession(resend, resentFrom)
+		s.diag("mcp: forward to %s refused the server's own session %s as %s; sent once more in session %s", path, resentFrom, signerCode(answer), session)
+		status, header, answer, err = s.forward(ctx, path, token, relay, passed, acquireBody(session))
+	}
+	// an answer after a resend names the session it was resent from
+	resentName := func(structured map[string]any) map[string]any {
+		if resentFrom != "" {
+			structured["resentFrom"] = answerSession(resentFrom)
+		}
+		return structured
+	}
 	// a forward the hop did not send -- no token of the front's own to be
 	// had, or an address its dialer refuses -- reached nothing, and is
 	// answered as a call that did not run (ADR-0075 §3)
@@ -1423,17 +1471,17 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		// the kind and the member and category of the failure, never an
 		// address or a token
 		s.diag("mcp: forward to %s not sent: no identity token of this server's own (kind %s): %v", path, s.front.tokens.spec.tokenKind, err)
-		return s.refusedCall(id, tool, codeFrontIdentityUnavailable, map[string]any{"session": answerSession(session), "status": http.StatusServiceUnavailable, "code": codeFrontIdentityUnavailable, "error": frontIdentityUnavailableSentence})
+		return s.refusedCall(id, tool, codeFrontIdentityUnavailable, resentName(map[string]any{"session": answerSession(session), "status": http.StatusServiceUnavailable, "code": codeFrontIdentityUnavailable, "error": frontIdentityUnavailableSentence}))
 	case refusedAtDial:
 		// the category alone: the diagnostics stream names no address
 		s.diag("mcp: forward to %s not sent: %v", path, dialRefused)
-		return s.refusedCall(id, tool, codeFrontDialRefused, map[string]any{"session": answerSession(session), "status": http.StatusServiceUnavailable, "code": codeFrontDialRefused, "error": frontDialRefusedSentence})
+		return s.refusedCall(id, tool, codeFrontDialRefused, resentName(map[string]any{"session": answerSession(session), "status": http.StatusServiceUnavailable, "code": codeFrontDialRefused, "error": frontDialRefusedSentence}))
 	}
 	if err != nil {
 		// the category stays here, token-free and address-free; the
 		// client learns only that the answer did not arrive
 		s.diag("mcp: forward to %s did not answer: %s", path, transportErrorCategory(err))
-		return s.refusedCall(id, tool, codeOutcomeUnknown, map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer did not arrive; the call may have run and minted a receipt"})
+		return s.refusedCall(id, tool, codeOutcomeUnknown, resentName(map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer did not arrive; the call may have run and minted a receipt"}))
 	}
 	// the signer refusing the front's own token, which forward has let go:
 	// the call's refusal, never the caller's challenge, since the caller's
@@ -1444,28 +1492,36 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 			frontCode = codeFrontIdentityMissing
 		}
 		s.diag("mcp: forward to %s: the signer refused this server's own identity token (%s); the token held is let go", path, frontCode)
-		return s.refusedCall(id, tool, frontCode, map[string]any{"session": answerSession(session), "status": status, "code": frontCode, "error": frontIdentityRefusedSentence})
+		return s.refusedCall(id, tool, frontCode, resentName(map[string]any{"session": answerSession(session), "status": status, "code": frontCode, "error": frontIdentityRefusedSentence}))
 	}
 	// a delegated call's 401 refuses the credential or its proof, not the
 	// bearer the transport admitted, so it is the call's refusal, answered
 	// as any other the signer gives, and not the transport's
 	if status == http.StatusUnauthorized && relay == nil {
 		reason := signerReason(answer)
-		outcome := s.refusedCall(id, tool, codeUnauthenticated, map[string]any{"session": answerSession(session), "status": status, "error": reason})
+		outcome := s.refusedCall(id, tool, codeUnauthenticated, resentName(map[string]any{"session": answerSession(session), "status": status, "error": reason}))
 		outcome.transport = &mcpTransportRefusal{status: status, reason: reason}
 		return outcome
 	}
 	if status < 200 || status >= 300 {
-		refusal := map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)}
+		refusal := resentName(map[string]any{"session": answerSession(session), "status": status, "error": signerReason(answer)})
 		// a DPoP nonce challenge's nonce, whole, in a member of its own
 		// beside the sentence that ends with it (ADR-0070, decision 10)
 		if nonce, ok := signerDPoPNonce(answer); ok && len(passed) > 0 {
 			refusal["code"], refusal["dpopNonce"] = sourceDPoPNonceCode, nonce
 		}
-		// the three refusals a caller recovers from by their code, relayed
+		// the four refusals a caller recovers from by their code, relayed
 		// beside the sentence; no other code of the signer's is
 		if code := relayedCode(answer); code != "" {
 			refusal["code"] = code
+		}
+		// a session being handed over is answered again after the Retry-After
+		// the signer gave, in the session it has: relayed, never resent
+		// (ADR-0084 decision 7)
+		if signerCode(answer) == sessionHandingOverCode {
+			if secs, ok := retryAfterSeconds(header); ok {
+				refusal["retryAfterSeconds"] = secs
+			}
 		}
 		// serve refusing the snapshot the front has in force: the two have
 		// not both taken the file yet, and nothing ran (ADR-0073 §6)
@@ -1498,9 +1554,9 @@ func (s *mcpServer) runCall(ctx context.Context, token string, relay *mcpRelay, 
 		Salts   json.RawMessage `json:"salts"`
 	}
 	if json.Unmarshal(answer, &acquired) != nil || len(acquired.Receipt) == 0 {
-		return s.refusedCall(id, tool, codeOutcomeUnknown, map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer was not an acquisition; a receipt may have been minted"})
+		return s.refusedCall(id, tool, codeOutcomeUnknown, resentName(map[string]any{"session": answerSession(session), "outcome": "unknown", "error": "the engine's answer was not an acquisition; a receipt may have been minted"}))
 	}
-	return mcpOutcome{response: rpcResult(id, toolSuccess(map[string]any{"session": answerSession(session), "result": acquired.Result, "receipt": acquired.Receipt, "salts": acquired.Salts}))}
+	return mcpOutcome{response: rpcResult(id, toolSuccess(resentName(map[string]any{"session": answerSession(session), "result": acquired.Result, "receipt": acquired.Receipt, "salts": acquired.Salts})))}
 }
 
 // transportErrorCategory names what went wrong with a forward, or a
@@ -1573,27 +1629,27 @@ func (s *mcpServer) countCall(sess *mcpSession, session string) map[string]any {
 }
 
 // forward sends one request to the signer under the caller's token, or
-// under the delegation the call relays, and returns the status and the
-// answer's bytes, bounded.
+// under the delegation the call relays, and returns the status, the answer's
+// headers and the answer's bytes, bounded.
 //
 // With mcp.signer it sends nothing without the front's own identity token,
 // in Gateway-Front-Authorization on every forward (ADR-0075 §2, §3): with
 // none to be had it returns the token's problem, which is
 // errFrontIdentityUnavailable, and lets the token go where the signer
 // refuses it as the front's.
-func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpRelay, passed []passedHeader, body []byte) (int, []byte, error) {
+func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpRelay, passed []passedHeader, body []byte) (int, http.Header, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.forwardTimeout)
 	defer cancel()
 	var frontToken string
 	if s.front != nil {
 		var err error
 		if frontToken, err = s.front.tokens.token(ctx); err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.signer+path, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	switch {
@@ -1626,20 +1682,20 @@ func (s *mcpServer) forward(ctx context.Context, path, token string, relay *mcpR
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	defer res.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(res.Body, mcpMaxAnswerBytes+1))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	if len(answer) > mcpMaxAnswerBytes {
-		return 0, nil, errAnswerTooLarge
+		return 0, nil, nil, errAnswerTooLarge
 	}
 	if s.front != nil && res.StatusCode == http.StatusUnauthorized && frontIdentityRefusal(answer) {
 		s.front.tokens.drop(frontToken)
 	}
-	return res.StatusCode, answer, nil
+	return res.StatusCode, res.Header, answer, nil
 }
 
 // frontIdentityRefusal is whether a signer's 401 refuses the front's own
@@ -1686,12 +1742,12 @@ func signerCode(answer []byte) string {
 }
 
 // relayedCode is the code of a signer's refusal the front relays in a
-// tools/call result: one of the three a caller recovers from, or one of the
+// tools/call result: one of the four a caller recovers from, or one of the
 // two that refuse the front's own identity (ADR-0075 §3), "" for any other
 // answer.
 func relayedCode(answer []byte) string {
 	switch code := signerCode(answer); code {
-	case sessionHeldElsewhereCode, sessionLeftOpenCode, descriptorSnapshotNotServedCode:
+	case sessionHeldElsewhereCode, sessionLeftOpenCode, sessionHandingOverCode, descriptorSnapshotNotServedCode:
 		return code
 	case codeFrontIdentityMissing, codeFrontIdentityRefused:
 		return code
