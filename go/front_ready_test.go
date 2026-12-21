@@ -260,3 +260,16 @@ func TestTheFrontListenerBelowVersion65AnswersReadyAsBefore(t *testing.T) {
 		}
 	}
 }
+
+// The front-reach posture line says the open probe from the version that
+// serves it, and is the line as it was below it.
+func TestTheFrontReachLineNamesTheOpenProbe(t *testing.T) {
+	before := frontReachLines((&frontReach{https: true, listenLoopback: true}).at("64"))
+	after := frontReachLines((&frontReach{https: true, listenLoopback: true}).at(drainVersion))
+	if len(before) != 1 || before[0].reason != frontReachEnforced {
+		t.Fatalf("below %s the line changed: %+v", drainVersion, before)
+	}
+	if len(after) != 1 || !strings.Contains(after[0].reason, "GET /ready with no token") || !strings.HasPrefix(after[0].reason, frontReachEnforced) {
+		t.Fatalf("from %s the line does not name the probe: %+v", drainVersion, after)
+	}
+}

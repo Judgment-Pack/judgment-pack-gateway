@@ -763,7 +763,8 @@ separate process on the same host can still reach the signer, over loopback wher
 `0.0.0.0` or `[::]`, and is held to a token like any caller.
 
 **From engine version 57 the signer may serve the MCP front on a second listener that admits the
-front's identity token and two routes alone**
+front's identity token and two routes alone** (and, from engine version 65, the probe
+`GET /ready` with no token, which the `front-reach` posture line then says)
 ([ADR-0075](docs/adr/0075-the-mcp-front-in-its-own-unit-reaches-the-signer-by-an-identity-token.md);
 [docs/design/engine-config.md](docs/design/engine-config.md), "The MCP front in a unit of its own").
 With `mcp.signer`, which requires `identity` and is refused beside `witness`, `serve` binds
