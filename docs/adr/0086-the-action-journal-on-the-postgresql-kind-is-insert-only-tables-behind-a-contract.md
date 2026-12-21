@@ -1,0 +1,289 @@
+---
+status: proposed
+date: 2026-12-21
+deciders: maintainer
+---
+
+# The action journal on the PostgreSQL kind is insert-only tables behind a contract, and one dispatch per key holds across instances
+
+> **Summary.**
+>
+> - **Decided by the maintainer (gateway #755, 2026-12-21), recorded here and not reopened:** the
+>   action journal on the PostgreSQL kind is new insert-only tables, the scoped ones under forced
+>   row security and the existing scope policy, SELECT and INSERT alone for the run-time role. A
+>   key's dispatch marker names the instance that holds it: while that instance's row of the start
+>   lease is live another instance answers `409` with a new retry-later refusal and sends nothing;
+>   once it has ended, the request takes the uncertain-dispatch path and its read-back. A dead
+>   instance's action is recovered only by the next request under its key. A single-use record's
+>   mark, take and dispatch marker are one transaction, and one take per record and tool holds by a
+>   unique key. Decision and approval records stay operator-filled directories on each instance's
+>   disk. Engine version `68`, with `write: true` the per-platform opt-in. A write platform needs a
+>   database that loses no acknowledged commit at a failover. An export leaves the journal out; a
+>   rotation carries the takes, the first-scope index and the unsettled entries; compaction is
+>   deferred; no foreign key ties an action row to its receipt. A session with an action in flight
+>   is not handed over. Migration 0016 is one-way.
+> - **Chosen here:** the journal's operations as one contract in Go, `actionSpace`, with each
+>   operation's atomicity stated and the filesystem kind behind it unchanged (option 11); the
+>   tables' outline; six slices, of which this record is the first.
+> - **The first-scope index** (and a delegated subject's record) is kept per scope, as the
+>   filesystem kind keeps it per journal ("The first-scope index").
+
+## Context and problem statement
+
+On the PostgreSQL kind a platform's `write: true` is refused when the configuration loads
+(`go/storage_kind.go:277-281`), and `/act` answers 501 before its body is read
+(`go/serve.go:3828-3834`): an action keeps its journal and its evidence on disk. A deployment of
+several instances on one database therefore has no governed actions (gateway #755). This record
+settles how `/act`, its dry run, the recovery of an uncertain dispatch and the action receipts are
+served there with the guarantees the filesystem kind gives: one dispatch per action key, a retry
+answered from the first result, an uncertain dispatch never sent again and read back instead, and
+one take of a single-use record per tool (ADR-0085).
+
+What the filesystem kind keeps (`go/action_journal.go`, `go/act_scope.go`,
+`go/action_key_index.go`, `go/record_use.go`; `docs/design/action-reconciliation.md`):
+
+| What | Where | How it is made |
+|---|---|---|
+| the journal of no scope; each scope identifier's journal (ADR-0054) | `actions/`; `actions/scopes/<hash>/` | made where it is not there, its ancestry synced |
+| a key's reservation: its intent and, under a delegation, the scope it was reserved in | `<journal>/<namespace>/{scope.json,intent.json}` | staged, synced, then renamed onto the name: whole, and created once |
+| attempt n's dispatch marker, or a close in its place | `<entry>/dispatch-<n>.json` | created exclusively (`O_EXCL`), or staged and linked under a delegation; the one dispatch claim |
+| attempt n's not-dispatched answer | `<entry>/not-dispatched-<n>.json` | created exclusively |
+| the answer, which cites the action receipt | `<entry>/action.json` | staged and linked, after the receipt's directories are synced (`syncActionEvidence`) |
+| a key's first scope (SPEC.md §1.2b) | `<journal>/index/<sha256>.json` | staged and linked, created once |
+| a delegated subject's first scope | `<journal>/<subject namespace>/scope.json` | as a reservation |
+| a single-use record's mark; its take | `<entry>/record-use.json`; `actions/used/<id>`, one directory for the store | each staged and linked, mark first |
+
+A key is held to one request at a time in a process by an in-process lock (`actionLocks`,
+`go/act.go:381`); across processes and restarts the exclusive creations hold it alone.
+
+## Decision drivers
+
+- The maintainer's decisions on #755, recorded below and not reopened.
+- The filesystem kind's guarantees, held across instances that share nothing but the database: at
+  most one dispatch per key, and a marker without its answer never dispatched again.
+- The database is outside the trust boundary for receipts already (SPEC.md §2). The run-time login
+  changes and removes no action row, as it changes and removes no receipt.
+- Nothing changes on the filesystem kind, byte for byte: its files, their order and fsyncs, its
+  refusal sentences and its receipts.
+- Each slice reviewable alone, with the slices that touch claims, grants or the dispatch named as
+  security-boundary changes.
+
+## Considered options
+
+1. **Where the journal is kept on the PostgreSQL kind.**
+   - (a) **chosen (decided)**: new tables, insert-only. The scoped ones carry a scope, with row
+     security enabled and forced under the existing policy (`scope_of_the_transaction`, as
+     `gateway.entry_citations`, migration 0013), so a transaction reads and writes the rows of the
+     scope it sets alone. The run-time role is granted SELECT and INSERT on each and nothing else.
+   - (b) the document space (`gateway.documents`): rejected; a document is replaced and removed by
+     the run-time role under compare-and-set, and a dispatch claim must be a row no role of the
+     gateway can replace.
+   - (c) a directory on each instance's disk: rejected; a retry routed to another instance would
+     find no reservation and dispatch again.
+
+2. **The same action key at two instances at once.**
+   - (a) **chosen (decided)**: the dispatch marker names the instance that holds it (its start
+     lease row's holder, `instance-` and 32 hexadecimal digits, ADR-0066). While that row is live,
+     judged as a session's holder is judged (`go/store_pg_instances.go`), another instance answers
+     `409` with a new retry-later refusal and sends nothing. Once the row has ended, the request
+     takes the existing uncertain-dispatch path: an uncertain receipt and the binding's read-back
+     (`go/act.go:650-825`, `go/action_execution.go:298`), as a second request finds a marker on the
+     filesystem kind. On the filesystem kind nothing changes: the in-process lock stays.
+     The `409` is bounded twice. A row another holder has since taken over counts as ended, not
+     live. And a marker older than the binding's dispatch bound, with a margin, is no longer
+     answered `409` whatever its holder's row says: a holder that goes on renewing its lease
+     after its answer's write failed would otherwise hold the key from its read-back for as long
+     as it runs. Past that age the request takes the uncertain path. Slice 4 writes the bound and
+     the clock it is read on.
+   - (b) a database lock held through the dispatch (`FOR UPDATE`, an advisory lock): rejected; it
+     holds a connection and a transaction open while the write program runs, and a lock a crash
+     released says nothing of whether the write was sent.
+   - (c) the uncertain path at once: rejected; a live holder may be sending now, and a read-back
+     made before its write lands answers the caller with a state the write then changes.
+   - The new refusal, proposed here for slice 4: `409`, code `action_held_elsewhere` in ADR-0074's
+     table, `refusedAt: "action-key"`, `Retry-After` the start lease's renewal interval, naming no
+     instance, with one fixed sentence: "this action key is being acted on by another instance of
+     this gateway; nothing was sent under this request, and the same request may be sent again
+     later". Nothing is admitted, counted, minted or sent before it.
+
+3. **Recovery of a dead instance's action.**
+   - (a) **chosen (decided)**: only by the next request under the key, on any instance, as on the
+     filesystem kind. No instance recovers another's action of its own motion, and no command does.
+   - (b) an instance that reads back every marker of an ended row: rejected; a read-back is
+     receipted in the session of the request it answers, and there is none.
+   - (c) an operator command: rejected; it would decide what a caller's retry decides today.
+
+4. **Single use of a signed record (ADR-0085) across instances.**
+   - (a) **chosen (decided)**: the key's mark, the take and the dispatch marker are written in one
+     transaction. The take's key is its id (`recordUseID`), unique across all instances, so one
+     take per record and tool holds. The crash windows of ADR-0085's table (after the mark, after
+     the take) do not exist on this kind: a crash leaves all three or none.
+   - (b) three transactions in the filesystem kind's order: rejected; it adds crash windows the
+     filesystem kind has only because it has no transaction.
+
+5. **Decision records and approval records.**
+   - (a) **chosen (decided)**: they stay operator-filled directories on each instance's disk in
+     this change. Every instance must hold the same content; an instance that lacks a record
+     refuses the action as it does today (`decision`, `approvals`), and nothing is sent.
+   - (b) records in the store: approval records there are gateway #756, a later design.
+
+6. **The opt-in.** (a) **chosen (decided)**: engine version `68`; below it a write platform on this
+   kind stays refused at the load and `/act` answers 501 as today. From it, `write: true` remains
+   the opt-in, per platform.
+
+7. **What a write platform asks of the database.** (a) **chosen (decided)**: a database that loses
+   no acknowledged commit at a failover, stated in `docs/postgresql-store.md` as ADR-0084, decision
+   1, states it for `storage.handOver`: every transaction commits with `synchronous_commit` `on`,
+   the operator names a synchronous standby and fails over only to one, or uses a service whose
+   failover loses none. A lost dispatch marker lets the next request dispatch again, and a lost take
+   lets another key act on the record. The database's going back is found after the fact
+   (`kindWentBackRefusal`, #740), and from then no action is admitted; a request served between the
+   failover and that finding is not held by it.
+
+8. **Export, rotation, compaction and the receipts.**
+   - An export leaves the action journal out, as the filesystem kind's export does (decided; the
+     correction on #755).
+   - `gateway store rotate` carries into the new database the takes, the first-scope index and the
+     unsettled entries (decided). The filesystem kind's rotation carries the takes alone (ADR-0085,
+     decision 10), and this record does not change it.
+   - Journal compaction on this kind is deferred (decided). The tables grow by one entry per key,
+     one row per attempt and per named record, and one per take; `docs/postgresql-store.md` states
+     the growth.
+   - No foreign key ties an action row to the receipt its answer cites (decided): `gateway store
+     retain` removes an acknowledged session's rows beside live instances (ADR-0072), and the
+     journal is read by neither retain nor `/verify`, as on the filesystem kind.
+
+9. **The hand-over and the sealer.** (a) **chosen (decided)**: a session with an action in flight is
+   not handed over; ADR-0084's rule that a record is written only for a session with nothing in
+   flight (`go/handover_write.go:109`) stays. The sealer (`gateway seal-open`, a start's seals)
+   reads no action row, so a journal that does not read never stops a seal.
+
+10. **The schema step.** (a) **chosen (decided)**: migration 0016, one-way and with no rolling
+    upgrade, stated as migration 0015's note states it (`docs/postgresql-store.md`, "Schema
+    version 15"): a gateway whose migrations end at 15 refuses a database at 16, by its start and by
+    its `gateway store migrate`; stop every instance and back the database up first.
+
+11. **How the code reaches the journal.**
+    - (a) **chosen**: one contract in Go, `actionSpace` (`go/action_space.go`), named as the store
+      contract's spaces are (`go/store_contract.go`). Its methods are the journal's operations, each
+      with its atomicity in its doc comment, not file names. `act.go`, `record_use.go`, the dry
+      run and `gateway remove-scope` reach the journal through it, and `act_scope.go`'s journal
+      code is the filesystem kind behind it. The filesystem kind's code stays behind it unchanged (slice 2), and the
+      PostgreSQL kind implements it beside the filesystem kind (slice 3), both held by one
+      conformance suite with a table of implementations.
+    - (b) a second `/act` for the PostgreSQL kind: rejected; the ladder, its refusals and its order
+      would be kept twice.
+
+## Decision outcome
+
+Chosen: options 1(a) to 10(a) as decided, and 11(a), because they keep one dispatch claim per key
+and attempt, and one take per record and tool, in rows a unique key arbitrates across instances,
+and refuse a second instance before anything is sent while the first may still be sending.
+
+### The contract
+
+| Method | Promise | Filesystem kind |
+|---|---|---|
+| `actionSpace.journal(scope)` | the journal of a scope identifier, or of none, made where it is not there, durable before it is used | `openScopedActionJournal` |
+| `has(namespace)` | whether an entry is there, making none | `Lstat` of the entry |
+| `reserveEntry` | create-once reservation: the intent and delegated scope appear whole or not at all; one there already is held to the request's identity | `reserveScoped`: staged, renamed |
+| `openEntry` | the reservation there, held to the request's identity, making none | `openReservation` |
+| `reserveClosed` | create-once reservation whose first attempt is closed, in one step | `publishEntry` with the close |
+| `keyIndexed`, `holdKeyIndex` | a key's first scope, read; or created once, durable, another's refused | `index/` records, staged and linked |
+| `holdSubjectKey` | a delegated subject's first scope, created once | an entry of `scope.json` |
+| `entry.settle` | what the entry holds is durable, whoever wrote it | sync of the entry's directory |
+| `entry.attempt`, `entry.closed`, `entry.dispatchDelegation` | the attempt state, read | the markers and answers |
+| `entry.closeDispatch(n)` | create-once close at attempt n's claim | the marker's name, linked |
+| `entry.claimDispatchTaking(n, …, use)` | the record's mark and take where `use` names one, then the create-once dispatch marker; a take refused writes no marker and is `recordTakeRefused` | `take` then the marker, in today's order and syncs |
+| `entry.releaseDispatch(n)` | create-once not-dispatched answer | `O_EXCL` |
+| `entry.answer`, `entry.recordAnswer` | the answer read; written whole and once, after the receipt it cites is durable | `action.json`, after `syncActionEvidence` |
+| `entry.ownsTake`, `actionSpace.recordTaken` | whether a take is the entry's own, by its mark; a record's take, read | `record-use.json`; `actions/used/<id>` |
+| `actionSpace.pendingKeys(scope)` | each pending key of a scope, an entry that does not read counted pending | `pendingScopedKeys` |
+| `actionSpace.removeScope(scope)` | the scope's journal removed whole once none is pending; takes stay | `removeScopedActionJournal` |
+
+The session claims (`receipts/<session>` made by `Mkdir`, its removal and its lookup,
+`go/act.go:1040-1148`), the citations' lookup (`go/act.go:1246-1319`) and the offline commands'
+walks of the journal (`gateway journal compact`, the rotation's carry) are not in slice 2; each is
+named in "Slices".
+
+### The tables (slice 3)
+
+| Table | Holds | Key | Scope |
+|---|---|---|---|
+| `gateway.action_entries` | an entry: a key's reservation (intent, and the delegated scope it was reserved in), or a delegated subject's first scope | `(scope, name)` | scoped |
+| `gateway.action_records` | an entry's named records: the answer, the record-use mark, each not-dispatched answer | `(scope, entry, name)` | scoped |
+| `gateway.action_attempts` | attempt n's dispatch marker or close, naming the instance that holds it, and under a delegation the admission and the credential's digest | `(namespace, attempt)`, the one dispatch claim | scoped |
+| `gateway.action_key_index` | a key's first scope | `(scope, key)` | scoped |
+| `gateway.record_takes` | a single-use record's take, naming its entry and the mark's nonce | `(id)` | none: a take is the store's (ADR-0085, decision 8) |
+
+Every table is insert-only for the run-time role: SELECT and INSERT, no UPDATE, DELETE or TRUNCATE.
+A reservation's namespace hashes its scope identifier where it has one (`actionNamespaceIn`), so
+two journals never hold one reservation's namespace and `(namespace, attempt)` is one claim across
+the store. The migration login, acting as the owner, removes a scope's rows with the scope
+(`gateway store remove-scope`, slice 5).
+
+### The first-scope index
+
+The design brought to this record gave the first-scope index no scope column, on the premise that
+the filesystem kind shares it across scopes. The filesystem kind does not share it: each scope identifier's journal keeps its
+own `index/` (`go/act_scope.go:351-356`, `go/action_key_index.go:138-150`), and a delegated
+subject's record is an entry of that journal (`go/action_journal.go:314-344`). Only the takes
+are shared (`actions/used/`). The options:
+
+- (A) **chosen**: index rows carry the scope, under the scope policy, as the reservations do.
+  A key's first scope is per journal, as on the filesystem kind, and goes with its scope.
+- (B) no scope column, the journal's name (`scopedActionJournalName`, or none) in the key. The same
+  behaviour as (A); the rows (a key, an issuer and subject) are readable across scopes, which the
+  filesystem kind's files are to its one process too.
+- (C) no scope column and one index for the store, keyed by the key's hash alone: a key that took a
+  first scope in one scope identifier is then refused (`action-key-scope-conflict`) in every other,
+  where the filesystem kind admits it. A change of behaviour: rejected.
+
+(A) is chosen on the rule the other decisions follow: the PostgreSQL kind does what the filesystem
+kind does. The contract's index methods are a journal's, and slice 3 writes the table's key so.
+
+### Slices
+
+| # | Slice | Security boundary |
+|---|---|---|
+| 1 | This record | — |
+| 2 | The contract, `actionSpace`, with the filesystem kind behind it and no behaviour changed; a conformance suite with a table of implementations | no |
+| 3 | Migration 0016, the tables and grants; the PostgreSQL implementation of the contract, in the conformance suite; SECURITY.md and `docs/postgresql-store.md` on the action rows; the refusal stays | yes: grants, row security, claims |
+| 4 | The `/act` path on the kind: the marker's instance and `action_held_elsewhere`, the one transaction of option 4, the dry run, the session claims and the citations' lookup through the store contract; crash and race tests across two instances | yes: claims, dispatch |
+| 5 | `gateway store remove-scope`, `gateway store rotate` and retention over the action rows; the growth documented | yes: scope removal |
+| 6 | Engine version `68` lifts the load's refusal and `/act`'s 501 for a write platform; `docs/postgresql-store.md` with the database's duty of option 7 | yes |
+
+SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
+true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,
+and slice 6 replaces the sentence that a write platform is refused on this kind
+(SECURITY.md, "Durable action identity").
+
+### Consequences
+
+- Good, because `/act` on the PostgreSQL kind keeps the filesystem kind's ladder, refusals and
+  receipts, behind one contract both kinds pass.
+- Good, because a second instance never dispatches a key a live instance may be sending, and a
+  dead instance's key is read back, never sent again.
+- Good, because a single-use record's mark, take and marker commit together.
+- Bad, because a request that ended at its holder without an answer (its answer's write failed) is
+  answered `409` at every other instance until its marker passes the dispatch bound or that
+  holder's lease ends, and until then is read back only at the holder itself.
+- Bad, because a holder paused past its lease may still send after another instance has read the
+  key back: the read-back may then precede the write. Nothing is sent twice.
+- Bad, because a failover that loses acknowledged commits can let a key dispatch twice or a record
+  be taken twice; the database's duty (option 7) is what answers it.
+- Bad, because decision and approval records must be the same on every instance, and nothing checks
+  that they are.
+- Bad, because the journal grows on this kind until compaction is designed.
+- Revisit when approval records move into the store (#756), when compaction is designed for this
+  kind, or when the filesystem kind takes several instances.
+
+## More information
+
+- Gateway #755 and its comment of 2026-12-21; #756; ADR-0035 (option C), ADR-0054, ADR-0066,
+  ADR-0072, ADR-0074, ADR-0084 (decisions 1 and 9), ADR-0085.
+- SPEC.md §1.2b, §1.2c, §11.5, §11.7, §11.8; `docs/design/action-reconciliation.md`;
+  `docs/postgresql-store.md`, "Not available with this kind yet" and "Schema version 15".
+- `go/action_journal.go`, `go/act.go`, `go/act_scope.go`, `go/action_key_index.go`,
+  `go/record_use.go`, `go/record_use_carry.go`, `go/act_dry_run.go`, `go/storage_kind.go`,
+  `go/serve.go`.

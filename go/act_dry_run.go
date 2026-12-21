@@ -177,7 +177,7 @@ func (g *gatewayService) dryRunAct(in dryRunInput) (map[string]any, error) {
 	if err := in.use.holdAge(); err != nil {
 		return nil, err
 	}
-	if err := in.use.holdUnused(g.storeRoot, nil, ""); err != nil {
+	if err := in.use.holdUnusedIn(g.actions(), nil); err != nil {
 		return nil, err
 	}
 	if err := g.previewAdmission(in.sessionID, in.scope); err != nil {

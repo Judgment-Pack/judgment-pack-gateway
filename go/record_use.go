@@ -157,29 +157,39 @@ func (u *recordUse) holdAge() error {
 	return nil
 }
 
-// holdUnused refuses a record another key took, reading and writing
+// holdUnusedIn refuses a record another key took, reading and writing
 // nothing else: the check a write makes before it is admitted, and a
-// dry-run's. claim is the request's reservation, nil for a dry-run, which
+// dry-run's. entry is the request's reservation, nil for a dry-run, which
 // has none and finds any take, its own key's too.
-func (u *recordUse) holdUnused(storeRoot string, claim *actionClaim, namespace string) error {
+func (u *recordUse) holdUnusedIn(actions actionSpace, entry actionEntry) error {
 	if u == nil || u.id == "" {
 		return nil
 	}
-	taken, err := readRecordTake(storeRoot, u.id)
+	taken, err := actions.recordTaken(u.id)
 	if err != nil {
 		return actRefusal{"action-key", err.Error()}
 	}
 	if taken == nil {
 		return nil
 	}
-	if claim != nil {
-		if ours, err := u.ours(claim, namespace, taken); err != nil {
+	if entry != nil {
+		if ours, err := entry.ownsTake(u, taken); err != nil {
 			return actRefusal{"action-key", err.Error()}
 		} else if ours {
 			return nil
 		}
 	}
 	return actRefusal{"policy-record-used", recordUsed}
+}
+
+// holdUnused is holdUnusedIn on the filesystem kind's journal under
+// storeRoot, claim the reservation at namespace, or nil.
+func (u *recordUse) holdUnused(storeRoot string, claim *actionClaim, namespace string) error {
+	var entry actionEntry
+	if claim != nil {
+		entry = fsActionEntry{actionClaim: claim, namespace: namespace, store: storeRoot}
+	}
+	return u.holdUnusedIn(fsActionSpace{root: storeRoot}, entry)
 }
 
 // take takes the record for the key whose reservation claim is, just before

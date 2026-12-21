@@ -342,7 +342,8 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	}
 	// The scope's action journal goes after its sessions (ADR-0054), and the
 	// call is refused, naming each key, while one there is pending.
-	if pending, err := pendingScopedKeys(storeRoot, o.scope, all); err != nil {
+	var actions actionSpace = fsActionSpace{root: storeRoot}
+	if pending, err := actions.pendingKeys(o.scope, all); err != nil {
 		return out, fmt.Errorf("the scope identifier's action journal could not be read, and nothing was removed: %v", err)
 	} else if len(pending) > 0 {
 		out.refused = append(pending, "nothing was removed")
@@ -356,7 +357,7 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	}
 	if len(plan.sessions) == 0 && len(plan.empty) == 0 {
 		noted := len(out.notes)
-		if err := removeScopedActionJournal(storeRoot, o.scope, &out); err != nil {
+		if err := actions.removeScope(o.scope, &out); err != nil {
 			return out, err
 		}
 		if err := removeRefusalJournalAlone(storeRoot, o, keys, &out); err != nil {
@@ -437,7 +438,7 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	if err := carryOutRemoval(storeRoot, plan); err != nil {
 		return out, err
 	}
-	if err := removeScopedActionJournal(storeRoot, o.scope, &out); err != nil {
+	if err := actions.removeScope(o.scope, &out); err != nil {
 		return out, err
 	}
 	if refusal != nil {
