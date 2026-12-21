@@ -754,14 +754,17 @@ it. The three open routes disclose, to anyone who reaches the listener, the whol
 public key (`/publickey`), and every key the registry proves, with its rotation statements, which
 `/registry` holds already (`/publickey/history`, SPEC.md §3e); a `/registry` or a history that cannot
 be served answers `500` with a fixed sentence that names no path, and the reason goes to the
-gateway's stderr. Such a listener has the limits of
+gateway's stderr. From engine version 65 `GET /ready` (and `HEAD`) is a fourth open route, for a
+router's probe: it says whether this instance is ready for new sessions, stopping, or closed for
+maintenance, with fixed sentences, and names no session, scope, caller or key. Such a listener has the limits of
 any listener off loopback (above): a connection idle for a minute is closed, a request's headers
 are bounded at 64 KiB, and each answer of the two open routes has 30 seconds to be written. A
 separate process on the same host can still reach the signer, over loopback where `listen` is
 `0.0.0.0` or `[::]`, and is held to a token like any caller.
 
 **From engine version 57 the signer may serve the MCP front on a second listener that admits the
-front's identity token and two routes alone**
+front's identity token and two routes alone** (and, from engine version 65, the probe
+`GET /ready` with no token, which the `front-reach` posture line then says)
 ([ADR-0075](docs/adr/0075-the-mcp-front-in-its-own-unit-reaches-the-signer-by-an-identity-token.md);
 [docs/design/engine-config.md](docs/design/engine-config.md), "The MCP front in a unit of its own").
 With `mcp.signer`, which requires `identity` and is refused beside `witness`, `serve` binds
@@ -771,7 +774,10 @@ holds every request under the gateway-wide cap with no route passed by its path,
 configured issuer under keys read from a file, the front's audience alone, its subject, and a
 lifetime of at most an hour. A refusal is `401` with no challenge and the connection closed. Only
 `POST /acquire` and `POST /seal` are served there, and each is then held to its caller's token as
-on the main listener. The front's identity is never a caller, on either listener. The gateway
+on the main listener. The one request answered there before that check is, from engine version 65,
+`GET /ready` (and `HEAD`), with no token and the answer the main listener gives for the same state
+of the instance (ADR-0084, amending ADR-0075 §2): any other method or path, `/ready` with another
+method included, is held to the front's token first, as before. The front's identity is never a caller, on either listener. The gateway
 serves no TLS: `url` is `https` to a terminator in the signer's unit, or the file acknowledges
 plain HTTP between hosts with `acceptOtherHostsOverPlainHTTP: true`, and `/posture` reports
 `front-reach` `partial`. What it does not give: the front's token is a bearer token bound to no

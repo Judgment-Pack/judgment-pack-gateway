@@ -1037,9 +1037,10 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// the gate first, before any directory is made: a closed signer admits
-	// no action
-	if g.gate.closed {
-		return g.closedRefusal()
+	// no action, nor a draining one an action into a session it does not
+	// hold open
+	if refused := g.gateRefusal(sessionID); refused != nil {
+		return refused
 	}
 	state, seen := g.sessions[sessionID]
 	if !seen {

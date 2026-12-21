@@ -604,8 +604,16 @@ func frontHopRefusalRoute(r *http.Request) (string, bool) {
 // two routes; the gateway-wide cap, with no route passed by its path,
 // since none of those is served here; and then routes, as on the main
 // listener. The refusal line of each refusal is written outside them all.
+//
+// GET and HEAD /ready, from drainVersion, are answered before all of them,
+// with no token, as on the main listener and from the same state of the
+// instance (ADR-0084, decision 6; ADR-0075 §2, as amended): a router's probe
+// of this listener carries no front token, reads no body and names nothing.
+// Every other request, any other method on that path included, is held to
+// the front's token first, as ever; below that version readyHandler passes
+// every request on.
 func (g *gatewayService) frontHandler(routes http.Handler) http.Handler {
-	return refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false))))
+	return g.readyHandler(refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false)))))
 }
 
 // frontListenerSlots is how many requests mcp.signer.listen holds in its
@@ -696,7 +704,9 @@ const protectionFrontReach = "front-reach"
 
 // frontReach is what posture reads of mcp.signer: whether url is https,
 // and whether the second listener is a loopback address.
-type frontReach struct{ https, listenLoopback bool }
+// ready is whether that listener also answers GET /ready with no token
+// (drainVersion), which the line then says.
+type frontReach struct{ https, listenLoopback, ready bool }
 
 // frontReachOf is mcp.signer's reach, nil without it.
 func frontReachOf(m *mcpConfig) *frontReach {
@@ -704,6 +714,17 @@ func frontReachOf(m *mcpConfig) *frontReach {
 		return nil
 	}
 	return &frontReach{https: m.signer.url.https, listenLoopback: m.signer.listenLoopback}
+}
+
+const frontReachEnforced = "the MCP front reaches the signer over TLS, to a terminator in the signer's unit that passes it to a listener on a loopback address, which admits the front's identity token and two routes alone"
+
+// at is f at an engine version: from drainVersion the listener answers
+// GET /ready with no token.
+func (f *frontReach) at(version string) *frontReach {
+	if f != nil {
+		f.ready = versionAtLeast(version, drainVersion)
+	}
+	return f
 }
 
 // frontReachLines is the front-reach line: enforced where url is https and
@@ -715,7 +736,10 @@ func frontReachLines(f *frontReach) []postureLine {
 		return nil
 	}
 	if f.https && f.listenLoopback {
-		return []postureLine{{protectionFrontReach, postureEnforced, "the MCP front reaches the signer over TLS, to a terminator in the signer's unit that passes it to a listener on a loopback address, which admits the front's identity token and two routes alone"}}
+		if f.ready {
+			return []postureLine{{protectionFrontReach, postureEnforced, frontReachEnforced + ", and answers the probe GET /ready with no token"}}
+		}
+		return []postureLine{{protectionFrontReach, postureEnforced, frontReachEnforced}}
 	}
 	return []postureLine{{protectionFrontReach, posturePartial, "the MCP front reaches the signer in plain HTTP across hosts, as acceptOtherHostsOverPlainHTTP acknowledges: its identity token and its callers' bearer tokens can be read and replayed on the network between"}}
 }

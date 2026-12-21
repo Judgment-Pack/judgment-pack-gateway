@@ -391,7 +391,9 @@ expiry, and infinity.
 - **A stop** (SIGINT or SIGTERM; an interrupt on Windows) drains the instance and then expires
   the lease. From the signal on, each acquisition is answered `503`, with `Retry-After: 10` and
   the error `this gateway instance is stopping and admits nothing more; …`, and nothing more is
-  admitted; a seal and the routes that read are still answered. The acquisitions admitted before
+  admitted; a seal and the routes that read are still answered. (In the several-instances mode,
+  `drainSeconds` makes the signal start a drain first: "Several instances on one database",
+  below.) The acquisitions admitted before
   the signal finish, for at most the operation's time limit (`operationSeconds`, 30 seconds
   without it); a source still running then is killed, and its acquisition fails as at any stop.
   The instance then stops listening, answers the requests still open, and sets the lease's expiry
@@ -580,7 +582,8 @@ records itself as the session's holder when it admits the call, before the sourc
   take up one session at once are not both admitted: the second is answered `409`. A stopping
   instance's `503` says so: another instance serves the call sent again once this one has
   stopped, unless the call's session holds receipts already, which no other instance continues,
-  so the caller acquires into a new session.
+  so the caller acquires into a new session. (`drainSeconds`, below, lets a stopping instance
+  serve the sessions it holds for a while first.)
 - **What a caller does at a roll-out.** A session that spans several calls meets one of two
   refusals when its instance is replaced. `409`, held by another instance: a live instance holds
   the session, and `Gateway-Instance` names it; send the call there, or send it again in a new
@@ -606,6 +609,35 @@ records itself as the session's holder when it admits the call, before the sourc
   another instance since its read goes on with it, and so does one that finds no registry and then
   a session in the store, once a second read finds the registry another instance made meanwhile;
   where that read finds none, the start is refused as ever.
+- **A drain at the stop** (`drainSeconds`, engine version 65,
+  [ADR-0084](adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md)).
+  `storage.drainSeconds`, an integer from 0 to 600, is read in this mode alone and refused with
+  `"instances": "one"`; 0, or without it, the stop is as described above. With it, the stop signal
+  first starts a drain of at most that many seconds. From the signal on, the instance serves a
+  call and a seal into a session it holds open as it did, and every other call is answered `503`
+  `instance_stopping` with `Retry-After`, nothing admitted: a new session is never recorded as
+  held by an instance that drains. The drain ends at the bound, or earlier once the instance holds
+  no open session and is serving no seal, the seal's forward to a receipt sink included; a session
+  still open then is left open, as at any stop. The stop above follows: the acquisitions admitted
+  finish within `operationSeconds`, and the lease is released. A maintenance closure (SIGUSR1) during the drain closes everything, SIGUSR2 does not reopen
+  admission while the instance stops, and a second signal ends the process at once. The stop's
+  longest run is `drainSeconds`, then `operationSeconds`, then 15 seconds for the requests still
+  open and 5 for the release: give the orchestrator's grace period for a stop more than
+  `drainSeconds`, `operationSeconds` and 20 seconds.
+- **`GET /ready`** (engine version 65) answers a router's probe, with no token and no body read,
+  and names no session, scope, caller or key: `200` `{"ready":true}` while the instance serves with
+  admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from the
+  stop signal on, drain or not; `503` `{"code":"admission_closed","error":…}` with no
+  `Retry-After` while admission is closed for maintenance (SIGUSR1); `503` `not_serving` from an
+  instance that waits for the start lease, as every route answers then. It is served on `listen`
+  and, where `mcp.signer.listen` is bound, on that listener too, with no front token, and
+  outside the request limits. The operator's router should send new sessions only to instances
+  whose `/ready` answers `200`; send a session's calls to the instance `Gateway-Instance` names,
+  even while that instance is not ready, where it serves them while it drains; send a call
+  answered `503` `instance_stopping` again after `Retry-After` as a new session at another
+  instance, since no instance continues a session that holds receipts once its holder has
+  stopped; and give the old instance a termination grace above the stop's longest run. A platform
+  that moves all traffic by revision should leave `drainSeconds` at 0.
 - **A migration, and `gateway store remove-scope`,** run with every instance stopped: each holds the
   start lease's lock and every row of it, and is refused while any instance's lease is live.
 - **No instance older than v0.31.0 runs beside one of v0.31.0, or after it.** v0.31.0 seals a
