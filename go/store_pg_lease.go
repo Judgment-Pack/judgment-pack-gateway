@@ -157,6 +157,20 @@ const (
 		FROM n
 		WHERE l.holder = n.holder AND n.expires > n.now
 		RETURNING l.holder`
+	// pgStartLeaseMarkStopping writes the holder's stopping mark (ADR-0084,
+	// decision 3): the database's now and $2, the instance's stop bound in
+	// whole seconds. Fenced as a write of the holder is (pgStartLeaseFence):
+	// the row is held first and the clock read after, and the row is
+	// written only while it has more than the fence's margin ($3) left. A
+	// mark is written once, and never cleared by its holder: only a take of
+	// the row writes it NULL.
+	pgStartLeaseMarkStopping = `WITH held AS MATERIALIZED (SELECT holder, expires FROM gateway.start_lease
+			WHERE holder = $1 FOR NO KEY UPDATE),
+		n AS MATERIALIZED (SELECT holder, expires, pg_catalog.clock_timestamp() AS now FROM held)
+		UPDATE gateway.start_lease l SET stopping_since = n.now, stopping_seconds = $2::integer
+		FROM n
+		WHERE l.holder = n.holder AND n.expires > n.now + $3::interval AND l.stopping_since IS NULL
+		RETURNING l.holder`
 	// pgStartLeaseRelease expires the row; it is never removed.
 	pgStartLeaseRelease = `UPDATE gateway.start_lease l SET renewed = n.now, expires = n.now
 		FROM (SELECT pg_catalog.clock_timestamp() AS now) n
@@ -177,10 +191,18 @@ const (
 	// pgSeriesHolder reads, in a transaction of the series' scope ($1), the
 	// series $2: the instance that holds it -- its last take-up's, or the
 	// series' own holder (NULL for none) -- and that turn; whether it holds a
-	// receipt; and whether the holder's row of gateway.start_lease is live.
+	// receipt; whether the holder's row of gateway.start_lease is live; and
+	// whether that row is live and its stopping mark counts (ADR-0084,
+	// decision 3), by the database's clock alone: written no later than now,
+	// and now before stopping_since plus stopping_seconds, read as at most
+	// pgStoppingSecondsCap, plus the lease's period. A mark written for a
+	// time to come counts for nothing, so no mark outlasts its bound.
 	pgSeriesHolder = `SELECT h.holder, h.turn,
 			EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name),
-			EXISTS (SELECT 1 FROM gateway.start_lease l WHERE l.holder = h.holder AND l.expires > pg_catalog.clock_timestamp())
+			EXISTS (SELECT 1 FROM gateway.start_lease l WHERE l.holder = h.holder AND l.expires > pg_catalog.clock_timestamp()),
+			EXISTS (SELECT 1 FROM gateway.start_lease l, (SELECT pg_catalog.clock_timestamp() AS now) n
+				WHERE l.holder = h.holder AND l.expires > n.now AND l.stopping_since <= n.now
+				AND n.now < l.stopping_since + (pg_catalog.least(l.stopping_seconds, 1800) + 30) * interval '1 second')
 		FROM gateway.series s CROSS JOIN LATERAL (
 			SELECT t.holder, t.turn FROM gateway.series_holders t WHERE t.scope = s.scope AND t.series = s.name
 			UNION ALL SELECT s.holder, 0::int8
@@ -203,6 +225,12 @@ const (
 	// the statement answers no row.
 	pgStartLeaseSettle = `SELECT holder FROM gateway.start_lease WHERE holder = $1 FOR UPDATE`
 )
+
+// pgStoppingSecondsCap is the largest stop bound a configuration allows,
+// storage.drainSeconds' 600 and twice operationSeconds' 600: a mark's
+// stopping_seconds above it is read as it (pgSeriesHolder, which spells it
+// and the lease's period in its text).
+const pgStoppingSecondsCap = maxDrain + 2*600
 
 // pgLockNotAvailable is the SQLSTATE of a NOWAIT lock refused, and of a
 // lock wait past lock_timeout.
@@ -580,6 +608,21 @@ func (l *pgStartLease) keep(ctx context.Context, lost func(error)) {
 			return
 		}
 	}
+}
+
+// markStopping writes this instance's stopping mark on its row, with the
+// stop bound seconds (ADR-0084, decision 3), on the lease's connection and
+// within its bound, as the release is written. It answers whether the mark
+// was written: a row that has run out, or is marked already, is not
+// written; a failure is the statement's.
+func (l *pgStartLease) markStopping(seconds int64) (bool, error) {
+	marked := false
+	err := l.onItsConnection(l.bound, func(tx pgTx) error {
+		rows, err := tx.exec(pgStartLeaseMarkStopping, l.holder, seconds, pgInterval(l.kind.fenceMargin()))
+		marked = err == nil && len(rows.rows) == 1
+		return err
+	})
+	return marked && err == nil, err
 }
 
 // release expires the lease, on a clean stop, so the next instance starts

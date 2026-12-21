@@ -51,6 +51,11 @@ type storageSpec struct {
 	// other call, before the stop of handover.go; zero, the default, is the
 	// stop as it was. Only in the several-instances mode.
 	drain time.Duration
+	// handOver is storage.handOver (engineVersion 66, ADR-0084 decision 3):
+	// the stopping mark, the answer session_handing_over, and the hand-over
+	// records written at a clean stop. Only in the several-instances mode;
+	// false, the default, is the stop and the answers as before.
+	handOver bool
 	// version is the configuration's engineVersion: from
 	// storeSocketLoginVersion the connection string may take the socket
 	// form (pgsocket.go).
@@ -74,7 +79,7 @@ type storageSpec struct {
 	byCommand bool
 }
 
-var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false, "drainSeconds": false}
+var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false, "drainSeconds": false, "handOver": false}
 
 // maxConnectorUID bounds storage.connectorUser: a uid the kernel reports,
 // short of the 32-bit value that means none.
@@ -197,6 +202,19 @@ func parseStorage(v value, version string) (*storageSpec, error) {
 		}
 		spec.drain = time.Duration(n) * time.Second
 	}
+	if v, present := obj.get("handOver"); present {
+		if !versionAtLeast(version, handOverVersion) {
+			return nil, fmt.Errorf("storage.handOver is a version-%s member; engineVersion %s has no storage.handOver", handOverVersion, version)
+		}
+		if !spec.several {
+			return nil, errors.New(`storage.handOver is for storage.instances "several": only that mode records the instance that holds each session`)
+		}
+		on, ok := v.(vBool)
+		if !ok {
+			return nil, errors.New("storage.handOver is true or false")
+		}
+		spec.handOver = bool(on)
+	}
 	if _, present := obj.get("connectorUser"); present {
 		if !versionAtLeast(version, storeSocketLoginVersion) {
 			return nil, fmt.Errorf("storage.connectorUser is a version-%s member; engineVersion %s has no storage.connectorUser", storeSocketLoginVersion, version)
@@ -245,6 +263,12 @@ func storageRefusals(cfg *engineConfig) error {
 	}
 	if cfg.witness != nil {
 		return storageUnsupported("witness, which keeps its files beside the registry on disk,")
+	}
+	// a hand-over record goes to a sink that takes seals as the "3"
+	// envelope of kind session-handover (ADR-0084, decision 3), which a sink
+	// of delivery "2" does not read
+	if cfg.storage.handOver && cfg.receiptSink != nil && cfg.receiptSink.seals && !cfg.receiptSink.deliveryV3 {
+		return errors.New(`engine configuration: storage.handOver delivers each hand-over record to the receipt sink as a deliveryVersion "3" envelope; with receiptSink.seals, set receiptSink.deliveryVersion "3"`)
 	}
 	// sealOpenAtStart is admitted: the start seals on the kind once it holds
 	// the start lease (seal_open_pg.go)

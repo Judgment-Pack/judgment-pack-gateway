@@ -365,6 +365,17 @@ func (r *registryRead) at(from int64, data []byte, walk *registryWalk) {
 // and the read is at READ COMMITTED), and stay in the log whatever this
 // append comes to.
 func (r *registryRead) judge(read func(from int64) ([]byte, error), own heldKey, sessionID string) (bool, []byte, error) {
+	return r.judgeBy(read, own, func(w *registryWalk) bool {
+		_, sealed := w.seals[sessionID]
+		return sealed
+	})
+}
+
+// judgeBy is judge, answering whether holds is true of the walk of what was
+// read since the cursor or of the walk kept before it: a seal's judge asks
+// whether either seals its session, a hand-over's (handover_write.go)
+// whether either seals or hands over one of its sessions.
+func (r *registryRead) judgeBy(read func(from int64) ([]byte, error), own heldKey, holds func(*registryWalk) bool) (bool, []byte, error) {
 	if r.walk != nil {
 		data, err := read(r.offset - int64(len(r.last)))
 		switch {
@@ -374,10 +385,7 @@ func (r *registryRead) judge(read func(from int64) ([]byte, error), own heldKey,
 			if err := walk.ownReading(own); err != nil {
 				return false, nil, err
 			}
-			_, sealed := walk.seals[sessionID]
-			if !sealed {
-				_, sealed = r.walk.seals[sessionID]
-			}
+			sealed := holds(walk) || holds(r.walk)
 			if len(more) > 0 && more[len(more)-1] == '\n' {
 				r.walk.absorb(walk)
 				r.at(r.offset, more, r.walk)
@@ -398,7 +406,7 @@ func (r *registryRead) judge(read func(from int64) ([]byte, error), own heldKey,
 	if err != nil {
 		return false, nil, err
 	}
-	_, sealed := walk.seals[sessionID]
+	sealed := holds(walk)
 	r.at(0, data, walk)
 	return sealed, data, nil
 }

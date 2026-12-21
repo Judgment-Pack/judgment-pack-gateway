@@ -1444,6 +1444,9 @@ func acquireRefusalCode(err error) string {
 	if errors.As(err, &elsewhere) {
 		return "session"
 	}
+	if errors.As(err, new(sessionHandingOver)) {
+		return "session"
+	}
 	// a descriptor snapshot the source is not served under (ADR-0073 §5)
 	// is the source refused, by the closed list's code for it
 	if errors.As(err, new(snapshotNotServed)) {

@@ -53,6 +53,10 @@ const (
 	// seriesUndecided: no scope answered for the series (claimSeries
 	// alone, before a scope answers): never an admission.
 	seriesUndecided
+	// seriesHandingOver: as seriesHeldElsewhere, and the holder's row is
+	// marked as stopping within its bound, where this instance has
+	// storage.handOver on (ADR-0084, decision 4, "While the holder stops").
+	seriesHandingOver
 )
 
 // claimsSeries is whether this kind records the instance that holds each
@@ -71,6 +75,19 @@ type pgSeriesHolding struct {
 	turn     int64
 	receipts bool
 	live     bool
+	// marked: the row is live and its stopping mark counts, by the
+	// database's clock (pgSeriesHolder)
+	marked bool
+}
+
+// heldElsewhere is what a series another live instance holds is answered:
+// seriesHandingOver where this instance has storage.handOver on and that
+// instance's row is marked within its bound, seriesHeldElsewhere otherwise.
+func (k *pgKind) heldElsewhere(h *pgSeriesHolding) seriesClaim {
+	if k.handOver && h.marked {
+		return seriesHandingOver
+	}
+	return seriesHeldElsewhere
 }
 
 func pgReadSeriesHolding(tx pgTx, row, name string) (*pgSeriesHolding, error) {
@@ -86,11 +103,12 @@ func pgReadSeriesHolding(tx pgTx, row, name string) (*pgSeriesHolding, error) {
 	if r[0] != nil {
 		h.holder = string(r[0])
 	}
-	var ok1, ok2, ok3 bool
+	var ok1, ok2, ok3, ok4 bool
 	h.turn, ok1 = pgInt8(r[1])
 	h.receipts, ok2 = pgBool(r[2])
 	h.live, ok3 = pgBool(r[3])
-	if !ok1 || !ok2 || !ok3 {
+	h.marked, ok4 = pgBool(r[4])
+	if !ok1 || !ok2 || !ok3 || !ok4 {
 		return nil, errors.New("store: a series' holder did not read")
 	}
 	return h, nil
@@ -155,7 +173,7 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 			claim = seriesHeldHere
 			return true, nil
 		case h.live:
-			claim, holder = seriesHeldElsewhere, h.holder
+			claim, holder = k.heldElsewhere(h), h.holder
 			return true, nil
 		case h.receipts:
 			claim = seriesLeftOpen
@@ -181,7 +199,7 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 				// its holder's row is live again (a renewal that committed
 				// between the read and the settle): never taken up from a
 				// live holder
-				claim, holder = seriesHeldElsewhere, again.holder
+				claim, holder = k.heldElsewhere(again), again.holder
 				return true, nil
 			}
 		}
@@ -243,7 +261,7 @@ func (k *pgKind) seriesHolding(name string) (seriesClaim, string, error) {
 		}
 		switch {
 		case h.live && h.holder != me:
-			claim, holder = seriesHeldElsewhere, h.holder
+			claim, holder = k.heldElsewhere(h), h.holder
 		case h.receipts:
 			claim = seriesLeftOpen
 		default:

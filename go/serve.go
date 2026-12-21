@@ -78,6 +78,16 @@ type sessionState struct {
 	// (seal_sink.go) until a /seal answers it, once the sink has
 	// acknowledged it; nil otherwise.
 	forwardedSeal *vObject
+	// handedOver is set, under mu, once this instance has chosen the
+	// session for a hand-over record at its stop (handover_write.go,
+	// ADR-0084 decision 3): from then it neither mints into the session
+	// nor seals it, whether or not the record's append succeeds.
+	handedOver bool
+	// stampFailed is set, under mu, where a receipt's write into the
+	// session failed after the source ran: the receipt may be in the store
+	// past the count this process holds, so no hand-over record is written
+	// for the session.
+	stampFailed bool
 }
 
 // scopeSaltOf is the session's scope salt, drawn the first time it is
@@ -505,6 +515,10 @@ type gatewayService struct {
 	sealing int
 	// ready is whether GET /ready is served (drainVersion, ADR-0084)
 	ready bool
+	// handOverRetryAfter is the Retry-After of session_handing_over, the
+	// lease's renewal interval in whole seconds (runOnKind); 0 answers the
+	// interval of pgStartLeaseRenewal
+	handOverRetryAfter int
 	// reports is where the gate's transitions are said, on the signer's
 	// stderr unless a test gives it another writer (reportsOut)
 	reports    *diagnosticStream
@@ -2160,6 +2174,11 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	stored, signature, made, err := st.stampOwningAfter(core, retainPayload, holds)
 	if err != nil {
+		if !locked {
+			g.mu.Lock()
+			locked = true
+		}
+		state.stampFailed = true
 		return nil, err
 	}
 	if !locked {
@@ -2883,6 +2902,9 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 	if state.sealed {
 		return badRequest{fmt.Errorf("session is sealed: %s", sessionID)}
 	}
+	if refused := g.handedOverRefusal(state); refused != nil {
+		return refused
+	}
 	state.inFlight++
 	g.gate.admitLocked()
 	return nil
@@ -3025,6 +3047,9 @@ func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vOb
 		return nil, nil, badRequest{fmt.Errorf(
 			"session has %d acquisition(s) in flight, retry after they finish: %s",
 			state.inFlight, sessionID)}
+	}
+	if refused := g.handedOverRefusal(state); refused != nil {
+		return nil, nil, refused
 	}
 	// A session is not sealed while a receipt of it is unacknowledged: one
 	// an acquisition minted since the delivery above is delivered by that
@@ -3375,6 +3400,16 @@ func (g *gatewayService) routes() http.Handler {
 		// (open_sessions.go): the caller's calls belong to that instance.
 		// Its holder, in Gateway-Instance (ADR-0066), so a front can route
 		// the call sent again; the sentence still names no instance.
+		// A session whose holder is stopping and handing its sessions over
+		// (ADR-0084, decision 4): 503, Retry-After the lease's renewal
+		// interval, the call sent again in the same session. It names no
+		// instance: the holder serves the session only while it drains.
+		var handing sessionHandingOver
+		if errors.As(err, &handing) {
+			w.Header().Set("Retry-After", strconv.Itoa(handing.retryAfter))
+			sendRefusal(w, http.StatusServiceUnavailable, codeSessionHandingOver, map[string]any{"error": err.Error(), "code": sessionHandingOverCode})
+			return
+		}
 		var elsewhere sessionHeldElsewhere
 		if errors.As(err, &elsewhere) {
 			if elsewhere.holder != "" {
