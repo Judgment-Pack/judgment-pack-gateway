@@ -64,11 +64,11 @@ import (
 var errStoppedWaiting = errors.New("stopped while waiting for the start lease; this instance held no lease and wrote nothing")
 
 // waitingBody is the one answer of an instance that waits for the lease.
-var waitingBody = []byte(`{"error":"this gateway instance is not serving yet: it serves once it holds the database's start lease, which another instance holds; send the request again"}`)
+var waitingBody = []byte(`{"error":"this gateway instance is not serving yet: it is waiting for the database's start lease and serves once it holds it; send the request again"}`)
 
 // waitingBodyCoded is waitingBody with its code of the closed table, from
 // refusalLogVersion (ADR-0074 §7).
-var waitingBodyCoded = []byte(`{"code":"not_serving","error":"this gateway instance is not serving yet: it serves once it holds the database's start lease, which another instance holds; send the request again"}`)
+var waitingBodyCoded = []byte(`{"code":"not_serving","error":"this gateway instance is not serving yet: it is waiting for the database's start lease and serves once it holds it; send the request again"}`)
 
 // kindRun is how serve --config runs on the PostgreSQL kind: the lease's
 // periods, the stop signal and what gives the signals back their default,
