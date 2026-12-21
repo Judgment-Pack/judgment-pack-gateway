@@ -1142,6 +1142,21 @@ requires Unix file and directory synchronization and refuses keyed dispatch on
 other hosts. A storage rollback or loss of the journal loses dispatch history;
 backup and restore must keep it with the store.
 
+A decision policy's `singleUse` (engine version 67,
+[ADR-0085](docs/adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md))
+keeps one file per record taken, `actions/used/<id>`, beside the journal, and a
+mark in the taking key's entry. Whoever can write the store — its owner, root,
+the gateway's own user, a process running as it — can delete a take and so let
+another action key act on that record again, or write a take and so refuse a
+record no key acted on; the gateway detects neither. A take that does not read,
+or whose mark does not, refuses the write and is never read as unused. A store
+restored from a backup older than a take has forgotten it, as it has the key's
+entry. `maxRecordAgeSeconds` reads the gateway host's clock: whoever sets that
+clock back extends every record's age. Both hold only records a trusted runtime
+key signed, and establish nothing against the holder of such a key, who can sign
+a new record for each write. On the PostgreSQL kind a write platform is refused,
+so neither is in force there.
+
 Recovery uses only the binding's declared live read tool, source identity,
 credentials, sandbox and descriptor approval. The receipt records what that
 target reports, not proof of its honesty or consistency. Neither an unknown

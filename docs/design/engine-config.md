@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"66"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"67"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -265,6 +265,40 @@ postgresql-store.md, "Descriptor captures").
   `{"updates": []}` alone. The member is checked at `policy-bind` after `fix` and before
   `closed`, and is part of the policy's digest; entries in another order are another digest for
   the same checks.
+
+  `singleUse`, `maxRecordAgeSeconds` and `requireApproval`, in a version-67 file, are optional
+  ([ADR-0085](../adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md);
+  SPEC.md §6, "`/act`: one key per signed record, a record's age, a required approval") —
+
+  ```json
+  "requireSignedRecord": ["…64 lowercase hex…"],
+  "singleUse": true,
+  "maxRecordAgeSeconds": 3600,
+  "requireApproval": ["standing"]
+  ```
+
+  — and an earlier file is refused by name with any of them:
+  `platform <p>: decisionPolicy.<tool>: <member> is a version-67 member; engineVersion <v> has no <member>`.
+  `singleUse` is a boolean: `true` lets one action key alone act on a signed record under the
+  tool, the first that is about to send a write citing it; a retry of that key is answered as
+  before, and any other key is refused `policy-record-used` before anything is sent.
+  `maxRecordAgeSeconds` is an integer from 60 to 31622400 (366 days): a write is refused
+  `policy-record-age` once the gateway's clock is that long after the record's `at`, or more
+  than 30 seconds before it, and a record that states no `at` in UTC with `Z` is refused. Both
+  hold a record a trusted key signed, so a policy that sets either without `requireSignedRecord`
+  is refused: `singleUse and maxRecordAgeSeconds hold a write to a record a trusted runtime key
+  signed, and the policy sets no requireSignedRecord`. `requireApproval` is a non-empty array
+  of `"single"` and `"standing"`, none twice: a write is refused `policy-approvals` unless its
+  approval citations all resolved and one is of a kind named. A write with no approval-record
+  directory (`approvalRecords`, the gateway's for a platform of no scope, the platform's own for
+  a scoped one) cannot satisfy it, and the configuration is refused:
+  `engine configuration: platform <p>: decisionPolicy.<tool>: requireApproval holds a write to an approval cited and resolved in an approval-record directory, and the write has none (approvalRecords)`.
+  Each member is part of the policy's digest, `"singleUse": false` as much as `true`, and a
+  configuration that sets none of them, or one of version 66 and below, runs as before. The
+  record's take is kept in the store's action journal, `actions/used/` (ADR-0085): `gateway
+  journal compact` and `gateway remove-scope` leave it, and `gateway store rotate` carries it
+  into the new store. On the PostgreSQL kind a write platform is refused, so none of them is
+  reached there.
 - `descriptors`, in a version-3 file, pins the snapshot of the platform's tool descriptors
   that `connect` captured from its live operation, `sha256:<64 hex>`, kept beside the file in
   `<file>.descriptors/` ([tool-descriptors.md](tool-descriptors.md)). A platform whose binding

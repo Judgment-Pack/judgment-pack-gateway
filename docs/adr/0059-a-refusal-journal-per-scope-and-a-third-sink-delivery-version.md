@@ -368,7 +368,7 @@ It is journaled once, in that scope's journal, and nowhere else. A charge needs 
 | Route | `reason` codes |
 |---|---|
 | `/acquire` | `session` (not a flat token, sealed, held by another instance, held by the store, the registry unreadable); `source`; `scope`; `trail`; `body` (malformed, or past the bound, after the charge); `publisher-policy`; `grant`; `delegation` |
-| `/act` | its `refusedAt`, for every step after step 3a or step 8a: `session`, `platform`, `tool`, `write-requesters`, `arguments`, `action-key` (`action-key-closed` among them), `decision`, `cites`, `approvals`, `record`, `consistency`, `policy-bind`, `policy-signed`, `policy-packs`, `policy-reviewed`, `policy-outcome`, `policy-handoff`, `receipt-version`, `dry-run` and `scope-identifier` (step 8), these three for a caller of one scope, `delegation`, `grant` |
+| `/act` | its `refusedAt`, for every step after step 3a or step 8a: `session`, `platform`, `tool`, `write-requesters`, `arguments`, `action-key` (`action-key-closed` among them), `decision`, `cites`, `approvals`, `record`, `consistency`, `policy-bind`, `policy-signed`, `policy-packs`, `policy-reviewed`, `policy-outcome`, `policy-handoff`, `policy-approvals`, `policy-record-age`, `policy-record-used` (the last three from engine version 67, ADR-0085), `receipt-version`, `dry-run` and `scope-identifier` (step 8), these three for a caller of one scope, `delegation`, `grant` |
 | `/seal` | `session` (no such session, sealed, held by another instance, held by the store); `scope`; `body` |
 
 - **The build holds the list.** It holds every refusal answered after the charge to exactly one code,

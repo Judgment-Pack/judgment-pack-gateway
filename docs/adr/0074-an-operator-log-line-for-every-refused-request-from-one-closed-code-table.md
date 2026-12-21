@@ -99,7 +99,7 @@ hyphenated `descriptor-snapshot-not-served`.
 | `trail_refused` | signer | the request's trail refused |
 | `publisher_policy_refused` | signer | a publisher policy refused the acquisition |
 | `evidence_refused` | signer | `/act` steps `decision`, `cites`, `approvals`, `record`, `consistency` |
-| `policy_refused` | signer | `/act` steps `policy-bind`, `policy-signed`, `policy-packs`, `policy-reviewed`, `policy-outcome`, `policy-handoff` |
+| `policy_refused` | signer | `/act` steps `policy-bind`, `policy-signed`, `policy-packs`, `policy-reviewed`, `policy-outcome`, `policy-handoff`; from engine version 67 also `policy-approvals`, `policy-record-age` and `policy-record-used` ([ADR-0085](0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)) |
 | `action_uncertain` | signer | `/act`: an earlier action's outcome is not known (409) |
 | `request_malformed` | signer | the body or a member of it refused for its form: members, session, source, arguments, trail, scope, snapshot; `/act` steps `arguments` and `dry-run` |
 | `request_refused` | signer | any other 400 of `fail` that no class above names, and a refusal answer written with no code noted |
