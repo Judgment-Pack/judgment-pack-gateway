@@ -445,7 +445,10 @@ type gatewayService struct {
 	// taker is kind where it takes handed-over sessions up
 	// (storage.handOver, takeup.go); nil otherwise, and then no session is
 	// taken up and every answer is as before
-	taker           seriesTaker
+	taker seriesTaker
+	// takeupRefused is each record whose rows a take-up refused, remembered
+	// so a call into it is refused before they are read again (takeup.go)
+	takeupRefused   takeupRefusals
 	authority       string
 	publicKey       ed25519.PublicKey
 	keyID           string

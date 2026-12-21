@@ -163,9 +163,10 @@ func TestAPostgresSessionHandedOverIsTakenUpContinuedAndSealedAndVerifies(t *tes
 	}
 }
 
-// Two instances take up one record at once: one take-up line is written,
-// one instance goes on in the session, and the other runs no source and
-// signs nothing.
+// Two instances take up one record at once, each past steps 1 to 5 before
+// either appends its take-up line: one take-up line is written, one
+// instance goes on in the session, and the other's append finds that line,
+// so it is answered 409, runs no source and signs nothing.
 func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -182,6 +183,20 @@ func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 		servers, starts = append(servers, server), append(starts, s)
 		t.Cleanup(func() { server.Close(); s.stop(&bytes.Buffer{}) })
 	}
+	// each take-up waits at its append until both have come to it
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	both := make(chan struct{})
+	go func() { arrived.Wait(); close(both) }()
+	takeupBeforeAppend = func() {
+		arrived.Done()
+		select {
+		case <-both:
+		case <-time.After(time.Minute):
+			t.Error("the other take-up did not come to its append")
+		}
+	}
+	t.Cleanup(func() { takeupBeforeAppend = nil })
 	codes := make([]int, 2)
 	answers := make([]map[string]any, 2)
 	var wg sync.WaitGroup
@@ -193,11 +208,10 @@ func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 	wg.Wait()
 	won := 0
 	for i := range 2 {
-		switch {
-		case codes[i] == http.StatusOK:
+		switch codes[i] {
+		case http.StatusOK:
 			won++
-		case codes[i] == http.StatusConflict:
-		case codes[i] == http.StatusBadRequest && leftOpen(fmt.Sprint(answers[i]["error"])):
+		case http.StatusConflict:
 		default:
 			t.Fatalf("an instance answered %d %v", codes[i], answers[i])
 		}
@@ -348,5 +362,93 @@ func TestAPostgresSealOpenOfAHandedOverSessionTakesItsTurnFirst(t *testing.T) {
 	}
 	if strings.Contains(pgRegistryText(t, db), `"kind":"session-takeup"`) {
 		t.Fatal("a take-up line after the seal")
+	}
+}
+
+// gateway seal-open holds its turn to the session's latest registry line
+// (#749). An instance took the session up and goes on in it; a row of the
+// holder table after its turn, naming an instance whose row has ended, as
+// the run-time login can insert, lets the sealer take a turn, and does not
+// make the session the sealer's: while the instance the take-up line names
+// holds its turn and its start lease is live, the session is refused and
+// not sealed, and the instance goes on in it. Once that instance's row has
+// ended, the session is sealed after the interruption at the rows' count.
+func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	config, cfg := takeupPgConfig(t, db, dir, "engine.json")
+	var said bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &said)
+	o1 := takeupPgAcquire(t, serverA, `{"session":"o-1","source":"plain","arguments":{"q":"x"}}`)
+	handOverPgAt(t, a, serverA)
+	b, serverB := takeupPgInstance(t, cfg, &said)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			serverB.Close()
+			b.stop(&bytes.Buffer{})
+		}
+	})
+	if taken := takeupPgAcquire(t, serverB, `{"session":"o-1","source":"plain","arguments":{"q":"y"}}`); taken != o1 {
+		t.Fatalf("the label o-1 named %s, then %s", o1, taken)
+	}
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ('none', $1, 2, $2)`,
+		o1, "instance-"+strings.Repeat("e", 32))
+	var stdout, stderr bytes.Buffer
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 1 ||
+		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealTakenUpElsewhere, o1)) || stdout.Len() != 0 {
+		t.Fatalf("seal-open of a session another live instance took up: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	if registry := pgRegistryText(t, db); strings.Contains(registry, `"finalCount"`) {
+		t.Fatalf("a seal in the registry:\n%s", registry)
+	}
+	if again := takeupPgAcquire(t, serverB, `{"session":"o-1","source":"plain","arguments":{"q":"z"}}`); again != o1 {
+		t.Fatalf("the instance that took o-1 up goes on in %s", again)
+	}
+	// the instance stops without handing the session over: its row ends
+	taker := b.kind.fence
+	if taker == "" {
+		t.Fatal("the taking instance names no row of the start lease")
+	}
+	serverB.Close()
+	b.stop(&said)
+	stopped = true
+	// a renewal of that instance that commits between the sealer's read of
+	// its row and the sealer's hold of it makes the row live again: the
+	// sealer reads it again once it holds it, and refuses
+	// a process that starts takes over the expired row of the least name,
+	// which could be the taker's, and then no row names the taker; a spare
+	// expired row of a lesser name is the one the sealer takes
+	if rows := asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, renewed, expires, stopping_since, stopping_seconds)
+		SELECT $2, several, key_id, authority, labels, key_history, renewed, expires, NULL, NULL FROM gateway.start_lease WHERE holder = $1
+		RETURNING holder`, taker, "instance-"+strings.Repeat("0", 32)); len(rows.rows) != 1 {
+		t.Fatalf("the taker's row is not in the start lease: %v", rows.rows)
+	}
+	revived := 0
+	sealerBeforeSettle = func() {
+		revived++
+		if rows := asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = pg_catalog.clock_timestamp(), expires = pg_catalog.clock_timestamp() + interval '30 seconds' WHERE holder = $1 RETURNING holder`, taker); len(rows.rows) != 1 {
+			t.Fatalf("the taker's row was not made live: %v", rows.rows)
+		}
+	}
+	t.Cleanup(func() { sealerBeforeSettle = nil })
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 1 || revived == 0 ||
+		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealTakenUpElsewhere, o1)) || stdout.Len() != 0 {
+		t.Fatalf("seal-open over a row made live before it was held: %d, revived %d, %q %q", code, revived, stdout.String(), stderr.String())
+	}
+	if registry := pgRegistryText(t, db); strings.Contains(registry, `"finalCount"`) {
+		t.Fatalf("a seal in the registry:\n%s", registry)
+	}
+	sealerBeforeSettle = nil
+	if rows := asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET expires = pg_catalog.clock_timestamp() WHERE holder = $1 RETURNING holder`, taker); len(rows.rows) != 1 {
+		t.Fatalf("the taker's row was not ended: %v", rows.rows)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":3`) {
+		t.Fatalf("seal-open once the instance stopped: %d %q %q", code, stdout.String(), stderr.String())
 	}
 }

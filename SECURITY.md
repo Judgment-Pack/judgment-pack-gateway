@@ -1058,6 +1058,10 @@ refuses a take-up and grants none: a copy of an old record is not the session's 
 a take-up line names it; a holder table naming another holder fails the holder check; rows
 removed, added or changed fail the count, the head or the ladder. Of two instances taking up one
 record, one take-up line is appended and the other instance is answered `409` and signs nothing.
+A seal after an interruption of a session whose latest registry line is a take-up line goes on
+only once the instance that line names, where it holds a turn of the session, has no live row of
+the start lease: a later holder row the run-time login inserts does not make the session the
+sealer's while that instance still signs into it.
 A take-up line whose append's outcome is not known is followed by no receipt; the session is
 then left open and sealed after the interruption. Not answered inside the database (ADR-0084,
 decision 9): the owner role, or a database that loses acknowledged commits at a failover, removing
