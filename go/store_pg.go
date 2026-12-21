@@ -245,6 +245,10 @@ type pgKind struct {
 	// holder's row is live and marked as stopping is answered
 	// seriesHandingOver rather than seriesHeldElsewhere
 	handOver bool
+	// takeups is what stops this instance's take-ups until it stops
+	// (takeup.go): one for the kind and every view of it, which the
+	// lease's renewal and the registry's reading stop alike
+	takeups *takeupGuard
 	// row is the view's scope as its rows hold it and as its transactions
 	// set it (pgRowScope)
 	row       string
@@ -310,7 +314,7 @@ func openPgKind(o pgOptions) (*pgKind, error) {
 	}
 	pool := newPgPool(o.dsn, o.connections)
 	pool.now = o.clock
-	k := &pgKind{pool: pool, row: pgNoScope, operation: o.operation, clock: o.clock, idle: pgIdleInTransaction}
+	k := &pgKind{pool: pool, row: pgNoScope, operation: o.operation, clock: o.clock, idle: pgIdleInTransaction, takeups: &takeupGuard{}}
 	if err := k.holdsItsConditions(pgShippedMigrations()); err != nil {
 		k.close()
 		return nil, err

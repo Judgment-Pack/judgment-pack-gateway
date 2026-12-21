@@ -27,9 +27,12 @@ package main
 //
 // A crash, a second signal, a lost lease, a sink that has not acknowledged, a
 // call still in flight: no record, and the session is left open and sealed
-// after the interruption (SPEC.md §3c), as before. No instance takes a
-// record up yet: a session handed over is sealed after the interruption by
-// gateway seal-open or a start with sealOpenAtStart, as one left open is.
+// after the interruption (SPEC.md §3c), as before. Another instance with
+// the member on takes a record up (takeup.go); one never taken up is sealed
+// after the interruption by gateway seal-open or a start with
+// sealOpenAtStart, as one left open is. A session this instance took up, and
+// still holds, is handed over again at its own stop: its record follows its
+// take-up line.
 
 import (
 	"cmp"
@@ -50,8 +53,8 @@ const handoverBatch = 64
 const sinkKindHandover = handoverKind
 
 // errHandoverNamed refuses an append of hand-over records where the
-// registry already seals one of the sessions, or names one in a hand-over
-// record or a take-up line: nothing is appended.
+// registry already seals one of the sessions, or names one in a line other
+// than this instance's own take-up line as its latest: nothing is appended.
 var errHandoverNamed = errors.New("the registry seals or hands over a session of the batch already; no hand-over record was appended")
 
 // handoverOut is a session chosen for a hand-over record, as this process
@@ -63,6 +66,32 @@ type handoverOut struct {
 	head      string
 	scope     string
 	salt      string
+	// holder is the releasing instance, "" for none named: a session whose
+	// latest line is that instance's take-up line is handed over again
+	holder string
+}
+
+// handoverNamedAlready is whether the registry, in the walk kept and the
+// walk of what follows it, seals one of the sessions of outs or names one in
+// a loadable line that is not its latest take-up line by the releasing
+// instance at a count no higher than the record's (SPEC.md §3h, "The order
+// of a session's lines"): a session no line names, or one this instance took
+// up and still holds, is handed over; any other is not.
+func handoverNamedAlready(walk, kept *registryWalk, outs map[string]handoverOut) bool {
+	for id, out := range outs {
+		lines, sealed := sessionLines(walk, kept, id)
+		if sealed {
+			return true
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		last := lines[len(lines)-1]
+		if !last.takeup || out.holder == "" || last.holderDigest != handoverHolderDigest(out.holder, id) || out.count < last.count {
+			return true
+		}
+	}
+	return false
 }
 
 // handoverEligible is whether a session this process holds is handed over
@@ -145,7 +174,8 @@ func (l pgLog) within(d time.Duration) judgedAppendLog {
 // whose records it appended. The registry is judged in the append's
 // transaction as a seal's append judges it: a walk that does not end at the
 // key refuses, and so does a registry that seals one of the sessions or
-// names one in a hand-over record or a take-up line (errHandoverNamed). A
+// names one in a line other than this instance's take-up line as its
+// latest (handoverNamedAlready, errHandoverNamed). A
 // record not signed or not acknowledged is left out, its session left
 // open and named to leave.
 func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
@@ -165,7 +195,7 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 	key := w.signing.key()
 	var records []*vObject
 	var ids []string
-	named := map[string]bool{}
+	named := map[string]handoverOut{}
 	for _, out := range outs {
 		record, err := sign(key, out)
 		if err != nil {
@@ -178,7 +208,7 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 		}
 		records = append(records, record)
 		ids = append(ids, out.sessionID)
-		named[out.sessionID] = true
+		named[out.sessionID] = out
 	}
 	if len(records) == 0 {
 		return nil, nil
@@ -186,18 +216,9 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
 	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
-		taken, more, err := w.read.judgeBy(read, key.held(), func(walk *registryWalk) bool {
-			for id := range named {
-				if _, sealed := walk.seals[id]; sealed {
-					return true
-				}
-			}
-			for _, h := range walk.handovers {
-				if named[h.sessionID] {
-					return true
-				}
-			}
-			return false
+		taken := false
+		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {
+			taken = handoverNamedAlready(walk, kept, named)
 		})
 		if err != nil {
 			return nil, err
@@ -241,7 +262,7 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 			continue
 		}
 		state.handedOver = true
-		outs = append(outs, handoverOut{sessionID: id, count: state.index, head: state.prev, scope: state.scope, salt: state.scopeSalt})
+		outs = append(outs, handoverOut{sessionID: id, count: state.index, head: state.prev, scope: state.scope, salt: state.scopeSalt, holder: holder})
 	}
 	g.mu.Unlock()
 	slices.SortFunc(outs, func(a, b handoverOut) int { return cmp.Compare(a.sessionID, b.sessionID) })

@@ -14,8 +14,8 @@ import (
 // the key that signs seals, each under a prefix of its own, so neither is
 // ever a seal, a rotation statement or the other. A gateway with
 // storage.handOver writes the hand-over record at a clean stop
-// (handover_write.go); no gateway writes a take-up line yet. Both verifiers
-// and the corpus read both.
+// (handover_write.go), and the take-up line where it takes a record up
+// (takeup.go). Both verifiers and the corpus read both.
 const (
 	handoverKind          = "session-handover"
 	takeupKind            = "session-takeup"
@@ -265,51 +265,7 @@ func judgeHandovers(w *registryWalk, st handoverStore, ordinarySealsOnly bool) (
 				}
 			}
 		}
-		records := map[string]handoverLine{}
-		taken := map[string]bool{}
-		named := map[string]bool{}
-		highest := int64(0)
-		for i, h := range before {
-			if h.takeup {
-				named[h.names] = true
-				record, ok := records[h.names]
-				switch {
-				case !ok:
-					add(statusTakeupWithoutHandover)
-				case taken[h.names]:
-					add(statusHandoverTakenTwice)
-				default:
-					taken[h.names] = true
-					if h.count != record.count || h.head != record.head {
-						add(statusTakeupMismatch)
-					}
-					if i == 0 || before[i-1].takeup || before[i-1].digest != h.names {
-						add(statusHandoverOrder)
-					}
-				}
-			} else {
-				if i > 0 && before[i-1].takeup && before[i-1].holderDigest != h.holderDigest {
-					add(statusHandoverOrder)
-				}
-				if h.count < highest {
-					add(statusHandoverOrder)
-				}
-				if _, seen := records[h.digest]; !seen {
-					records[h.digest] = h
-				}
-				// the line after it: a take-up line naming it, or a seal
-				// made after an interruption
-				switch {
-				case i+1 < len(before):
-					if next := before[i+1]; !next.takeup || next.names != h.digest {
-						add(statusHandoverNotTakenUp)
-					}
-				case sealed && !first.interrupted:
-					add(statusHandoverNotTakenUp)
-				}
-			}
-			highest = max(highest, h.count)
-		}
+		named := handoverOrder(before, sealed && !first.interrupted, add)
 		// receipts past a record no take-up line names
 		if held {
 			for _, h := range before {
@@ -335,4 +291,62 @@ func judgeHandovers(w *registryWalk, st handoverStore, ordinarySealsOnly bool) (
 		}
 	}
 	return findings, observations
+}
+
+// handoverOrder holds a session's loadable lines of both kinds, in registry
+// order and before its first loaded seal, to their order (SPEC.md §3h, "The
+// order of a session's lines"), adding each finding of the order it meets:
+// takeup-without-handover, handover-taken-twice, takeup-mismatch,
+// handover-order and handover-not-taken-up. sealedOrdinary is whether that
+// first seal is one of §3's form, which no record may stand before. It
+// answers the digests of the records a take-up line names. The verdict
+// (judgeHandovers) and a take-up (takeup.go, step 3) hold a session's
+// lines to it alike.
+func handoverOrder(before []handoverLine, sealedOrdinary bool, add func(string)) map[string]bool {
+	records := map[string]handoverLine{}
+	taken := map[string]bool{}
+	named := map[string]bool{}
+	highest := int64(0)
+	for i, h := range before {
+		if h.takeup {
+			named[h.names] = true
+			record, ok := records[h.names]
+			switch {
+			case !ok:
+				add(statusTakeupWithoutHandover)
+			case taken[h.names]:
+				add(statusHandoverTakenTwice)
+			default:
+				taken[h.names] = true
+				if h.count != record.count || h.head != record.head {
+					add(statusTakeupMismatch)
+				}
+				if i == 0 || before[i-1].takeup || before[i-1].digest != h.names {
+					add(statusHandoverOrder)
+				}
+			}
+		} else {
+			if i > 0 && before[i-1].takeup && before[i-1].holderDigest != h.holderDigest {
+				add(statusHandoverOrder)
+			}
+			if h.count < highest {
+				add(statusHandoverOrder)
+			}
+			if _, seen := records[h.digest]; !seen {
+				records[h.digest] = h
+			}
+			// the line after it: a take-up line naming it, or a seal
+			// made after an interruption
+			switch {
+			case i+1 < len(before):
+				if next := before[i+1]; !next.takeup || next.names != h.digest {
+					add(statusHandoverNotTakenUp)
+				}
+			case sealedOrdinary:
+				add(statusHandoverNotTakenUp)
+			}
+		}
+		highest = max(highest, h.count)
+	}
+	return named
 }

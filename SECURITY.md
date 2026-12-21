@@ -1034,8 +1034,8 @@ stops cleanly signs, with the key that signs seals, one hand-over record (SPEC.m
 session it holds open, and only where the session holds a receipt, has nothing in flight, holds
 no seal for the sink, has every receipt acknowledged by the receipt sink, and the instance's start
 lease is still renewed and holds at the append's fence. The record names the session's count and
-last signature; it seals nothing, and no instance takes a record up yet, so the session is sealed
-after the interruption as before and the paragraph above still applies. The stopping mark is two
+last signature; it seals nothing. A session handed over and never taken up is sealed after the
+interruption as before, and the paragraph above applies to it. The stopping mark is two
 columns of the instance's row of `gateway.start_lease`, written by the database's clock. The
 run-time login holds UPDATE on that table, so any holder of it, or the owner role, can mark any
 live row: the only effect is that the row's sessions are answered `503` `session_handing_over`
@@ -1043,6 +1043,29 @@ instead of `409` `session_held_elsewhere` by instances with the member on, until
 `stopping_since` plus at most 1,800 seconds plus 30 by the database's clock, or until the row
 expires or is taken, which clears the mark. A mark dated ahead of the database's now does not
 count. Both answers admit nothing.
+
+**A take-up continues a session from its latest signed record alone; the database's own tables
+only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in
+ADR-0084's order (decision 4): the old holder's row settled; its own registry walk found again,
+and no renewal of its lease row reading an earlier `renewed` than it acknowledged; the record the
+session's latest loadable line, with no take-up line naming it; the record's holder the series'
+latest in `gateway.series_holders`; the rows whole by the verifier's ladder at exactly the
+record's count, head and scope digest. It appends its signed take-up line first, under the
+registry's lock with the registry checks held again in that append, takes the series' next turn
+after it commits, and only then signs a receipt, chained from the record's head at its count.
+The run-time login signs nothing, so it makes no record, take-up line or seal. What it can write
+refuses a take-up and grants none: a copy of an old record is not the session's latest line once
+a take-up line names it; a holder table naming another holder fails the holder check; rows
+removed, added or changed fail the count, the head or the ladder. Of two instances taking up one
+record, one take-up line is appended and the other instance is answered `409` and signs nothing.
+A take-up line whose append's outcome is not known is followed by no receipt; the session is
+then left open and sealed after the interruption. Not answered inside the database (ADR-0084,
+decision 9): the owner role, or a database that loses acknowledged commits at a failover, removing
+a take-up line together with the taker's receipts, seal and turn, before another instance's walk
+passed it, lets that record be taken up again, a fork. Two receipts at one index, held outside
+the database, prove it. An instance refuses take-ups from the first loss it can see (its walk not
+found again, a renewal reading back), and the operator's duty after such a failover
+(docs/postgresql-store.md, "What `handOver` asks of the database") stands.
 
 **Not in scope for this reference:** availability or HA, authenticated transport, access control
 beyond a checkpoint witness's registrations, named operators and a platform's `writeRequesters`, multi-tenancy, key rotation or custody, rate limiting

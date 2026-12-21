@@ -99,6 +99,23 @@ type pgSealOpenStore struct {
 	// admissions is the run's one loader of the key admissions (ADR-0068
 	// §6), which every session's reading shares
 	admissions admissionLoader
+	// handedOver holds each session a loadable hand-over record names, taken
+	// up or not (handedOverIn): its sealer records its turn before it reads
+	// it (sealerTurn)
+	handedOver map[string]bool
+}
+
+// handedOverIn notes the sessions the registry's walk names in a loadable
+// hand-over record (ADR-0084, decision 3): a seal after an interruption of
+// one records its sealer at the series' next turn before it reads the
+// session, so a take-up and the seal meet at that turn's key.
+func (st *pgSealOpenStore) handedOverIn(walk *registryWalk) {
+	st.handedOver = map[string]bool{}
+	for _, h := range walk.handovers {
+		if !h.takeup {
+			st.handedOver[h.sessionID] = true
+		}
+	}
 }
 
 // refusalSealHeldElsewhere is a session named to seal that another live
@@ -233,6 +250,18 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 	row, held := st.scopeOf[sessionID]
 	if !held {
 		return sessionReading{}, fmt.Sprintf("session %s is not in the store", sessionID), nil
+	}
+	// a handed-over session's sealer takes the series' next turn first: a
+	// taker that took it, or takes it after, signs nothing, and one that
+	// took it first holds the session, which is not sealed
+	if st.handedOver[sessionID] {
+		held, err := st.kind.sealerTurn(row, sessionID)
+		if err != nil {
+			return sessionReading{}, "", err
+		}
+		if !held {
+			return sessionReading{}, fmt.Sprintf(refusalSealHeldElsewhere, sessionID), nil
+		}
 	}
 	view := st.kind.ofRow(row)
 	receipts := map[string][]byte{}

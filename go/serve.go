@@ -355,7 +355,11 @@ type gatewayService struct {
 	// claimer is kind where instances serve it beside one another and it
 	// records the instance that holds each session (store_pg_instances.go);
 	// nil otherwise.
-	claimer         seriesClaimer
+	claimer seriesClaimer
+	// taker is kind where it takes handed-over sessions up
+	// (storage.handOver, takeup.go); nil otherwise, and then no session is
+	// taken up and every answer is as before
+	taker           seriesTaker
 	authority       string
 	publicKey       ed25519.PublicKey
 	keyID           string
@@ -733,6 +737,18 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 		g.keeper = keeper
 		if claimer, claims := kind.(seriesClaimer); claims && claimer.claimsSeries() {
 			g.claimer = claimer
+			if taker, takes := kind.(seriesTaker); takes && taker.takesUp() {
+				// the registry's reading stops the take-ups where its walk
+				// is not found again, as the lease's renewal does where the
+				// database went back, and either is said once
+				g.taker = taker
+				if g.registry.read != nil {
+					g.registry.read.guard = taker.takeupGuard()
+				}
+				taker.takeupGuard().sayTo(func(why string) {
+					g.reports.controlf("serve: this instance takes up no handed-over session until it stops: %s", why)
+				})
+			}
 		}
 		g.scoped = map[string]*store{}
 		for scope, view := range views {
@@ -1012,7 +1028,7 @@ func (g *gatewayService) gateRefusal(sessionID string) error {
 func (g *gatewayService) beginDrain(retryAfter int) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.stopping = &gateStopped{retryAfter: retryAfter, several: g.claimer != nil}
+	g.stopping = &gateStopped{retryAfter: retryAfter, several: g.claimer != nil, handOver: g.taker != nil}
 	g.draining = true
 	return g.openSessionsLocked()
 }
@@ -1048,7 +1064,7 @@ func (g *gatewayService) openSessionsLocked() int {
 func (g *gatewayService) closeForStop(retryAfter int) (<-chan struct{}, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.stopping = &gateStopped{retryAfter: retryAfter, several: g.claimer != nil}
+	g.stopping = &gateStopped{retryAfter: retryAfter, several: g.claimer != nil, handOver: g.taker != nil}
 	g.draining = false
 	c, fresh := g.gate.closeLocked()
 	g.gateReports().closed(c, fresh, g.gate.pending)
@@ -2886,8 +2902,15 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 		if refused := g.leftInStore(sessionID, scope, true); refused != nil {
 			return refused
 		}
-		state = &sessionState{scope: scope, target: target, opened: time.Now()}
-		g.sessions[sessionID] = state
+		if taken, held := g.sessions[sessionID]; held {
+			// taken up from its hand-over record (takeup.go), at the
+			// record's count and head: the call's
+			taken.target = target
+			state = taken
+		} else {
+			state = &sessionState{scope: scope, target: target, opened: time.Now()}
+			g.sessions[sessionID] = state
+		}
 	}
 	// The session's receipts are of one scope, on every kind (ADR-0036):
 	// its seal names that scope, and on a kind that keeps each scope's rows
@@ -3029,7 +3052,11 @@ func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vOb
 		if refused := g.leftInStore(sessionID, "", false); refused != nil {
 			return nil, nil, refused
 		}
-		return nil, nil, badRequest{fmt.Errorf("no such session: %s", sessionID)}
+		// a session taken up from its hand-over record (takeup.go) is
+		// sealed at once, from the record's count
+		if state, seen = g.sessions[sessionID]; !seen {
+			return nil, nil, badRequest{fmt.Errorf("no such session: %s", sessionID)}
+		}
 	}
 	// A session of a scope no source in force serves is sealed only within
 	// the grace after this instance removed it, and only if it was opened

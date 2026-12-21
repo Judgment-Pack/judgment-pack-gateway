@@ -670,9 +670,22 @@ records itself as the session's holder when it admits the call, before the sourc
   `operationSeconds`. A crash or a kill, a second signal, a stop with requests still open, a lost
   lease, a signer that does not sign the record within the bound, a sink that does not
   acknowledge it, or a failed append writes no record for the session, which is left open as at
-  any stop; stderr names each session left open so, and why. No instance takes a record up yet: a session handed over is sealed
-  after the interruption ("Sealing the sessions an instance left open", below), and verifies `ok`
-  with the observations `handed-over` and `sealed-after-interruption`.
+  any stop; stderr names each session left open so, and why.
+
+  **The take-up.** Another instance with the member on takes a handed-over session up at a call
+  into it or a seal of it, once the holder's row has ended, in ADR-0084's order (decision 4; the
+  steps are in docs/design/engine-config.md, "A hand-over record at the stop"): the holder's row
+  settled; its own registry walk found again, and no renewal of its own row reading a `renewed`
+  earlier than one it acknowledged; the record the session's latest loadable line, with no
+  take-up line naming it; the record's holder the series' latest in `gateway.series_holders`; the
+  session's rows whole at exactly the record's count, head and scope digest; then the signed
+  take-up line appended under the registry's lock with those registry checks held again in that
+  append, and only after it commits the series' next turn. It signs no receipt before both, and
+  none in a session whose take-up line's append outcome it does not know. Two instances that take
+  up one record append one take-up line between them. A session handed over and never taken up is
+  sealed after the interruption ("Sealing the sessions an instance left open", below), whose
+  sealer records its turn at the series' next turn first, and verifies `ok` with the
+  observations `handed-over` and `sealed-after-interruption`.
 
   **What `handOver` asks of the database.** Set it only where both of these hold; without them a
   failover alone can fork a session once records are taken up:
@@ -683,7 +696,11 @@ records itself as the session's holder when it admits the call, before the sourc
   - **After a failover that may have lost commits, every instance stops, and the open sessions
     are sealed after the interruption** (`gateway seal-open`, or a start with `sealOpenAtStart`)
     before any instance serves again. A restart alone is not enough: a restarted instance could
-    act on a record written before the loss.
+    act on a record written before the loss. An instance that sees a loss stops taking sessions
+    up on its own -- the registry line it last walked not found again, or a renewal of its own
+    lease row reading an earlier `renewed` than one the database acknowledged -- and its
+    diagnostics say so once; that is a refusal of the instance, not a check that a loss was
+    seen, and the duty stands.
 - **`GET /ready`** (engine version 65) answers a router's probe, with no token and no body read,
   and names no session, scope, caller or key: `200` `{"ready":true}` while the instance serves with
   admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from the
@@ -694,10 +711,11 @@ records itself as the session's holder when it admits the call, before the sourc
   outside the request limits. The operator's router should send new sessions only to instances
   whose `/ready` answers `200`; send a session's calls to the instance `Gateway-Instance` names,
   even while that instance is not ready, where it serves them while it drains; send a call
-  answered `503` `instance_stopping` again after `Retry-After` as a new session at another
-  instance, since no instance continues a session that holds receipts once its holder has
-  stopped; and give the old instance a termination grace above the stop's longest run. A platform
-  that moves all traffic by revision should leave `drainSeconds` at 0.
+  answered `503` `instance_stopping` again after `Retry-After`: with `handOver`, to another
+  instance, which continues a session the stopping one handed over; without it, as a new session
+  at another instance, since no instance continues a session that holds receipts once its holder
+  has stopped; and give the old instance a termination grace above the stop's longest run. A
+  platform that moves all traffic by revision should leave `drainSeconds` at 0.
 - **A migration, and `gateway store remove-scope`,** run with every instance stopped: each holds the
   start lease's lock and every row of it, and is refused while any instance's lease is live.
 - **No instance older than v0.31.0 runs beside one of v0.31.0, or after it.** v0.31.0 seals a

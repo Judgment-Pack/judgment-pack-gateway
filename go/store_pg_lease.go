@@ -132,31 +132,38 @@ const (
 		WHERE expires <= pg_catalog.clock_timestamp() FOR UPDATE NOWAIT`
 	// pgStartLeaseTakeOver takes one expired row that no write holds, and
 	// sets each of its columns: its last holder's stopping mark is cleared.
+	// It answers the row's renewed as whole microseconds since the epoch
+	// (pgMicros), as the take-new and the renewal do.
 	pgStartLeaseTakeOver = `WITH old AS MATERIALIZED (SELECT holder FROM gateway.start_lease
 			WHERE expires <= pg_catalog.clock_timestamp() ORDER BY holder LIMIT 1 FOR UPDATE SKIP LOCKED)
 		UPDATE gateway.start_lease l SET holder = $1, several = $3, key_id = $4, authority = $5, labels = $6, key_history = $7,
 			renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
 		FROM old, (SELECT pg_catalog.clock_timestamp() AS now) n
 		WHERE l.holder = old.holder
-		RETURNING l.holder`
+		RETURNING l.holder, (EXTRACT(EPOCH FROM l.renewed) * 1000000)::int8`
 	// pgStartLeaseTakeNew takes a new row, where no expired one is free,
 	// naming each of its columns: the stopping mark is written NULL.
 	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, renewed, expires, stopping_since, stopping_seconds)
 		SELECT $1, $3, $4, $5, $6, $7, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
-		RETURNING holder`
+		RETURNING holder, (EXTRACT(EPOCH FROM renewed) * 1000000)::int8`
 	// pgStartLeaseRenew renews the holder's row while it is live. As the
 	// fence, it holds the row first and reads the clock after: a renewal
 	// that waited for the row -- held by a settle (pgStartLeaseSettle) or a
 	// takeover's hold -- past the row's expiry finds it expired, and never
 	// brings it back to life. Each hold and the clock are MATERIALIZED
-	// queries, so nothing reads the clock before the row is held.
-	pgStartLeaseRenew = `WITH held AS MATERIALIZED (SELECT holder, expires FROM gateway.start_lease
+	// queries, so nothing reads the clock before the row is held. It
+	// answers the row's renewed as it read it, before it wrote it, and as
+	// it wrote it, each as whole microseconds since the epoch: a renewed
+	// read earlier than the one the instance's take or its last
+	// acknowledged renewal wrote is a commit the database acknowledged and
+	// lost (ADR-0084, decision 4, step 2).
+	pgStartLeaseRenew = `WITH held AS MATERIALIZED (SELECT holder, expires, renewed FROM gateway.start_lease
 			WHERE holder = $1 FOR NO KEY UPDATE),
-		n AS MATERIALIZED (SELECT holder, expires, pg_catalog.clock_timestamp() AS now FROM held)
+		n AS MATERIALIZED (SELECT holder, expires, renewed, pg_catalog.clock_timestamp() AS now FROM held)
 		UPDATE gateway.start_lease l SET renewed = n.now, expires = n.now + $2::interval
 		FROM n
 		WHERE l.holder = n.holder AND n.expires > n.now
-		RETURNING l.holder`
+		RETURNING l.holder, (EXTRACT(EPOCH FROM n.renewed) * 1000000)::int8, (EXTRACT(EPOCH FROM n.now) * 1000000)::int8`
 	// pgStartLeaseMarkStopping writes the holder's stopping mark (ADR-0084,
 	// decision 3): the database's now and $2, the instance's stop bound in
 	// whole seconds. Fenced as a write of the holder is (pgStartLeaseFence):
@@ -297,6 +304,10 @@ type pgStartLease struct {
 	// certainly held: the moment a renewal that succeeded was sent, plus the
 	// period. The database's expiry is at least as late.
 	until time.Time
+	// acked is the row's renewed, in whole microseconds since the epoch,
+	// that the take or the last acknowledged renewal wrote (ADR-0084,
+	// decision 4, step 2); 0 before the take.
+	acked int64
 }
 
 // fenceMargin is what of the lease a write leaves at its fence: the idle
@@ -403,6 +414,11 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 		if len(rows.rows) != 1 {
 			return errors.New("store: no row of the start lease was taken")
 		}
+		renewed, ok := pgInt8(rows.rows[0][1])
+		if !ok {
+			return errors.New("store: the row of the start lease taken did not read")
+		}
+		l.acked = renewed
 		taken = true
 		return nil
 	})
@@ -557,13 +573,30 @@ func (l *pgStartLease) closeOwn() {
 // renew renews the lease, each renewal bounded by pgStartLeaseBound. A
 // lease no longer held -- expired, or taken by another instance -- is
 // errStartLeaseLost; any other failure is the renewal's.
+//
+// A renewal that reads its row's renewed earlier than the one the take or
+// the last acknowledged renewal wrote finds that the database went back: a
+// commit it acknowledged is gone. From then the instance takes up no
+// handed-over session (ADR-0084, decision 4, step 2), and the renewal goes
+// on.
 func (l *pgStartLease) renew() error {
 	sent := time.Now()
 	held := false
+	var before, after int64
 	err := l.onItsConnection(l.bound, func(tx pgTx) error {
 		rows, err := tx.exec(pgStartLeaseRenew, l.holder, pgInterval(l.period))
-		held = len(rows.rows) == 1
-		return err
+		if err != nil {
+			return err
+		}
+		if held = len(rows.rows) == 1; held {
+			var ok1, ok2 bool
+			before, ok1 = pgInt8(rows.rows[0][1])
+			after, ok2 = pgInt8(rows.rows[0][2])
+			if !ok1 || !ok2 {
+				return errors.New("store: the renewal's times did not read")
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -571,10 +604,23 @@ func (l *pgStartLease) renew() error {
 	if !held {
 		return fmt.Errorf("%w: gateway instance %s's start lease expired or another instance holds it", errStartLeaseLost, l.holder)
 	}
-	l.mu.Lock()
-	l.until = sent.Add(l.period)
-	l.mu.Unlock()
+	if l.acknowledged(sent, before, after) && l.kind != nil {
+		l.kind.takeups.stop(takeupLeaseWentBack)
+	}
 	return nil
+}
+
+// acknowledged takes in a renewal the database acknowledged, sent at sent,
+// which read its row's renewed as before and wrote after (microseconds
+// since the epoch), and answers whether before is earlier than the renewed
+// the take or the last acknowledged renewal wrote: the database went back.
+func (l *pgStartLease) acknowledged(sent time.Time, before, after int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.until = sent.Add(l.period)
+	wentBack := l.acked != 0 && before < l.acked
+	l.acked = after
+	return wentBack
 }
 
 func (l *pgStartLease) heldUntil() time.Time {
