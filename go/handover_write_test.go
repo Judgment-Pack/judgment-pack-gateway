@@ -109,7 +109,7 @@ func TestTheEnginesHandOverRecordIsOneBothVerifiersLoad(t *testing.T) {
 	log, w := handoverWriter(t, seed, nil)
 	ids, err := w.appendHandovers([]handoverOut{{sessionID: "s1", count: 3, head: head}}, func(key *signingKey, out handoverOut) (*vObject, error) {
 		return handoverRecord(key, out, handoverHolders["A"], "2026-07-31T00:00:00Z")
-	}, nil, time.Now().Add(time.Minute))
+	}, nil, func(id string, why error) { t.Fatalf("%s left: %v", id, why) }, time.Now().Add(time.Minute))
 	if err != nil || !slices.Equal(ids, []string{"s1"}) {
 		t.Fatalf("the append: %v %v", ids, err)
 	}
@@ -192,7 +192,13 @@ func stoppingSessions(t *testing.T) (*gatewayService, *memJudgedLog) {
 // gateway's own walk loads them, by session: each one's count.
 func handedOverIn(t *testing.T, data []byte) map[string]handoverLine {
 	t.Helper()
-	walk, err := engineWalk(data, newSigningKey(newSeedSigner(testSeed)).held())
+	return handedOverUnder(t, data, newSigningKey(newSeedSigner(testSeed)).held())
+}
+
+// handedOverUnder is handedOverIn for a registry whose key is own.
+func handedOverUnder(t *testing.T, data []byte, own heldKey) map[string]handoverLine {
+	t.Helper()
+	walk, err := engineWalk(data, own)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,5 +505,104 @@ func TestTheStorageMemberTakesHandOverFromVersion66InSeveralAlone(t *testing.T) 
 	}
 	if errors.Is(nil, errHandoverNamed) {
 		t.Fatal("unreachable")
+	}
+}
+
+// stoppingUnder is stoppingSessions over a registry whose seals k signs.
+func stoppingUnder(t *testing.T, k signer) (*gatewayService, *memJudgedLog) {
+	t.Helper()
+	g, _ := stoppingSessions(t)
+	log := &memJudgedLog{}
+	w, err := newRegistryWriterOnWith(log, "registry", testSeed, newSignerHolder(k), func() (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.registry = w
+	return g, log
+}
+
+// A key service that signs seals signs the hand-over records although the
+// service's lifetime, from which its signings derive, ended with serving,
+// and a failure that ending latched does not answer them: with an Ed25519
+// and a P-256 key version, each record loads in the shared walk under the
+// key, alg where the key is P-256. The lifetime the records are given ends
+// with them, so the service signs nothing after the stop.
+func TestAKeyServiceSignsTheHandOverRecordsAfterServingHasEnded(t *testing.T) {
+	standInKeyService(t)
+	for _, k := range []*keyServiceSigner{mustKeyServiceSigner(t, ksVersion1), mustP256Signer(t, ksP256One)} {
+		// bindLifetime, then the cancel that ends serving, as at a stop
+		life, end := context.WithCancel(context.Background())
+		k.bindLife(life)
+		end()
+		if _, err := k.sign([]byte("a signing the stop cut")); err == nil {
+			t.Fatalf("%s: a signing after the lifetime ended", k.algorithm())
+		}
+		g, log := stoppingUnder(t, k)
+		var said bytes.Buffer
+		handed, _ := g.handOverSessions(stopHolder, time.Now().Add(time.Minute), func() string { return stopStamp }, &said)
+		got := handedOverUnder(t, log.bytes(), newSigningKey(k).held())
+		if handed != 2 || len(got) != 2 || got["s-whole"].count != 2 {
+			t.Fatalf("%s: handed %d, the records %+v: %q", k.algorithm(), handed, got, said.String())
+		}
+		if alg := strings.Contains(string(log.bytes()), `"alg":"ES256"`); alg != (k.algorithm() == algES256) {
+			t.Fatalf("%s: the records' alg: %s", k.algorithm(), log.bytes())
+		}
+		if _, err := k.sign([]byte("after the records")); err == nil {
+			t.Fatalf("%s: the key service signs after the stop's records", k.algorithm())
+		}
+	}
+}
+
+// stalledSigner is a signer whose signings derive from a lifetime, as a
+// key service's do, and never answer before it ends.
+type stalledSigner struct {
+	signer
+	mu   sync.Mutex
+	life context.Context
+}
+
+func (s *stalledSigner) bindLife(ctx context.Context) {
+	s.mu.Lock()
+	s.life = ctx
+	s.mu.Unlock()
+}
+
+func (s *stalledSigner) sign([]byte) ([]byte, error) {
+	s.mu.Lock()
+	life := s.life
+	s.mu.Unlock()
+	<-life.Done()
+	return nil, life.Err()
+}
+
+// A record the signer refuses, or does not sign within the records' bound,
+// is not written: its session is left open, stderr names it and why, and
+// the stop ends at the bound.
+func TestARecordNotSignedIsNotWrittenAndItsSessionIsSaidToBeLeftOpen(t *testing.T) {
+	standIn := standInKeyService(t)
+	standIn.set(func(s *keyServiceStandIn) { s.signStatus = http.StatusForbidden })
+	g, log := stoppingUnder(t, mustKeyServiceSigner(t, ksVersion1))
+	var said bytes.Buffer
+	handed, _ := g.handOverSessions(stopHolder, time.Now().Add(time.Minute), func() string { return stopStamp }, &said)
+	for _, want := range []string{
+		"stop: session s-scoped is left open, to be sealed after the interruption: its hand-over record could not be signed: ",
+		"stop: session s-whole is left open, to be sealed after the interruption: its hand-over record could not be signed: ",
+		"stop: 0 sessions handed over by a hand-over record; 8 left open",
+	} {
+		if !strings.Contains(said.String(), want) {
+			t.Fatalf("a refused signing: handed %d, stderr does not say %q:\n%s", handed, want, said.String())
+		}
+	}
+	if handed != 0 || len(log.bytes()) != 0 {
+		t.Fatalf("a refused signing: handed %d: %s", handed, log.bytes())
+	}
+
+	g, log = stoppingUnder(t, &stalledSigner{signer: newSeedSigner(testSeed)})
+	said.Reset()
+	began := time.Now()
+	handed, _ = g.handOverSessions(stopHolder, time.Now().Add(200*time.Millisecond), func() string { return stopStamp }, &said)
+	if handed != 0 || len(log.bytes()) != 0 || time.Since(began) > 5*time.Second ||
+		!strings.Contains(said.String(), "stop: session s-whole is left open, to be sealed after the interruption: its hand-over record could not be signed: context deadline exceeded") {
+		t.Fatalf("a signing past the bound: handed %d in %s:\n%s", handed, time.Since(began), said.String())
 	}
 }

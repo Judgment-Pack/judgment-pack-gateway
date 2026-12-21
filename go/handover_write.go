@@ -146,9 +146,9 @@ func (l pgLog) within(d time.Duration) judgedAppendLog {
 // transaction as a seal's append judges it: a walk that does not end at the
 // key refuses, and so does a registry that seals one of the sessions or
 // names one in a hand-over record or a take-up line (errHandoverNamed). A
-// record not made or not acknowledged is left out, and its session left
-// open.
-func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, deadline time.Time) ([]string, error) {
+// record not signed or not acknowledged is left out, its session left
+// open and named to leave.
+func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
 	log, judged := w.log.(judgedAppendLog)
 	if !judged || w.read == nil {
 		return nil, errors.New("hand-over records are appended only to a registry several instances append to")
@@ -168,7 +168,12 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 	named := map[string]bool{}
 	for _, out := range outs {
 		record, err := sign(key, out)
-		if err != nil || (deliver != nil && !deliver(record)) {
+		if err != nil {
+			leave(out.sessionID, fmt.Errorf("its hand-over record could not be signed: %w", err))
+			continue
+		}
+		if deliver != nil && !deliver(record) {
+			leave(out.sessionID, errors.New("the receipt sink did not acknowledge its hand-over record"))
 			continue
 		}
 		records = append(records, record)
@@ -242,6 +247,18 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 	slices.SortFunc(outs, func(a, b handoverOut) int { return cmp.Compare(a.sessionID, b.sessionID) })
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
+	// the service's lifetime ended with serving (bindLifetime, then the
+	// cancel that ends serving): a key service that signs seals is given a
+	// lifetime of its own for the records, which ends at their bound and
+	// once they are written, so it signs them and nothing outlives the stop
+	if len(outs) > 0 {
+		if b, ok := g.registry.signing.key().signer.(lifeBinder); ok {
+			b.bindLife(ctx)
+		}
+	}
+	leave := func(sessionID string, why error) {
+		fmt.Fprintf(said, "stop: session %s is left open, to be sealed after the interruption: %v\n", sessionID, why)
+	}
 	var deliver func(*vObject) bool
 	if g.forwarder != nil && g.forwarder.seals {
 		forwarder := g.forwarder
@@ -256,7 +273,7 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 		return handoverRecord(key, out, holder, stamp())
 	}
 	for start := 0; start < len(outs) && time.Now().Before(deadline); start += handoverBatch {
-		ids, err := g.registry.appendHandovers(outs[start:min(start+handoverBatch, len(outs))], sign, deliver, deadline)
+		ids, err := g.registry.appendHandovers(outs[start:min(start+handoverBatch, len(outs))], sign, deliver, leave, deadline)
 		handed += len(ids)
 		if err != nil {
 			fmt.Fprintf(said, "stop: the hand-over records could not be appended, and the sessions not yet handed over are left open: %v\n", err)
