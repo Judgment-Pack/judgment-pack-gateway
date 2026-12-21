@@ -448,7 +448,10 @@ exiting seals nothing, and a client that wants a verdict seals first. What the s
   session (`409`, `session_held_elsewhere`) or a process that stopped left it open (`400`,
   `session_left_open`), the server draws a new generated session for the MCP session and sends the
   call once more. Both refusals come before the source runs, so nothing ran or was minted in the
-  first session. The result names the new session in `session` and the refused one in
+  first session. The signer counts the two sends as two requests against the request limits. A
+  delegated call's budget is counted once, with one exception: where two first calls of one MCP
+  session reach two instances at the same moment, the one refused after its label was recorded
+  has had its call counted, and the resend counts a second; the source still runs once. The result names the new session in `session` and the refused one in
   `resentFrom`; a client that verifies a run by session joins the two, since `resentFrom` names the
   split and does not join them. A second refusal is relayed, not resent. Never resent: a call that
   names its session in `_meta`, `engine.seal`, any other code, an answer that did not arrive, and a
