@@ -2301,7 +2301,28 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 	underTheOption := []string{
 		"ordinary-seals-only-interruption-seal", "ordinary-seals-only-interruption-seal-forged",
 		"ordinary-seals-only-interruption-seal-twice", "ordinary-seals-only-valid-sealed",
+		"ordinary-seals-only-handover-taken-up",
 	}
+	// The hand-over vectors (SPEC.md §3h): those whose answer holds a
+	// handed-over observation, and the others, which state none. The one
+	// under the option states [] and the finding.
+	handoverObserving := []string{
+		"handover-after-rotation", "handover-not-taken-up-before-a-record", "handover-order-after-the-seal",
+		"handover-record-carriage-return", "handover-record-respelled-copy", "handover-sealed-after-interruption",
+		"handover-taken-up", "handover-taken-up-twice", "handover-taker-signed-nothing",
+		"handover-takeup-by-a-retired-key", "handover-takeup-names-another-key", "p256-handover-taken-up",
+		"v3-admission-handover-two-instances",
+	}
+	handoverStating := append(slices.Clone(handoverObserving),
+		"ordinary-seals-only-handover-taken-up",
+		"handover-head-mismatch", "handover-not-taken-up", "handover-order-count-below",
+		"handover-order-holder", "handover-record-forged", "handover-record-member-more",
+		"handover-rollback", "handover-scope-mismatch", "handover-session-missing",
+		"handover-taken-twice", "handover-takeup-forged", "handover-takeup-member-more",
+		"handover-takeup-of-an-earlier-record", "handover-takeup-respelled", "handover-takeup-under-the-record-prefix",
+		"p256-handover-scope-unnamed", "p256-handover-takeup-alg-stripped", "takeup-mismatch",
+		"takeup-without-handover",
+	)
 	// The payload-retention vectors (SPEC.md §1.3a): those that state
 	// observations, those that state one at least, and those that supply
 	// bytes.
@@ -2465,14 +2486,15 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		exact func(name string) string
 	}{
 		{"faithful", nil, nil},
-		{"no-observations", append(withContinuation("observations-interruption-seal", "ordinary-seals-only-interruption-seal-forged"), retentionObserving...), nil},
-		{"ignore-option", []string{"ordinary-seals-only-interruption-seal", "ordinary-seals-only-interruption-seal-twice"}, nil},
+		{"no-observations", slices.Concat(withContinuation("observations-interruption-seal", "ordinary-seals-only-interruption-seal-forged"), retentionObserving, handoverObserving), nil},
+		{"ignore-option", []string{"ordinary-seals-only-interruption-seal", "ordinary-seals-only-interruption-seal-twice", "ordinary-seals-only-handover-taken-up"}, nil},
 		{"older", append(withContinuation(
 			"observations-interruption-seal", "ordinary-seals-only-interruption-seal",
 			"ordinary-seals-only-interruption-seal-forged", "ordinary-seals-only-interruption-seal-twice",
-		), retentionObserving...), nil},
-		{"observations-twice", append(withContinuation("observations-interruption-seal", "ordinary-seals-only-interruption-seal-forged"), retentionObserving...), nil},
-		{"observations-malformed", append(slices.Clone(stating), retentionStating...), nil},
+			"ordinary-seals-only-handover-taken-up",
+		), slices.Concat(retentionObserving, handoverObserving)...), nil},
+		{"observations-twice", slices.Concat(withContinuation("observations-interruption-seal", "ordinary-seals-only-interruption-seal-forged"), retentionObserving, handoverObserving), nil},
+		{"observations-malformed", slices.Concat(stating, retentionStating, handoverStating), nil},
 		{"rejects-option", underTheOption, refusal},
 		{"rejects-artifacts", supplying, refusalOfArtifacts},
 		{"rejects-scope", cutting, refusalOfScope},
@@ -2488,8 +2510,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 361 {
-				t.Fatalf("%d store vectors read, want 361", count)
+			if count != 394 {
+				t.Fatalf("%d store vectors read, want 394", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2672,7 +2694,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{361, 97, 358, 3, 25, 82, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{394, 108, 391, 3, 31, 95, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {
