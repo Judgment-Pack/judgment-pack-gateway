@@ -819,6 +819,9 @@ type serveStop struct {
 	// their default, so that a second one ends the process at once.
 	retryAfter int
 	restore    func()
+	// mark, where it is not nil, writes the instance's stopping mark at the
+	// stop signal, before the drain (storage.handOver, ADR-0084 decision 3)
+	mark func()
 	// listener is bound already (runOnKind), or nil: the service binds
 	// listen.
 	listener net.Listener
@@ -1061,6 +1064,9 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	// the lease records whether the instance reads sessions by label: the
 	// instances on one database read them one way (admitBeside, ADR-0051)
 	kind.instance.labels = versionAtLeast(cfg.version, labelsVersion)
+	// storage.handOver: answered session_handing_over where the holder's row
+	// is marked (ADR-0084, decision 4)
+	kind.handOver = cfg.storage.handOver
 	// and the version of the key history it answers: the instances on one
 	// database answer one (admitBeside, ADR-0062); a read of the carried
 	// history that fails fails the start

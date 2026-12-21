@@ -241,6 +241,10 @@ func (p *pgPool) close() {
 // Views of one kind share its connections.
 type pgKind struct {
 	pool *pgPool
+	// handOver is storage.handOver (ADR-0084, decision 3): a session whose
+	// holder's row is live and marked as stopping is answered
+	// seriesHandingOver rather than seriesHeldElsewhere
+	handOver bool
 	// row is the view's scope as its rows hold it and as its transactions
 	// set it (pgRowScope)
 	row       string

@@ -37,6 +37,7 @@ package main
 // is then sealed in the registry, never continued, and its store verifies.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -85,8 +86,23 @@ const (
 // stopping and its sessions are being handed over, so the call is answered
 // 503 with Retry-After and sent again in the same session (ADR-0084
 // decision 4). The MCP front relays it and does not resend on it. The signer
-// does not send it yet.
+// sends it from engine version 66, with storage.handOver on.
 const sessionHandingOverCode = "session_handing_over"
+
+// refusalHandingOver is a read's and a seal's, with storage.handOver on,
+// into a session another instance holds whose row of the start lease is
+// live and marked as stopping, within the mark's bound. It names no
+// instance and promises nothing of the session once that instance has
+// stopped.
+const refusalHandingOver = "session %s is held by another gateway instance serving this database, which is stopping and handing its sessions over; nothing was admitted, so send the call again in the same session after Retry-After"
+
+// sessionHandingOver is refusalHandingOver: answered 503 with Retry-After,
+// the lease's renewal interval in whole seconds, before the source runs and
+// before anything is written (ADR-0084, decision 4).
+type sessionHandingOver struct {
+	error
+	retryAfter int
+}
 
 // leftOpen reports whether text is refusalLeftOpen for some session: its
 // fixed words before and after the session id, which is a session id's
@@ -176,6 +192,8 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 		return badRequest{fmt.Errorf(refusalOtherScope, sessionID)}
 	case claim == seriesHeldElsewhere:
 		return sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), holder}
+	case claim == seriesHandingOver:
+		return sessionHandingOver{fmt.Errorf(refusalHandingOver, sessionID), cmp.Or(g.handOverRetryAfter, retryAfterOf(pgStartLeaseRenewal))}
 	case claim == seriesLeftOpen:
 		return badRequest{fmt.Errorf(refusalLeftOpen, sessionID)}
 	}

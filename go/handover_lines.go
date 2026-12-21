@@ -12,8 +12,10 @@ import (
 // memory kept by a signed registry line, and the instance that takes it up
 // names that line by digest in a signed line of its own. Both are signed by
 // the key that signs seals, each under a prefix of its own, so neither is
-// ever a seal, a rotation statement or the other. No gateway writes either
-// line yet; both verifiers and the corpus read them.
+// ever a seal, a rotation statement or the other. A gateway with
+// storage.handOver writes the hand-over record at a clean stop
+// (handover_write.go); no gateway writes a take-up line yet. Both verifiers
+// and the corpus read both.
 const (
 	handoverKind          = "session-handover"
 	takeupKind            = "session-takeup"

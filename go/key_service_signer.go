@@ -126,10 +126,15 @@ type keyServiceSigner struct {
 	// fault guards life, the context every signing derives from (the
 	// service's lifetime once bound, so a stop cancels a signing that
 	// waits), and the latch: the failure of the last signing, repeated at
-	// once until latchedUntil.
+	// once until latchedUntil. A latch is of the lifetime it was set in
+	// (generation): a signing in the lifetime bound after it, the stop's
+	// hand-over records' (handover_write.go), is not answered by a failure
+	// the end of the one before caused.
 	fault        sync.Mutex
 	life         context.Context
+	generation   uint64
 	latched      error
+	latchedIn    uint64
 	latchedUntil time.Time
 }
 
@@ -139,6 +144,7 @@ func (k *keyServiceSigner) bindLife(ctx context.Context) {
 	k.fault.Lock()
 	defer k.fault.Unlock()
 	k.life = ctx
+	k.generation++
 }
 
 // lifeBinder is a signer whose signings derive from a lifetime.
@@ -307,7 +313,10 @@ func (k *keyServiceSigner) algorithm() string { return k.alg }
 // is turned into low-S r||s (ADR-0053 §5).
 func (k *keyServiceSigner) sign(message []byte) ([]byte, error) {
 	k.fault.Lock()
-	life, latched, until := k.life, k.latched, k.latchedUntil
+	life, generation, latched, until := k.life, k.generation, k.latched, k.latchedUntil
+	if k.latchedIn != generation {
+		latched = nil
+	}
 	k.fault.Unlock()
 	if latched != nil && k.now().Before(until) {
 		return nil, latched
@@ -318,7 +327,7 @@ func (k *keyServiceSigner) sign(message []byte) ([]byte, error) {
 	signature, err := k.ask(life, message)
 	k.fault.Lock()
 	if err != nil {
-		k.latched, k.latchedUntil = err, k.now().Add(keyServiceLatch)
+		k.latched, k.latchedIn, k.latchedUntil = err, generation, k.now().Add(keyServiceLatch)
 	} else {
 		k.latched = nil
 	}

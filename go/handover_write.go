@@ -1,0 +1,320 @@
+package main
+
+// The hand-over at a clean stop (ADR-0084, decision 3; SPEC.md §3h), with
+// storage.handOver on, on the PostgreSQL kind in the several-instances mode:
+//
+//   - at its first stop signal, before it drains, the instance marks its own
+//     row of the start lease as stopping (markAtStop): the database's now and
+//     its stop bound, drainSeconds plus twice operationSeconds. Another
+//     instance with the member on answers a call into one of its sessions
+//     503 session_handing_over while the row is live and the mark counts
+//     (pgSeriesHolder). The instance never clears its mark; a take of the
+//     row writes it NULL. Where it cannot be written, the stop goes on
+//     without it;
+//   - once serving has ended -- the drain, the acquisitions in flight and
+//     every request -- and before the lease is released, while its renewal
+//     still runs (afterServing), it writes one signed hand-over record for
+//     each session it holds in memory that is open, holds a receipt, has no
+//     acquisition in flight, no receipt whose write failed, no seal held for
+//     the sink and no receipt the sink has not acknowledged
+//     (handoverEligible). With receiptSink.seals each record is delivered to
+//     the sink first, as the "3" envelope of kind session-handover, and
+//     appended only once acknowledged. The records are appended in batches,
+//     each one append under the registry's lock, fenced on the instance's
+//     row, all within operationSeconds. A session chosen is marked handedOver
+//     before its record is signed: from then the instance neither mints into
+//     it nor seals it.
+//
+// A crash, a second signal, a lost lease, a sink that has not acknowledged, a
+// call still in flight: no record, and the session is left open and sealed
+// after the interruption (SPEC.md §3c), as before. No instance takes a
+// record up yet: a session handed over is sealed after the interruption by
+// gateway seal-open or a start with sealOpenAtStart, as one left open is.
+
+import (
+	"cmp"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"time"
+)
+
+// handoverBatch is how many records one append carries.
+const handoverBatch = 64
+
+// sinkKindHandover is the "3" envelope's kind of a hand-over record, whose
+// member handover is the record (ADR-0084, decision 3).
+const sinkKindHandover = handoverKind
+
+// errHandoverNamed refuses an append of hand-over records where the
+// registry already seals one of the sessions, or names one in a hand-over
+// record or a take-up line: nothing is appended.
+var errHandoverNamed = errors.New("the registry seals or hands over a session of the batch already; no hand-over record was appended")
+
+// handoverOut is a session chosen for a hand-over record, as this process
+// holds it in memory: its count, the signature of its last receipt, and its
+// scope identifier and salt ("" for none).
+type handoverOut struct {
+	sessionID string
+	count     int64
+	head      string
+	scope     string
+	salt      string
+}
+
+// handoverEligible is whether a session this process holds is handed over
+// at its stop (ADR-0084, decision 3), under the gateway's lock: open, neither
+// sealed nor held for a seal nor chosen already; holding a receipt; with no
+// acquisition in flight and no receipt whose write failed; and with every
+// receipt acknowledged by the receipt sink, where one is named. A session of
+// a scope identifier carries its salt, and the head is a signature's form.
+func handoverEligible(state *sessionState) bool {
+	return !state.sealed && !state.handedOver && state.forwardedSeal == nil &&
+		state.index >= 1 && state.index <= maxSafeInteger &&
+		state.inFlight == 0 && !state.stampFailed &&
+		!state.forward.unacknowledged() &&
+		isLowerHexOfLen(state.prev, 128) &&
+		(state.scope == "" || isScopeSalt(state.scopeSalt))
+}
+
+// handedOverRefusal is the refusal of a mint into, or a seal of, a session
+// this process chose for a hand-over record, under the gateway's lock; nil
+// for any other. The instance is stopping by then, so it is the stop's.
+func (g *gatewayService) handedOverRefusal(state *sessionState) error {
+	if !state.handedOver {
+		return nil
+	}
+	if g.stopping != nil {
+		return unavailable{*g.stopping}
+	}
+	return badRequest{errors.New("the session was handed over at this instance's stop, which neither mints into it nor seals it")}
+}
+
+// handoverRecord is out's hand-over record (SPEC.md §3h), released by the
+// instance holder at releasedAt and signed by key, the key that signs seals:
+// exactly its members, alg where the key is a P-256 key, scopeDigest where
+// the session is of a scope identifier, the signature over the record's own
+// prefix. What no verifier would load is not made.
+func handoverRecord(key *signingKey, out handoverOut, holder, releasedAt string) (*vObject, error) {
+	if requireSession(out.sessionID) != nil || out.count < 1 || out.count > maxSafeInteger ||
+		!isLowerHexOfLen(out.head, 128) || holder == "" || !witnessTimeForm.MatchString(releasedAt) ||
+		(out.scope == "" && out.salt != "") || (out.scope != "" && (!isScopeIdentifier(out.scope) || !isScopeSalt(out.salt))) {
+		return nil, errors.New("a hand-over record names a session, counts from 1 to 2^53-1 receipts, names the last one's signature in lowercase hexadecimal, its instance and a time YYYY-MM-DDThh:mm:ssZ, and a scope identifier with its salt, or none")
+	}
+	record := newObject()
+	record.set("count", vInt(out.count))
+	record.set("handoverVersion", vString("1"))
+	record.set("headSignature", vString(out.head))
+	record.set("holderDigest", vString(handoverHolderDigest(holder, out.sessionID)))
+	record.set("keyId", vString(key.keyID))
+	record.set("kind", vString(handoverKind))
+	record.set("releasedAt", vString(releasedAt))
+	if out.scope != "" {
+		record.set("scopeDigest", vString(saltedScopeDigest(out.sessionID, out.scope, out.salt)))
+	}
+	record.set("sessionId", vString(out.sessionID))
+	setAlg(record, "alg", key.alg)
+	signature, err := key.signVerified(signedOver(handoverContext, record))
+	if err != nil {
+		return nil, err
+	}
+	record.set("signature", vString(hex.EncodeToString(signature)))
+	return record, nil
+}
+
+// boundedLog is a judged log whose append can be bounded to the time left
+// of the stop's records (pgLog.within).
+type boundedLog interface {
+	within(d time.Duration) judgedAppendLog
+}
+
+// within is the log on a view of the kind whose operations are bounded by d.
+func (l pgLog) within(d time.Duration) judgedAppendLog {
+	view := *l.k
+	view.operation = d
+	return pgLog{k: &view, name: l.name}
+}
+
+// appendHandovers appends the hand-over records of outs, each signed by
+// sign under the key that signs seals and, where deliver is not nil,
+// delivered to the sink and acknowledged first, in one append under the
+// registry's lock (judgedAppendLog) by deadline. It answers the sessions
+// whose records it appended. The registry is judged in the append's
+// transaction as a seal's append judges it: a walk that does not end at the
+// key refuses, and so does a registry that seals one of the sessions or
+// names one in a hand-over record or a take-up line (errHandoverNamed). A
+// record not signed or not acknowledged is left out, its session left
+// open and named to leave.
+func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
+	log, judged := w.log.(judgedAppendLog)
+	if !judged || w.read == nil {
+		return nil, errors.New("hand-over records are appended only to a registry several instances append to")
+	}
+	if bounded, ok := w.log.(boundedLog); ok {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, errors.New("the stop's bound for the hand-over records has passed")
+		}
+		log = bounded.within(left)
+	}
+	w.switching.Lock()
+	defer w.switching.Unlock()
+	key := w.signing.key()
+	var records []*vObject
+	var ids []string
+	named := map[string]bool{}
+	for _, out := range outs {
+		record, err := sign(key, out)
+		if err != nil {
+			leave(out.sessionID, fmt.Errorf("its hand-over record could not be signed: %w", err))
+			continue
+		}
+		if deliver != nil && !deliver(record) {
+			leave(out.sessionID, errors.New("the receipt sink did not acknowledge its hand-over record"))
+			continue
+		}
+		records = append(records, record)
+		ids = append(ids, out.sessionID)
+		named[out.sessionID] = true
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+	w.read.mu.Lock()
+	defer w.read.mu.Unlock()
+	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
+		taken, more, err := w.read.judgeBy(read, key.held(), func(walk *registryWalk) bool {
+			for id := range named {
+				if _, sealed := walk.seals[id]; sealed {
+					return true
+				}
+			}
+			for _, h := range walk.handovers {
+				if named[h.sessionID] {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			return nil, err
+		}
+		if taken {
+			return nil, errHandoverNamed
+		}
+		// what is read ends where the log does, after the cursor, which ends
+		// a line (registryRead); a last line not ended is ended first
+		var data []byte
+		if len(more) > 0 && more[len(more)-1] != '\n' {
+			data = append(data, '\n')
+		}
+		for _, record := range records {
+			data = append(append(data, canon(record)...), '\n')
+		}
+		return data, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// handOverSessions writes the hand-over records of a clean stop (ADR-0084,
+// decision 3) for the sessions this process holds, as holder, stamping
+// each record by stamp, by deadline, and says on said how many it handed
+// over and how many it left open. It chooses the sessions under the
+// gateway's lock and marks each one chosen handedOver there, before its
+// record is made, so none is minted into or sealed after it, and none is
+// chosen twice.
+func (g *gatewayService) handOverSessions(holder string, deadline time.Time, stamp func() string, said io.Writer) (handed, open int) {
+	g.mu.Lock()
+	var outs []handoverOut
+	for id, state := range g.sessions {
+		if state.sealed || state.handedOver {
+			continue
+		}
+		open++
+		if !handoverEligible(state) {
+			continue
+		}
+		state.handedOver = true
+		outs = append(outs, handoverOut{sessionID: id, count: state.index, head: state.prev, scope: state.scope, salt: state.scopeSalt})
+	}
+	g.mu.Unlock()
+	slices.SortFunc(outs, func(a, b handoverOut) int { return cmp.Compare(a.sessionID, b.sessionID) })
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	// the service's lifetime ended with serving (bindLifetime, then the
+	// cancel that ends serving): a key service that signs seals is given a
+	// lifetime of its own for the records, which ends at their bound and
+	// once they are written, so it signs them and nothing outlives the stop
+	if len(outs) > 0 {
+		if b, ok := g.registry.signing.key().signer.(lifeBinder); ok {
+			b.bindLife(ctx)
+		}
+	}
+	leave := func(sessionID string, why error) {
+		fmt.Fprintf(said, "stop: session %s is left open, to be sealed after the interruption: %v\n", sessionID, why)
+	}
+	var deliver func(*vObject) bool
+	if g.forwarder != nil && g.forwarder.seals {
+		forwarder := g.forwarder
+		deliver = func(record *vObject) bool {
+			body, digest := sinkDeliveryV3Envelope(sinkKindHandover, canon(record), func(o *vObject) {
+				o.set("handover", record)
+			})
+			return forwarder.deliverOne(ctx, heldReceipt{index: sealIndex, body: body, digest: digest})
+		}
+	}
+	sign := func(key *signingKey, out handoverOut) (*vObject, error) {
+		return handoverRecord(key, out, holder, stamp())
+	}
+	for start := 0; start < len(outs) && time.Now().Before(deadline); start += handoverBatch {
+		ids, err := g.registry.appendHandovers(outs[start:min(start+handoverBatch, len(outs))], sign, deliver, leave, deadline)
+		handed += len(ids)
+		if err != nil {
+			fmt.Fprintf(said, "stop: the hand-over records could not be appended, and the sessions not yet handed over are left open: %v\n", err)
+			break
+		}
+	}
+	fmt.Fprintf(said, "stop: %d sessions handed over by a hand-over record; %d left open, to be sealed after the interruption\n", handed, open-handed)
+	return handed, open
+}
+
+// markAtStop writes this instance's stopping mark at its first stop signal,
+// before it drains (ADR-0084, decision 3), with the stop bound seconds, and
+// says what came of it. A mark not written stops nothing.
+func (s *kindStart) markAtStop(seconds int64, said io.Writer) {
+	marked, err := s.lease.markStopping(seconds)
+	switch {
+	case err != nil:
+		fmt.Fprintf(said, "stop: the stopping mark could not be written, and the stop goes on without it; other instances answer this instance's sessions 409 meanwhile: %v\n", err)
+	case !marked:
+		fmt.Fprintln(said, "stop: the stopping mark was not written: this instance's row of the start lease has run out or is marked already")
+	default:
+		fmt.Fprintf(said, "stop: this instance's row of the start lease is marked as stopping, for at most %d seconds; other instances answer its sessions 503 session_handing_over meanwhile\n", seconds)
+	}
+}
+
+// afterServing is what a clean stop does once serving has ended and before
+// the lease is released (runOnKind, then stop): with storage.handOver on
+// (on), after a stop that served to its end (code 0) and began at the stop
+// signal (stopped ended), and while the lease's renewal still runs -- one
+// that ended reported a loss of the lease -- it writes the hand-over records
+// within operation. Otherwise it writes nothing, and every session held open
+// is left open, as before.
+func (s *kindStart) afterServing(on bool, code int, stopped context.Context, operation time.Duration, said io.Writer) {
+	if !on || code != 0 || stopped.Err() == nil || s.service == nil {
+		return
+	}
+	select {
+	case <-s.renewed:
+		fmt.Fprintln(said, "stop: no hand-over record is written: the start lease's renewal has ended; the sessions held open are left open, to be sealed after the interruption")
+		return
+	default:
+	}
+	s.service.handOverSessions(s.kind.instanceName(), time.Now().Add(operation), nowStamp, said)
+}

@@ -42,6 +42,13 @@ package main
 // (SPEC.md §3c; ADR-0035, the third step; seal_open_pg.go) by the next start
 // where sealOpenAtStart is set, once it holds the lease and before it
 // serves, or by gateway seal-open --config while no instance serves.
+//
+//   - with storage.handOver (engineVersion 66, ADR-0084, decision 3), the
+//     instance marks its row of the start lease as stopping at the stop
+//     signal, and once serving has ended, before the release, writes a
+//     signed hand-over record for each session it may hand over
+//     (handover_write.go). No instance takes a record up yet: a session
+//     handed over is sealed after the interruption as one left open is.
 
 import (
 	"context"
@@ -201,10 +208,24 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 			return 1
 		}
 	}
-	return serveUntilStopped(started.service, cfg, delegation, started.keep, serveStop{
+	// with storage.handOver (ADR-0084, decision 3): the mark at the stop
+	// signal, with the stop's bound, and the answer session_handing_over
+	// with the renewal interval as its Retry-After
+	var mark func()
+	if cfg.storage.handOver {
+		bound := int64((cfg.storage.drain + 2*cfg.storage.operation) / time.Second)
+		mark = func() { started.markAtStop(bound, r.said) }
+		started.service.handOverRetryAfter = retryAfterOf(r.every)
+	}
+	code := serveUntilStopped(started.service, cfg, delegation, started.keep, serveStop{
 		stopped: r.stopped, restore: r.restore, drain: cfg.storage.operation, hold: cfg.storage.drain,
 		retryAfter: retryAfterOf(r.every), listener: listener, frontListener: frontListener, said: r.said,
+		mark: mark,
 	})
+	// the hand-over records, once serving has ended and before the lease
+	// is released (the deferred stop)
+	started.afterServing(cfg.storage.handOver, code, r.stopped, cfg.storage.operation, r.said)
+	return code
 }
 
 // wsaAddrInUse is Windows' WSAEADDRINUSE, the error of a bind to an address
@@ -483,6 +504,10 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	}
 	if s.restore != nil {
 		s.restore()
+	}
+	// the stopping mark, before the drain (ADR-0084, decision 3)
+	if s.mark != nil {
+		s.mark()
 	}
 	if s.hold > 0 && !g.drainSessions(s) {
 		return

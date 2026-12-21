@@ -884,6 +884,9 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 		stored, signature, err := g.store.stampHolding(core, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited})
 		if err != nil {
+			// the receipt may be in the store past this process's count: no
+			// hand-over record for the session (sessionState.stampFailed)
+			state.stampFailed = true
 			return nil, err
 		}
 		if g.forwarder != nil && g.forwarder.v3 {
@@ -1051,6 +1054,9 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 	}
 	if state.sealed {
 		return actRefusal{"session", "session is sealed: " + sessionID}
+	}
+	if refused := g.handedOverRefusal(state); refused != nil {
+		return refused
 	}
 	// a session holds the receipts of one scope identifier, or of none, and
 	// an action is of its session's scope (ADR-0036, ADR-0054)

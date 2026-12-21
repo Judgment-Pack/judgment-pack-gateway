@@ -1028,6 +1028,22 @@ under which such a session is a finding. On the PostgreSQL kind the run-time log
 and insert receipts and registry lines, so taking a receipt or a seal line away takes the owner
 role (or a database superuser), not the gateway's own login.
 
+**A hand-over record says a stopping instance released a session; the stopping mark changes an
+answer, nothing more.** With `storage.handOver` (engine version 66, ADR-0084), an instance that
+stops cleanly signs, with the key that signs seals, one hand-over record (SPEC.md §3h) for each
+session it holds open, and only where the session holds a receipt, has nothing in flight, holds
+no seal for the sink, has every receipt acknowledged by the receipt sink, and the instance's start
+lease is still renewed and holds at the append's fence. The record names the session's count and
+last signature; it seals nothing, and no instance takes a record up yet, so the session is sealed
+after the interruption as before and the paragraph above still applies. The stopping mark is two
+columns of the instance's row of `gateway.start_lease`, written by the database's clock. The
+run-time login holds UPDATE on that table, so any holder of it, or the owner role, can mark any
+live row: the only effect is that the row's sessions are answered `503` `session_handing_over`
+instead of `409` `session_held_elsewhere` by instances with the member on, until
+`stopping_since` plus at most 1,800 seconds plus 30 by the database's clock, or until the row
+expires or is taken, which clears the mark. A mark dated ahead of the database's now does not
+count. Both answers admit nothing.
+
 **Not in scope for this reference:** availability or HA, authenticated transport, access control
 beyond a checkpoint witness's registrations, named operators and a platform's `writeRequesters`, multi-tenancy, key rotation or custody, rate limiting
 beyond a witness's bounds on its submitters, and resistance to a local attacker who can
