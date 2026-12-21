@@ -163,9 +163,10 @@ func TestAPostgresSessionHandedOverIsTakenUpContinuedAndSealedAndVerifies(t *tes
 	}
 }
 
-// Two instances take up one record at once: one take-up line is written,
-// one instance goes on in the session, and the other runs no source and
-// signs nothing.
+// Two instances take up one record at once, each past steps 1 to 5 before
+// either appends its take-up line: one take-up line is written, one
+// instance goes on in the session, and the other's append finds that line,
+// so it is answered 409, runs no source and signs nothing.
 func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -182,6 +183,20 @@ func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 		servers, starts = append(servers, server), append(starts, s)
 		t.Cleanup(func() { server.Close(); s.stop(&bytes.Buffer{}) })
 	}
+	// each take-up waits at its append until both have come to it
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	both := make(chan struct{})
+	go func() { arrived.Wait(); close(both) }()
+	takeupBeforeAppend = func() {
+		arrived.Done()
+		select {
+		case <-both:
+		case <-time.After(time.Minute):
+			t.Error("the other take-up did not come to its append")
+		}
+	}
+	t.Cleanup(func() { takeupBeforeAppend = nil })
 	codes := make([]int, 2)
 	answers := make([]map[string]any, 2)
 	var wg sync.WaitGroup
@@ -193,11 +208,10 @@ func TestTwoPostgresInstancesTakingUpOneRecordWriteOneTakeUpLine(t *testing.T) {
 	wg.Wait()
 	won := 0
 	for i := range 2 {
-		switch {
-		case codes[i] == http.StatusOK:
+		switch codes[i] {
+		case http.StatusOK:
 			won++
-		case codes[i] == http.StatusConflict:
-		case codes[i] == http.StatusBadRequest && leftOpen(fmt.Sprint(answers[i]["error"])):
+		case http.StatusConflict:
 		default:
 			t.Fatalf("an instance answered %d %v", codes[i], answers[i])
 		}

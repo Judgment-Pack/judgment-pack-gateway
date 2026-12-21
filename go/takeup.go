@@ -406,6 +406,10 @@ func takeupLine(key *signingKey, record handoverLine, sessionID, holder, takenUp
 // takeupStamp is the take-up line's takenUpAt: now, which a test fixes.
 var takeupStamp = nowStamp
 
+// takeupBeforeAppend, where a test sets it, runs once steps 1 to 5 have
+// held and before the take-up line's append (step 6).
+var takeupBeforeAppend func()
+
 // appendTakeup is step 6: the take-up line that line makes, appended in one
 // append under the registry's lock (judgedAppendLog), which reads what was
 // appended since step 2 and holds steps 2 and 3 again in its own
@@ -604,6 +608,9 @@ func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) 
 		return nil, refuse(5, why)
 	}
 	// 6. the take-up line, before anything else is written
+	if takeupBeforeAppend != nil {
+		takeupBeforeAppend()
+	}
 	if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
 		return takeupLine(key, record, sessionID, me, takeupStamp())
 	}); err != nil {
