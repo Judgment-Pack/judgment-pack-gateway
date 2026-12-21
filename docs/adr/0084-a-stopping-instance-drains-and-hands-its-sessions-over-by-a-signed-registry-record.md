@@ -52,6 +52,13 @@ The three parts are decided. What was weighed inside them:
   the taker compares with the series' latest holder (chosen, decision 4).
 - **The front.** Resend for every refused call; resend only for the two session refusals on the
   front's own session (chosen, decision 7).
+- **A call into a session whose holder is stopping** (decided 2026-12-21, decision 4). Rejected:
+  `409` as today, since the front would resend and split a run seconds before its hand-over.
+  Rejected: a front that waits one renewal interval and tries the same session again, since it adds
+  that wait to every `409`, the misrouted ones included.
+- **What `--ordinary-seals-only` makes of a handed-over session** (decided 2026-12-21, decision 2).
+  Rejected: the observation only, since a hand-over's count rests on the registry's protection,
+  which one who can delete its lines defeats.
 
 ## Decision outcome
 
@@ -71,6 +78,9 @@ each pull request takes the next free number when it lands). The drain is enable
 `storage.drainSeconds` (decision 6). The hand-over is enabled by `storage.handOver`, a boolean,
 false by default, refused outside the several-instances mode. The front's resend (decision 7)
 applies from its version on. Below those versions, or without the members, nothing changes.
+
+The hand-over also needs the next schema version of this kind, for the stopping mark (decision 3).
+The migrations on main end at 0014, so that is schema version 15.
 
 ### 2. The hand-over record (A)
 
@@ -141,7 +151,8 @@ order, the loadable hand-over records are held to the store:
   after the session's first loaded seal → `handover-order`.
 
 Where none holds, the report carries the observation `handed-over` on the receipt at `count − 1`.
-Under `--ordinary-seals-only` the observation is a finding (open decision 2). A verifier written
+Under `--ordinary-seals-only` it is instead the finding `handed-over`, `{sessionId, status}`, as
+`sealed-after-interruption` is under that flag (decided 2026-12-21). A verifier written
 before this reads the line as a seal that loads nothing: it reports nothing of it and verifies the
 session as before. That is the path the store continuation took (§3d, "Older verifiers"). New
 store vectors go under `corpus/stores/`, beside the `interruption-seal-*` ones: a whole hand-over,
@@ -152,10 +163,20 @@ each finding, a forged line, a member more, after a rotation, under a P-256 key,
 (the seal versions, §3c's seal, the rotation statements, the store continuation, the key history)
 is this repository's SPEC.md alone (docs/adr/README.md: the specification repository takes
 cross-implementation proposals). The change is a normative SPEC.md change under CONTRIBUTING.md,
-"Changing SPEC.md": a new section beside §3c, §4 steps 2 to 4, §3c's first paragraph, and §6's
-`/acquire` row.
+"Changing SPEC.md": a new section beside §3c, §4 steps 2 to 4, §3c's first paragraph, §6's
+`/acquire` and `/seal` rows, and the code `session_handing_over`.
 
 ### 3. When a record is written, and when it is not (B)
+
+**The stopping mark.** At the first stop signal, before it drains, an instance with
+`storage.handOver` on marks its own row of `gateway.start_lease` as stopping. That is one column of
+schema version 15, `stopping boolean NOT NULL DEFAULT false`, added as migrations 9 and 12 added
+`labels` and `key_history` to the row (`docs/postgresql-store.md:318-322`, `1405-1407`). The
+run-time login already holds UPDATE on the table (`docs/postgresql-store.md:819`), and the write is
+fenced as every write of the instance is. The mark is never cleared, since a stopping instance does
+not serve again. Where it cannot be written, the stop goes on without it, and other instances
+answer `409` as before. The mark permits nothing: a take-up still waits for the row to end
+(decision 4, step 1). It only changes what another instance answers meanwhile (decision 4).
 
 **A clean stop.** After the drain (decision 6) and the stop's wait for acquisitions in flight
 (`go/handover.go:466-488`), once every request has ended and before the lease is released, the
@@ -172,12 +193,15 @@ envelope of kind `"session-handover"` (the path of the key admission, SPEC.md §
 only once the sink acknowledges it. The records are appended in batches, each batch one append
 transaction under the registry's lock, fenced on the instance's row. All of it must finish within
 `storage.operationSeconds`. Once a session's record is appended, the instance neither mints into
-the session nor seals it: a mark beside `sealed`, under the same lock. A session not written within
+the session nor seals it: a flag in memory beside `sealed`, under the same lock. A session not written within
 the bound is left open, and stderr names how many were handed over and how many left open.
 
 **A crash, or a second stop signal.** No record is written. The session is left open and sealed
 after the interruption by `gateway seal-open` or by a start with `sealOpenAtStart`
-(`go/seal_open_pg.go:9-25`). `sealed-after-interruption` stays the answer.
+(`go/seal_open_pg.go:9-25`). `sealed-after-interruption` stays the answer. A holder that crashes
+after its mark leaves its row live and marked until the row expires, within 45 seconds of its last
+renewal. Until then its sessions are answered `503` `session_handing_over`, and after that they
+take this path: `400` `session_left_open`.
 
 **A holder that is alive but cut off from the database.** It cannot renew. Its row expires within
 45 seconds of its last renewal (ADR-0035, option D), every write of it fails at its fence, and it
@@ -197,9 +221,17 @@ key, and the second gives way (decision 8).
 
 ### 4. Take-up (C)
 
-A call reaches an instance with `storage.handOver` on. The series holds receipts, and its holder's
-row is not live: today that is `seriesLeftOpen` (`go/store_pg_instances.go:160`). The instance
-takes the session up only where all of these hold, in this order:
+**While the holder stops.** A call or a seal reaches an instance with `storage.handOver` on, and the
+series' holder's row is live and marked stopping (`pgSeriesHolder`, `go/store_pg_lease.go:175`,
+reads the mark beside `live`). The instance answers `503` `session_handing_over` with
+`Retry-After`, before the source runs and before anything is written. Where the row is live and not
+marked, or the instance has `storage.handOver` off, the answer is `409` `session_held_elsewhere`,
+as now. The `503` promises no take-up. Once the row has ended, a session the holder could not hand
+over (decision 3) is answered `400` `session_left_open`.
+
+**The take-up.** A call or a seal reaches an instance with `storage.handOver` on. The series holds receipts,
+and its holder's row is not live: today that is `seriesLeftOpen` (`go/store_pg_instances.go:160`).
+The instance takes the session up only where all of these hold, in this order:
 
 1. **The holder has stopped writing.** The holder's row is held FOR UPDATE (`pgStartLeaseSettle`,
    `go/store_pg_lease.go:198`), and the holding is read again: the turn is unchanged and the row is
@@ -229,12 +261,28 @@ takes the session up only where all of these hold, in this order:
 
 It then holds the session in memory: the next index is `count`, the previous signature is
 `headSignature`, the scope and salt are as the receipts carry them, `created` is false, and
-`opened` is now. It serves the call.
+`opened` is now. It serves the call. A `/seal` takes the session up by the same steps and seals it
+at once, from the carried count. A caller told `session_handing_over` on a seal can therefore send
+the seal again. An `/act` never takes a session up (decision 5, `created`).
 
-**Refusals.** A failure of steps 4 to 6 is the refusal of today: `400` `session_left_open`, before
-the source runs. Its sentence says no hand-over record matched, and the operator's refusal line
-names which step failed. A caller recovers as it does now. A failure of step 7 is `409`. A fault of
-the store is `503` `store_unavailable`, as now.
+**The answers.** Each one comes before the source runs.
+
+| Status | Code | When | `Retry-After` |
+|---|---|---|---|
+| `503` | `session_handing_over` (new; joins ADR-0074's closed table, `go/refusal_log.go`) | the holder's row is live and marked stopping | the lease's renewal interval in whole seconds, at least 1 (`retryAfterOf`, `go/handover.go:84-88`) |
+| `400` | `session_left_open` | steps 4 to 6 fail, as now | none |
+| `409` | `session_held_elsewhere` | the holder's row is live and not marked, or step 7 is lost, as now | none |
+| `503` | `store_unavailable` | a fault of the store, as now | as now |
+
+For `session_left_open`, the sentence says no hand-over record matched. The operator's refusal line
+names which step failed. A caller recovers as it does now.
+
+The `Retry-After` of `session_handing_over` is the renewal interval, not the holder's remaining
+drain. The answering instance does not know the remaining drain. The drain ends early once no
+session is open, and the wait for acquisitions and the records follow it, each for an unknown time
+up to its bound. The release sets the row's expiry to the database's now (`go/handover.go:22-30`),
+and the next read of the row sees it. Polling at the renewal interval finds the release within one
+interval, as the waiting instance's `not_serving` answer does.
 
 **How a taken-up session reads.** Its receipts are of one key and one chain. The first receipt the
 taker mints holds `headSignature` as its `prevSignature`, so the chain shows nothing new. The
@@ -286,11 +334,13 @@ per session", and that no longer holds. Neither verifier reads `servedAt` for or
   - send new sessions only to instances whose `/ready` answers `200`;
   - send a session's calls to the instance its answers named in `Gateway-Instance` (ADR-0066,
     decisions 2 and 5), even while that instance is not ready;
-  - on `503` `instance_stopping`, send the call again after `Retry-After` in the same session;
+  - on `503` `instance_stopping` or `session_handing_over`, send the call again after
+    `Retry-After`, in the same session;
   - give the old instance a termination grace above the stop's bound.
 
   A platform that moves all traffic by revision should set `drainSeconds` to 0. Its calls in the
-  short window before the release meet `409` (open decision 1).
+  short window before the release meet `503` `session_handing_over` at the new instance, and are
+  taken up once the old one has released.
 
 ### 7. The resend at the front (F)
 
@@ -301,6 +351,9 @@ per session", and that no longer holds. Neither verifier reads `servedAt` for or
   (`relayedCode`, `go/mcp.go:1692-1695`). Nothing else triggers it:
   - not `instance_stopping`: the session is sound, and the front relays the refusal with
     `Retry-After`;
+  - not `session_handing_over`: the session is being handed over. The front relays the refusal with
+    its `Retry-After` and keeps its session, so the caller's next call is taken up. `relayedCode`
+    gains the code, so the caller sees it;
   - not an unknown outcome: a receipt may have been minted;
   - not the seal tool;
   - not a session the caller named.
@@ -327,14 +380,15 @@ per session", and that no longer holds. Neither verifier reads `servedAt` for or
 |---|---|
 | The store replays an older record: a copy of an earlier line appended at the log's end | Decision 4, step 5: its `holderDigest` is not the latest holder's. Step 6: its `count` and head are not the rows'. The verifier finds `handover-order`. |
 | The newest record is removed, the receipts after it remain | Step 6: the rows exceed the older record's `count`. The session is left open. The verifier finds nothing it can tie to the removal. |
-| The newest record, its receipts and the latest take-up row are all removed, by one who can delete as the database's owner | No check inside the database answers it. This is the bound SPEC.md §3c states for a removed seal line. It is narrowed by the sink, where seals are delivered: the record is acknowledged there before it is appended. `--ordinary-seals-only` reports every handed-over session (open decision 2). |
+| The newest record, its receipts and the latest take-up row are all removed, by one who can delete as the database's owner | No check inside the database answers it. This is the bound SPEC.md §3c states for a removed seal line. It is narrowed by the sink, where seals are delivered: the record is acknowledged there before it is appended. `--ordinary-seals-only` reports every handed-over session as the finding `handed-over`. |
 | A record of another session | `sessionId` is signed, and the taker reads only the records naming the session. |
 | A record of another scope | `scopeDigest` against the series' scope (row security, ADR-0033) and the receipts' salt, and the call's scope against the series' (step 6). |
 | A forged record | It does not load (§4 step 2). |
 | A stolen record | It is open on `/registry` and grants nothing. A take-up reads records only from the registry, never from a caller. It needs the caller's reach to the scope and the instance's key. |
 | Two instances take up at once | The turn's key in `gateway.series_holders`. The second is answered `409`. |
 | A take-up beside a seal after an interruption | The sealer records itself at the next turn first (decision 3). |
-| A take-up while the releaser still writes, or a holder cut off from the database | The settle and the fence (step 1). A holder that cannot write writes no record (decision 3). |
+| A take-up while the releaser still writes, or a holder cut off from the database | The settle and the fence (step 1). A holder that cannot write writes no record (decision 3). Calls meanwhile are answered `503` `session_handing_over` where the holder marked its row. |
+| A stopping mark written by another party, or left by a crashed holder | The mark permits nothing, since a take-up waits for the row to end (step 1). A false mark turns `409` into `503` for that instance's sessions. A crashed holder's mark lasts until its row expires, within 45 seconds, and the session then takes the crash's path. |
 | A record used a second time after a later holder crashed | Step 5: the latest holder is the crashed one, not the record's. |
 
 ### 9. Build order and size (H)
@@ -343,15 +397,18 @@ per session", and that no longer holds. Neither verifier reads `servedAt` for or
 |---|---|---|---|
 | 1 | This record | small | — |
 | 2 | The drain and `GET /ready`: `storage.drainSeconds`, the gate's drain state, the sentence of `instance_stopping`, SPEC.md §6's route table, `docs/postgresql-store.md` | medium, about 500–700 lines with tests | 1 |
-| 3 | The resend at the front: `go/mcp.go`, `resentFrom`, `docs/mcp-clients.md` | small, about 250–350 | 1 |
-| 4 | The record in SPEC.md (its own commit, leading), both verifiers, the corpus vectors, `gateway conform` | large, about 1,200–1,800 with vectors | 1 |
-| 5 | Writing the record at the drain's end, its delivery, the take-up in `claimSeries`, the sealer's turn, `storage.handOver`, `docs/postgresql-store.md` | large, about 900–1,300 | 2 and 4 merged |
-| 5a | Only for open decision 1 (b): schema version 7, a stopping mark on the lease row | medium | before 5 |
+| 3 | The resend at the front, and the relay of `session_handing_over` without a resend: `go/mcp.go`, `resentFrom`, `docs/mcp-clients.md` | small, about 300–400 | 1 |
+| 4 | The record in SPEC.md (its own commit, leading), with `session_handing_over` and the `/seal` take-up in §6, both verifiers with the `handed-over` finding, the corpus vectors, `gateway conform` | large, about 1,300–1,900 with vectors | 1 |
+| 5 | Schema version 15: migration 0015, the `stopping` column on `gateway.start_lease`, the start's check of the definitions, `docs/postgresql-store.md` | medium, about 250–400 | 1 |
+| 6 | The stopping mark and `session_handing_over`, writing the record at the drain's end, its delivery, the take-up in `claimSeries` and at `/seal`, the sealer's turn, `storage.handOver`, `docs/postgresql-store.md` | large, about 1,000–1,400 | 2, 4 and 5 merged |
 
-Pull requests 2 and 3 are independent of each other. Pull request 4 is the specification change
-and must merge before 5, so that no release writes a record its own verifiers do not read. No
-release of the specification repository is needed. Pull request 5 changes claims, leases and
-signing: it is a security-boundary change.
+Pull requests 2, 3, 4 and 5 are independent of each other. Pull request 4 is the specification
+change. It must merge before 6, so that no release writes a record its own verifiers do not read.
+No release of the specification repository is needed. Pull request 5 is one-way: a gateway of an
+earlier release refuses a database at the new version. The release that carries it therefore says
+to stop every instance and back the database up first, as for migrations 0010 and 0011
+(`docs/postgresql-store.md:304-316`). Pull request 6 changes claims, leases and signing, so it is a
+security-boundary change.
 
 ### Consequences
 
@@ -362,8 +419,10 @@ signing: it is a security-boundary change.
 - Good, because a store with no hand-over record verifies as before, to every verifier.
 - Bad, because a session's count may now cross instances. Against one who can delete registry
   lines it is as strong as the registry, which is the bound seals already have.
-- Bad, because the front's resend splits a run over two sessions. `resentFrom` names the split; it
-  does not join them.
+- Bad, because the front's resend splits a run over two sessions, after a crash or a misrouted
+  call. `resentFrom` names the split; it does not join them.
+- Bad, because the hand-over needs a one-way migration, run with every instance stopped. A holder
+  that crashes after its mark has its sessions answered `503` for up to 45 seconds before `400`.
 - Bad, because a handed-over session's receipts carry several clocks, and a delegated run binds its
   credential again after a take-up.
 - Revisit when the filesystem kind takes several instances, when key rotation reaches this kind,
@@ -372,36 +431,24 @@ signing: it is a security-boundary change.
 This record supersedes ADR-0076's recommendation (option 4 now, option 3 not recommended). Its
 analysis stands, with one correction. ADR-0076 said a drain needs the start lease "held through the
 drain or shared for it, which is a change to ADR-0035's lease". In the several-instances mode each
-instance has a row of its own (schema version 6), live while it drains, so the drain changes no
-lease.
+instance has a row of its own (schema version 6), live while it drains. The drain needs no shared
+or extended lease. The hand-over adds only a mark on the instance's own row (decision 3).
 
-## Open decisions for the maintainer
+## Decided
 
-1. **What another instance answers a call into a session whose holder is stopping,** between the
-   holder's stop signal and its release.
-   - (a) `409` `session_held_elsewhere`, as today. The front resends at once, so where the platform
-     moves traffic by revision a front run is split although a hand-over follows seconds later.
-   - (b) The stopping instance marks its row of `gateway.start_lease` as stopping (schema version
-     7, one added column, migrated with every instance stopped). Another instance answers `503`
-     `session_handing_over` with `Retry-After` until the row ends. The front relays it and does
-     not resend, and the next call is taken up.
-   - (c) `409` as today, and the front waits one renewal interval and sends once more to the same
-     session before it resends into a new one.
+On 2026-12-21 the maintainer decided the two questions this record had left open.
 
-   Recommended: (b). It is the only one under which a hand-over carries a front run across a
-   rollout that moves traffic by revision, the case #694 starts from, and it costs one added
-   column.
-2. **What `--ordinary-seals-only` makes of a handed-over session.**
-   - (a) The finding `handed-over`, as for `sealed-after-interruption`.
-   - (b) The observation only, since every count on the way was a minting process's, signed.
-
-   Recommended: (a). The flag is for a consumer that acts only on counts one minting process
-   sealed (SPEC.md §3c), and a hand-over's count rests on the registry's protection, which one who
-   can delete its lines defeats.
+1. **A call into a session whose holder is stopping.** The holder marks its own lease row, and
+   another instance answers `503` `session_handing_over` with `Retry-After`; the front does not
+   resend on it (decisions 3, 4 and 7). Reason: it is the only answer under which a hand-over
+   carries a front run across a rollout that moves traffic by revision. The decision named schema
+   version 7. The migrations on main end at 0014, so the mark is schema version 15.
+2. **`--ordinary-seals-only` and a handed-over session.** The finding `handed-over` (decision 2).
+   Reason: the flag is for counts that one minting process sealed (SPEC.md §3c).
 
 ## More information
 
-- Gateway #694 and its comments (decided 2026-12-20); ADR-0076; ADR-0035 (options C and D,
+- Gateway #694 and its comments (decided 2026-12-20; open questions decided 2026-12-21); ADR-0076; ADR-0035 (options C and D,
   questions 9 to 12); ADR-0066; ADR-0031, decision 6; ADR-0033; ADR-0049; ADR-0050; ADR-0068;
   ADR-0073 §6; ADR-0074; ADR-0078.
 - SPEC.md §2, §3, §3b, §3c, §3d ("Older verifiers"), §3g, §4 steps 2 to 4, §5, §6 (`/acquire`),
