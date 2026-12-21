@@ -124,6 +124,82 @@ func (t *takeupGuard) sayLocked() {
 	}
 }
 
+// takeupRefusalsHeld is how many refusals of step 5 an instance remembers
+// (takeupRefusals): past it, the oldest is let go.
+const takeupRefusalsHeld = 128
+
+// takeupNotWholeFor is how long a refusal of rows that are not whole by the
+// verifier's ladder is remembered. That judgment reads what lies outside
+// the rows -- the keys the walk reached, the key admissions, the scope's
+// payloads and the removal records -- and a payload put again, or an
+// admission read again, can make the rows whole.
+const takeupNotWholeFor = time.Minute
+
+// takeupRefusalKey is a record as step 3 found it, by its digest and its
+// line in the registry, and the call's scope.
+type takeupRefusalKey struct {
+	digest string
+	line   int
+	scope  string
+}
+
+// takeupRefusal is a remembered refusal: why, and until when, zero for as
+// long as it is held.
+type takeupRefusal struct {
+	why   string
+	until time.Time
+}
+
+// takeupRefusals remembers, by record (takeupRefusalKey), step 5's
+// judgment of the rows refusing (takeupRowsRefusal), so a call into the
+// same record is refused before the session's rows are read and verified
+// again; at most takeupRefusalsHeld, the oldest let go first. A refusal of
+// rows that are whole is held for as long as it is kept: with the record
+// the session's latest line (step 3, read afresh at every take-up), the
+// lines and the record are fixed by its digest and line, and the rows
+// change only by a take-up or a seal of the record, each of which step 3
+// finds first, or by the database's owner. A refusal of rows that are not
+// whole is held for takeupNotWholeFor. Nothing else is remembered: steps 1
+// to 4 and step 6 are judged afresh at every take-up, and a record not
+// remembered is judged in full. A remembered refusal only refuses.
+type takeupRefusals struct {
+	mu   sync.Mutex
+	held map[takeupRefusalKey]takeupRefusal
+	ring [takeupRefusalsHeld]takeupRefusalKey
+	next int
+	full bool
+}
+
+// refused is the refusal remembered for key at now, "" for none.
+func (r *takeupRefusals) refused(key takeupRefusalKey, now time.Time) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held, ok := r.held[key]
+	if !ok || !held.until.IsZero() && !now.Before(held.until) {
+		return ""
+	}
+	return held.why
+}
+
+// remember keeps why for key, until until (zero for as long as it is
+// kept), letting the oldest key go where takeupRefusalsHeld are kept.
+func (r *takeupRefusals) remember(key takeupRefusalKey, why string, until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.held == nil {
+		r.held = map[takeupRefusalKey]takeupRefusal{}
+	}
+	if _, ok := r.held[key]; !ok {
+		if r.full {
+			delete(r.held, r.ring[r.next])
+		}
+		r.ring[r.next] = key
+		r.next = (r.next + 1) % takeupRefusalsHeld
+		r.full = r.full || r.next == 0
+	}
+	r.held[key] = takeupRefusal{why: why, until: until}
+}
+
 // takeUpHolding is the series' latest holder and its turn, as step 1 read
 // them once the holder's row was settled.
 type takeUpHolding struct {
@@ -405,7 +481,9 @@ func (g *gatewayService) claimRefusal(sessionID string, claim seriesClaim, holde
 // count and head, or the refusal, with nothing held. A refusal of steps 1
 // to 5, and of 7 where the series is not another instance's, is the
 // left-open refusal that says no record could be used, and the diagnostics
-// line names the step.
+// line names the step. A refusal of the rows at step 5 is remembered for the
+// record (takeupRefusals), and a call into it is then refused at step 5
+// before its rows are read.
 func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) {
 	t := g.taker
 	me := g.claimer.instanceName()
@@ -471,6 +549,12 @@ func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) 
 	if scope != "" && g.scoped[scope] == nil {
 		return nil, refuse(5, "no source in force serves the session's scope")
 	}
+	// the rows' refusal of this record remembered (takeupRefusals): refused
+	// again before the rows are read
+	remembered := takeupRefusalKey{digest: record.digest, line: record.line, scope: scope}
+	if why := g.takeupRefused.refused(remembered, time.Now()); why != "" {
+		return nil, refuse(5, "remembered for this record, the rows not read again: "+why)
+	}
 	reading, ret, refusal, err := t.readTakeUp(sessionID, scope, at.keys)
 	switch {
 	case err != nil:
@@ -484,6 +568,11 @@ func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) 
 	}
 	salt, why := takeupRowsRefusal(sessionID, scope, at, result)
 	if why != "" {
+		until := time.Time{}
+		if !result.whole {
+			until = time.Now().Add(takeupNotWholeFor)
+		}
+		g.takeupRefused.remember(remembered, why, until)
 		return nil, refuse(5, why)
 	}
 	// 6. the take-up line, before anything else is written

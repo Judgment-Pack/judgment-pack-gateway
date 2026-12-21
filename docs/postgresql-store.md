@@ -784,7 +784,11 @@ records itself as the session's holder when it admits the call, before the sourc
   waits for every write of the stopped instance that still holds that instance's row -- at most
   the 10 seconds the server allows an idle transaction, and never past `operationSeconds` -- and
   the instance judges a session it does not hold under the lock every admission and seal of it
-  takes, so its other admissions and seals wait behind the take-up for that time. The lock is
+  takes, so its other admissions and seals wait behind the take-up for that time. A refusal of
+  the session's rows is remembered for the record, by its digest and its line: a call into the
+  same record is refused before the rows are read and verified again, while a new record, a
+  take-up line or a seal of the session is read afresh. An instance remembers at most 128 such
+  refusals, and one of rows not whole by the verifier's ladder for one minute. The lock is
   kept so that no two calls of one instance judge one session at once: released for the wait, a
   second call into the session could find the first's take-up or receipt and be refused `409` or
   `400` for a session its own instance holds.

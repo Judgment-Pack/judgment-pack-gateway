@@ -519,3 +519,140 @@ func TestTheStoppingSentenceSaysAnotherInstanceContinuesOnlyWithHandOverOn(t *te
 		t.Fatalf("one instance: %s", one)
 	}
 }
+
+// count is how many times step names a step of f's take-ups.
+func (f *fakeTaker) count(step string) int {
+	n := 0
+	for _, s := range f.steps {
+		if s == step {
+			n++
+		}
+	}
+	return n
+}
+
+// takenUpNot holds a take-up by g to the left-open refusal, the diagnostics
+// line saying said, with nothing held, no turn taken and the registry as
+// before.
+func takenUpNot(t *testing.T, g *gatewayService, f *fakeTaker, log *memJudgedLog, said string) {
+	t.Helper()
+	before := string(log.bytes())
+	turns := f.count("turn")
+	err := g.leftInStore("s1", "", true)
+	var bad badRequest
+	if line := queuedLines(g); !errors.As(err, &bad) || !leftOpen(err.Error()) || !strings.Contains(line, said) {
+		t.Fatalf("answered %v, said %q, not %q", err, line, said)
+	}
+	if g.sessions["s1"] != nil || f.count("turn") != turns || string(log.bytes()) != before {
+		t.Fatalf("a refusal held %+v, turned %v, wrote\n%s", g.sessions["s1"], f.steps, log.bytes())
+	}
+}
+
+// A refusal of the rows at step 5 is remembered for the record (#749): a
+// second call into it is refused the same, before the session's rows are
+// read again, and holds nothing. A new record of the session, another
+// digest, is read and judged afresh, and taken up where it holds.
+func TestARefusalOfTheRowsIsRememberedForItsRecordAndANewRecordIsReadAgain(t *testing.T) {
+	fixTakeupStamp(t)
+	fx := newTakeupFixture(t)
+	second := filepath.Join(fx.store, "receipts", "s1", "1.json")
+	if err := os.WriteFile(second, fx.second, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &memJudgedLog{data: []byte(fx.record + "\n")}
+	c, cf := takerOver(t, fx, log, "C", "A")
+	// the store holds 2 receipts and the record counts 1
+	takenUpNot(t, c, cf, log, "step 5 refused: the store holds 2 receipts")
+	takenUpNot(t, c, cf, log, "step 5 refused: remembered for this record, the rows not read again: the store holds 2 receipts")
+	if reads := cf.count("read"); reads != 1 || cf.count("settle") != 2 {
+		t.Fatalf("the rows were read %d times, steps %v", reads, cf.steps)
+	}
+
+	// B took the record up, and hands the session over at 2: a new record
+	sig1, ok := topLevelSignature(fx.second)
+	if !ok {
+		t.Fatal("receipt 1 holds no signature")
+	}
+	if _, err := log.appendRecord([]byte(fx.takeup + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := takerOver(t, fx, log, "B", "")
+	b.sessions["s1"] = &sessionState{index: 2, prev: sig1}
+	var said bytes.Buffer
+	if handed, _ := b.handOverSessions(handoverHolders["B"], time.Now().Add(time.Minute), func() string { return "2026-07-31T00:00:01Z" }, &said); handed != 1 {
+		t.Fatalf("B hands the session over at 2: %q", said.String())
+	}
+	cf.holding = &takeUpHolding{holder: handoverHolders["B"], turn: 1}
+	if err := c.leftInStore("s1", "", true); err != nil {
+		t.Fatalf("the new record: %v (steps %v, said %q)", err, cf.steps, queuedLines(c))
+	}
+	if state := c.sessions["s1"]; cf.count("read") != 2 || cf.count("turn") != 1 || state == nil || state.index != 2 || state.prev != sig1 {
+		t.Fatalf("the new record was not read afresh and taken up: steps %v, held %+v", cf.steps, c.sessions["s1"])
+	}
+}
+
+// A refusal of rows that are not whole by the verifier's ladder is
+// remembered for takeupNotWholeFor alone (#749): the judgment reads what
+// lies outside the rows, which can change. Once it has passed, the record's
+// rows are read again, and taken up where they hold now.
+func TestARefusalOfRowsNotWholeIsRememberedForABoundedTime(t *testing.T) {
+	fixTakeupStamp(t)
+	fx := newTakeupFixture(t)
+	first := filepath.Join(fx.store, "receipts", "s1", "0.json")
+	whole, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(first, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &memJudgedLog{data: []byte(fx.record + "\n")}
+	c, cf := takerOver(t, fx, log, "C", "A")
+	takenUpNot(t, c, cf, log, "step 5 refused: the session's receipts are not whole")
+	if err := os.WriteFile(first, whole, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	takenUpNot(t, c, cf, log, "step 5 refused: remembered for this record, the rows not read again: the session's receipts are not whole")
+	if reads := cf.count("read"); reads != 1 {
+		t.Fatalf("the rows were read %d times, steps %v", reads, cf.steps)
+	}
+	held := 0
+	for key, refusal := range c.takeupRefused.held {
+		if refusal.until.IsZero() || refusal.until.After(time.Now().Add(takeupNotWholeFor)) {
+			t.Fatalf("a refusal of rows not whole is held until %v", refusal.until)
+		}
+		refusal.until = time.Now().Add(-time.Second)
+		c.takeupRefused.held[key] = refusal
+		held++
+	}
+	if held != 1 {
+		t.Fatalf("%d refusals held", held)
+	}
+	if err := c.leftInStore("s1", "", true); err != nil || c.sessions["s1"] == nil || cf.count("read") != 2 {
+		t.Fatalf("once the bound passed: %v, steps %v", err, cf.steps)
+	}
+}
+
+// At most takeupRefusalsHeld refusals are remembered, the oldest let go
+// first; a key remembered again keeps its place; and what was never
+// remembered, or has passed its bound, refuses nothing.
+func TestTheTakeUpRefusalsRememberedAreBounded(t *testing.T) {
+	var r takeupRefusals
+	now := time.Now()
+	key := func(i int) takeupRefusalKey { return takeupRefusalKey{digest: fmt.Sprintf("d%d", i), line: i} }
+	for i := range takeupRefusalsHeld {
+		r.remember(key(i), "why", time.Time{})
+	}
+	r.remember(key(0), "why again", time.Time{})
+	if len(r.held) != takeupRefusalsHeld || r.refused(key(0), now) != "why again" {
+		t.Fatalf("%d held, key 0 %q", len(r.held), r.refused(key(0), now))
+	}
+	r.remember(key(takeupRefusalsHeld), "why", now.Add(time.Minute))
+	if len(r.held) != takeupRefusalsHeld || r.refused(key(0), now) != "" || r.refused(key(1), now) != "why" ||
+		r.refused(key(takeupRefusalsHeld), now) != "why" || r.refused(key(takeupRefusalsHeld), now.Add(time.Minute)) != "" {
+		t.Fatalf("past the bound: %d held", len(r.held))
+	}
+	if r.refused(takeupRefusalKey{digest: "d1", line: 1, scope: "team-a"}, now) != "" {
+		t.Fatal("a key never remembered refuses")
+	}
+}
