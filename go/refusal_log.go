@@ -44,6 +44,7 @@ const (
 	codeSessionRefused           = "session_refused"
 	codeSessionHeldElsewhere     = sessionHeldElsewhereCode
 	codeSessionLeftOpen          = sessionLeftOpenCode
+	codeSessionHandingOver       = sessionHandingOverCode
 	codeTrailRefused             = "trail_refused"
 	codePublisherPolicyRefused   = "publisher_policy_refused"
 	codeEvidenceRefused          = "evidence_refused"
@@ -98,7 +99,7 @@ const (
 var refusalCodeTable = []string{
 	codeUnauthenticated, codeDelegationRefused, codeGrantRefused, codeActionKeyRefused,
 	codeScopeRefused, codeUnknownSource, codeUnknownScope, codeScopeRevoked, codePlatformRefused,
-	codeUnknownTool, codeRequesterNotListed, codeSessionRefused, codeSessionHeldElsewhere, codeSessionLeftOpen,
+	codeUnknownTool, codeRequesterNotListed, codeSessionRefused, codeSessionHeldElsewhere, codeSessionLeftOpen, codeSessionHandingOver,
 	codeTrailRefused, codePublisherPolicyRefused, codeEvidenceRefused, codePolicyRefused,
 	codeActionUncertain, codeRequestMalformed, codeRequestRefused, codeRouteUnsupported,
 	codeMethodNotAllowed, codeLimitReached, codeLimitUncounted, codeAdmissionClosed,

@@ -443,6 +443,18 @@ exiting seals nothing, and a client that wants a verdict seals first. What the s
   chain into it in the order the signer stamps them, each receipt carrying its own caller, and
   either may seal it. That is the engine's rule today for `/acquire`, not a property this
   server adds or removes, and a host that does not forward `_meta` gets the generated session.
+- **Sends a refused call once more, in a new session (engine version 65).** Where the signer
+  refuses an acquisition in the session the server generated, because another instance holds the
+  session (`409`, `session_held_elsewhere`) or a process that stopped left it open (`400`,
+  `session_left_open`), the server draws a new generated session for the MCP session and sends the
+  call once more. Both refusals come before the source runs, so nothing ran or was minted in the
+  first session. The result names the new session in `session` and the refused one in
+  `resentFrom`; a client that verifies a run by session joins the two, since `resentFrom` names the
+  split and does not join them. A second refusal is relayed, not resent. Never resent: a call that
+  names its session in `_meta`, `engine.seal`, any other code, an answer that did not arrive, and a
+  call that presents a DPoP proof. A `503` `session_handing_over` is relayed with `code`,
+  `status` and `retryAfterSeconds` and the session kept; send the call again after that many
+  seconds. Below version 65 the refusals are relayed as before.
 - **Seals on request.** One more tool, `engine.seal`, sits in the same table as the
   platforms' tools — a platform named `engine` with a tool `seal` is the same collision as
   any other, refused at start — with the one closed input schema in the list,

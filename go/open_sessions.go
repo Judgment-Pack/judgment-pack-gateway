@@ -81,6 +81,13 @@ const (
 	sessionLeftOpenCode      = "session_left_open"
 )
 
+// sessionHandingOverCode is the code of a third: the session's holder is
+// stopping and its sessions are being handed over, so the call is answered
+// 503 with Retry-After and sent again in the same session (ADR-0084
+// decision 4). The MCP front relays it and does not resend on it. The signer
+// does not send it yet.
+const sessionHandingOverCode = "session_handing_over"
+
 // leftOpen reports whether text is refusalLeftOpen for some session: its
 // fixed words before and after the session id, which is a session id's
 // characters alone and so cannot carry them.
