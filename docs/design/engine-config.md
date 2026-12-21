@@ -3957,7 +3957,9 @@ minute a refusal is counted there and not written.
 From version 57 (`frontUnitVersion` in `go/front_listener.go`), `mcp` takes an optional `signer`
 ([ADR-0075](../adr/0075-the-mcp-front-in-its-own-unit-reaches-the-signer-by-an-identity-token.md),
 gateway #700): the MCP front may run in a unit of its own, and the signer serves it on a second
-listener that admits the front's platform-issued identity token and two routes alone.
+listener that admits the front's platform-issued identity token and two routes alone. From
+version 65 it also answers `GET /ready` (and `HEAD`), a router's probe, with no token and ahead of
+that check ("A drain at the stop and GET /ready", below); no other route is open there.
 
 ```json
 "engineVersion": "57",
@@ -4443,8 +4445,12 @@ Without the member, or with 0, the stop is the stop of version 25 and after, exa
 | `503`, `Retry-After`, `{"code":"not_serving","error":…}` | the instance waits for the start lease, as every route answers then |
 
 It is outside the request limits, as `/publickey` is, so a full cap never turns a probe away. Its
-`error` sentences are fixed and say nothing of a session. The route is served on `listen`; the
-second listener of `mcp.signer.listen` does not answer it.
+`error` sentences are fixed and say nothing of a session. The route is served on `listen`, and,
+where `mcp.signer.listen` is bound ([The MCP front in a unit of its own](#the-mcp-front-in-a-unit-of-its-own-adr-0075-engine-version-57)),
+on that listener too, for GET and HEAD, ahead of the front's token check and with no token: the
+answer is the one `listen` gives for the same state of the instance, and nothing of the front's
+check is disclosed by it. Any other method or path there is held to the front's token first, as
+before, and below version 65 `/ready` is a request like any other on that listener.
 
 Refused by name, `engine configuration: …`: `storage.drainSeconds` in a file of version 64 or
 earlier (`is a version-65 member`), without `instances` `"several"`, outside 0 to 600, or not an

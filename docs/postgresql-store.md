@@ -627,7 +627,8 @@ records itself as the session's holder when it admits the call, before the sourc
   admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from the
   stop signal on, drain or not; `503` `{"code":"admission_closed","error":…}` with no
   `Retry-After` while admission is closed for maintenance (SIGUSR1); `503` `not_serving` from an
-  instance that waits for the start lease, as every route answers then. It is served on `listen`,
+  instance that waits for the start lease, as every route answers then. It is served on `listen`
+  and, where `mcp.signer.listen` is bound, on that listener too, with no front token, and
   outside the request limits. The operator's router should send new sessions only to instances
   whose `/ready` answers `200`; send a session's calls to the instance `Gateway-Instance` names,
   even while that instance is not ready, where it serves them while it drains; send a call

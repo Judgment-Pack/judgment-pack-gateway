@@ -604,8 +604,16 @@ func frontHopRefusalRoute(r *http.Request) (string, bool) {
 // two routes; the gateway-wide cap, with no route passed by its path,
 // since none of those is served here; and then routes, as on the main
 // listener. The refusal line of each refusal is written outside them all.
+//
+// GET and HEAD /ready, from drainVersion, are answered before all of them,
+// with no token, as on the main listener and from the same state of the
+// instance (ADR-0084, decision 6; ADR-0075 §2, as amended): a router's probe
+// of this listener carries no front token, reads no body and names nothing.
+// Every other request, any other method on that path included, is held to
+// the front's token first, as ever; below that version readyHandler passes
+// every request on.
 func (g *gatewayService) frontHandler(routes http.Handler) http.Handler {
-	return refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false))))
+	return g.readyHandler(refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false)))))
 }
 
 // frontListenerSlots is how many requests mcp.signer.listen holds in its
