@@ -20,10 +20,16 @@ func TestAPostgresInstanceMarksItsOwnRowOnceByTheDatabasesClock(t *testing.T) {
 		}
 	}
 	mark(true)
-	rows := asOwnerIn(t, db, pgNoScope, `SELECT stopping_seconds, stopping_since <= pg_catalog.clock_timestamp() AND stopping_since > pg_catalog.clock_timestamp() - interval '1 minute'
+	rows := asOwnerIn(t, db, pgNoScope, `SELECT stopping_seconds::int8, stopping_since <= pg_catalog.clock_timestamp() AND stopping_since > pg_catalog.clock_timestamp() - interval '1 minute'
 		FROM gateway.start_lease WHERE holder = $1`, a.fence)
-	if len(rows.rows) != 1 || string(rows.rows[0][0]) != "90" || string(rows.rows[0][1]) != "t" {
+	if len(rows.rows) != 1 {
 		t.Fatalf("the mark reads %v", rows.rows)
+	}
+	if seconds, ok := pgInt8(rows.rows[0][0]); !ok || seconds != 90 {
+		t.Fatalf("the mark's seconds read %v", rows.rows[0][0])
+	}
+	if recent, ok := pgBool(rows.rows[0][1]); !ok || !recent {
+		t.Fatalf("the mark's time is not the database's now: %v", rows.rows[0][1])
 	}
 	mark(false)
 	if err := leaseA.renew(); err != nil {
@@ -32,8 +38,11 @@ func TestAPostgresInstanceMarksItsOwnRowOnceByTheDatabasesClock(t *testing.T) {
 	if err := leaseA.release(); err != nil {
 		t.Fatal(err)
 	}
-	rows = asOwnerIn(t, db, pgNoScope, `SELECT stopping_seconds FROM gateway.start_lease WHERE holder = $1`, a.fence)
-	if len(rows.rows) != 1 || string(rows.rows[0][0]) != "90" {
+	rows = asOwnerIn(t, db, pgNoScope, `SELECT stopping_seconds::int8 FROM gateway.start_lease WHERE holder = $1`, a.fence)
+	if len(rows.rows) != 1 {
+		t.Fatalf("the renewal or the release cleared the mark: %v", rows.rows)
+	}
+	if seconds, ok := pgInt8(rows.rows[0][0]); !ok || seconds != 90 {
 		t.Fatalf("the renewal or the release cleared the mark: %v", rows.rows)
 	}
 	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET stopping_since = NULL, stopping_seconds = NULL WHERE holder = $1`, a.fence)
