@@ -3910,7 +3910,7 @@ version 56 every answer is the bytes it was.
 | `limit_reached` | signer | a request limit (429) |
 | `limit_uncounted` | signer | a request the limiter could not count (500) |
 | `admission_closed` | both | admission closed for maintenance |
-| `instance_stopping` | signer | the instance is stopping; another serves the call sent again (from version 65 a stopping instance that drains still serves the sessions it holds open, and refuses every other call so) |
+| `instance_stopping` | signer | the instance is stopping; another serves the call sent again (from version 65 a stopping instance that drains still serves the sessions it holds open, and refuses every other call so; from version 66 with `storage.handOver`, another instance continues a session this one handed over) |
 | `not_serving` | signer | the instance waits for the start lease |
 | `source_throttled` | signer | the source's endpoint answered 429 or 503 |
 | `source_access_refused` | signer | the source's endpoint refused the source's credential |
@@ -4544,11 +4544,50 @@ The records take up to `operationSeconds` after the requests have ended and befo
 give the orchestrator's grace for a stop more than `drainSeconds`, twice `operationSeconds` and
 20 seconds. A kill before the records are written is a crash: the sessions are left open.
 
-No instance takes a record up in this version: a session handed over is sealed after the
-interruption as one left open is, and the store verifies `ok`, the session reported with the
-observations `handed-over` and `sealed-after-interruption`. Under `--ordinary-seals-only` the
-record is the finding `handed-over`. Until it is sealed, `gateway verify` reports the session
+**The take-up.** Another instance with `handOver` on takes a handed-over session up at a call into
+it or a seal of it, once the holder's row has ended, and continues it in the same chain. It takes
+it up only where every step holds, in this order, and refuses with nothing written where one does
+not:
+
+1. the holder's row is held `FOR UPDATE` and the session's holding read again, the row not live
+   and the turn unchanged, so every write of the old holder has ended or fails at its fence;
+2. the registry is the one the instance walked: the line it last walked is found again in its
+   place, and no renewal of its own lease row has read a `renewed` earlier than one the database
+   acknowledged. From the first finding of either, the instance takes up no session until it
+   stops, and its diagnostics say so once;
+3. the session's latest loadable line is a hand-over record that no take-up line names, and its
+   lines hold their order (SPEC.md §3h);
+4. the record's holder is the series' latest holder in `gateway.series_holders`, a check that only
+   refuses;
+5. the session's receipts are whole by the verifier's ladder, exactly the record's count, the last
+   one carrying its head, and its scope digest over their scope and salt;
+6. the signed take-up line (SPEC.md §3h, by the key that signs seals) is appended first, under the
+   registry's lock and fenced on the instance's row, in an append that reads the registry again
+   and holds steps 2 and 3 once more;
+7. the instance records itself at the series' next turn.
+
+Only then does it hold the session, and its first receipt is at the record's count, chained from
+the record's head. A seal at another instance takes the session up the same way and seals it at
+the record's count. An `/act` takes nothing up. The answers: `400` `session_left_open`, whose
+sentence says no hand-over record could be used, where steps 1 to 5 refuse; `409`
+`session_held_elsewhere` where step 6 finds another instance's take-up line or step 7's turn was
+taken first; `503` `store_unavailable` where the take-up line's append fails or its outcome is
+not known, after which the instance signs nothing in the session; and a session the registry
+seals is answered as sealed. A crash after the take-up line and before the first receipt leaves
+the take-up line the session's latest line: every later take-up refuses, and the session is
+sealed after the interruption at the record's count.
+
+A session handed over and never taken up is sealed after the interruption as one left open is:
+`gateway seal-open`, and a start with `sealOpenAtStart`, record their own turn at the series' next
+turn before they read it, so a take-up and the seal meet at that turn and the second gives way.
+The store verifies `ok`, the session reported with the observation `handed-over`, and
+`sealed-after-interruption` where it was sealed so. Under `--ordinary-seals-only` the record is
+the finding `handed-over`. Until it is sealed, `gateway verify` reports the session
 `unregistered-session`, as any session left open.
+
+In this mode with `handOver` on, a stopping instance's `instance_stopping` sentence says that
+another instance continues a session this one handed over; without the member, or in the
+one-instance mode, the sentence is as in version 65.
 
 Refused by name, `engine configuration: …`: `storage.handOver` in a file of version 65 or earlier
 (`is a version-66 member`), without `instances` `"several"`, or not `true` or `false`; and beside a

@@ -37,7 +37,6 @@ package main
 // is then sealed in the registry, never continued, and its store verifies.
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -104,12 +103,18 @@ type sessionHandingOver struct {
 	retryAfter int
 }
 
-// leftOpen reports whether text is refusalLeftOpen for some session: its
+// leftOpen reports whether text is refusalLeftOpen, or with
+// storage.handOver on refusalNotTakenUp (takeup.go), for some session: its
 // fixed words before and after the session id, which is a session id's
 // characters alone and so cannot carry them.
 func leftOpen(text string) bool {
-	i := strings.Index(refusalLeftOpen, "%s")
-	return strings.HasPrefix(text, refusalLeftOpen[:i]) && strings.HasSuffix(text, refusalLeftOpen[i+2:])
+	for _, sentence := range []string{refusalLeftOpen, refusalNotTakenUp} {
+		i := strings.Index(sentence, "%s")
+		if strings.HasPrefix(text, sentence[:i]) && strings.HasSuffix(text, sentence[i+2:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionHeldElsewhere is refusalHeldElsewhere: answered 409, before the
@@ -174,6 +179,10 @@ func (g *gatewayService) leftInStore(sessionID, scope string, acquiring bool) er
 // another: an acquisition claims the session's series for this instance, or
 // takes it up from an instance whose row has expired, where it holds no
 // receipt (claimSeries); a seal reads who holds it and changes nothing.
+// With storage.handOver on (g.taker), a series that holds receipts and whose
+// holder's row has ended is taken up from its hand-over record, by an
+// acquisition and by a seal alike (takeUp), and held in g.sessions; where it
+// cannot be, the refusal says no record could be used.
 func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) error {
 	var claim seriesClaim
 	var holder string
@@ -183,21 +192,20 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 	} else {
 		claim, holder, err = g.claimer.seriesHolding(sessionID)
 	}
-	switch {
-	case storeFaulted(err):
-		return storeUnavailable{fmt.Errorf(refusalUnread, sessionID)}
-	case err != nil:
-		return badRequest{fmt.Errorf(refusalUnread, sessionID)}
-	case claim == seriesOfOtherScope:
-		return badRequest{fmt.Errorf(refusalOtherScope, sessionID)}
-	case claim == seriesHeldElsewhere:
-		return sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), holder}
-	case claim == seriesHandingOver:
-		return sessionHandingOver{fmt.Errorf(refusalHandingOver, sessionID), cmp.Or(g.handOverRetryAfter, retryAfterOf(pgStartLeaseRenewal))}
-	case claim == seriesLeftOpen:
-		return badRequest{fmt.Errorf(refusalLeftOpen, sessionID)}
+	if err == nil && claim == seriesLeftOpen && g.taker != nil {
+		if !acquiring {
+			// a seal names no scope: the series' own is the take-up's
+			var held bool
+			if held, scope, err = g.keeper.seriesScope(sessionID); err == nil && !held {
+				return badRequest{fmt.Errorf(refusalNotTakenUp, sessionID)}
+			}
+		}
+		if err == nil {
+			_, err = g.takeUp(sessionID, scope)
+			return err
+		}
 	}
-	return nil
+	return g.claimRefusal(sessionID, claim, holder, err)
 }
 
 // leftInStoreRefusal is leftInStore's refusal as a sentence, "" for none, and

@@ -339,11 +339,19 @@ type registryWriter struct {
 // another writer's append, and is walked again with what follows it. walk
 // never holds a finding and ends at the writer's key; nil, the log is read
 // whole. One seal at a time uses it, holding mu.
+//
+// lost is set, and stays set until the process stops, the first time the
+// line that ended at the cursor is not found again in its place, whichever
+// append found it missing: from then the instance takes up no handed-over
+// session (ADR-0084, decision 4, step 2), and guard, where the instance
+// takes sessions up, says so once.
 type registryRead struct {
 	mu     sync.Mutex
 	offset int64
 	last   []byte
 	walk   *registryWalk
+	lost   bool
+	guard  *takeupGuard
 }
 
 // at moves the cursor to the end of data, the log's first bytes or those
@@ -376,6 +384,19 @@ func (r *registryRead) judge(read func(from int64) ([]byte, error), own heldKey,
 // whether either seals its session, a hand-over's (handover_write.go)
 // whether either seals or hands over one of its sessions.
 func (r *registryRead) judgeBy(read func(from int64) ([]byte, error), own heldKey, holds func(*registryWalk) bool) (bool, []byte, error) {
+	sealed := false
+	more, err := r.judgeWith(read, own, func(walk, kept *registryWalk) {
+		sealed = holds(walk) || kept != nil && holds(kept)
+	})
+	return sealed, more, err
+}
+
+// judgeWith is judgeBy giving judge the walk of what was read past the
+// cursor and the walk kept before it, nil where the log was read whole,
+// before the kept walk takes the new one in. Where the line that ended at
+// the cursor is not found again in its place, the log is read whole, as at
+// the first seal, and the reading is lost for good (lost).
+func (r *registryRead) judgeWith(read func(from int64) ([]byte, error), own heldKey, judge func(walk, kept *registryWalk)) ([]byte, error) {
 	if r.walk != nil {
 		data, err := read(r.offset - int64(len(r.last)))
 		switch {
@@ -383,32 +404,35 @@ func (r *registryRead) judgeBy(read func(from int64) ([]byte, error), own heldKe
 			more := data[len(r.last):]
 			walk := r.walk.continued(more)
 			if err := walk.ownReading(own); err != nil {
-				return false, nil, err
+				return nil, err
 			}
-			sealed := holds(walk) || holds(r.walk)
+			judge(walk, r.walk)
 			if len(more) > 0 && more[len(more)-1] == '\n' {
 				r.walk.absorb(walk)
 				r.at(r.offset, more, r.walk)
 			}
-			return sealed, more, nil
+			return more, nil
 		case err != nil && faultOf(err) != faultRefused:
-			return false, nil, err
+			return nil, err
 		}
 		// the line that ended at the cursor is not there, or the log ends
-		// before it: read whole, as at the first seal
+		// before it: read whole, as at the first seal; the registry is not
+		// the one this instance walked, and it takes no session up again
 		r.offset, r.last, r.walk = 0, nil, nil
+		r.lost = true
+		r.guard.stop(takeupWalkLost)
 	}
 	data, err := read(0)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
 	walk, err := engineWalk(data, own)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
-	sealed := holds(walk)
+	judge(walk, nil)
 	r.at(0, data, walk)
-	return sealed, data, nil
+	return data, nil
 }
 
 // sealMayBeWritten is a failure to seal after the record may already be in

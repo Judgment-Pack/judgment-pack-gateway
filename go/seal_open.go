@@ -239,6 +239,11 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 	if err != nil {
 		return nil, nil, err
 	}
+	// a kind whose sealer takes a handed-over session's turn first
+	// (pgSealOpenStore.handedOverIn) learns which sessions are
+	if handed, ok := st.(interface{ handedOverIn(*registryWalk) }); ok {
+		handed.handedOverIn(walk)
+	}
 	names := []string{session}
 	if session == "" {
 		if names, err = st.sessions(); err != nil {

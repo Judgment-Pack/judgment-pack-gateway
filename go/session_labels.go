@@ -117,6 +117,7 @@ func nonceRaced(refusal, id string) bool {
 	for _, form := range []string{
 		fmt.Sprintf(refusalOtherScope, id),
 		fmt.Sprintf(refusalLeftOpen, id),
+		fmt.Sprintf(refusalNotTakenUp, id),
 		"session is sealed: " + id,
 		"session is sealed in the registry: " + id,
 		"session " + id + " exists in the store as something this engine did not mint; it predates this start, and an action opens a session of its own",
