@@ -208,6 +208,12 @@ type registryWalk struct {
 	// history needs of a registry (SPEC.md §3e), each seal's signature left
 	// unchecked, since a seal never moves the walk from one key to another.
 	keysOnly bool
+	// handovers are the hand-over records and take-up lines that load
+	// (SPEC.md §3h), in the registry's order, each with its place: what
+	// the verdict holds a session's lines to (judgeHandovers).
+	handovers []handoverLine
+	// at is the place of the line the walk is reading.
+	at int
 }
 
 // followed is how many rotations the walk followed.
@@ -262,6 +268,7 @@ func (w *registryWalk) continued(more []byte) *registryWalk {
 func (w *registryWalk) absorb(next *registryWalk) {
 	w.keys, w.finding = next.keys, next.finding
 	w.lines, w.continuation, w.continuationFinding = next.lines, next.continuation, next.continuationFinding
+	w.handovers = append(w.handovers, next.handovers...)
 	for _, id := range next.order {
 		w.take(next.seals[id])
 	}
@@ -281,6 +288,7 @@ func (w *registryWalk) walkLines(data []byte) {
 	}
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
+		w.at = base + i
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -295,6 +303,12 @@ func (w *registryWalk) walkLines(data []byte) {
 			continue
 		}
 		if kind == "" {
+			// a hand-over record or a take-up line is read as that line
+			// and as nothing else, never as a seal (SPEC.md §3h)
+			if obj := handoverKindLine(line); obj != nil {
+				w.loadHandover(obj, line)
+				continue
+			}
 			// a line whose kind is seal-after-interruption is read as
 			// that seal and as nothing else (SPEC.md §3c)
 			// and a line holding sealVersion as a seal of that version
@@ -426,7 +440,7 @@ func (w *registryWalk) loadSeal(line string) {
 	if !verifyByAlgorithm(alg, current.held(), sealSigningInputFor(alg, sessionID, int64(count), sealedAt, keyID), sig) {
 		return
 	}
-	w.take(seal{sessionID: sessionID, sealedAt: sealedAt, finalCount: int64(count), signature: hex.EncodeToString(sig), keyPos: len(w.keys) - 1})
+	w.take(seal{sessionID: sessionID, sealedAt: sealedAt, finalCount: int64(count), signature: hex.EncodeToString(sig), keyPos: len(w.keys) - 1, line: w.at})
 }
 
 // take keeps a seal that loaded. SPEC.md §3 refuses re-sealing a session,
@@ -642,7 +656,7 @@ func (w *registryWalk) loadVersionedSeal(obj *vObject) {
 	if !okAlg || keyID != current.keyID || alg != current.alg || !verifyByAlgorithm(alg, current.held(), signedOver(versionedSealContext(obj), obj), signature) {
 		return
 	}
-	s.signature, s.keyPos = hex.EncodeToString(signature), len(w.keys)-1
+	s.signature, s.keyPos, s.line = hex.EncodeToString(signature), len(w.keys)-1, w.at
 	w.take(s)
 }
 
@@ -738,7 +752,7 @@ func (w *registryWalk) loadInterruptionSeal(obj *vObject) {
 	if !okAlg || keyID != current.keyID || alg != current.alg || !verifyByAlgorithm(alg, current.held(), interruptionSealSigningInput(obj), signature) {
 		return
 	}
-	s.signature, s.keyPos = hex.EncodeToString(signature), len(w.keys)-1
+	s.signature, s.keyPos, s.line = hex.EncodeToString(signature), len(w.keys)-1, w.at
 	w.take(s)
 }
 

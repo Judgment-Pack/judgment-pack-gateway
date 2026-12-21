@@ -38,6 +38,8 @@ import { TooLarge, count, hasDuplicate, integerDigits, maxValues, member, parse 
 import type { NumberValue, ObjectValue, Value } from "./json.ts";
 import { p256KeySound, recordAlg, verifyByAlg } from "./alg.ts";
 import type { Alg, Pin } from "./alg.ts";
+import { handedOver, handoverLineOf, isHandoverKind, judgeHandovers } from "./handover.ts";
+import type { HandoverLine } from "./handover.ts";
 import { RegistryWalk, rotationKind } from "./rotation.ts";
 import type { ReachedKey, RotationStatus } from "./rotation.ts";
 import { isScopeIdentifier, structureV2, structureV3 } from "./structure.ts";
@@ -1129,6 +1131,11 @@ export function verifyStore(
   // §3c: the sessions for which more than one seal loads, one of them at
   // least a seal made after an interruption; the first still anchors.
   const conflicted = new Set<string>();
+  // §3h: the hand-over records and take-up lines that load, in the
+  // registry's order, and the place of each session's first loaded seal,
+  // which the order of its lines is read against.
+  const handovers: HandoverLine[] = [];
+  const firstSealAt = new Map<string, number>();
   const walk = new RegistryWalk(pinned.raw, pinned.alg, (k) => budget.charge(entryCost + size(k.keyId) + 64, "the keys the registry's rotations reached"));
   // §3d: the store continuation, which loads only as the registry's first
   // line, and is never a seal or a rotation statement.
@@ -1169,6 +1176,16 @@ export function verifyStore(
     }
     const current = walk.current();
     const at = walk.keys.length - 1;
+    // §3h: a hand-over record or a take-up line is read as that line and
+    // as nothing else, never as a seal
+    if (isHandoverKind(read)) {
+      const h = handoverLineOf(read, bytes, current, lineAt);
+      if (h !== null) {
+        budget.charge(entryCost + size(h.sessionId) + size(h.head) + 3 * size(h.holderDigest), "the registry's hand-over lines");
+        handovers.push(h);
+      }
+      return;
+    }
     const seal = isInterruption(read)
       ? interruptionSealOf(read, current, at)
       : isVersioned(read)
@@ -1181,6 +1198,7 @@ export function verifyStore(
     if (first === undefined) {
       budget.charge(entryCost + size(seal.sessionId) + size(seal.signature) + (seal.head === undefined ? 0 : size(seal.head)) + (seal.scopeDigest === undefined ? 0 : size(seal.scopeDigest)), "the registry's seals");
       seals.set(seal.sessionId, seal);
+      firstSealAt.set(seal.sessionId, lineAt);
     } else if ((first.head !== undefined || seal.head !== undefined) && !conflicted.has(seal.sessionId)) {
       budget.charge(entryCost, "the registry's seals");
       conflicted.add(seal.sessionId);
@@ -1424,6 +1442,29 @@ export function verifyStore(
   });
   testHooks.sample?.("decision records");
 
+  // §3h: each session's hand-over records and take-up lines, held to the
+  // store and to their order, judged once.
+  const scopeOk = (sessionId: string): Judged[] => (sessions.get(sessionId) ?? []).filter((j) => j.status === "ok");
+  const handoverJudgment = judgeHandovers(
+    handovers,
+    {
+      held: (sessionId) => sessions.has(sessionId),
+      count: (sessionId) => BigInt(sessions.get(sessionId)?.length ?? 0),
+      signature: (sessionId, stem) => signatures.get(sessionId)?.get(stem),
+      // a record names its session's scope over the salt, as a seal of
+      // version 3 does, and names none of a session of no scope
+      offScope: (sessionId, scopeDigest) =>
+        scopeOk(sessionId).some((j) => j.scope === undefined || !namesScope({ sessionId, finalCount: 0n, signature: "", keyPos: 0, scopeDigest, salted: true }, sessionId, j.scope, j.scopeSalt)),
+      scoped: (sessionId) => scopeOk(sessionId).some((j) => j.scope !== undefined),
+      removed: (sessionId) => seals.has(sessionId) && removedSession(sessionId),
+      firstSeal: (sessionId) => {
+        const seal = seals.get(sessionId);
+        return seal === undefined ? undefined : { at: firstSealAt.get(sessionId)!, interrupted: seal.head !== undefined };
+      },
+    },
+    ordinarySealsOnly,
+  );
+
   // The findings, made from what was kept, each time they are read.
   function* everyFinding(): Generator<Finding> {
     yield* journals.findings;
@@ -1564,6 +1605,14 @@ export function verifyStore(
         ];
       }
     }
+    // §3h: the session's hand-over findings, each once, and under
+    // --ordinary-seals-only the finding handed-over.
+    for (const [sessionId, status] of handoverJudgment.findings) {
+      yield [
+        ["sessionId", sessionId],
+        ["status", status],
+      ];
+    }
     yield* recordFindings.findings();
     // §3b: the walk's finding, naming the rotation it could not take.
     if (walk.finding !== null) {
@@ -1637,6 +1686,15 @@ export function verifyStore(
           ["observation", "sealed-after-interruption"],
         ];
       }
+    }
+    // §3h's: a session handed over whose lines hold, on the receipt at each
+    // record's count - 1.
+    for (const [sessionId, callIndex] of handoverJudgment.observations) {
+      yield [
+        ["sessionId", sessionId],
+        ["callIndex", callIndex],
+        ["observation", handedOver],
+      ];
     }
     // §4 step 4's: a sealed session the store does not hold that a
     // session-removal record names, of the session and not of a receipt.

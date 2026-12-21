@@ -480,7 +480,7 @@ every failure of a start without the member, ends the start at once. Then:
 
 1. Start the new instance. It listens on its address at once and answers every request, on every
    route, `503` with `Retry-After: 10` and one fixed body,
-   `{"error":"this gateway instance is not serving yet: it serves once it holds the database's start lease, which another instance holds; send the request again"}`,
+   `{"error":"this gateway instance is not serving yet: it is waiting for the database's start lease and serves once it holds it; send the request again"}`,
    while it reads the lease's row every renewal interval (10 seconds). It reads the row and takes
    it only where it is not live by the database's clock: while it waits it holds no row, takes no
    lock past one read, and writes nothing. It holds connections all the same, so the server's

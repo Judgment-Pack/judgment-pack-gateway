@@ -63,7 +63,7 @@ surrogate, and neither survives being written into a document each language
 re-parses with its own defaults. Accepting vectors carry `expectedHex`; refusing
 vectors carry `reject: true`.
 
-**`stores/*.json`** — 60 vectors, each a complete store (a `path → text` map plus
+**`stores/*.json`** — 89 vectors, each a complete store (a `path → text` map plus
 the registry text) and its expected `(ok, findings)`. There is one per status an
 implementation can emit. Two of them, `key-mismatch` and `unsupported-version`,
 exist because a second implementation pointed out that those statuses were
@@ -181,6 +181,40 @@ rows of
 which both implementations run, hold more over these stores — a receipt taken away or torn
 after the seal, a registry edited beside it — and are not conformance.
 
+Twenty-nine hold the hand-over record and the take-up line (`SPEC.md` §3h; ADR-0084, decision
+2), each over the three receipts of `valid-sealed` but three, its registry lines written by
+`go/handover_vectors_test.go`, and each stating its observations. Five verify: a session handed over
+at count 1, taken up, continued and sealed by a seal of §3's form, observed `handed-over` on receipt
+0 (`handover-taken-up`), and the same under `--ordinary-seals-only`, the finding `handed-over`
+(`ordinary-seals-only-handover-taken-up`); two hand-overs in a row (`handover-taken-up-twice`); a
+record no take-up line names, sealed after the interruption (`handover-sealed-after-interruption`);
+and a take-up line whose taker signed nothing, sealed after the interruption
+(`handover-taker-signed-nothing`). One holds each finding of §3h: `handover-session-missing`,
+`handover-rollback`, `handover-head-mismatch`, `handover-scope-mismatch`, `takeup-without-handover`,
+`takeup-mismatch`, `handover-taken-twice` and `handover-not-taken-up`, each named for its finding;
+`handover-not-taken-up` again where the line after a record is another record
+(`handover-not-taken-up-before-a-record`); and `handover-order` three times, a line after the seal, a record of another holder than the take-up
+line before it, and a record's count below an earlier line's (`handover-order-after-the-seal`,
+`handover-order-holder`, `handover-order-count-below`). Five hold a line that loads nothing: a
+record another key signed and one with a member more, each before a seal of §3's form, which verify
+(`handover-record-forged`, `handover-record-member-more`), and a take-up line another key signed,
+one with a member more and one signed under the record's prefix, each `handover-not-taken-up`
+(`handover-takeup-forged`, `handover-takeup-member-more`,
+`handover-takeup-under-the-record-prefix`). The last takes up an earlier record than the session's
+latest, `handover-taken-twice` and `handover-not-taken-up` (`handover-takeup-of-an-earlier-record`).
+Three hold a line's spelling, which loads only as the canonical form of its object: a copy of a
+record taken up, its `kind` moved first and signed alike, loads nothing, so the store verifies as
+without it (`handover-record-respelled-copy`); a take-up line with a space after its commas loads
+nothing, `handover-not-taken-up` (`handover-takeup-respelled`); and a record with a carriage return
+before its line feed loads, its digest over the bytes without it, `ok`
+(`handover-record-carriage-return`). Three are over `interruption-seal-after-rotation`, rotation key
+1 in force: a record and its take-up line signed by that key, `ok` (`handover-after-rotation`), and a
+take-up line signed by it naming the test key's keyId, and one the retired test key signed, each
+loading nothing, `handover-not-taken-up` (`handover-takeup-names-another-key`,
+`handover-takeup-by-a-retired-key`).
+A verifier written before §3h reads every line of either kind as a seal that loads nothing, and
+disagrees with each vector that finds something or observes `handed-over`.
+
 **`observations` and `ordinarySealsOnly`.** A vector that states observations gives them in
 `expected` as `observations`, each `{"sessionId", "callIndex", "observation"}` (`SPEC.md`
 §4), and a runner compares them with the implementation's as a **multiset**: order aside,
@@ -241,7 +275,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 286 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 287 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -382,7 +416,7 @@ TypeScript) answers `ok` for every one of them but the tampered member, and read
 naming the subject: that is the compatibility §11.7 states, and these vectors hold the readers
 that know the members to more.
 
-Twelve, `v3-admission-*`, are the key admission's (`SPEC.md` §3g; ADR-0068): receipts signed by a
+Thirteen, `v3-admission-*`, are the key admission's (`SPEC.md` §3g; ADR-0068): receipts signed by a
 short-lived key that the pinned key admits in `key-admissions.jsonl`. `admits-the-receipt` and
 `renewal-overlap` verify `ok`. `absent`, `forged`, `signer-not-reached`, `key-id-not-the-keys`,
 `window-over-its-bound` and `bound-over-the-ceiling` each break one load condition, so no admission
@@ -394,7 +428,10 @@ admitted key stands: at the place of the key that admitted it, the first. A sess
 admitted key and then the pinned key is `ok`; one under rotation key 1 and then the admitted key
 goes back, and is `chain-broken`. A verifier that places the admitted key at the last key reached
 answers each the other way. The admitted key's seed is the SHA-256 of the ASCII text
-`judgment-pack-gateway corpus admitted key 3`.
+`judgment-pack-gateway corpus admitted key 3`. `handover-two-instances` is `renewal-overlap` with its
+second admission made for another instance, so the session's receipts are under two instances'
+admitted keys, and a hand-over at 1 between them whose record and take-up line the pinned key signs
+(`SPEC.md` §3h): `ok`, observed `handed-over` on receipt 0.
 
 Three, `v3-admission-es256-*`, are the same under ECDSA P-256 (ADR-0053): they give
 `"publicKeyAlg": "ES256"` and pin `TEST-P256-PUBLIC-KEY`, which admits a short-lived P-256 key by
@@ -582,7 +619,7 @@ question before it is an implementation one, the same rule as above.
 
 ## P-256 vectors
 
-**`p256/stores/*.json`** — 15 vectors for ECDSA P-256 with SHA-256, the `ES256` algorithm of
+**`p256/stores/*.json`** — 18 vectors for ECDSA P-256 with SHA-256, the `ES256` algorithm of
 [ADR-0053](../docs/adr/0053-an-ecdsa-p256-signer-at-a-key-services-hsm-protection-level.md): a
 record a P-256 key signs carries `alg: "ES256"` inside what it signs, its signature is `r||s` in
 128 lowercase hexadecimal characters with s ≤ (n − 1)/2, and its key is the 33-byte compressed point
@@ -608,6 +645,13 @@ rotations: a 66-character `next` with no `nextAlg`, `rotation-break`
 (`p256-rotation-continuation-high-s`); a `next` whose x has no point, `rotation-key-refused`
 (`p256-rotation-next-off-curve`); and a `next` of 130 characters, the uncompressed point,
 `rotation-break` (`p256-rotation-next-uncompressed`).
+
+Three hold the hand-over record and the take-up line (`SPEC.md` §3h) over `p256-scoped-seal`, each
+line carrying `alg: "ES256"` and signed by the P-256 test key: a record naming the session's scope
+by its seal's digest, and its take-up line, `ok`, observed `handed-over` on receipt 0
+(`p256-handover-taken-up`); a record naming no scope over the scoped session,
+`handover-scope-mismatch` (`p256-handover-scope-unnamed`); and a take-up line without `alg`, which
+loads nothing, `handover-not-taken-up` (`p256-handover-takeup-alg-stripped`).
 
 **`retention-ack/*.json`** — 6 vectors for the acknowledgment line `gateway retain` reads
 (ADR-0053 §9), which no verifier reads. Each holds an `acknowledgedBy` list, read as a version-40

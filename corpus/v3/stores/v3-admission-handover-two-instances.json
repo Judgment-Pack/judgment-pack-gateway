@@ -1,0 +1,34 @@
+{
+  "name": "v3-admission-handover-two-instances",
+  "note": "v3-admission-renewal-overlap, its second admission made for another instance, so s2's receipt 0 is under the key admitted for instance 0123456789abcdef0123456789abcdef and receipt 1 under the key admitted for instance fedcba9876543210fedcba9876543210; then A's record at 1 and B's take-up line, signed by the pinned key, the key in force, and the seal (SPEC.md §3h, §3g): ok, observed handed-over on receipt 0.",
+  "authority": "gateway:corpus",
+  "files": {
+    "artifacts/67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196": "{\"n\":0,\"session\":\"s2\"}",
+    "key-admissions.jsonl": "{\"admissionVersion\":\"1\",\"admittedKey\":\"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c\",\"admittedKeyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"instance\":\"0123456789abcdef0123456789abcdef\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T01:00:00Z\",\"notBefore\":\"2026-09-12T00:00:00Z\",\"signature\":\"7913bd755ad2daf8d00a7a1962d24cc1b08457d76c61912a36cd82d018beb8b02dc562828b974f5112297c8034ba55dd93009873ddd2a15deac8c7ad8e6fc007\",\"windowBound\":3600}\n{\"admissionVersion\":\"1\",\"admittedKey\":\"1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca\",\"admittedKeyId\":\"5c29b78f10a35a49a6231d08ee840a04\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T01:45:00Z\",\"notBefore\":\"2026-09-12T00:45:00Z\",\"signature\":\"2880f15319328cbf55bd350b72665be619c932d83347b20419e83feb50f6ec9cacc30e9589faa2d8bdcaca9439ab7b9b78b8d544af254ea7c38aa35fac57e204\",\"windowBound\":3600}\n",
+    "receipts/s2/0.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":0,\"caller\":null,\"keyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"kind\":\"acquisition\",\"prevSignature\":null,\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:50:00Z\",\"sessionId\":\"s2\",\"signature\":\"8055bd2483e932834fc0f4f18acb6a5927d5cb245b89cdaf28aefde7c3f5013ef32d7f021f92d4c84a1a6296c52005b7a9f8534653c8be5d1718ea5d2994240b\",\"source\":\"corpus\"}\n",
+    "receipts/s2/1.json": "{\"acquisition\":{\"adapter\":{\"digest\":\"sha256:bf6d217f657955ce528caa8dd3545cdebfaebbee04b0eb722ae728c03ef45247\",\"name\":\"adapter-airbyte\",\"version\":\"1.0\"},\"endpoint\":\"warehouse.internal:443\",\"observedAt\":\"2026-09-12T00:00:00Z\",\"peerIdentity\":\"tls:sha256:1d76a93eb9c311853f02996ac10ce16fea227707a934b9969c7b3cec36f04d44\",\"schema\":\"sha256:16e8b56cff0ee20f52f80a3f32b1d72a64a83642b928850f9dc54afb7908a628\",\"shape\":\"airbyte\",\"snapshot\":\"state bookmark 8812041\",\"statement\":\"sha256:7866ee98e98c007521b0fa75b25e680613e6457c8d7b4cbefc3720b7847e6f71\",\"upstreamToken\":null},\"argumentsCommitment\":\"sha256:346046b91ceeff003b6fb70e103e07fc1ef54220a7cf31d9f8bc73dfca06324e\",\"authority\":\"gateway:corpus\",\"callIndex\":1,\"caller\":null,\"keyId\":\"5c29b78f10a35a49a6231d08ee840a04\",\"kind\":\"acquisition\",\"prevSignature\":\"8055bd2483e932834fc0f4f18acb6a5927d5cb245b89cdaf28aefde7c3f5013ef32d7f021f92d4c84a1a6296c52005b7a9f8534653c8be5d1718ea5d2994240b\",\"receiptVersion\":\"3\",\"resultDigest\":\"sha256:67131cf8d80c016eb4d9aa23e846b7b0d991b5d11bcc5a977450b76c4bc7a196\",\"servedAt\":\"2026-09-12T00:55:00Z\",\"sessionId\":\"s2\",\"signature\":\"e5e3bf1de708d77dcdddc2112c62e53cb92fea59042f8aac114475109ae0305eb60139df32ff0e9279ea75d52e80c959a12de38d2de44a22e9de3bd561c13f00\",\"source\":\"corpus\"}\n"
+  },
+  "registry": "{\"count\":1,\"handoverVersion\":\"1\",\"headSignature\":\"8055bd2483e932834fc0f4f18acb6a5927d5cb245b89cdaf28aefde7c3f5013ef32d7f021f92d4c84a1a6296c52005b7a9f8534653c8be5d1718ea5d2994240b\",\"holderDigest\":\"sha256:d261c78ffbcae828c55588a8f64384769ae7d5b143b294494867b4f9dea49834\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-handover\",\"releasedAt\":\"2026-07-31T00:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"9cb63d0f2b316b5445999a711af82c8a919258b1d69acfb6a0afd26436fac081d63d3ecb45d52e7d3368b1bdc431d8a8037277c07c4a5b74e586098eac607504\"}\n{\"count\":1,\"handoverDigest\":\"sha256:22d16fa76626257ac73beab5a1b854f8c06541bb521d2b405b6bf95c15faa4b7\",\"headSignature\":\"8055bd2483e932834fc0f4f18acb6a5927d5cb245b89cdaf28aefde7c3f5013ef32d7f021f92d4c84a1a6296c52005b7a9f8534653c8be5d1718ea5d2994240b\",\"holderDigest\":\"sha256:1f5311f25a328a7206313568861d6cdf4178bc9f456a46771a0fe06b2edaf273\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-takeup\",\"sessionId\":\"s2\",\"signature\":\"5612ddcb043ac604fff404ccb767b1d1603c22bc9e0df76c127410484ad3fca86f9d7d32cbcb7db440468601121b1812ced11b2a304cc7c77dc981a9154b8302\",\"takenUpAt\":\"2026-07-31T00:00:00Z\",\"takeupVersion\":\"1\"}\n{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"sealedAt\":\"2026-09-12T02:00:00Z\",\"sessionId\":\"s2\",\"signature\":\"8a79d8a89d0d7a87bc6ce40cb86c2a2bab94cd375f95143f0c846826410ac68c86a70cca6dc7a5087c8b6dfe3d15064e0918def05ee58f3c2a7f067085c1c000\"}\n",
+  "expected": {
+    "ok": true,
+    "findings": [
+      {
+        "callIndex": 0,
+        "sessionId": "s2",
+        "status": "ok"
+      },
+      {
+        "callIndex": 1,
+        "sessionId": "s2",
+        "status": "ok"
+      }
+    ],
+    "observations": [
+      {
+        "callIndex": 0,
+        "observation": "handed-over",
+        "sessionId": "s2"
+      }
+    ]
+  }
+}
