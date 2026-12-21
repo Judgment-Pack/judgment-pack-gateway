@@ -89,6 +89,12 @@ A key is held to one request at a time in a process by an in-process lock (`acti
      takes the existing uncertain-dispatch path: an uncertain receipt and the binding's read-back
      (`go/act.go:650-825`, `go/action_execution.go:298`), as a second request finds a marker on the
      filesystem kind. On the filesystem kind nothing changes: the in-process lock stays.
+     The `409` is bounded twice. A row another holder has since taken over counts as ended, not
+     live. And a marker older than the binding's dispatch bound, with a margin, is no longer
+     answered `409` whatever its holder's row says: a holder that goes on renewing its lease
+     after its answer's write failed would otherwise hold the key from its read-back for as long
+     as it runs. Past that age the request takes the uncertain path. Slice 4 writes the bound and
+     the clock it is read on.
    - (b) a database lock held through the dispatch (`FOR UPDATE`, an advisory lock): rejected; it
      holds a connection and a transaction open while the write program runs, and a lock a crash
      released says nothing of whether the write was sent.
@@ -260,8 +266,8 @@ and slice 6 replaces the sentence that a write platform is refused on this kind
   dead instance's key is read back, never sent again.
 - Good, because a single-use record's mark, take and marker commit together.
 - Bad, because a request that ended at its holder without an answer (its answer's write failed) is
-  answered `409` at every other instance until that holder's lease ends, and is read back only at
-  the holder itself.
+  answered `409` at every other instance until its marker passes the dispatch bound or that
+  holder's lease ends, and until then is read back only at the holder itself.
 - Bad, because a holder paused past its lease may still send after another instance has read the
   key back: the read-back may then precede the write. Nothing is sent twice.
 - Bad, because a failover that loses acknowledged commits can let a key dispatch twice or a record
