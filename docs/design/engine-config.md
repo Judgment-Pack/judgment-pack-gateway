@@ -4528,7 +4528,10 @@ With it:
   has no acquisition or action in flight and no receipt whose write failed, and has every receipt
   acknowledged by the receipt sink, where one is named. The records are appended in batches of at
   most 64, each one append under the registry's lock, judged against the registry in the append's
-  transaction and fenced on the instance's row, all within `operationSeconds`. Where
+  transaction and fenced on the instance's row, all within `operationSeconds`. A session the
+  registry already seals, or names in a line other than this instance's own take-up line as its
+  latest, is left out of its batch, left open and named on stderr once; the batch's other records
+  and the later batches are appended. Where
   `receiptSink.seals` is on, each record is delivered first, as the `"3"` envelope of kind
   `"session-handover"` whose member `handover` is the record, and appended only once the sink
   acknowledges it. stderr names how many sessions were handed over and how many were left open.

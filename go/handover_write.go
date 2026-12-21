@@ -52,10 +52,11 @@ const handoverBatch = 64
 // member handover is the record (ADR-0084, decision 3).
 const sinkKindHandover = handoverKind
 
-// errHandoverNamed refuses an append of hand-over records where the
-// registry already seals one of the sessions, or names one in a line other
-// than this instance's own take-up line as its latest: nothing is appended.
-var errHandoverNamed = errors.New("the registry seals or hands over a session of the batch already; no hand-over record was appended")
+// errHandoverNamed is why a session's hand-over record is left out of its
+// batch: the registry already seals the session, or names it in a line
+// other than this instance's own take-up line as its latest. The batch's
+// other records are appended.
+var errHandoverNamed = errors.New("the registry seals or hands over the session already; no hand-over record of it was appended")
 
 // handoverOut is a session chosen for a hand-over record, as this process
 // holds it in memory: its count, the signature of its last receipt, and its
@@ -71,27 +72,29 @@ type handoverOut struct {
 	holder string
 }
 
-// handoverNamedAlready is whether the registry, in the walk kept and the
-// walk of what follows it, seals one of the sessions of outs or names one in
-// a loadable line that is not its latest take-up line by the releasing
-// instance at a count no higher than the record's (SPEC.md §3h, "The order
-// of a session's lines"): a session no line names, or one this instance took
-// up and still holds, is handed over; any other is not.
-func handoverNamedAlready(walk, kept *registryWalk, outs map[string]handoverOut) bool {
+// handoverNamedAlready is each session of outs that the registry, in the
+// walk kept and the walk of what follows it, seals, or names in a loadable
+// line that is not its latest take-up line by the releasing instance at a
+// count no higher than the record's (SPEC.md §3h, "The order of a session's
+// lines"): a session no line names, or one this instance took up and still
+// holds, is handed over; any other is not.
+func handoverNamedAlready(walk, kept *registryWalk, outs map[string]handoverOut) map[string]bool {
+	named := map[string]bool{}
 	for id, out := range outs {
 		lines, sealed := sessionLines(walk, kept, id)
 		if sealed {
-			return true
+			named[id] = true
+			continue
 		}
 		if len(lines) == 0 {
 			continue
 		}
 		last := lines[len(lines)-1]
 		if !last.takeup || out.holder == "" || last.holderDigest != handoverHolderDigest(out.holder, id) || out.count < last.count {
-			return true
+			named[id] = true
 		}
 	}
-	return false
+	return named
 }
 
 // handoverEligible is whether a session this process holds is handed over
@@ -173,11 +176,11 @@ func (l pgLog) within(d time.Duration) judgedAppendLog {
 // registry's lock (judgedAppendLog) by deadline. It answers the sessions
 // whose records it appended. The registry is judged in the append's
 // transaction as a seal's append judges it: a walk that does not end at the
-// key refuses, and so does a registry that seals one of the sessions or
-// names one in a line other than this instance's take-up line as its
-// latest (handoverNamedAlready, errHandoverNamed). A
-// record not signed or not acknowledged is left out, its session left
-// open and named to leave.
+// key refuses. A session the registry seals, or names in a line other than
+// this instance's take-up line as its latest (handoverNamedAlready), is left
+// out of the append, and the batch's other records are appended; so is a
+// record not signed or not acknowledged. Each session left out is left open
+// and named to leave, once.
 func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
 	log, judged := w.log.(judgedAppendLog)
 	if !judged || w.read == nil {
@@ -215,16 +218,15 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 	}
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
+	var appended, left []string
 	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
-		taken := false
+		appended, left = nil, nil
+		var taken map[string]bool
 		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {
 			taken = handoverNamedAlready(walk, kept, named)
 		})
 		if err != nil {
 			return nil, err
-		}
-		if taken {
-			return nil, errHandoverNamed
 		}
 		// what is read ends where the log does, after the cursor, which ends
 		// a line (registryRead); a last line not ended is ended first
@@ -232,15 +234,29 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 		if len(more) > 0 && more[len(more)-1] != '\n' {
 			data = append(data, '\n')
 		}
-		for _, record := range records {
+		for i, record := range records {
+			if taken[ids[i]] {
+				left = append(left, ids[i])
+				continue
+			}
+			appended = append(appended, ids[i])
 			data = append(append(data, canon(record)...), '\n')
+		}
+		if len(appended) == 0 {
+			return nil, errHandoverNamed
 		}
 		return data, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errHandoverNamed) {
 		return nil, err
 	}
-	return ids, nil
+	for _, id := range left {
+		leave(id, errHandoverNamed)
+	}
+	if err != nil {
+		return nil, nil
+	}
+	return appended, nil
 }
 
 // handOverSessions writes the hand-over records of a clean stop (ADR-0084,

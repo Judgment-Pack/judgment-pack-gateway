@@ -261,9 +261,9 @@ func TestAStopHandsOverOnlyTheSessionsItMay(t *testing.T) {
 }
 
 // No record where the append fails (a fence that no longer holds, a lost
-// lease), where the registry seals one of the sessions already, or where
-// the stop's bound has passed: the sessions are left open, and stderr says
-// so.
+// lease), of a session the registry seals already, or where the stop's
+// bound has passed: the sessions are left open, and stderr says so. The
+// batch's other sessions are handed over beside one the registry seals.
 func TestNoRecordIsWrittenWhereTheAppendFailsOrTheRegistryNamesTheSession(t *testing.T) {
 	g, log := stoppingSessions(t)
 	log.fail = fmt.Errorf("%w: the fence", errStartLeaseLost)
@@ -279,15 +279,41 @@ func TestNoRecordIsWrittenWhereTheAppendFailsOrTheRegistryNamesTheSession(t *tes
 	}
 	sealed := log.bytes()
 	said.Reset()
-	if handed, _ := g.handOverSessions(stopHolder, time.Now().Add(time.Minute), func() string { return stopStamp }, &said); handed != 0 || !bytes.Equal(log.bytes(), sealed) ||
-		!strings.Contains(said.String(), errHandoverNamed.Error()) {
+	if handed, _ := g.handOverSessions(stopHolder, time.Now().Add(time.Minute), func() string { return stopStamp }, &said); handed != 1 || !bytes.HasPrefix(log.bytes(), sealed) ||
+		strings.Count(said.String(), "stop: session s-whole is left open, to be sealed after the interruption: "+errHandoverNamed.Error()) != 1 {
 		t.Fatalf("a session the registry seals: handed %d, %q", handed, said.String())
+	}
+	if got := handedOverIn(t, log.bytes()); len(got) != 1 || got["s-scoped"].sessionID != "s-scoped" {
+		t.Fatalf("the records beside a session the registry seals: %+v", got)
 	}
 
 	g, log = stoppingSessions(t)
 	said.Reset()
 	if handed, _ := g.handOverSessions(stopHolder, time.Now().Add(-time.Second), func() string { return stopStamp }, &said); handed != 0 || len(log.bytes()) != 0 {
 		t.Fatalf("past the bound: handed %d, %q", handed, said.String())
+	}
+}
+
+// A session the registry seals already is left out of its batch's append,
+// and named once; the batch's other sessions, and every batch after it, are
+// handed over.
+func TestASessionTheRegistrySealsLeavesTheOtherBatchesHandedOver(t *testing.T) {
+	log, w := handoverWriter(t, testSeed, nil)
+	head := strings.Repeat("ab", 64)
+	g := &gatewayService{registry: w, sessions: map[string]*sessionState{}}
+	for i := range 2*handoverBatch + 2 {
+		g.sessions[fmt.Sprintf("s-%03d", i)] = &sessionState{index: 1, prev: head}
+	}
+	if _, err := w.seal("s-001", 1, stopStamp); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	handed, open := g.handOverSessions(stopHolder, time.Now().Add(time.Minute), func() string { return stopStamp }, &said)
+	got := handedOverIn(t, log.bytes())
+	if handed != 2*handoverBatch+1 || open != 2*handoverBatch+2 || len(got) != handed || got["s-001"].sessionID != "" || log.appends != 4 ||
+		strings.Count(said.String(), "stop: session s-001 is left open") != 1 ||
+		!strings.Contains(said.String(), fmt.Sprintf("stop: %d sessions handed over by a hand-over record; 1 left open", handed)) {
+		t.Fatalf("handed %d of %d, %d records, %d appends: %q", handed, open, len(got), log.appends, said.String())
 	}
 }
 
