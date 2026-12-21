@@ -410,6 +410,27 @@ func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 	serverB.Close()
 	b.stop(&said)
 	stopped = true
+	// a renewal of that instance that commits between the sealer's read of
+	// its row and the sealer's hold of it makes the row live again: the
+	// sealer reads it again once it holds it, and refuses
+	taker := `(SELECT holder FROM gateway.series_holders WHERE scope = 'none' AND series = $1 AND turn = 1)`
+	revived := 0
+	sealerBeforeSettle = func() {
+		revived++
+		asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = pg_catalog.clock_timestamp(), expires = pg_catalog.clock_timestamp() + interval '30 seconds' WHERE holder = `+taker, o1)
+	}
+	t.Cleanup(func() { sealerBeforeSettle = nil })
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 1 || revived == 0 ||
+		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealTakenUpElsewhere, o1)) || stdout.Len() != 0 {
+		t.Fatalf("seal-open over a row made live before it was held: %d, revived %d, %q %q", code, revived, stdout.String(), stderr.String())
+	}
+	if registry := pgRegistryText(t, db); strings.Contains(registry, `"finalCount"`) {
+		t.Fatalf("a seal in the registry:\n%s", registry)
+	}
+	sealerBeforeSettle = nil
+	asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET expires = pg_catalog.clock_timestamp() WHERE holder = `+taker, o1)
 	stdout.Reset()
 	stderr.Reset()
 	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 0 || !strings.Contains(stdout.String(), `"finalCount":3`) {

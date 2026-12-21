@@ -242,8 +242,9 @@ func (k *pgKind) sealerTurn(row, name string) (bool, error) {
 // holding a turn whose row of the start lease is live may still sign into
 // the session: it is not sealed, whatever later row of the holder table let
 // the sealer take its turn, and the refusal says so. One whose row has ended
-// is held FOR UPDATE (pgStartLeaseSettle), so every write of it has ended,
-// or fails at its fence, before the session is read. One holding no turn
+// is held FOR UPDATE (pgStartLeaseSettle) and read again, so every write of
+// it has ended, or fails at its fence, before the session is read; one whose
+// row a renewal made live meanwhile is refused as a live one. One holding no turn
 // lost it and signs nothing: a taker signs only once its turn commits
 // (claimTakeUp), and none takes one once the sealer's is held, so the
 // sealer's read of the line, after its turn, finds every taker's line that
@@ -258,17 +259,24 @@ func (k *pgKind) sealerHeldToTakeup(row, name, holderDigest string) (string, err
 		if err != nil {
 			return err
 		}
-		leases, err := tx.exec(pgStartLeaseRows)
+		lives := func() (map[string]bool, error) {
+			leases, err := tx.exec(pgStartLeaseRows)
+			if err != nil {
+				return nil, err
+			}
+			live := map[string]bool{}
+			for _, r := range leases.rows {
+				on, ok := pgBool(r[5])
+				if !ok {
+					return nil, errors.New("store: a row of the start lease did not read")
+				}
+				live[string(r[0])] = on
+			}
+			return live, nil
+		}
+		live, err := lives()
 		if err != nil {
 			return err
-		}
-		live := map[string]bool{}
-		for _, r := range leases.rows {
-			on, ok := pgBool(r[5])
-			if !ok {
-				return errors.New("store: a row of the start lease did not read")
-			}
-			live[string(r[0])] = on
 		}
 		holder, on := takeupLineHolder(pgNames(turns), live, name, holderDigest)
 		switch {
@@ -278,14 +286,32 @@ func (k *pgKind) sealerHeldToTakeup(row, name, holderDigest string) (string, err
 			refusal = fmt.Sprintf(refusalSealTakenUpElsewhere, name)
 			return nil
 		}
-		_, err = tx.exec(pgStartLeaseSettle, holder)
-		return err
+		if sealerBeforeSettle != nil {
+			sealerBeforeSettle()
+		}
+		if _, err = tx.exec(pgStartLeaseSettle, holder); err != nil {
+			return err
+		}
+		// the row is read again once it is held: a renewal that committed
+		// between the read and the settle made it live again, and a session
+		// is never sealed over a live holder (as settleTakeUp reads again)
+		if live, err = lives(); err != nil {
+			return err
+		}
+		if live[holder] {
+			refusal = fmt.Sprintf(refusalSealTakenUpElsewhere, name)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", pgFailure("seal-turn", true, err)
 	}
 	return refusal, nil
 }
+
+// sealerBeforeSettle, where a test sets it, runs between the sealer's read
+// of the start lease's rows and its hold of the named instance's row.
+var sealerBeforeSettle func()
 
 // takeupLineHolder is the instance, of those holding a turn of the series
 // sessionID (turns), that a take-up line's holderDigest names, and whether
