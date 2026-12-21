@@ -27,8 +27,9 @@ the drain writes it at its end.
   and a session whose last receipts were taken away reads, in the store, as a whole shorter session
   (SPEC.md §2, "Final-tail rollback"; §3c, first paragraph; ADR-0035, option C). A count read from
   the rows alone is never continued. That stays: a take-up continues a count from signed registry
-  lines and holds the rows to them. One thing does not stay. Today no party can make the gateway
-  continue one chain twice. With a hand-over, the database's owner can (decision 9).
+  lines and holds the rows to them. One thing does not stay. Today nothing makes the gateway
+  continue one chain twice. With a hand-over, the database's owner can, and so can a failover that
+  loses acknowledged commits (decision 9).
 - A count may cross instances only in lines signed by the key, kept where the registry's records
   are kept, and read by both verifiers and the corpus (#694, analysis).
 - A table the run-time login may write is never the evidence for a take-up. It may only make one
@@ -56,9 +57,17 @@ The three parts are decided. What was weighed inside them:
   an independent security review (decided 2026-12-21): the run-time login inserts into that table
   and its owner deletes from it, so a deleted take-up row lets a record serve a second take-up and
   fork the chain. (2) By an ordinal of the session's hand-overs, compared with a count of take-ups
-  the store keeps, which its owner rewinds the same way. (3) By a signed take-up line in the registry that names the record by digest, with the rule
-  that a record is used only while it is the session's latest signed line (chosen, decision 4). The
-  holder digest stays, as a check that may only refuse.
+  the store keeps, which its owner rewinds the same way. (3) By a signed take-up line in the
+  registry that names the record by digest, with the rule that a record is used only while it is
+  the session's latest signed line (chosen, decision 4). The holder digest stays, as a check that
+  may only refuse.
+- **A failover that loses acknowledged commits** (the tower's fix for a review finding,
+  2026-12-21). Chosen: the hand-over stays off by default and asks, in its documentation, for a
+  database that loses no acknowledged commit, and for every instance stopped and every open
+  session sealed after a failover that may have lost some (decision 1). A take-up also refuses
+  where the instance's own lease row has gone back (decision 4, step 2). Rejected: a check of
+  `synchronous_standby_names` at the start, since a service may replicate below PostgreSQL with
+  the setting empty and lose nothing, and the check would refuse it.
 - **The front.** Resend for every refused call; resend only for the two session refusals on the
   front's own session (chosen, decision 7).
 - **A call into a session whose holder is stopping** (decided 2026-12-21, decision 4). Rejected:
@@ -87,6 +96,21 @@ each pull request takes the next free number when it lands). The drain is enable
 `storage.drainSeconds` (decision 6). The hand-over is enabled by `storage.handOver`, a boolean,
 false by default, refused outside the several-instances mode. The front's resend (decision 7)
 applies from its version on. Below those versions, or without the members, nothing changes.
+
+**What `storage.handOver` asks of the database.** The hand-over writes records and takes sessions
+up only where the operator sets the member. Its documentation, in `docs/postgresql-store.md`,
+states two duties, without which a failover alone can fork a session (decision 9):
+
+- **The database loses no acknowledged commit at a failover.** Every transaction of the gateway
+  commits with `synchronous_commit` `on` (`go/store_pg.go:424-443`), so a commit is acknowledged
+  only once the standbys named in `synchronous_standby_names` hold it. The operator names a
+  synchronous standby and fails over only to one, or uses a service whose failover loses no
+  acknowledged commit. The guide says nothing of replication today. It names a failover that lost
+  its last commits only as a registry walked again (`docs/postgresql-store.md:602-603`).
+- **After a failover that may have lost commits, every instance stops, and the open sessions are
+  sealed after the interruption** (`gateway seal-open`, or a start with `sealOpenAtStart`) before
+  any instance serves again. A restart alone is not enough. A restarted instance would take up a
+  record written before the loss, and sign again at the indexes a lost take-up's receipts hold.
 
 The hand-over also needs the next schema version of this kind, for the stopping mark and its bound
 (decision 3). The migrations on main end at 0014, so that is schema version 15.
@@ -313,13 +337,24 @@ this order. A step that fails refuses the take-up with nothing written.
    `go/store_pg_lease.go:198`), and the holding is read again: the turn is unchanged and the row is
    not live (`go/store_pg_instances.go:166-186`). Every write of the old holder has ended, or fails
    at its fence from here.
-2. **The registry is the one this instance walked.** The instance reads what was appended since its
-   walk, as a seal's append does. One that has walked nothing yet reads the registry whole. Where
-   the line it last walked is not found again in its place, the take-up refuses. From then until it
-   stops the instance takes up no session, whichever path found the line missing, a take-up or a
-   seal's append (decision 2, item 3), and stderr says so once. Without that, the seal's whole walk
-   would replace the walk that held the missing line, and a later take-up would trust the changed
-   registry. This is new behaviour.
+2. **The registry is the one this instance walked, and its database has not gone back.** The
+   instance reads what was appended since its walk, as a seal's append does. One that has walked
+   nothing yet reads the registry whole. Either of two findings refuses the take-up. From the
+   first one on, until it stops, the instance takes up no session, and stderr says so once.
+   - The line it last walked is not found again in its place, whichever path found it missing, a
+     take-up or a seal's append (decision 2, item 3). Without that, the seal's whole walk would
+     replace the walk that held the missing line, and a later take-up would trust the changed
+     registry.
+   - Its own row of `gateway.start_lease` has gone back. Each renewal (`pgStartLeaseRenew`,
+     `go/store_pg_lease.go:147-153`) also reads the row's `renewed` before it writes it, and
+     returns both. The instance keeps the `renewed` that its take or its last acknowledged renewal
+     wrote. A `renewed` read earlier than the one kept means a commit the database acknowledged is
+     gone.
+
+   Both are new behaviour. Neither covers an instance that had not walked a lost line and whose
+   acknowledged renewals were all kept: a loss shorter than the renewal interval, 10 seconds, may
+   hold none of them. Neither covers an instance started after the loss. Decision 9 says what that
+   leaves.
 3. **The record is the session's latest signed line.** In the instance's walk (every line it has
    read since its first read, kept in memory, and what step 2 read), the latest loadable line that
    names the session is a hand-over record, no take-up line names its digest, and the session's
@@ -495,7 +530,8 @@ session's receipts then carry two instances' clocks, perhaps out of order. ADR-0
 | The run-time login inserts a row into `gateway.series_holders` | Steps 4 and 7 can only refuse. A forged row makes a take-up refuse, and never allows one. |
 | The newest record is removed, the receipts after it remain | Step 3: the session's latest line is then a take-up line, or there is none. Step 5: the rows exceed the older record's `count`. The session is left open. The verifier finds nothing it can tie to the removal. |
 | The database's owner removes a take-up line with the taker's receipts, seal and turn | Decision 9: a fork, unless the taking instance's walk had passed the removed line (steps 2 and 3). No other check inside the database answers it. Two receipts at one index, held outside the database, prove it. |
-| The registry is restored, cut back by a failover, or rewritten under a live instance | Step 2: that instance takes up no session until it stops. A seal's append walks the registry again and goes on, as now. |
+| The registry is restored, or rewritten under a live instance | Step 2: an instance that had walked a changed line takes up no session until it stops. A seal's append walks the registry again and goes on, as now. |
+| A failover loses acknowledged commits, a taker's take-up line among them, while the taker runs | Step 2 refuses at an instance that had walked the lost line, or whose own acknowledged renewal was lost. An instance that finds neither takes the session up again: a fork with no adversary (decision 9). The database's duties answer it (decision 1): no acknowledged commit lost, and after a loss every instance stopped and every open session sealed before any serves. |
 | A record or take-up line of another session | `sessionId` is signed, and the taker reads only the lines naming the session. |
 | A record of another scope | `scopeDigest` against the series' scope (row security, ADR-0033) and the receipts' salt, and the call's scope against the series' (step 5). |
 | A forged line of either kind | It does not load (§4 step 2). |
@@ -508,17 +544,18 @@ session's receipts then carry two instances' clocks, perhaps out of order. ADR-0
 | A stopping mark written by another party, or left by a crashed holder | The mark permits nothing, since a take-up waits for the row to end (step 1). A false mark turns `409` into `503` for that row's sessions until its bound, read as at most 1,800 seconds, plus 30 seconds. A crashed holder's mark lasts until its row expires, within 45 seconds. |
 | A stopping mark inherited by an instance that takes the row over | The take of a row clears it (decision 3). |
 
-### 9. The bound that remains
+### 9. The bounds that remain
 
-A database owner who rewrites the registry can fork a handed-over session. No check in this record
-stops it.
+Two things can make the gateway continue one chain twice: a database owner who rewrites the
+registry, and a failover that loses acknowledged commits. No check in this record stops either in
+every case.
 
-The sequence: instance A hands a session over at count `n`. Instance B takes it up, signs receipts
-at `n` and after, and perhaps seals it. The owner deletes B's take-up line, B's receipts, B's seal
-line and B's row in `gateway.series_holders`. The registry and the rows then read as they did
-before B's take-up. Instance C takes the session up from A's record and signs a second receipt at
-index `n`. Only an instance whose walk had passed B's take-up line before the deletion refuses, and
-only until it stops (decision 4, steps 2 and 3).
+**A database owner who rewrites the registry.** Instance A hands a session over at count `n`.
+Instance B takes it up, signs receipts at `n` and after, and perhaps seals it. The owner deletes
+B's take-up line, B's receipts, B's seal line and B's row in `gateway.series_holders`. The registry
+and the rows then read as they did before B's take-up. Instance C takes the session up from A's
+record and signs a second receipt at index `n`. Only an instance whose walk had passed B's take-up
+line before the deletion refuses, and only until it stops (decision 4, steps 2 and 3).
 
 This is new, and it is the price of the hand-over. Today such an owner can hide a session's last
 receipts or its seal (SPEC.md §2, §3c). It can also delete a whole open session, so that a caller
@@ -527,12 +564,41 @@ gateway continue one chain twice: sign two receipts at index `n` that both follo
 at `n − 1`. With the hand-over it can. That is one reason `storage.handOver` is off by default. The
 run-time login alone cannot do it, since it deletes nothing.
 
-What shows it: two receipts of one session at one index, both signed under the gateway's keys, held
-by callers or by the receipt sink. That proves a fork. A verifier given only the store cannot see
-it, since the store holds one entry per index. Every handed-over session is marked to a verifier:
-the observation `handed-over`, and the finding `handed-over` under `--ordinary-seals-only`
-(decision 2). A relying party that needs a count no database owner could fork refuses handed-over
-sessions.
+**A failover that loses acknowledged commits**, with no adversary. Instance B takes a session up
+from A's record and signs receipts at `n` and after. The database fails over to a standby that had
+not yet received B's take-up line. B wrote that line before its turn and its first receipt
+(decision 4, step 6), so the standby lacks all three. B is alive and holds the session in memory. A
+call in the session that reaches instance C finds A's record the session's latest line, the rows
+at `n` and A the series' holder. C takes the session up and signs a second receipt at index `n`.
+
+What holds B back on main:
+
+- **A long failover.** B's renewals fail while the database is down. Once less than one renewal
+  interval of its lease is certain, 20 seconds after its last acknowledged renewal was sent, it
+  stops (`go/store_pg_lease.go:541`, `572-574`). Where the new primary's copy of its row, which
+  carries only its last replicated renewal, has expired, B's next renewal finds no row and it stops
+  (`go/store_pg_lease.go:537-538`, `569-570`). Every later write of B fails at its fence
+  (`go/store_pg_lease.go:163-165`). B then signs nothing more.
+- **Nothing else.** A failover that ends sooner leaves B's row live. B's lease opens its connection
+  again (`onItsConnection`), and its renewals and its fence pass. Its receipt writes go on: the
+  write checks neither the series' holder nor that its index follows the last one
+  (`go/store_pg.go:876-878`; `gateway.entries` is keyed by series and name alone, migration 0001).
+  B signs at its own count, past the gap, without bound, and its seal's append walks the registry
+  again and goes on (`go/store.go:389-391`).
+
+Step 2 refuses at C only where C had walked B's take-up line, or had an acknowledged renewal of its
+own among the lost commits. The rest is answered by the database's duties (decision 1): no
+acknowledged commit lost at a failover, and after one that may have lost some, every instance
+stopped and every open session sealed after the interruption before any serves. Without them, a
+fork needs no adversary, only a failover. Today such a failover hides receipts, as a final-tail
+rollback does, and B goes on past the gap, but no second instance continues the chain.
+
+**What shows either.** Two receipts of one session at one index, both signed under the gateway's
+keys, held by callers or by the receipt sink. That proves a fork. A verifier given only the store
+cannot see it, since the store holds one entry per index. Every handed-over session is marked to a
+verifier: the observation `handed-over`, and the finding `handed-over` under
+`--ordinary-seals-only` (decision 2). A relying party that needs a count that neither a database
+owner nor a failover could fork refuses handed-over sessions.
 
 ### 10. Build order and size (H)
 
@@ -543,8 +609,8 @@ sessions.
 | 3 | The resend at the front, and the relay of `session_handing_over` without a resend: `go/mcp.go`, `resentFrom`, `docs/mcp-clients.md` | small, about 300–400 | 1 |
 | 4 | Both lines and their order in SPEC.md (its own commit, leading), with `session_handing_over` and the `/seal` take-up in §6; both verifiers and the shared walk, with the nine findings of decision 2 and `handed-over`; the corpus vectors; `gateway conform` | large, about 1,800–2,500 with vectors | 1 |
 | 5 | Schema version 15: migration 0015, `stopping_since` and `stopping_seconds` on `gateway.start_lease`, the takeover and the new row's take writing them NULL, the start's check of the definitions, `docs/postgresql-store.md` | medium, about 300–450 | 1 |
-| 6 | The stopping mark with its bound and `session_handing_over`; writing the records at the drain's end and their delivery; `storage.handOver`; `docs/postgresql-store.md` | medium, about 700–900 | 2, 4 and 5 merged |
-| 7 | The take-up: step 2's refusal and the instance's refusal from then on (new), the take-up line appended first under the lock, the holder table as a refusal only, the turn, the take-up at `/seal`; the sealer's turn | large, about 1,000–1,400 | 6 merged |
+| 6 | The stopping mark with its bound and `session_handing_over`; writing the records at the drain's end and their delivery; `storage.handOver`; `docs/postgresql-store.md`, with the database's duties of decision 1 | medium, about 750–950 | 2, 4 and 5 merged |
+| 7 | The take-up: step 2's two refusals (the walk not found again, and the renewal's read of its row's `renewed`) and the instance's refusal from then on, all new; the take-up line appended first under the lock, the holder table as a refusal only, the turn, the take-up at `/seal`; the sealer's turn | large, about 1,100–1,500 | 6 merged |
 
 Pull requests 2, 3, 4 and 5 are independent of each other. Pull request 4 is the specification
 change. It must merge before 6, so that no release writes a line its own verifiers do not read.
@@ -562,14 +628,17 @@ record is never taken up and its session is sealed after the interruption.
 - Good, because a crash, a partition, a mismatch, a missing record or a taker's crash all end where
   they end today: left open, then sealed after the interruption.
 - Good, because a store with no hand-over line verifies as before, to every verifier.
-- Bad, because a database owner who rewrites the registry can now make the gateway continue one
-  chain twice (decision 9). Only receipts held outside the database show it.
+- Bad, because a database owner who rewrites the registry, or a failover that loses acknowledged
+  commits, can now make the gateway continue one chain twice (decision 9). The hand-over therefore
+  asks for a database that loses no acknowledged commit (decision 1). Only receipts held outside
+  the database show a fork.
 - Bad, because the front's resend splits a run over two sessions, after a crash or a misrouted
   call. `resentFrom` names the split; it does not join them.
 - Bad, because the hand-over needs a one-way migration, run with every instance stopped. A holder
   that crashes after its mark has its sessions answered `503` for up to 45 seconds before `400`.
-- Bad, because an instance that finds its walk not found again takes up nothing until it stops,
-  and a failover that lost commits does that to every live instance whose last walked line it lost.
+- Bad, because an instance that finds its walk not found again, or its own row gone back, takes up
+  nothing until it stops, and a failover that lost commits does that to every live instance whose
+  last walked line or acknowledged renewal it lost.
 - Bad, because a handed-over session's receipts carry several clocks, and under key admission
   several keys, and a delegated run binds its credential again after a take-up.
 - Revisit when the filesystem kind takes several instances, when key rotation reaches this kind,
@@ -585,7 +654,8 @@ or extended lease. The hand-over adds only a mark on the instance's own row (dec
 ## Decided
 
 On 2026-12-21 the maintainer decided the two questions this record had left open, and the remedy
-for the security review's finding.
+for the security review's finding (items 1 to 3). Item 4 is the tower's fix for a re-check's
+finding, the same day, not a maintainer decision.
 
 1. **A call into a session whose holder is stopping.** The holder marks its own lease row, and
    another instance answers `503` `session_handing_over` with `Retry-After`; the front does not
@@ -600,11 +670,17 @@ for the security review's finding.
    be used again, with a second receipt at one index. Every take-up now writes a signed take-up
    line naming the record by digest. A record is used once, and only while it is the session's
    latest signed line. The holder table may only refuse. The take-up line is durable before the
-   first receipt at its `count`. The bound that remains is stated in decision 9. The review's
+   first receipt at its `count`. The bounds that remain are stated in decision 9. The review's
    other findings are folded in: the registry's protection as the code gives it (decision 2, item
    3), and the take-up's refusal where a walk is not found again (decision 4, step 2); the mark
    cleared by a take of the row, and bounded by its recorded time (decision 3); the keys of a
    taken-up session (decision 4); the release cited from its code.
+4. **A failover that loses acknowledged commits** (the tower's fix for a review finding,
+   2026-12-21; not a maintainer decision). The re-check found that such a failover forks a
+   handed-over session with no adversary, where the taker's take-up line is lost while the taker
+   runs. `storage.handOver` stays off by default, and its documentation states the database's two
+   duties (decision 1). A take-up also refuses at an instance whose own lease row has gone back
+   (decision 4, step 2). Decision 9 states what holds the taker back on main and what remains.
 
 ## More information
 
