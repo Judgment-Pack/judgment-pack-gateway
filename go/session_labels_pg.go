@@ -128,9 +128,36 @@ func (l pgLabels) idLabelled(scope, id string) (bool, error) {
 	return named, nil
 }
 
-// nonceLabelled reads each namespace's rows, one scope at a time in one
-// snapshot, for a label naming id, a session id of the nonce form.
+// nonceLabelled is whether a label of any namespace names id, a session id
+// of the nonce form. The key of gateway.session_labels' series is one
+// across namespaces (migration 0014), so id is first offered to it as the
+// series of a label of the same value in the namespace of no scope, ON
+// CONFLICT DO NOTHING, and never committed (errProbeUndone): where the keys
+// admit the row, no label of any namespace names id, nor is one of that
+// value in that namespace, and that is the answer, whatever the number of
+// scope identifiers recorded. Only a value a key refuses is looked for in
+// each namespace's rows, one scope at a time in one snapshot, as before, so
+// its answer is what it was.
 func (l pgLabels) nonceLabelled(id string) (bool, error) {
+	if nonceLabelPattern.MatchString(id) {
+		view := l.k.ofNoScope()
+		free := false
+		err := view.transact(pgWriteCommitted, func(tx pgTx) error {
+			rows, err := tx.exec(`INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, $2, $2)
+				ON CONFLICT DO NOTHING RETURNING series`, view.row, id)
+			if err != nil {
+				return err
+			}
+			free = len(rows.rows) == 1
+			return errProbeUndone
+		})
+		if !errors.Is(err, errProbeUndone) {
+			return false, pgFailure("label", false, err)
+		}
+		if free {
+			return false, nil
+		}
+	}
 	var named bool
 	err := l.k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
 		if named {
