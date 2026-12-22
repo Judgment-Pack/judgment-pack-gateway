@@ -39,6 +39,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -530,6 +531,9 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	}
 	if opts.receiptSink != nil {
 		service.forwarder = newReceiptForwarder(opts.receiptSink)
+		// a seal held for want of the sink's line is said, with its reason
+		// (receiptSink.retentionAcks; sink_retention_ack.go)
+		service.forwarder.say = func(line string) { service.reports.controlf("serve: %s", line) }
 	}
 	// the first key admission, before anything is served (ADR-0068)
 	if err := service.startReceiptKeys(opts.receiptKeyWindow); err != nil {
@@ -783,6 +787,17 @@ func startOnStore(cfg engineConfig, seed []byte, seedNames []string, served serv
 	release = func() {
 		registryHold.Close()
 		storeHold.Close()
+	}
+	// under receiptSink.retentionAcks, no acknowledging key is one this
+	// gateway signs with, before a seal pending is delivered
+	if cfg.receiptSink != nil && cfg.receiptSink.retentionAcks {
+		history, err := service.reachedKeys()
+		if err == nil {
+			err = acknowledgingKeysAtStart(cfg, seed, service.ownHeld(), history)
+		}
+		if err != nil {
+			return refused(err)
+		}
 	}
 	if err := sealsAtStart(service, os.Stderr, nowStamp, cfg.sealOpenAtStart); err != nil {
 		return refused(err)
@@ -1105,8 +1120,14 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	if err == nil && versionAtLeast(cfg.version, labelsVersion) && service.labels == nil {
 		err = fmt.Errorf("%w: session labels (engineVersion %s, ADR-0051) are not kept by this store's kind", errStorageKindUnsupported, labelsVersion)
 	}
+	var history []reachedKey
 	if err == nil {
-		err = service.kindRegistryRead(func(*registryWalk) {})
+		err = service.kindRegistryRead(func(w *registryWalk) { history = slices.Clone(w.keys) })
+	}
+	if err == nil {
+		// under receiptSink.retentionAcks, no acknowledging key is one this
+		// gateway signs with, before a seal pending is delivered
+		err = acknowledgingKeysAtStart(cfg, seed, service.ownHeld(), history)
 	}
 	if err == nil {
 		// the lease held and the registry walked, before anything is

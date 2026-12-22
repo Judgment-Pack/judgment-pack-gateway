@@ -95,8 +95,9 @@ const (
 type retainCounts struct {
 	receipts, payloads int64
 	// the sealed sessions kept, by reason: named by no acknowledgment,
-	// within the window, of another scope identifier than --scope names,
-	// and kept for a person to look at. No session is kept for a person
+	// within the window, of another scope identifier than --scope names
+	// or, under a kept line, of none (which retention never removes), and
+	// kept for a person to look at. No session is kept for a person
 	// while acknowledgments come from a file alone, whose every fault
 	// refuses the whole call (ADR-0048); the sink's kept lines, a later
 	// change, keep one per session (amendment §3.3).
@@ -275,6 +276,13 @@ type retentionAck struct {
 	sealSignature  string
 	finalCount     int64
 	acknowledgedAt time.Time
+	// kept is a line the sink signed and the gateway kept, read back from
+	// the store (--acknowledgments-kept; keptRetentionAcks): what refuses a
+	// whole call for a line of a file keeps its session alone, named
+	// (ADR-0048, amendment §3.3). problem, where set, is why a kept line is
+	// not taken at all, its session kept for a person.
+	kept    bool
+	problem string
 }
 
 var retentionAckMembers = map[string]bool{
@@ -287,10 +295,23 @@ var retentionAckMembers = map[string]bool{
 // the acknowledgments, the file's SHA-256, and a refusal for each line that
 // does not verify, naming the line and never what it holds.
 func readRetentionAcks(path string, cfg *retentionConfig) (acks []retentionAck, sum string, refused []string, err error) {
-	data, err := readBounded(path, maxRetentionAckBytes)
+	acks, _, sum, refused, err = readRetentionAckFile(path, cfg)
+	return acks, sum, refused, err
+}
+
+// readRetentionAckFile is readRetentionAcks with the file's bytes too, which
+// the kept lines are put after (retainAcknowledgments).
+func readRetentionAckFile(path string, cfg *retentionConfig) (acks []retentionAck, data []byte, sum string, refused []string, err error) {
+	data, err = readBounded(path, maxRetentionAckBytes)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("the acknowledgments: %v", err)
+		return nil, nil, "", nil, fmt.Errorf("the acknowledgments: %v", err)
 	}
+	acks, sum, refused, err = retentionAcksIn(data, cfg)
+	return acks, data, sum, refused, err
+}
+
+// retentionAcksIn is readRetentionAcks over the file's bytes.
+func retentionAcksIn(data []byte, cfg *retentionConfig) (acks []retentionAck, sum string, refused []string, err error) {
 	digest := sha256.Sum256(data)
 	sum = "sha256:" + hex.EncodeToString(digest[:])
 	if len(data) > 0 && data[len(data)-1] != '\n' {
@@ -405,6 +426,9 @@ type retentionChoice struct {
 	// order is every session the call would remove were there no limit,
 	// in the order limitTo takes them in (limitTo sets it)
 	order []string
+	// stale is each session recorded as removed and gone whose kept line
+	// is still there, which a run cut off between the two left
+	stale []string
 }
 
 // due is every session the call would remove were there no limit: past
@@ -558,6 +582,10 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	removed func(session string, s seal) (string, bool), hold func(session string) retentionHold) retentionChoice {
 	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}, since: map[string]time.Time{}}
 	named := map[string]bool{}
+	// noScope counts the sessions of no scope identifier kept under a kept
+	// line, noted apart from those of another scope than --scope names and
+	// counted with them in kept.scope
+	noScope := 0
 	// keep counts a session kept for a reason, and names it in a note up
 	// to retainNoteCap of that reason
 	keep := func(reason *int, note string) {
@@ -568,34 +596,57 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	for _, ack := range acks {
 		named[ack.sessionID] = true
 		name := fmt.Sprintf("acknowledgment line %d names session %s", ack.line, ack.sessionID)
+		if ack.kept {
+			name = fmt.Sprintf("the acknowledgment kept for session %s names it", ack.sessionID)
+		}
+		// a line of a file refuses the whole call; a kept line keeps its
+		// session alone, named, and the call exits 4 (ADR-0048, amendment
+		// §3.3, decision 4): it was checked against its seal when kept, so
+		// it speaks for one session, not for a wrong file
+		refuse := func(why string) {
+			if !ack.kept {
+				c.refused = append(c.refused, why)
+				return
+			}
+			keep(&c.kept.operator, why+"; the session is kept")
+		}
+		if ack.problem != "" {
+			keep(&c.kept.operator, ack.problem+"; the session is kept")
+			continue
+		}
 		s, sealed := walk.seals[ack.sessionID]
 		h := hold(ack.sessionID)
 		switch {
 		case !sealed && h.held:
-			c.refused = append(c.refused, name+", which is open; an open session is never removed")
+			refuse(name + ", which is open; an open session is never removed")
 			continue
 		case !sealed:
-			c.refused = append(c.refused, name+", which the store does not hold")
+			refuse(name + ", which the store does not hold")
 			continue
 		case walk.conflicted[ack.sessionID]:
-			c.refused = append(c.refused, name+", for which the registry holds more than one seal (SPEC.md §3c); a session whose seal is in conflict is never removed")
+			refuse(name + ", for which the registry holds more than one seal (SPEC.md §3c); a session whose seal is in conflict is never removed")
 			continue
 		case s.signature != ack.sealSignature || s.finalCount != ack.finalCount:
-			c.refused = append(c.refused, name+" under another seal than the store holds")
+			refuse(name + " under another seal than the store holds")
 			continue
 		}
 		if scope, done := removed(ack.sessionID, s); done {
 			switch {
 			case !h.held:
 				c.notes = append(c.notes, fmt.Sprintf("session %s was recorded as removed already", ack.sessionID))
+				if ack.kept {
+					// a line a run cut off left after its session: it
+					// goes now (the filesystem kind; retainFrom)
+					c.stale = append(c.stale, ack.sessionID)
+				}
 			case onlyScope != "" && subtle.ConstantTimeCompare([]byte(scope), []byte(onlyScope)) != 1:
 				keep(&c.kept.scope, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
 			case h.why != "":
-				c.refused = append(c.refused, name+", recorded as removed already, which "+h.why)
+				refuse(name + ", recorded as removed already, which " + h.why)
 			case h.scope == "" && !h.empty:
-				c.refused = append(c.refused, name+", recorded as removed already under a scope identifier, whose receipts are of none; the session is left whole")
+				refuse(name + ", recorded as removed already under a scope identifier, whose receipts are of none; the session is left whole")
 			case h.scope != "" && subtle.ConstantTimeCompare([]byte(h.scope), []byte(scope)) != 1:
-				c.refused = append(c.refused, name+", recorded as removed already under another scope identifier than its receipts carry; the session is left whole")
+				refuse(name + ", recorded as removed already under another scope identifier than its receipts carry; the session is left whole")
 			default:
 				c.notes = append(c.notes, fmt.Sprintf("session %s was recorded as removed already; its files, still there, are removed now", ack.sessionID))
 				c.finish[ack.sessionID] = scope
@@ -604,26 +655,37 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 		}
 		sealedAt, err := time.Parse(time.RFC3339, s.sealedAt)
 		if err != nil {
-			c.refused = append(c.refused, name+", whose seal states no time this command reads")
+			refuse(name + ", whose seal states no time this command reads")
 			continue
 		}
 		switch {
 		case ack.acknowledgedAt.Before(sealedAt):
-			c.refused = append(c.refused, name+" at a time earlier than its seal's")
+			refuse(name + " at a time earlier than its seal's")
 			continue
 		case ack.acknowledgedAt.After(now):
-			c.refused = append(c.refused, name+" at a time later than this command's clock")
+			refuse(name + " at a time later than this command's clock")
 			continue
 		}
 		switch {
 		case !h.held:
-			c.refused = append(c.refused, name+", which the store does not hold")
+			refuse(name + ", which the store does not hold")
 			continue
 		case h.why != "":
-			c.refused = append(c.refused, name+", which "+h.why)
+			refuse(name + ", which " + h.why)
+			continue
+		case h.scope == "" && ack.kept:
+			// a session of no scope identifier goes only with its whole
+			// store (SPEC.md §1.3a): retention never removes it, with a line
+			// or without, and the sink answers its seal as it answers every
+			// seal. Its kept line is no fault; the session is kept for that
+			// standing reason, counted with the scope's (scope=), as a
+			// session no line names is kept, and not for a person. A line
+			// of a file naming it still refuses the call: the operator
+			// asked for what retention does not do.
+			keep(&noScope, fmt.Sprintf("session %s is of no scope identifier; it goes only with its whole store, and is kept", ack.sessionID))
 			continue
 		case h.scope == "":
-			c.refused = append(c.refused, name+", which is of no scope identifier; it goes only with its whole store")
+			refuse(name + ", which is of no scope identifier; it goes only with its whole store")
 			continue
 		}
 		if onlyScope != "" && subtle.ConstantTimeCompare([]byte(h.scope), []byte(onlyScope)) != 1 {
@@ -661,12 +723,15 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	}{
 		{c.kept.window, "within the retention window"},
 		{c.kept.scope, "of another scope identifier than --scope names"},
+		{noScope, "of no scope identifier, each under a kept acknowledgment"},
 		{c.kept.unacknowledged, "named by no acknowledgment"},
+		{c.kept.operator, "of a kept acknowledgment that cannot be used"},
 	} {
 		if past.n > retainNoteCap {
 			c.notes = append(c.notes, fmt.Sprintf("%d more session(s) are %s; they are kept, and not named here", past.n-retainNoteCap, past.what))
 		}
 	}
+	c.kept.scope += noScope
 	if len(c.refused) == 0 {
 		c.notes = append(c.notes, fmt.Sprintf("kept %d sealed session(s): %d named by no acknowledgment, %d within the retention window", c.kept.unacknowledged+c.kept.window, c.kept.unacknowledged, c.kept.window))
 	}
@@ -692,7 +757,7 @@ func retentionSummary(removed int, sum string, keyIDs []string) string {
 	return fmt.Sprintf("removed %d session(s) under the acknowledgments %s, acknowledged by key(s) %s", removed, sum, strings.Join(keyIDs, ", "))
 }
 
-const retainUsage = `usage: gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]
+const retainUsage = `usage: gateway retain --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--scope <identifier>] --by <label> [--limit <sessions>]
 Removes, the gateway stopped, each sealed session of a scope identifier (the
 one --scope names, if given) whose seal a line of the acknowledgment file
 names exactly, signed under the configuration's retention.acknowledgedBy,
@@ -719,7 +784,12 @@ for a person, or nothing removed because every session the limit took was
 deferred (group names the least --limit that takes one). A run that exits 0
 or 4 says last, on stderr, its summary: summary removed=<n> receipts=<n>
 payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
-limit=<n> due=<n> deferred=<n> group=<n>.`
+limit=<n> due=<n> deferred=<n> group=<n>.
+--acknowledgments-kept reads, as well as or in place of a file, the lines
+the receipt sink signed and the gateway kept (receiptSink.retentionAcks),
+before the registry, and checks each again under the keys pinned now; one
+that cannot be used keeps its session alone, named, and the call exits 4.
+A session a file names is taken from the file.`
 
 type retainOptions struct {
 	config, acks, scope, by string
@@ -733,10 +803,19 @@ type retainOptions struct {
 	ackDigest string
 	// limit is how many sessions a run removes at most (--limit)
 	limit int
+	// kept is --acknowledgments-kept: the lines the sink signed and the
+	// gateway kept are read from the store, beside or in place of a file;
+	// ackData is the file's bytes, which they are put after
+	kept    bool
+	ackData []byte
 }
 
 func parseRetain(args []string) (retainOptions, string) {
 	flags := map[string]string{}
+	args, kept, why := withoutKeptFlag(args)
+	if why != "" {
+		return retainOptions{}, why
+	}
 	for rest := args; len(rest) > 0; rest = rest[2:] {
 		switch rest[0] {
 		case "--config", "--acknowledgments", "--scope", "--by", "--limit":
@@ -751,7 +830,7 @@ func parseRetain(args []string) (retainOptions, string) {
 		}
 		flags[rest[0]] = rest[1]
 	}
-	if flags["--config"] == "" || flags["--acknowledgments"] == "" || flags["--by"] == "" {
+	if flags["--config"] == "" || (flags["--acknowledgments"] == "" && !kept) || flags["--by"] == "" {
 		return retainOptions{}, ""
 	}
 	if scope, given := flags["--scope"]; given && !isScopeIdentifier(scope) {
@@ -764,7 +843,31 @@ func parseRetain(args []string) (retainOptions, string) {
 	if why != "" {
 		return retainOptions{}, why
 	}
-	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit}, "ok"
+	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept}, "ok"
+}
+
+// withoutKeptFlag is args without --acknowledgments-kept, a flag of no value,
+// and whether it was given; given twice is a usage error.
+func withoutKeptFlag(args []string) ([]string, bool, string) {
+	var rest []string
+	kept := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--acknowledgments-kept" {
+			if kept {
+				return nil, false, "--acknowledgments-kept is given twice"
+			}
+			kept = true
+			continue
+		}
+		rest = append(rest, args[i])
+		// a flag's value is passed with it, so a value spelled as the flag
+		// is a value
+		if i+1 < len(args) && strings.HasPrefix(args[i], "--") {
+			rest = append(rest, args[i+1])
+			i++
+		}
+	}
+	return rest, kept, ""
 }
 
 // retainConfig is the engine configuration a retention command reads, held
@@ -840,13 +943,18 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	if cfg.storage != nil {
 		return out, false, fmt.Errorf("%w: gateway retain removes the files of a store on disk; on the PostgreSQL kind, gateway store retain removes the rows", errStorageKindUnsupported)
 	}
-	acks, sum, refused, err := readRetentionAcks(o.acks, cfg.retention)
-	if err != nil {
-		return out, false, fmt.Errorf("%v, and nothing was removed", err)
-	}
-	if len(refused) > 0 {
-		out.refused = append(refused, "nothing was removed")
-		return out, false, nil
+	var acks []retentionAck
+	var sum string
+	if o.acks != "" {
+		var refused []string
+		acks, o.ackData, sum, refused, err = readRetentionAckFile(o.acks, cfg.retention)
+		if err != nil {
+			return out, false, fmt.Errorf("%v, and nothing was removed", err)
+		}
+		if len(refused) > 0 {
+			out.refused = append(refused, "nothing was removed")
+			return out, false, nil
+		}
 	}
 	seedNames := []string{cfg.seed}
 	if resolved, err := filepath.EvalSymlinks(cfg.seed); err == nil && resolved != cfg.seed {
@@ -869,6 +977,14 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 		return out, false, err
 	}
 	key := newSigningKey(sig)
+	// the sink's kept lines remove sessions unattended: none is taken while
+	// an acknowledging key is the one the records are signed with
+	if o.kept {
+		if err := acknowledgedByOwnKey(cfg.retention, []heldKey{key.held()}); err != nil {
+			out.refused = []string{err.Error(), "nothing was removed"}
+			return out, false, nil
+		}
+	}
 	hold, err := holdEngineRegistryKey(seedNames, cfg.registry, key.held())
 	if err != nil {
 		if errors.Is(err, errRegistryHeld) {
@@ -878,6 +994,15 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	}
 	defer hold.Close()
 	unlocked = !registryLocked
+	// the kept lines before the registry, so each names a seal the
+	// registry read holds: a line is kept only after its seal is appended
+	if o.kept {
+		kept, err := fsRetentionAcks{cfg.store}.kept()
+		if err != nil {
+			return out, unlocked, fmt.Errorf("the acknowledgments kept could not be read: %v, and nothing was removed", err)
+		}
+		acks, sum = retainAcknowledgments(acks, o.ackData, kept, cfg.retention, func(session string) string { return session })
+	}
 	data, _, err := readRegistryBytes(cfg.registry)
 	if err != nil {
 		return out, unlocked, fmt.Errorf("registry: %w", err)
@@ -941,6 +1066,13 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	if len(choice.refused) > 0 {
 		out.refused = append(choice.refused, "nothing was removed")
 		return out, nil
+	}
+	// a kept line whose session is recorded as removed and gone goes: a run
+	// cut off after the session's files left it (carryOutRemoval)
+	for _, session := range choice.stale {
+		if err := removeKeptAck(storeRoot, session); err != nil {
+			return out, err
+		}
 	}
 	if len(choice.take) == 0 && len(choice.finish) == 0 && choice.kept.group == 0 {
 		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")

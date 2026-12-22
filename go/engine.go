@@ -305,7 +305,10 @@ const recordUseVersion = "67"
 // Version 68 (shortWindowVersion; retain.go) lets retention.window be as
 // short as 1 day (ADR-0048, amendment of 2026-12-22, §2; gateway #764):
 // below it 7 days stays the least, with the same refusal, and a window of
-// zero or less is refused at every version.
+// zero or less is refused at every version. It also admits
+// receiptSink.retentionAcks (sinkRetentionAcksVersion; sink_retention_ack.go):
+// each seal answered by the sink only with a retention-ack line it signs
+// under retention.acknowledgedBy, which the gateway checks and keeps.
 const shortWindowVersion = "68"
 
 // Version 68 also (inFlightRereadVersion; platform_reread.go, gateway #772)
@@ -949,6 +952,14 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		sink, err := parseReceiptSink(value, version)
 		if err != nil {
 			return engineConfig{}, fmt.Errorf("engine configuration: %v", err)
+		}
+		// the sink's line is checked under the keys retention pins
+		// (sink_retention_ack.go), so the member needs retention beside it
+		if sink.retentionAcks {
+			if cfg.retention == nil {
+				return engineConfig{}, errors.New("engine configuration: receiptSink.retentionAcks checks the sink's line under retention.acknowledgedBy; a configuration without retention has no retentionAcks")
+			}
+			sink.retention = cfg.retention
 		}
 		cfg.receiptSink = sink
 	}
