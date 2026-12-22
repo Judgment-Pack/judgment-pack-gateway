@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -142,6 +143,26 @@ func TestAnInFlightChangeBesideAnAddedPlatform(t *testing.T) {
 	bodies := h.operatorBodies()
 	if last := bodies[len(bodies)-1]; rereadMember(last, "outcome") != `"applied"` || !strings.Contains(rereadMember(last, "added"), `"gamma"`) {
 		t.Fatalf("the journal's entry: %s", canon(last))
+	}
+}
+
+// A signing key and an in-flight value changed in one file are one change
+// too many: from engine version 63 every re-read holds an admission
+// (assignReloadAdmission), so the rotation's own refusal of anything else
+// changed applies, and neither the key nor a cap changes. (A re-read with
+// no admission, below version 63, changes no in-flight value: below 68 the
+// limits are compared whole.)
+func TestARereadRefusesARotationBesideAnInFlightChange(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "68", f.text(t, "68", rereadCallers(), inFlightLimits(64, 2, ""), "alpha", "beta"))
+	if h.g.reread.admission == nil {
+		t.Fatal("a version-68 re-read holds no admission")
+	}
+	key := `,"signingKeyVersion":"` + ksVersion1 + `","signingPublicKey":"` + hex.EncodeToString(make([]byte, 32)) + `"`
+	h.write(f.text(t, "68", rereadCallers(), inFlightLimits(32, 1, "")+key, "alpha", "beta"))
+	rereadHeldRefused(t, h, h.reread(), "signing key rotation requires an otherwise unchanged configuration", reasonOneChange, "alpha/history,beta/history")
+	if s := h.g.limiter.scopeOf(callerScopeB); s.most.Load() != 2 || h.g.limiter.beforeMost.Load() != 64 {
+		t.Fatalf("a refused re-read changed a cap: %d, %d", s.most.Load(), h.g.limiter.beforeMost.Load())
 	}
 }
 
