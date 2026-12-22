@@ -788,7 +788,7 @@ func (e *pgActionEntry) claimDispatchTaking(n int, delegation *vObject, tokenDig
 	case pgConflictOn(err, "action_attempts_pkey"):
 		return e.claimTaken(n)
 	case taking && !marking && pgConflictOn(err, "record_takes_pkey"):
-		return recordTakeRefused{e.takeRaced(use)}
+		return e.takeRaced(use)
 	case taking && !marking:
 		// the take was not written, and nothing of the claim was kept
 		return recordTakeRefused{actRefusal{"action-key", pgActionWriteFailed(err).Error()}}
@@ -847,15 +847,23 @@ func takenBy(raw []byte, namespace, nonce string) error {
 	return actRefusal{"policy-record-used", recordUsed}
 }
 
-// takeRaced is the refusal of a take another key inserted while the
-// claim's transaction ran: read once that transaction is rolled back. A
+// takeRaced answers a take inserted while the claim's transaction ran,
+// read once that transaction is rolled back: another key's is the refusal;
+// this key's own -- its entry and the nonce of the mark the entry holds --
+// was taken by another request of the key, in the transaction that wrote
+// its dispatch marker, and is errActionDispatchClaimed, never a dispatch. A
 // take that does not read is refused as one.
 func (e *pgActionEntry) takeRaced(use *recordUse) error {
 	taken, err := (pgActionSpace{e.k}).recordTaken(use.id)
 	if err != nil || taken == nil {
-		return actRefusal{"action-key", fmt.Sprintf("action-journal-invalid: the record's take does not read: %v", err)}
+		return recordTakeRefused{actRefusal{"action-key", fmt.Sprintf("action-journal-invalid: the record's take does not read: %v", err)}}
 	}
-	return actRefusal{"policy-record-used", recordUsed}
+	if ours, err := e.ownsTake(use, taken); err != nil {
+		return recordTakeRefused{actRefusal{"action-key", err.Error()}}
+	} else if ours {
+		return errActionDispatchClaimed
+	}
+	return recordTakeRefused{actRefusal{"policy-record-used", recordUsed}}
 }
 
 func (e *pgActionEntry) dispatchDelegation(n int) (*vObject, string, error) {

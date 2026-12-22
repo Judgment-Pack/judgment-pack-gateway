@@ -2,7 +2,9 @@ package main
 
 // The action journal's conformance suite (action_space.go, ADR-0086): each
 // kind that keeps an action space answers every case here. The filesystem
-// kind is the one today; another is added to actionSpacesUnderTest.
+// kind and the PostgreSQL kind's space (action_space_pg.go), which only
+// tests construct until slice 4, are the kinds; the PostgreSQL entry skips
+// where no server is named (docs/postgresql-store.md, "Testing").
 
 import (
 	"errors"
@@ -35,10 +37,37 @@ func actionSpacesUnderTest() []actionSpaceUnderTest {
 			}
 		}})
 	}
+	// each case its own database, with a row of the start lease held: a
+	// dispatch claim names the instance that holds it
+	kinds = append(kinds, actionSpaceUnderTest{"postgresql", func(t *testing.T) (actionSpace, func(*testing.T, string)) {
+		db := newPgTestDB(t)
+		db.migrate(t)
+		kind, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
+		if err := kind.recordScopes([]string{conformScope, conformOtherScope}); err != nil {
+			t.Fatal(err)
+		}
+		return pgActionSpace{k: kind}, func(t *testing.T, sessionID string) {
+			if _, err := kind.receipts().makeSeries(sessionID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}})
 	return kinds
 }
 
-const conformScope = "scope:conformance-a"
+// conformRemovesScope is whether the kind's instance removes a scope
+// identifier's action journal: the filesystem kind's does, and the
+// PostgreSQL kind's refuses, the migration login removing the rows with
+// the scope (ADR-0086, slice 5).
+func conformRemovesScope(space actionSpace) bool {
+	_, pg := space.(pgActionSpace)
+	return !pg
+}
+
+const (
+	conformScope      = "scope:conformance-a"
+	conformOtherScope = "scope:conformance-b"
+)
 
 var (
 	conformKey      = strings.Repeat("a", 64)
@@ -322,10 +351,19 @@ var actionSpaceCases = []struct {
 		if err != nil || len(pending) != 1 || !strings.Contains(pending[0], conformOtherKey) {
 			t.Fatalf("pending: %v %v", pending, err)
 		}
-		if other, err := space.pendingKeys("scope:conformance-b", nil); err != nil || len(other) != 0 {
+		if other, err := space.pendingKeys(conformOtherScope, nil); err != nil || len(other) != 0 {
 			t.Fatalf("another scope's pending: %v %v", other, err)
 		}
 		var out removalOutcome
+		if !conformRemovesScope(space) {
+			if err := space.removeScope(conformScope, &out); !errors.Is(err, errStorageKindUnsupported) {
+				t.Fatalf("an instance removed a scope identifier's action rows: %v", err)
+			}
+			if again, err := space.pendingKeys(conformScope, nil); err != nil || len(again) != 1 || !j.has(conformKey) {
+				t.Fatalf("a refused removal removed rows: %v %v", again, err)
+			}
+			return
+		}
 		if err := space.removeScope(conformScope, &out); err != nil {
 			t.Fatal(err)
 		}
@@ -335,6 +373,103 @@ var actionSpaceCases = []struct {
 		again := conformJournal(t, space, conformScope)
 		if again.has(conformKey) || again.has(conformOtherKey) {
 			t.Fatal("a removed scope's journal kept its entries")
+		}
+	}},
+	{"two-keys-racing-one-record-take-it-once", func(t *testing.T, space actionSpace, _ func(*testing.T, string)) {
+		use := &recordUse{id: recordUseID("platform-a", "tool-a", "sha256:"+strings.Repeat("9", 64)), record: "sha256:" + strings.Repeat("9", 64), platform: "platform-a", tool: "tool-a"}
+		keys := make([]string, 8)
+		entries := make([]actionEntry, len(keys))
+		for i := range keys {
+			keys[i] = strings.Repeat(string("0123456789abcdef"[i+2]), 64)
+			entries[i] = conformEntry(t, conformJournal(t, space, ""), keys[i])
+		}
+		claimed := make([]error, len(keys))
+		var wg sync.WaitGroup
+		for i := range keys {
+			wg.Go(func() { claimed[i] = entries[i].claimDispatchTaking(1, nil, "", use) })
+		}
+		wg.Wait()
+		taken, err := space.recordTaken(use.id)
+		if err != nil || taken == nil {
+			t.Fatalf("the take: %v %v", taken, err)
+		}
+		granted := 0
+		for i, e := range entries {
+			ours, err := e.ownsTake(use, taken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claimed[i] == nil {
+				granted++
+				if taken.Entry != keys[i] || !ours {
+					t.Fatalf("the claim granted is not the take's: %s, the take's %s", keys[i], taken.Entry)
+				}
+				wantAttempt(t, e, 1, true, nil)
+				continue
+			}
+			// the loser's claim wrote no marker, and holds no take
+			var refused recordTakeRefused
+			if !errors.As(claimed[i], &refused) || refusalStepOf(claimed[i]) != "policy-record-used" || ours {
+				t.Fatalf("a losing claim: %v, owns the take %v", claimed[i], ours)
+			}
+			wantAttempt(t, e, 1, false, nil)
+			if err := use.holdUnusedIn(space, e); refusalStepOf(err) != "policy-record-used" {
+				t.Fatalf("a losing key's single-use check: %v", err)
+			}
+		}
+		if granted != 1 {
+			t.Fatalf("claims granted on one record: %d", granted)
+		}
+	}},
+	{"racing-reservations-are-held-to-the-first", func(t *testing.T, space actionSpace, _ func(*testing.T, string)) {
+		identities := []actionIdentity{conformIdentity, {fingerprint: strings.Repeat("2", 64)}}
+		made := make([]bool, 8)
+		reserved := make([]error, len(made))
+		var wg sync.WaitGroup
+		for i := range made {
+			wg.Go(func() {
+				j, err := space.journal("")
+				if err != nil {
+					reserved[i] = err
+					return
+				}
+				defer j.close()
+				e, err := j.reserveEntry(conformKey, identities[i%2], nil)
+				if err != nil {
+					reserved[i] = err
+					return
+				}
+				defer e.close()
+				made[i] = e.made()
+			})
+		}
+		wg.Wait()
+		first := -1
+		for i := range made {
+			if made[i] {
+				if first >= 0 {
+					t.Fatalf("two reservations were made of one key: %d and %d", first, i)
+				}
+				first = i
+			}
+		}
+		if first < 0 {
+			t.Fatalf("no reservation was made: %v", reserved)
+		}
+		for i, err := range reserved {
+			switch {
+			case i%2 == first%2 && err != nil:
+				t.Fatalf("a reservation of the first's identity was refused: %v", err)
+			case i%2 != first%2 && (err == nil || !strings.Contains(err.Error(), "action-key-conflict")):
+				t.Fatalf("a reservation of another identity was not refused as a conflict: %v", err)
+			}
+		}
+		j := conformJournal(t, space, "")
+		if _, err := j.openEntry(conformKey, identities[first%2], nil); err != nil {
+			t.Fatalf("the first's reservation: %v", err)
+		}
+		if _, err := j.openEntry(conformKey, identities[1-first%2], nil); err == nil {
+			t.Fatal("the reservation holds the identity that lost")
 		}
 	}},
 }
