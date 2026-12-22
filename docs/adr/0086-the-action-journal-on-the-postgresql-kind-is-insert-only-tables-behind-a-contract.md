@@ -263,6 +263,52 @@ write platform and `/act` still answers `501`: only tests construct the new spac
 claim's row records the instance's row of the start lease and a time of the instance's own clock,
 for slice 4.
 
+Slice 4, as built, behind a switch only tests set (`actOnPostgreSQLForTests`, `go/act_pg.go`;
+slice 6 replaces it with engine version `68`). With it off, as every build runs, the load still
+refuses a write platform on this kind and `/act` still answers `501`. With it on:
+
+- **Every step of `/act` that touched the disk reads the kind.** The session's claim is its series:
+  admission inserts it for this instance, or finds it this instance's own (turn 0 held by this
+  instance's row of the start lease, holding no receipt this process does not hold), where the
+  filesystem kind makes the directory; any other series of the name is refused in the filesystem
+  kind's sentence. A refused request leaves its empty series, held by this instance, which its next
+  admission here finds its own; no instance removes a series. Seals come through the kind's
+  registry. Citations, and the receipt a key's answer carries, are read through the store contract
+  in the cited session's scope, under the removal records of no scope, each step in the filesystem
+  kind's sentence.
+- **The bound.** A marker is answered `409` while its `written`, the holder's clock at the claim,
+  is less than the bound before this instance's clock: the kind's operation bound (the claim's
+  transaction commits within it or is not made), plus the write's timeout (the default where it
+  states none; its context is made after the commit), plus the wait for its process, plus a margin
+  of five minutes. The margin takes the time between the clock reading and the commit beyond the
+  operation bound, and the difference between the two instances' clocks. A reader's clock behind the
+  holder's only lengthens the `409`; one ahead shortens it by its lead, which the margin covers up to
+  five minutes. Instances whose clocks differ by more are outside this guarantee, as they are for
+  the start lease. The bound is read from the reader's configuration: instances serving one database
+  are configured alike (decision 5). Liveness is read by the statement every other look at the
+  instances' rows makes: no further statement reads the database's clock.
+- **Where the `409` is answered.** At the key's first read, before anything is admitted, counted,
+  minted or sent; and where a request that read no marker loses the claim to another instance's.
+  There admission and the delegation's count have happened, and the session the request was
+  admitted into is given up, holding nothing; nothing is minted or sent. A marker this instance
+  holds is read back as before.
+- **The claim.** The mark is inserted where the entry holds none and held to the one there from
+  attempt 2 on. A refused take rolls the whole claim back, the mark with it, where the filesystem
+  kind keeps a mark it made: neither is read except beside a take naming its nonce, so the next
+  request is refused the same on both kinds. The take's conflict and the marker's are told by the
+  constraint the server names. A claim whose commit goes unanswered is refused as
+  `action-journal-unavailable`, and never answered as not dispatched: where it was recorded, the
+  same request sent again is read back as uncertain at this instance, and answered `409` at
+  another until the bound passes or this instance's row ends, then read back.
+- **Columns.** An integer or boolean column of the journal that does not read is a refusal, never
+  zero or false.
+- **Went back.** The went-back refusal is read again just before the claim: a finding between
+  admission and claim claims nothing.
+
+What remains: slice 5 (scope removal, rotation, retention over the action rows), slice 6 (engine
+version `68`, the switch removed), signing of the action rows (#759), and approval records in the
+store (#756).
+
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,
 and slice 6 replaces the sentence that a write platform is refused on this kind
