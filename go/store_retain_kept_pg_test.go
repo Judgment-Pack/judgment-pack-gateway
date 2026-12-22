@@ -7,7 +7,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -83,5 +86,101 @@ func TestAPostgresStoreRetainBySinkLinesKept(t *testing.T) {
 	}
 	if _, _, err := docs.getDocument(pgRetentionAckName("s-c")); faultOf(err) != faultAbsent {
 		t.Fatalf("a kept line outlived its scope's removal: %v", err)
+	}
+}
+
+// pgNoScopeKeptStore is a stopped store of the PostgreSQL kind with a sealed
+// session of scope-a, s-a, one of scope-b, s-b, and one of no scope
+// identifier, s-none, each with the sink's line kept; its configuration at
+// the retention version, and the store retain command over it at now.
+func pgNoScopeKeptStore(t *testing.T) (db *pgTestDB, run func(now time.Time) (int, string, string), seals map[string]seal) {
+	t.Helper()
+	db = newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	t.Setenv(envSourceHelper, "1")
+	helper := sourceSpec{argv: []string{os.Args[0]}, env: helperEnv}
+	scoped := func(scope string) sourceSpec { s := helper; s.scope = scope; return s }
+	config, started, server := scopedServiceStart(t, db, dir, map[string]sourceSpec{"screening-a": scoped("scope-a"), "screening-b": scoped("scope-b"), "plain": helper})
+	for _, body := range []string{
+		`{"session":"s-a","source":"screening-a","scope":"scope-a","arguments":{"q":"acme"}}`,
+		`{"session":"s-b","source":"screening-b","scope":"scope-b","arguments":{"q":"acme"}}`,
+		`{"session":"s-none","source":"plain","arguments":{"q":"acme"}}`,
+	} {
+		if code, got := post(t, server, "/acquire", body); code != http.StatusOK {
+			t.Fatalf("%s: %d %v", body, code, got)
+		}
+	}
+	for _, session := range []string{"s-a", "s-b", "s-none"} {
+		if code, got := post(t, server, "/seal", `{"session":"`+session+`"}`); code != http.StatusOK {
+			t.Fatalf("seal %s: %d %v", session, code, got)
+		}
+	}
+	var said bytes.Buffer
+	started.stop(&said)
+	server.Close()
+	t.Chdir(dir)
+	exported := filepath.Join(dir, "seals")
+	if _, err := exportEngine(config, exported, nil, ""); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	seals = map[string]seal{}
+	for _, session := range []string{"s-a", "s-b", "s-none"} {
+		seals[session] = sealOf(t, filepath.Join(exported, "registry"), started.service.publicKey, session)
+	}
+	text := strings.Replace(readFile(t, config), `"engineVersion":"24"`, `"engineVersion":"`+retentionVersion+`"`, 1)
+	text = strings.TrimSuffix(strings.TrimSpace(text), "}") + `,"retention":{"window":30,"acknowledgedBy":["` + hex.EncodeToString(retentionAckKey.Public().(ed25519.PublicKey)) + `"]}}`
+	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	connection := writeConnection(t, db.migrator)
+	run = func(now time.Time) (int, string, string) {
+		var out, errs bytes.Buffer
+		code := cmdStoreRetainAt([]string{"--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
+			"--config", config, "--acknowledgments-kept", "--by", "operator-1", "--timeout", "60"},
+			&out, &errs, fixedStamp(removalStamp), func() time.Time { return now })
+		return code, out.String(), errs.String()
+	}
+	return db, run, seals
+}
+
+// keepPgLine keeps the sink's line for the session as the serving process
+// does on the PostgreSQL kind.
+func keepPgLine(t *testing.T, db *pgTestDB, session string, s seal) {
+	t.Helper()
+	line := bytes.TrimSuffix(retentionAckLine(retentionAckKey, session, s.signature, s.finalCount, stampOf(sealTime(t, s).Add(time.Hour))), []byte{'\n'})
+	if err := (pgRetentionAcks{db.open(t, nil).ofNoScope().documents()}).keep(session, line); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pgRowSeries is the sessions the row scope holds.
+func pgRowSeries(t *testing.T, db *pgTestDB, row string) (got []string) {
+	t.Helper()
+	c := db.runtimeConn(t)
+	pgInScopeOn(t, c, row, func() { got = pgColumn(t, c, `SELECT name FROM gateway.series ORDER BY name`) })
+	return got
+}
+
+// On the PostgreSQL kind as on the filesystem's: a scheduled run whose every
+// sealed session has a kept line keeps the session of no scope identifier
+// under scope=, with no warning, exits 0, and removes the scoped session
+// past the window.
+func TestAPostgresScheduledRunKeepsASessionOfNoScopeUnderItsKeptLineWithoutAWarning(t *testing.T) {
+	db, run, seals := pgNoScopeKeptStore(t)
+	keepPgLine(t, db, "s-a", seals["s-a"])
+	keepPgLine(t, db, "s-none", seals["s-none"])
+	now := sealTime(t, seals["s-none"]).Add(31 * 24 * time.Hour)
+	code, stdout, stderr := run(now)
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || strings.Contains(stderr, "the session is kept") ||
+		!strings.Contains(stderr, "session s-none is of no scope identifier; it goes only with its whole store, and is kept") ||
+		!strings.Contains(lastSaid(stderr), " unacknowledged=1 window=0 scope=1 operator=0 ") {
+		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
+	}
+	if got := pgRowSeries(t, db, pgNoScope); !slices.Equal(got, []string{"s-none"}) {
+		t.Fatalf("no scope holds %v", got)
+	}
+	if got := pgRowSeries(t, db, pgRowScope("scope-a")); len(got) != 0 {
+		t.Fatalf("scope-a holds %v", got)
 	}
 }

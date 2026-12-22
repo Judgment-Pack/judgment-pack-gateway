@@ -1673,8 +1673,10 @@ store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowled
 ```
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
-another scope identifier than `--scope` names, and kept for a person (`operator`: a session whose
-kept line cannot be used). `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
+another scope identifier than `--scope` names or, under a kept line, of none (`scope`), and kept for
+a person (`operator`: a session whose kept line cannot be used). A session of no scope identifier
+goes only with its whole store, so its kept line, which the sink signs for every seal, is no
+fault: the session is kept, counted under `scope`, and a scheduled run still exits 0. `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
 acknowledgment are left for the next run. `deferred` above 0 counts sessions the limit took and
 left again because a session past retention it left cites them (below); `group` above 0 is a run
 that removed nothing for that reason, and the least `--limit` that takes a whole group. A run that

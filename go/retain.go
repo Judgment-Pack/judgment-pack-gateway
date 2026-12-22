@@ -95,8 +95,9 @@ const (
 type retainCounts struct {
 	receipts, payloads int64
 	// the sealed sessions kept, by reason: named by no acknowledgment,
-	// within the window, of another scope identifier than --scope names,
-	// and kept for a person to look at. No session is kept for a person
+	// within the window, of another scope identifier than --scope names
+	// or, under a kept line, of none (which retention never removes), and
+	// kept for a person to look at. No session is kept for a person
 	// while acknowledgments come from a file alone, whose every fault
 	// refuses the whole call (ADR-0048); the sink's kept lines, a later
 	// change, keep one per session (amendment §3.3).
@@ -581,6 +582,10 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	removed func(session string, s seal) (string, bool), hold func(session string) retentionHold) retentionChoice {
 	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}, since: map[string]time.Time{}}
 	named := map[string]bool{}
+	// noScope counts the sessions of no scope identifier kept under a kept
+	// line, noted apart from those of another scope than --scope names and
+	// counted with them in kept.scope
+	noScope := 0
 	// keep counts a session kept for a reason, and names it in a note up
 	// to retainNoteCap of that reason
 	keep := func(reason *int, note string) {
@@ -670,6 +675,17 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 		case h.why != "":
 			refuse(name + ", which " + h.why)
 			continue
+		case h.scope == "" && ack.kept:
+			// a session of no scope identifier goes only with its whole
+			// store (SPEC.md §1.3a): retention never removes it, with a line
+			// or without, and the sink answers its seal as it answers every
+			// seal. Its kept line is no fault; the session is kept for that
+			// standing reason, counted with the scope's (scope=), as a
+			// session no line names is kept, and not for a person. A line
+			// of a file naming it still refuses the call: the operator
+			// asked for what retention does not do.
+			keep(&noScope, fmt.Sprintf("session %s is of no scope identifier; it goes only with its whole store, and is kept", ack.sessionID))
+			continue
 		case h.scope == "":
 			refuse(name + ", which is of no scope identifier; it goes only with its whole store")
 			continue
@@ -709,12 +725,14 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	}{
 		{c.kept.window, "within the retention window"},
 		{c.kept.scope, "of another scope identifier than --scope names"},
+		{noScope, "of no scope identifier, each under a kept acknowledgment"},
 		{c.kept.unacknowledged, "named by no acknowledgment"},
 	} {
 		if past.n > retainNoteCap {
 			c.notes = append(c.notes, fmt.Sprintf("%d more session(s) are %s; they are kept, and not named here", past.n-retainNoteCap, past.what))
 		}
 	}
+	c.kept.scope += noScope
 	if len(c.refused) == 0 {
 		c.notes = append(c.notes, fmt.Sprintf("kept %d sealed session(s): %d named by no acknowledgment, %d within the retention window", c.kept.unacknowledged+c.kept.window, c.kept.unacknowledged, c.kept.window))
 	}

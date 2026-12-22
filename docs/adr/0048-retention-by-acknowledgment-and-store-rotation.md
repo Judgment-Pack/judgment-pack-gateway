@@ -556,7 +556,11 @@ else in part B is proposed, built as proposed, and open to review:
   a file's line is, under the keys pinned now, and against the name it is kept under; one that
   is not one line, does not verify (a key dropped from the pin among them), is kept under another
   session's name, or names another seal or count keeps that session, named, counted as
-  `operator`. A kept line goes with its session, by `retain` and by `remove-scope`; on the
+  `operator`. As built, a usable kept line for a session of no scope identifier is not one of
+  these: retention never removes that session (above, "Sessions of no scope identifier"), and the
+  sink signs a line for every seal, so counting it for a person would make every scheduled run
+  exit 4. It is kept, noted, and counted as `scope`, as the session of another scope than `--scope`
+  is; a line of a file naming it still refuses the whole call. A kept line goes with its session, by `retain` and by `remove-scope`; on the
   filesystem kind one a cut-off run leaves is removed by the next run with kept lines.
 - Exports: a PostgreSQL export cut carries the kept lines as it carries the markers, documents
   of no scope; no verifier reads them, and a filesystem export does not carry them.

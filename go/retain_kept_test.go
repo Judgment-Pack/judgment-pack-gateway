@@ -74,7 +74,8 @@ func TestRetainRemovesBySinkLinesKept(t *testing.T) {
 // store's files can write -- a line under a key not pinned, one under the
 // pinned key's id that does not verify, a line for another seal, a line
 // copied under another session's name, bytes that are no line -- removes a
-// session.
+// session. A genuine line for a session of no scope identifier is no fault:
+// that session is kept, counted under scope=, and not for a person.
 func TestRetainKeepsAndNamesEachSessionWhoseKeptLineCannotBeUsed(t *testing.T) {
 	g, config := retainStore(t)
 	a1 := sealOf(t, g.regPath, g.publicKey, "a1")
@@ -96,7 +97,7 @@ func TestRetainKeepsAndNamesEachSessionWhoseKeptLineCannotBeUsed(t *testing.T) {
 	code, stdout, stderr := runRetainKept(config, now)
 	for _, want := range []string{
 		"the acknowledgment kept for session b1 does not verify under retention.acknowledgedBy, key " + keyIDFor(retentionAckKey.Public().(ed25519.PublicKey)) + "; the session is kept",
-		"the acknowledgment kept for session p1 names it, which is of no scope identifier; it goes only with its whole store; the session is kept",
+		"session p1 is of no scope identifier; it goes only with its whole store, and is kept",
 		"the acknowledgment kept as c9 names another session than the one it is kept under; the session is kept",
 		"the acknowledgment kept as zz is not one line and a line feed; the session is kept",
 	} {
@@ -104,13 +105,56 @@ func TestRetainKeepsAndNamesEachSessionWhoseKeptLineCannotBeUsed(t *testing.T) {
 			t.Errorf("not named: %q\n%s", want, stderr)
 		}
 	}
-	if code != retainExitKept || len(removedSessions(stdout)) != 1 || removedSessions(stdout)[0] != "a1" || !strings.Contains(lastSaid(stderr), " operator=4 ") {
+	if strings.Contains(stderr, "kept for session p1") {
+		t.Errorf("the session of no scope was kept for a person:\n%s", stderr)
+	}
+	if code != retainExitKept || len(removedSessions(stdout)) != 1 || removedSessions(stdout)[0] != "a1" || !strings.Contains(lastSaid(stderr), " scope=1 operator=3 ") {
 		t.Fatalf("retain: %d %q %q", code, stdout, stderr)
 	}
 	for _, session := range []string{"b1", "p1"} {
 		if _, err := os.Stat(filepath.Join(g.storeRoot, "receipts", session)); err != nil {
 			t.Fatalf("%s was removed: %v", session, err)
 		}
+	}
+}
+
+// A scheduled run over a store whose every sealed session has a kept line,
+// as the sink answers every seal: the session of no scope identifier, which
+// retention never removes, is kept under scope= with no warning, and the
+// run exits 0 with the scoped session past the window removed. The same
+// session named by a line of a file still refuses the call.
+func TestAScheduledRunKeepsASessionOfNoScopeUnderItsKeptLineWithoutAWarning(t *testing.T) {
+	g, config := retainStore(t)
+	a1 := sealOf(t, g.regPath, g.publicKey, "a1")
+	p1 := sealOf(t, g.regPath, g.publicKey, "p1")
+	at := func(s seal) string { return stampOf(sealTime(t, s).Add(time.Hour)) }
+	keepLine(t, g.storeRoot, "a1", retentionAckLine(retentionAckKey, "a1", a1.signature, a1.finalCount, at(a1)))
+	pLine := retentionAckLine(retentionAckKey, "p1", p1.signature, p1.finalCount, at(p1))
+	keepLine(t, g.storeRoot, "p1", pLine)
+	now := sealTime(t, p1).Add(31 * 24 * time.Hour)
+	// the first run removes a1; the next, scheduled, removes nothing, and
+	// neither warns
+	for run, want := range []string{"a1", ""} {
+		code, stdout, stderr := runRetainKept(config, now)
+		if code != 0 || strings.Join(removedSessions(stdout), ",") != want || strings.Contains(stderr, "the session is kept") ||
+			!strings.Contains(stderr, "session p1 is of no scope identifier; it goes only with its whole store, and is kept") ||
+			!strings.Contains(lastSaid(stderr), " scope=1 operator=0 ") {
+			t.Fatalf("run %d: %d %q %q", run+1, code, stdout, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(g.storeRoot, "receipts", "a1")); !os.IsNotExist(err) {
+		t.Fatalf("a1 is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(g.storeRoot, "receipts", "p1")); err != nil {
+		t.Fatalf("p1 was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(g.storeRoot, retentionAcksDir, "p1")); err != nil {
+		t.Fatalf("p1's kept line was removed: %v", err)
+	}
+	// a line of the operator's file naming it refuses the call, as before
+	code, stdout, stderr := runRetainKept(config, now, "--acknowledgments", writeAcks(t, pLine))
+	if code != retainExitRefused || stdout != "" || !strings.Contains(stderr, "acknowledgment line 1 names session p1, which is of no scope identifier; it goes only with its whole store") {
+		t.Fatalf("a file naming p1: %d %q %q", code, stdout, stderr)
 	}
 }
 
