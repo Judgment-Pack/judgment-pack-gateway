@@ -3937,6 +3937,7 @@ version 56 every answer is the bytes it was.
 | `evidence_refused` | signer | `/act`'s decision, citations, approvals, record or consistency |
 | `policy_refused` | signer | `/act`'s policy steps |
 | `action_uncertain` | signer | an earlier action whose outcome is not known |
+| `action_held_elsewhere` | signer | another live instance of this gateway is acting on the action key; nothing was sent, and the same request is sent again after `Retry-After` (409). Answered only on the PostgreSQL kind, from the engine version that admits `write: true` there (ADR-0086) |
 | `request_malformed` | signer | the body or a member of it, for its form |
 | `request_refused` | signer | any other refusal of a call route |
 | `route_unsupported` | signer | `/act` on this storage kind or receipt version |

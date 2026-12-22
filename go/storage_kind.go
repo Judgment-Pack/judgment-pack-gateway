@@ -274,8 +274,11 @@ func storageRefusals(cfg *engineConfig) error {
 	// the start lease (seal_open_pg.go)
 	// a platform's descriptorStatements are admitted: the kind keeps the
 	// capture they pin in the rows of the platform's scope (ADR-0071)
+	// a write is refused until the engine version that lifts the refusal
+	// (ADR-0086, slice 6); only tests admit it before (actOnPostgreSQLForTests)
+	writesAdmitted := actOnPostgreSQLForTests && cfg.storage.kind == storagePostgreSQL
 	for _, p := range cfg.platforms {
-		if p.write {
+		if p.write && !writesAdmitted {
 			return storageUnsupported(fmt.Sprintf("platform %s's write: true, whose actions keep their journal and evidence on disk,", p.name))
 		}
 	}

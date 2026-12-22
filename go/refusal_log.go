@@ -50,6 +50,7 @@ const (
 	codeEvidenceRefused          = "evidence_refused"
 	codePolicyRefused            = "policy_refused"
 	codeActionUncertain          = "action_uncertain"
+	codeActionHeldElsewhere      = "action_held_elsewhere"
 	codeRequestMalformed         = "request_malformed"
 	codeRequestRefused           = "request_refused"
 	codeRouteUnsupported         = "route_unsupported"
@@ -101,7 +102,7 @@ var refusalCodeTable = []string{
 	codeScopeRefused, codeUnknownSource, codeUnknownScope, codeScopeRevoked, codePlatformRefused,
 	codeUnknownTool, codeRequesterNotListed, codeSessionRefused, codeSessionHeldElsewhere, codeSessionLeftOpen, codeSessionHandingOver,
 	codeTrailRefused, codePublisherPolicyRefused, codeEvidenceRefused, codePolicyRefused,
-	codeActionUncertain, codeRequestMalformed, codeRequestRefused, codeRouteUnsupported,
+	codeActionUncertain, codeActionHeldElsewhere, codeRequestMalformed, codeRequestRefused, codeRouteUnsupported,
 	codeMethodNotAllowed, codeLimitReached, codeLimitUncounted, codeAdmissionClosed,
 	codeInstanceStopping, codeNotServing, codeSourceThrottled, codeSourceAccessRefused,
 	codeSourceReferenceExpired, codeDPoPNonceRequired, codeSourceFailed, codeReceiptNotForwarded,

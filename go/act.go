@@ -240,7 +240,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		return nil, actRefusal{"cites", "the cited receipts cannot be resolved: " + err.Error()}
 	}
 	// the store's removal records, read once for every citation
-	removals, err := loadRemovals(g.storeRoot, keys)
+	removals, err := g.actionRemovals(keys)
 	if err != nil {
 		return nil, actRefusal{"cites", "the cited receipts cannot be resolved: the store's removal records cannot be read"}
 	}
@@ -584,6 +584,16 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 				return nil, actRefusal{"action-key", err.Error()}
 			}
 		}
+		// A marker another live instance holds, written within the bound of
+		// its dispatch, is that instance's request still running there: this
+		// one is answered to come back later, before anything is admitted,
+		// counted, minted or sent (ADR-0086, decision 2). Nothing on the
+		// filesystem kind.
+		if begun {
+			if err := g.actionHeldRefusal(claim, attempt, spec); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// The operator's publisher policy guards what would be sent now: a first
@@ -622,6 +632,15 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			if err := use.holdUnusedIn(actions, claim); err != nil {
 				return nil, err
 			}
+		}
+	}
+	// The store the action's receipt is written to: on the PostgreSQL kind
+	// the view of the write's scope, as an acquisition's (storeFor), found
+	// before anything is admitted or sent.
+	actionStore := g.store
+	if g.actionKind() != nil {
+		if actionStore, err = g.storeFor(spec.scope); err != nil {
+			return nil, err
 		}
 	}
 	// The judgment is there. What follows is the acquisition path with an
@@ -747,6 +766,12 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		if delegated != nil {
 			credential = delegated.credential.digest
 		}
+		// On the PostgreSQL kind no dispatch is claimed once the database was
+		// found gone back since admission (#740): its receipt would be refused.
+		if refused := g.actionWentBackRefusal(); refused != nil {
+			g.abandonUnminted(sessionID)
+			return nil, refused
+		}
 		// A single-use record is taken for the key just before its dispatch
 		// marker (ADR-0085): a write refused before here takes nothing, and
 		// no marker is ever written without the take before it.
@@ -760,6 +785,14 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			g.abandonUnminted(sessionID)
 			return nil, closedKey()
 		} else if errors.Is(err, errActionDispatchClaimed) {
+			// Another request claimed this attempt first. On the PostgreSQL
+			// kind that is another instance's, whose request is answered as
+			// one found running there before admission is (ADR-0086,
+			// decision 2); the session this one was admitted into is given up.
+			if refusal := g.actionHeldRefusal(claim, attempt, spec); refusal != nil {
+				g.abandonUnminted(sessionID)
+				return nil, refusal
+			}
 			uncertain = true
 			// Another request claimed this attempt: the admission and the
 			// credential recorded are the ones it dispatched under.
@@ -845,7 +878,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		if err := json.Unmarshal(canon(result), &resultOut); err != nil {
 			return nil, fmt.Errorf("source %s: the result cannot be returned: %v", source, err)
 		}
-		resultDigest, err := g.store.retain(canon(result))
+		resultDigest, err := actionStore.retain(canon(result))
 		if err != nil {
 			return nil, err
 		}
@@ -910,7 +943,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			cited = append(cited, c.sessionID)
 		}
 		retainAgain := func() error {
-			again, err := g.store.retain(canon(result))
+			again, err := actionStore.retain(canon(result))
 			if err != nil {
 				return err
 			}
@@ -922,7 +955,7 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		// written as every receipt is (writeReceipt): a failure marks the
 		// session for no hand-over record, and one that does not follow the
 		// store stops the session at this instance
-		stored, signature, _, err := g.writeReceipt(g.store, sessionID, state, core, nil, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited}, nil)
+		stored, signature, _, err := g.writeReceipt(actionStore, sessionID, state, core, nil, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited}, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1010,7 +1043,7 @@ func (g *gatewayService) sessionOpen(sessionID, scope string) string {
 	if other {
 		return fmt.Sprintf(refusalActionInScope, sessionID)
 	}
-	if seals, err := loadEngineSeals(g.regPath, g.ownHeld()); err != nil {
+	if seals, err := g.engineSeals(); err != nil {
 		return registryRefusal(err)
 	} else if _, sealed := seals[sessionID]; sealed {
 		return "session is sealed in the registry: " + sessionID
@@ -1036,8 +1069,13 @@ func (g *gatewayService) sessionMintedHere(sessionID, scope string) string {
 	if state, seen := g.sessions[sessionID]; seen && state.scope != scope {
 		return fmt.Sprintf(refusalActionInScope, sessionID)
 	}
-	if state, seen := g.sessions[sessionID]; seen && state.created {
+	state, known := g.sessions[sessionID]
+	if known && state.created {
 		return ""
+	}
+	// on the PostgreSQL kind the session's series, of any scope
+	if k := g.actionKind(); k != nil {
+		return g.sessionInStore(k, sessionID, scope, known)
 	}
 	// Known but not made by this process -- an old directory holding no
 	// receipt that a read took up, or one reserved with nothing minted yet
@@ -1103,6 +1141,13 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 	if state.scope != scope || state.target != target {
 		return actRefusal{"session", fmt.Sprintf(refusalActionInScope, sessionID)}
 	}
+	// on the PostgreSQL kind the series is made, or found this instance's
+	// own, as the filesystem kind's Mkdir makes the directory
+	if k := g.actionKind(); k != nil && !state.created {
+		if refused := g.admitActionSeries(k, sessionID, scope, seen, state); refused != nil {
+			return refused
+		}
+	}
 	if !state.created {
 		err := os.Mkdir(filepath.Join(g.storeRoot, "receipts", sessionID), 0o755)
 		switch {
@@ -1135,6 +1180,12 @@ func (g *gatewayService) abandonUnminted(sessionID string) {
 	defer g.mu.Unlock()
 	state, seen := g.sessions[sessionID]
 	if !seen || !state.created || state.sealed || state.index != 0 || state.inFlight != 1 {
+		return
+	}
+	// a series is never removed by an instance: it is left empty, held by
+	// this one, and found its own again by its next admission here
+	if g.actionKind() != nil {
+		state.created = false
 		return
 	}
 	if os.Remove(filepath.Join(g.storeRoot, "receipts", sessionID)) == nil {
@@ -1239,7 +1290,7 @@ func parseDecision(v value) (decision, error) {
 // whose payload a record says was removed, resolves, and the action reads
 // no cited payload; one whose bytes are gone with no record does not.
 func (g *gatewayService) resolveCitation(c citation, keys []reachedKey) string {
-	removals, err := loadRemovals(g.storeRoot, keys)
+	removals, err := g.actionRemovals(keys)
 	if err != nil {
 		return "the store's removal records cannot be read"
 	}
@@ -1270,6 +1321,9 @@ func (g *gatewayService) resolveCitationWith(c citation, keys []reachedKey, remo
 		if held, scope, known := g.storedScope(c.sessionID); !held || !known || !reach.holds(scope) {
 			return "no such session"
 		}
+	}
+	if k := g.actionKind(); k != nil {
+		return g.resolveCitationOnKind(k, c, keys, removals, reach, within)
 	}
 	sessions, err := os.ReadDir(filepath.Join(g.storeRoot, "receipts"))
 	if err != nil {
