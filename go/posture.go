@@ -704,6 +704,9 @@ func postureOfConfig(path string, account func(string) (int, string, error)) (po
 	in.limits = cfg.limits
 	in.refusalJournal = cfg.refusalJournal
 	in.front = frontReachOf(cfg.mcp).at(cfg.version)
+	if cfg.receiptSink != nil && cfg.receiptSink.retentionAcks {
+		in.configuration = retentionAckPostureLines(cfg.receiptSink.retention)
+	}
 	if cfg.storage != nil {
 		in.storeConnector = cfg.storage.connectorUser
 		in.storeGroup = os.Getegid()

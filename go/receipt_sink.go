@@ -76,6 +76,12 @@ type receiptSinkSpec struct {
 	// and true when absent there: false declines refusal entries
 	// (ADR-0059 section 9, condition C11).
 	refusalEntries bool
+	// retentionAcks is receiptSink.retentionAcks (sinkRetentionAcksVersion;
+	// sink_retention_ack.go): each seal is answered only with a retention-ack
+	// line the sink signs, checked under retention, which the engine
+	// configuration sets beside it, and kept.
+	retentionAcks bool
+	retention     *retentionConfig
 }
 
 // parseReceiptSink holds receiptSink to its form: {"url": …} with an
@@ -86,14 +92,17 @@ type receiptSinkSpec struct {
 // beside it alone, "refusalEntries", true or false (ADR-0059 section 9). The url is https, or plain http to a
 // loopback address written as one -- 127.0.0.0/8 in dotted decimal or
 // [::1] -- so that a plain-http sink is reached without a name being
-// resolved. It carries no user, query or fragment. A refusal repeats no
-// value it was given.
+// resolved. It carries no user, query or fragment. From
+// sinkRetentionAcksVersion it takes "retentionAcks", true or false, true only
+// where seals are sent (seals, or deliveryVersion "3"); the engine
+// configuration holds it to a retention member (parseEngineConfig). A refusal
+// repeats no value it was given.
 func parseReceiptSink(v value, version string) (*receiptSinkSpec, error) {
 	obj, ok := v.(*vObject)
 	if !ok {
 		return nil, errors.New("receiptSink is an object")
 	}
-	if err := exactlyMembers(obj, map[string]bool{"url": true, "payload": false, "seals": false, "deliveryVersion": false, "refusalEntries": false}, "receiptSink"); err != nil {
+	if err := exactlyMembers(obj, map[string]bool{"url": true, "payload": false, "seals": false, "deliveryVersion": false, "refusalEntries": false, "retentionAcks": false}, "receiptSink"); err != nil {
 		return nil, err
 	}
 	raw, _ := obj.get("url")
@@ -147,6 +156,19 @@ func parseReceiptSink(v value, version string) (*receiptSinkSpec, error) {
 			return nil, errors.New("receiptSink: seals, when present, is true or false")
 		}
 		spec.seals = bool(on)
+	}
+	if value, present := obj.get("retentionAcks"); present {
+		if !versionAtLeast(version, sinkRetentionAcksVersion) {
+			return nil, fmt.Errorf("receiptSink: retentionAcks is a version-%s member; engineVersion %s has no retentionAcks", sinkRetentionAcksVersion, version)
+		}
+		on, ok := value.(vBool)
+		if !ok {
+			return nil, errors.New("receiptSink: retentionAcks, when present, is true or false")
+		}
+		if bool(on) && !spec.seals {
+			return nil, errors.New(`receiptSink: retentionAcks is of a sink sent seals; a receiptSink without seals true or deliveryVersion "3" has no retentionAcks`)
+		}
+		spec.retentionAcks = bool(on)
 	}
 	return spec, nil
 }
@@ -273,6 +295,10 @@ type receiptForwarder struct {
 	// "3" envelope, and action receipts are delivered too.
 	v3             bool
 	refusalEntries bool
+	// retentionAcks, where not nil, is retention as the configuration pins
+	// it, under which each seal's answer carries the sink's signed line
+	// (sink_retention_ack.go); nil is the member off
+	retentionAcks  *retentionConfig
 	client         *http.Client
 	attemptTimeout time.Duration
 	backoff        []time.Duration
@@ -312,6 +338,7 @@ func newReceiptForwarder(spec *receiptSinkSpec) *receiptForwarder {
 		// refusal entries, where on, are forwarded through a forwarder
 		// of their own (sink_refusal_entries.go)
 		refusalEntries: spec.refusalEntries,
+		retentionAcks:  retentionAcksOf(spec),
 		client: &http.Client{
 			Transport: transport,
 			// a redirect is an answer that is not the acknowledgment
