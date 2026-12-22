@@ -182,16 +182,6 @@ func (u *recordUse) holdUnusedIn(actions actionSpace, entry actionEntry) error {
 	return actRefusal{"policy-record-used", recordUsed}
 }
 
-// holdUnused is holdUnusedIn on the filesystem kind's journal under
-// storeRoot, claim the reservation at namespace, or nil.
-func (u *recordUse) holdUnused(storeRoot string, claim *actionClaim, namespace string) error {
-	var entry actionEntry
-	if claim != nil {
-		entry = fsActionEntry{actionClaim: claim, namespace: namespace, store: storeRoot}
-	}
-	return u.holdUnusedIn(fsActionSpace{root: storeRoot}, entry)
-}
-
 // take takes the record for the key whose reservation claim is, just before
 // its dispatch marker: the key's mark, then the take, exclusively. A take
 // there already is the key's own where its mark is the key's, and otherwise
@@ -217,17 +207,7 @@ func (u *recordUse) take(storeRoot string, claim *actionClaim, namespace string)
 		return actRefusal{"action-key", err.Error()}
 	}
 	defer used.Close()
-	take := newObject()
-	take.set("useVersion", vString(recordUseVersion1))
-	take.set("record", vString(u.record))
-	take.set("platform", vString(u.platform))
-	take.set("tool", vString(u.tool))
-	if u.scope != "" {
-		take.set("scope", vString(u.scope))
-	}
-	take.set("entry", vString(namespace))
-	take.set("nonce", vString(nonce))
-	switch err := publishActionRecord(used, actionRecord{u.id, canon(take), recordUseLimit}); {
+	switch err := publishActionRecord(used, actionRecord{u.id, u.takeRecord(namespace, nonce), recordUseLimit}); {
 	case errors.Is(err, errActionRecordExists):
 		taken, err := readRecordTakeIn(used, u.id)
 		if err != nil || taken == nil {
@@ -244,6 +224,36 @@ func (u *recordUse) take(storeRoot string, claim *actionClaim, namespace string)
 	return recordUseCrash("taken")
 }
 
+// takeRecord is the take of this use by the key whose entry is namespace
+// and whose mark holds nonce: the record, the platform, the tool, the scope
+// where there is one, the entry and the nonce.
+func (u *recordUse) takeRecord(namespace, nonce string) []byte {
+	take := newObject()
+	take.set("useVersion", vString(recordUseVersion1))
+	take.set("record", vString(u.record))
+	take.set("platform", vString(u.platform))
+	take.set("tool", vString(u.tool))
+	if u.scope != "" {
+		take.set("scope", vString(u.scope))
+	}
+	take.set("entry", vString(namespace))
+	take.set("nonce", vString(nonce))
+	return canon(take)
+}
+
+// newMark is a mark of this use with a nonce drawn for it.
+func (u *recordUse) newMark() ([]byte, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, errors.New("action-journal-unavailable: no nonce could be drawn for the record's take")
+	}
+	mark := newObject()
+	mark.set("useVersion", vString(recordUseVersion1))
+	mark.set("use", vString(u.id))
+	mark.set("nonce", vString(hex.EncodeToString(b[:])))
+	return canon(mark), nil
+}
+
 // mark is the nonce of the key's mark for this use: the one its entry
 // holds, or one drawn now and written whole, exclusively. Another request
 // of the key that wrote one first is read back.
@@ -251,15 +261,11 @@ func (u *recordUse) mark(claim *actionClaim) (string, error) {
 	if nonce, err := u.markNonce(claim); err != nil || nonce != "" {
 		return nonce, err
 	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", errors.New("action-journal-unavailable: no nonce could be drawn for the record's take")
+	mark, err := u.newMark()
+	if err != nil {
+		return "", err
 	}
-	mark := newObject()
-	mark.set("useVersion", vString(recordUseVersion1))
-	mark.set("use", vString(u.id))
-	mark.set("nonce", vString(hex.EncodeToString(b[:])))
-	if err := claim.publish(recordUseMark, canon(mark), recordUseLimit); err != nil && !errors.Is(err, errActionRecordExists) {
+	if err := claim.publish(recordUseMark, mark, recordUseLimit); err != nil && !errors.Is(err, errActionRecordExists) {
 		return "", err
 	}
 	nonce, err := u.markNonce(claim)
@@ -273,7 +279,12 @@ func (u *recordUse) mark(claim *actionClaim) (string, error) {
 // that does not read, or names another use, is the entry's damage: refused,
 // never read as no mark.
 func (u *recordUse) markNonce(claim *actionClaim) (string, error) {
-	raw, err := claim.read(recordUseMark, recordUseLimit)
+	return u.markNonceOf(claim.read(recordUseMark, recordUseLimit))
+}
+
+// markNonceOf is markNonce of a mark read as raw, or not read as err: ""
+// where err is the mark's absence.
+func (u *recordUse) markNonceOf(raw []byte, err error) (string, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -352,6 +363,12 @@ func readRecordTakeIn(used *os.Root, id string) (*recordTake, error) {
 	if err != nil {
 		return nil, fmt.Errorf("action-journal-invalid: the record's take does not read: %v", err)
 	}
+	return parseRecordTake(raw)
+}
+
+// parseRecordTake reads a take's bytes: one of another version, or not a
+// take, is refused.
+func parseRecordTake(raw []byte) (*recordTake, error) {
 	var taken recordTake
 	if json.Unmarshal(raw, &taken) != nil || taken.Version != recordUseVersion1 {
 		return nil, errors.New("action-journal-invalid: the record's take is not one this engine reads")

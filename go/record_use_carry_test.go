@@ -26,7 +26,7 @@ func TestAStoreRotationCarriesTheTakes(t *testing.T) {
 		t.Fatalf("the new store's take is %q, was %q", got, take)
 	}
 	use := &recordUse{id: id}
-	useRefused(t, "the record in the new store", use.holdUnused(newStore, nil, ""), usedRefusal)
+	useRefused(t, "the record in the new store", use.holdUnusedIn(fsActionSpace{root: newStore}, nil), usedRefusal)
 	// a rerun finds the takes carried, and refuses a take of other bytes
 	if err := newStoreFree(newStore, filepath.Join(dir, "absent.jsonl")); err != nil {
 		t.Fatalf("a new store holding only the takes carried: %v", err)
