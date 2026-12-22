@@ -26,9 +26,10 @@ func ownKeyConfig(t *testing.T, on bool, pinned string) (engineConfig, string) {
 	if on {
 		sink = `{"url":"https://sink.example/receipts","seals":true,"retentionAcks":true}`
 	}
-	text := `{"engineVersion":"` + sinkRetentionAcksVersion + `","authority":"gateway:test","seed":"` + seedPath + `","store":"` + filepath.Join(dir, "store") +
-		`","registry":"` + filepath.Join(dir, "registry.jsonl") + `","decisionRecords":"` + filepath.Join(dir, "decisions") + `","listen":"127.0.0.1:8787","catalog":"` +
-		filepath.Join(dir, "catalog") + `","platforms":{},"receiptSink":` + sink + `,"retention":{"window":1,"acknowledgedBy":[` + pinned + `]}}`
+	// absolute on every platform, JSON-escaped (abs)
+	text := `{"engineVersion":"` + sinkRetentionAcksVersion + `","authority":"gateway:test","seed":"` + abs(t, seedPath) + `","store":"` + abs(t, dir, "store") +
+		`","registry":"` + abs(t, dir, "registry.jsonl") + `","decisionRecords":"` + abs(t, dir, "decisions") + `","listen":"127.0.0.1:8787","catalog":"` +
+		abs(t, dir, "catalog") + `","platforms":{},"receiptSink":` + sink + `,"retention":{"window":1,"acknowledgedBy":[` + pinned + `]}}`
 	cfg, err := parseEngineConfig([]byte(text))
 	if err != nil {
 		t.Fatal(err)

@@ -51,9 +51,13 @@ func TestRetentionAcksIsAVersionedMemberOfASinkSentSeals(t *testing.T) {
 }
 
 // retentionAckEngineConfig is an engine configuration of the member's
-// version, with the sink member given and retention where asked.
-func retentionAckEngineConfig(sink string, retention bool) string {
-	text := `{"engineVersion":"` + sinkRetentionAcksVersion + `","authority":"gateway:test","seed":"/s/seed","store":"/s/store","registry":"/s/registry","decisionRecords":"/s/decisions","listen":"127.0.0.1:8787","catalog":"/s/catalog","platforms":{},"receiptSink":` + sink
+// version, with the sink member given and retention where asked; its paths
+// are absolute on every platform, JSON-escaped (abs).
+func retentionAckEngineConfig(t *testing.T, sink string, retention bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	text := `{"engineVersion":"` + sinkRetentionAcksVersion + `","authority":"gateway:test","seed":"` + abs(t, dir, "seed") + `","store":"` + abs(t, dir, "store") +
+		`","registry":"` + abs(t, dir, "registry") + `","decisionRecords":"` + abs(t, dir, "decisions") + `","listen":"127.0.0.1:8787","catalog":"` + abs(t, dir, "catalog") + `","platforms":{},"receiptSink":` + sink
 	if retention {
 		text += `,"retention":{"window":1,"acknowledgedBy":["` + hex.EncodeToString(retentionAckKey.Public().(ed25519.PublicKey)) + `"]}`
 	}
@@ -62,11 +66,11 @@ func retentionAckEngineConfig(sink string, retention bool) string {
 
 func TestRetentionAcksNeedsARetentionMemberAndShowsInThePosture(t *testing.T) {
 	sink := `{"url":"https://sink.example/receipts","seals":true,"retentionAcks":true}`
-	_, err := parseEngineConfig([]byte(retentionAckEngineConfig(sink, false)))
+	_, err := parseEngineConfig([]byte(retentionAckEngineConfig(t, sink, false)))
 	if err == nil || err.Error() != "engine configuration: receiptSink.retentionAcks checks the sink's line under retention.acknowledgedBy; a configuration without retention has no retentionAcks" {
 		t.Fatalf("without retention: %v", err)
 	}
-	cfg, err := parseEngineConfig([]byte(retentionAckEngineConfig(sink, true)))
+	cfg, err := parseEngineConfig([]byte(retentionAckEngineConfig(t, sink, true)))
 	if err != nil || cfg.receiptSink.retention != cfg.retention || cfg.retention == nil {
 		t.Fatalf("with retention: %v", err)
 	}
@@ -80,7 +84,7 @@ func TestRetentionAcksNeedsARetentionMemberAndShowsInThePosture(t *testing.T) {
 		t.Fatalf("the posture line: %+v", lines)
 	}
 	// off, at the same version: no line, and a forwarder that asks for none
-	off, err := parseEngineConfig([]byte(retentionAckEngineConfig(`{"url":"https://sink.example/receipts","seals":true}`, false)))
+	off, err := parseEngineConfig([]byte(retentionAckEngineConfig(t, `{"url":"https://sink.example/receipts","seals":true}`, false)))
 	if err != nil {
 		t.Fatal(err)
 	}
