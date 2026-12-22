@@ -1103,7 +1103,7 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 		err = fmt.Errorf("%w: session labels (engineVersion %s, ADR-0051) are not kept by this store's kind", errStorageKindUnsupported, labelsVersion)
 	}
 	if err == nil {
-		_, err = service.kindRegistryWalk()
+		err = service.kindRegistryRead(func(*registryWalk) {})
 	}
 	if err == nil {
 		// the lease held and the registry walked, before anything is

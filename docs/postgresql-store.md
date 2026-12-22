@@ -1263,6 +1263,29 @@ available with this kind yet").
   recorded (205 statements) and about 1 s with 1,000 (2,005 statements), which is now the cost of a
   refusal of another scope's name and of a seal that walks every scope; an admission into a session
   of the source's own scope took about 2 ms at either.
+- **Whether the registry seals it.** An acquisition into a session this process does not hold also
+  asks whether the registry seals it, outside the service's lock. The instance keeps its own
+  reading of the registry from one question to the next (#771): the first question reads and walks
+  the registry whole, and each later one reads, in one statement after the log's head, only what was
+  appended past where the last read stopped, the line that ended there with it, and walks that on
+  from the walk kept, as a seal's append does ("Several instances on one database"). A new
+  session's admission so reads as much of `gateway.log_records` whatever the registry holds:
+  `go/registry_reading_pg_test.go` counts 6 rows and 506 bytes read, in 11 statements, with 3 seals
+  and with 3,003, where reading the registry whole read 3,008 rows and 865,082 bytes with 3,003 (8
+  rows and 1,082 bytes with 3). The start's check of the walk, the seals the start compares the
+  store's sessions with, and the keys an action's citations are held to are read the same way. A seal
+  another instance appended is read at the next question: no question is answered from a read that
+  began before it was asked, and questions asked at once share one that began after each. The answer
+  is the walk of the whole registry's, refusals included: a record appended that the walk refuses
+  (a forged rotation, a rotation with no continuation) refuses every question after it, in the
+  walk's words; a key-continuation appended that names another first key than the one walked from,
+  a registry cut shorter than where the last read stopped, and one whose last line read is not found
+  in its place are read and walked whole again, and answered as they now are; a registry that cannot
+  be read is refused, never taken for one that seals nothing. The registry is append-only to the
+  run-time login, so a record before the last line read that the database's owner changes in place,
+  its length kept, is read again only at the instance's next start, where a whole read at every
+  question, as before, read it at the next. The filesystem kind reads its registry file whole at
+  every question, as before.
 - **The registry** is one chain across scopes: its tables carry no scope column, and every view
   reads the whole registry. Its lines are seals (SPEC.md §3, §3c): a session's id, its count of
   receipts, its time, the key's identifier and a signature, and, for a session of a scope
