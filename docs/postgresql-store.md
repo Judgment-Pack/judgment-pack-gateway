@@ -1854,6 +1854,69 @@ their own reads and writes.
 A transaction that waits past the operation's bound (`storage.operationSeconds`) fails as before;
 its wait is counted. Nothing here reads the database's clock (below).
 
+### The pool, the limits and a platform in front
+
+An operator who sizes the pool, sets the request limits and puts a platform in front with a
+concurrency cap and a route timeout can hold the three to one another:
+
+- **Connections against requests in flight.** A request holds at most one pooled connection at a
+  time, and the gateway's own work (the lease's renewal, a shared limit's refill, a re-read's
+  record) takes one beside them. The requests the limits let be in flight at once are
+  `limits.beforeScope` (1024 where `limits` gives none) plus every served scope's `inFlight`; a
+  served scope with no `inFlight`, or no `limits`, bounds nothing. Where that ceiling is above
+  `storage.connections` (4 by default, at most 64), the start says so in one line, `start: store:
+  ...` ([engine-config.md](design/engine-config.md), "A bounded wait for a pooled connection"), and
+  refuses nothing: a request that finds no connection free waits for one up to
+  `storage.operationSeconds`, under the service's lock where it is a new session's admission.
+- **What a request costs.** A new session's admission, up to its source's start, is 10 statements
+  for a session id in the several-instances mode (11 in the one-instance mode), 27 for a label
+  minted an id and 39 for a label of the nonce form, whatever the number of scopes recorded
+  (`go/store_pg_new_session_test.go`, "A new session's admission" above). A call into a session
+  this instance holds skips the admission's reads. The receipt step is three transactions. The
+  table above, one development machine's, gives what that is in time: about 9 to 32 ms a receipt
+  step and 69 to 113 calls a second per instance at 4 and 16 connections. Measure your own with
+  `/posture`'s `timings`.
+- **A bound on the wait.** From engine version 68 `storage.connectionWaitSeconds`, 1 to
+  `operationSeconds`, answers a request whose first store steps find no connection free within it
+  `503` `store_unavailable`, `Retry-After: 1`, before its source runs and before anything of it is
+  written; the receipt step's waits keep `operationSeconds`. `timings.acquisitions.connectionWaitRefusals`
+  counts them. A platform in front that sends a call again on a `503` then meets a short refusal,
+  not a request held for `operationSeconds`.
+- **Deadlines.** A source runs for 30 seconds unless `--source-timeout` sets another; an HTTP
+  binding's `timeoutSeconds` N, 1 to 45, gives its source max(30, N+15) seconds (`go/engine.go`),
+  the margin for the adapter's start and its token step. Each store transaction is bounded by
+  `operationSeconds` (30 by default), its wait for a connection among it. A call's answer can
+  therefore come up to the source's deadline plus a few `operationSeconds` (its admission, the
+  receipt step's three transactions) after it was sent, and more under a full pool. Give a
+  platform in front a route timeout above that: one shorter cuts calls the gateway still runs,
+  receipts and records, and the client sees a failure for a call that was made.
+- **In-flight caps against a platform's concurrency cap.** A platform in front that admits P
+  requests at once is not overrun where the served scopes' `inFlight` sum to P or less; with
+  `default` alone, that is `default.inFlight` times the scopes it applies to, so each scope added
+  lowers the share. From engine version 68 a re-read changes `inFlight` values in place: add a
+  scope with its entry and lower the others in the same re-read (engine-config.md, "In-flight
+  values changed at a re-read"). Under `limits.shared` the scopes' values are a stop-all change
+  as before; the gateway-wide cap is each instance's own and may change.
+
+**What a re-read accepts, and what needs a restart.** A re-read (SIGHUP, or the watcher of the
+file's SHA-256; ADR-0064) applies, each from the engine version named:
+
+- platforms added and removed, with the `limits.scopes` entry, `identity.callerScopes` grants and
+  delegation `scopeIds` of a scope they add or remove (53);
+- a scope added to or removed from a platform entry that stays (59, ADR-0077);
+- a staying platform's live descriptors and binding digest repinned, alone in its re-read (55);
+- a retained HTTP binding's `maxOutputBytes`, `timeoutSeconds` and `responseHeaders` (63);
+- the caller identity key file beside the configuration (53, ADR-0064's amendment);
+- `limits.beforeScope` and the `inFlight` of `default` and of each `scopes` entry that gives one,
+  raised or lowered, the last two outside `limits.shared` (68).
+
+Everything else refuses the whole re-read, nothing changed, and needs every instance stopped and
+started with the new file: the signing key (a rotation while serving is not made on this kind:
+`gateway store rotate-key`), `storage` whole (`connections`, `operationSeconds`,
+`connectionWaitSeconds` among it), a limit's rate, burst or `perCaller`, `limits.shared`, an
+entry or an `inFlight` added to or taken from `limits` but as above, `engineVersion`, `listen`,
+and every other member outside `platforms`.
+
 ## Time
 
 Receipt and seal times are the gateway's, never the database's. A lease of the store contract
