@@ -118,11 +118,11 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	// a nonce label's first use whose value another request took since its
 	// read is answered as the read answers a value taken (nonceRaced)
 	nonceFirst := labelMinted && nonceEntry(label, sessionID)
-	if reason := g.sessionOpen(sessionID, asked.value); reason != "" {
-		if nonceFirst && nonceRaced(reason, sessionID) {
+	if refused := g.sessionOpenRefusal(sessionID, asked.value); refused != nil {
+		if reason, isAct := refused.(actRefusal); isAct && nonceFirst && nonceRaced(reason.reason, sessionID) {
 			return nil, actRefusal{"session", fmt.Sprintf(refusalNonceTaken, label)}
 		}
-		return nil, actRefusal{"session", reason}
+		return nil, refused
 	}
 	platform, err := parseString("platform", platformRaw)
 	if err != nil {
@@ -749,8 +749,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			g.abandonUnminted(sessionID)
 			g.release(held)
 			held, sessionID = "", recorded
-			if reason := g.sessionOpen(sessionID, asked.value); reason != "" {
-				return nil, actRefusal{"session", reason}
+			if refused := g.sessionOpenRefusal(sessionID, asked.value); refused != nil {
+				return nil, refused
 			}
 			if err := g.admitActionTarget(sessionID, asked.value, spec.target); err != nil {
 				return nil, err
@@ -1030,6 +1030,20 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 // write that ran and could not be receipted is the one outcome this design
 // exists to refuse.
 func (g *gatewayService) sessionOpen(sessionID, scope string) string {
+	refused := g.sessionOpenRefusal(sessionID, scope)
+	if reason, isAct := refused.(actRefusal); isAct {
+		return reason.reason
+	}
+	if refused != nil {
+		return refused.Error()
+	}
+	return ""
+}
+
+// sessionOpenRefusal is sessionOpen's judgment as the session step answers
+// it: the step's refusal with its sentence, or, on the PostgreSQL kind, the
+// 409 of a session another live instance holds (sessionInStore).
+func (g *gatewayService) sessionOpenRefusal(sessionID, scope string) error {
 	// A session this process holds of another scope than the action's is
 	// answered with ADR-0036's sentence before its seal is looked up, so the
 	// answer says nothing of the state of a session of another scope
@@ -1041,12 +1055,12 @@ func (g *gatewayService) sessionOpen(sessionID, scope string) string {
 	other := seen && state.scope != scope
 	g.mu.Unlock()
 	if other {
-		return fmt.Sprintf(refusalActionInScope, sessionID)
+		return actRefusal{"session", fmt.Sprintf(refusalActionInScope, sessionID)}
 	}
 	if seals, err := g.engineSeals(); err != nil {
-		return registryRefusal(err)
+		return actRefusal{"session", registryRefusal(err)}
 	} else if _, sealed := seals[sessionID]; sealed {
-		return "session is sealed in the registry: " + sessionID
+		return actRefusal{"session", "session is sealed in the registry: " + sessionID}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1064,14 +1078,16 @@ func (g *gatewayService) sessionOpen(sessionID, scope string) string {
 // taken for absence, since a dangling link reports absent to a stat that
 // follows it.
 // Called by the session step and again by admission, so a reservation made
-// between the two changes nothing.
-func (g *gatewayService) sessionMintedHere(sessionID, scope string) string {
+// between the two changes nothing. Its refusal is the session step's
+// (actRefusal), or on the PostgreSQL kind the 409 of a session another live
+// instance holds (sessionInStore).
+func (g *gatewayService) sessionMintedHere(sessionID, scope string) error {
 	if state, seen := g.sessions[sessionID]; seen && state.scope != scope {
-		return fmt.Sprintf(refusalActionInScope, sessionID)
+		return actRefusal{"session", fmt.Sprintf(refusalActionInScope, sessionID)}
 	}
 	state, known := g.sessions[sessionID]
 	if known && state.created {
-		return ""
+		return nil
 	}
 	// on the PostgreSQL kind the session's series, of any scope
 	if k := g.actionKind(); k != nil {
@@ -1084,11 +1100,11 @@ func (g *gatewayService) sessionMintedHere(sessionID, scope string) string {
 	_, err := os.Lstat(filepath.Join(g.storeRoot, "receipts", sessionID))
 	switch {
 	case err == nil:
-		return "session " + sessionID + " exists in the store as something this engine did not mint; it predates this start, and an action opens a session of its own"
+		return actRefusal{"session", "session " + sessionID + " exists in the store as something this engine did not mint; it predates this start, and an action opens a session of its own"}
 	case errors.Is(err, fs.ErrNotExist):
-		return ""
+		return nil
 	default:
-		return "session " + sessionID + " could not be looked up in the store"
+		return actRefusal{"session", "session " + sessionID + " could not be looked up in the store"}
 	}
 }
 

@@ -40,10 +40,19 @@ func (g *gatewayService) actionKind() *pgKind {
 // the several-instances mode makes the series before the stamp -- in this
 // run, which the series' own holder (turn 0) being this instance's row of
 // the start lease says: a restart takes a row of another name. A series
-// taken up from another instance (a later turn), one of another scope, one
-// an earlier start or another instance made, and one holding receipts this
-// process does not hold in memory are none of its own, as a directory found
-// there is not on the filesystem kind.
+// holding no receipt whose holder's row has ended is taken up by the next
+// admission into it, by claimSeries' rule (takeUpUnheld): the old holder's
+// writes fail at its fence, a second taker meets the turn's key, and nothing
+// is in it, so every receipt it comes to hold is this run's, as in a
+// directory its Mkdir made. Such a series is this instance's own once taken
+// (a later turn held by its row, holding no receipt). One holding no receipt
+// that another live instance holds is answered as an acquisition into it is:
+// 409 session_held_elsewhere naming that instance (503 session_handing_over
+// where it hands its sessions over), so the request is sent to the holder,
+// or again once its row has ended (ADR-0086, "Slice 4, as built"). One of
+// another scope, and one holding receipts this process does not hold in
+// memory, are none of its own, as a directory found there is not on the
+// filesystem kind.
 
 // actionSeriesState is what an action finds of its session's series.
 type actionSeriesState int
@@ -51,10 +60,18 @@ type actionSeriesState int
 const (
 	// actionSeriesNone: no scope holds a series of the name.
 	actionSeriesNone actionSeriesState = iota
-	// actionSeriesOwn: made here, by this instance in this run.
+	// actionSeriesOwn: made here, by this instance in this run, or taken
+	// up by it holding no receipt.
 	actionSeriesOwn
 	// actionSeriesOther: any other series of the name.
 	actionSeriesOther
+	// actionSeriesHeld: a series of the action's scope holding no receipt
+	// that another live instance holds.
+	actionSeriesHeld
+	// actionSeriesUnheld: a series of the action's scope holding no receipt
+	// whose holder's row has ended, which admission takes up (the look
+	// alone: admission answers what its take-up found).
+	actionSeriesUnheld
 )
 
 // actionSeriesOwnView is the view of the scope ("" for none) whose rows an
@@ -68,23 +85,26 @@ func (k *pgKind) actionSeriesOwnView(scope string) (*pgKind, error) {
 
 // actionSeries reads the session's series, in its scope first and then in
 // every other (ownScopeFirst: a session's name is one across scopes); with
-// making, it inserts the series where no scope holds it, in the same write
-// transaction, for this instance. known is whether this process holds the
-// session in memory: a series of its own that holds receipts is its own
-// only then.
-func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSeriesState, error) {
+// making, in the same write transaction, fenced on this instance's row, it
+// inserts the series where no scope holds it, or takes up one of its scope
+// that holds no receipt and whose holder's row has ended. known is whether
+// this process holds the session in memory: a series of its own that holds
+// receipts is its own only then. Where another live instance holds the
+// series, the claim and the holder are what an acquisition's claim answers.
+func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSeriesState, seriesClaim, string, error) {
 	if !validStoreName(name) {
-		return 0, pgRefused("make-series", "not a series' name")
+		return 0, 0, "", pgRefused("make-series", "not a series' name")
 	}
 	own, err := k.actionSeriesOwnView(scope)
 	if err != nil {
-		return 0, pgRefused("make-series", "not a scope identifier")
+		return 0, 0, "", pgRefused("make-series", "not a scope identifier")
 	}
 	mode := pgReadSnapshot
 	if making {
 		mode = pgWriteCommitted
 	}
-	found := actionSeriesNone
+	found, claim, holder := actionSeriesNone, seriesClaim(0), ""
+	me := k.fence
 	err = k.ownScopeFirst(mode, own, func(tx pgTx, row string) (bool, error) {
 		if row != own.row {
 			rows, err := tx.exec(`SELECT 1 FROM gateway.series WHERE scope = $1 AND name = $2`, row, name)
@@ -96,7 +116,7 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 		}
 		if making {
 			made, err := tx.exec(`INSERT INTO gateway.series (scope, name, holder) VALUES ($1, $2, NULLIF($3, ''))
-				ON CONFLICT DO NOTHING RETURNING name`, row, name, k.fence)
+				ON CONFLICT DO NOTHING RETURNING name`, row, name, me)
 			if err != nil {
 				return false, err
 			}
@@ -109,37 +129,69 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 		if err != nil || h == nil {
 			return false, err
 		}
-		found = actionSeriesOther
-		if k.fence != "" && h.holder == k.fence && h.turn == 0 && (known || !h.receipts) {
+		switch {
+		case me != "" && h.holder == me && h.turn == 0 && (known || !h.receipts):
+			// made by this instance in this run
 			found = actionSeriesOwn
+		case me != "" && h.holder == me && !h.receipts:
+			// taken up by this instance in this run, holding nothing
+			found = actionSeriesOwn
+		case h.receipts || h.holder == me:
+			found = actionSeriesOther
+		case h.live:
+			found, claim, holder = actionSeriesHeld, k.heldElsewhere(h), h.holder
+		case !making:
+			found = actionSeriesUnheld
+		default:
+			took, by, err := k.takeUpUnheld(tx, row, name, h)
+			if err != nil {
+				return false, err
+			}
+			switch took {
+			case seriesHeldHere:
+				found = actionSeriesOwn
+			case seriesLeftOpen:
+				found = actionSeriesOther
+			default:
+				found, claim, holder = actionSeriesHeld, took, by
+			}
 		}
 		return true, nil
 	})
+	if making && pgCode(err) == pgUniqueViolation {
+		// another instance took the series up at the same turn, and holds
+		// it: answered as an acquisition that met it there is
+		return actionSeriesHeld, seriesHeldElsewhere, k.takenUpBy(own, name), nil
+	}
 	if err != nil {
-		return 0, pgFailure("make-series", making, err)
+		return 0, 0, "", pgFailure("make-series", making, err)
 	}
 	if making && found == actionSeriesNone {
 		// the name is taken, and no scope recorded holds its series: nothing
 		// was written, and the action is refused as one whose session could
 		// not be made
-		return 0, storeFailure(faultUnreadable, "make-series", errors.New("store: the session's name is taken and no scope recorded holds its series"))
+		return 0, 0, "", storeFailure(faultUnreadable, "make-series", errors.New("store: the session's name is taken and no scope recorded holds its series"))
 	}
-	return found, nil
+	return found, claim, holder, nil
 }
 
 // sessionInStore is sessionMintedHere's look at this kind's rows, for a
-// session this process did not make in this run: "" where no series of the
-// name is there or the series is this instance's own, and the refusal the
-// filesystem kind gives a directory found there otherwise. Under the
-// gateway's lock, as the filesystem kind's look is.
-func (g *gatewayService) sessionInStore(k *pgKind, sessionID, scope string, known bool) string {
-	switch found, err := k.actionSeries(sessionID, scope, known, false); {
+// session this process did not make in this run: nil where no series of
+// the name is there, the series is this instance's own, or it is one its
+// admission takes up; the 409 of an acquisition into it where another live
+// instance holds it holding no receipt; and the refusal the filesystem kind
+// gives a directory found there otherwise. Under the gateway's lock, as the
+// filesystem kind's look is.
+func (g *gatewayService) sessionInStore(k *pgKind, sessionID, scope string, known bool) error {
+	switch found, claim, holder, err := k.actionSeries(sessionID, scope, known, false); {
 	case err != nil:
-		return "session " + sessionID + " could not be looked up in the store"
-	case found == actionSeriesNone, found == actionSeriesOwn:
-		return ""
+		return actRefusal{"session", "session " + sessionID + " could not be looked up in the store"}
+	case found == actionSeriesNone, found == actionSeriesOwn, found == actionSeriesUnheld:
+		return nil
+	case found == actionSeriesHeld:
+		return g.claimRefusal(sessionID, claim, holder, nil)
 	}
-	return refusalActionNotMinted(sessionID)
+	return actRefusal{"session", refusalActionNotMinted(sessionID)}
 }
 
 // refusalActionNotMinted is the refusal of an action into a session the
@@ -294,12 +346,14 @@ func (g *gatewayService) citedReceiptHolds(data []byte, sessionID string, callIn
 
 // admitActionSeries is admission's take of the session for this process
 // on this kind, as the filesystem kind's Mkdir is: the series inserted by
-// this instance now, or found its own (actionSeries); any other series of
-// the name is refused, and a failure is refused as a session that could
-// not be made. Under the gateway's lock. A refusal forgets a session the
-// request opened that holds nothing, as the filesystem kind's does.
+// this instance now, taken up by it now, or found its own (actionSeries);
+// one another live instance holds is answered as an acquisition into it is,
+// any other series of the name is refused, and a failure is refused as a
+// session that could not be made. Under the gateway's lock. A refusal
+// forgets a session the request opened that holds nothing, as the
+// filesystem kind's does.
 func (g *gatewayService) admitActionSeries(k *pgKind, sessionID, scope string, known bool, state *sessionState) error {
-	found, err := k.actionSeries(sessionID, scope, known, true)
+	found, claim, holder, err := k.actionSeries(sessionID, scope, known, true)
 	if err == nil && found == actionSeriesOwn {
 		state.created = true
 		return nil
@@ -307,8 +361,11 @@ func (g *gatewayService) admitActionSeries(k *pgKind, sessionID, scope string, k
 	if state.index == 0 && state.inFlight == 0 {
 		delete(g.sessions, sessionID)
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		return actRefusal{"session", "session " + sessionID + " could not be made in the store"}
+	case found == actionSeriesHeld:
+		return g.claimRefusal(sessionID, claim, holder, nil)
 	}
 	return actRefusal{"session", refusalActionNotMinted(sessionID)}
 }
