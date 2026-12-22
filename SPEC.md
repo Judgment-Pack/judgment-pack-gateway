@@ -4247,7 +4247,10 @@ Generic failures use fixed text in place of earlier adapter diagnostics.
 | `limit_reached` | `gateway-in-flight`, `scope-rate`, `scope-in-flight`, `caller-rate`, `caller-in-flight`, `callers`; from version 68 `total-in-flight` | Local admission refused before dispatch |
 
 Use `code` and `reason` together for generic adapter failures and `code`
-and `limit` together for the six local refusals, seven from version 68. Existing specialized
+and `limit` together for the six local refusals, seven from version 68. These pairs are what
+a caller branches on. The table grows only with an engine configuration version, as it did at
+68: a caller that meets a `reason` or `limit` it does not know under a `code` it knows
+treats the answer as that `code`. Existing specialized
 challenges retain their own codes. Only approved response metadata can
 appear in `providerHeaders`. These observations are unsigned and grant
 no authority to retry or widen access.
