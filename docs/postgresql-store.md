@@ -1881,7 +1881,17 @@ kind alone, since the start:
   only to read the session's last receipt before and to record the new one after its
   transactions (ADR-0087), so receipt steps of different sessions run at once, up to the pool:
   under load a full pool shows here, not in `acquisitions.serviceLockWait`. The reads before the
-  source are not in them.
+  source are not in them: from engine version 68 they are in
+  `acquisitions.admissionConnectionWait` and `acquisitions.admissionStatements`.
+
+The histograms say where time goes in aggregate; they cannot show one slow request. To find one,
+set `"acquisitionLog": true` (engine version 68; `docs/design/engine-config.md`, "Acquisition
+lines on stderr") and read the `acquisition` lines on stderr: each names its route, status,
+configured source and scope, and its durations by the same names. A line whose `total` is mostly
+`source` is the source's; one whose `admissionConnectionWait` or `receiptConnectionWait` is most
+of it waited for the pool, and one whose `admissionStatements` or `receiptStatements` is, for the
+database. Past 300 lines a minute the rest are counted in the minute's `acquisition-summary`
+line.
 
 What that changed, on one development machine (a local PostgreSQL 16 server on the same host, a
 seed signer, no sink, a small subprocess as the source, 25 acquisitions per session; synthetic

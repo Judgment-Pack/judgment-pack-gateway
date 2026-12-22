@@ -775,7 +775,9 @@ read from its monotonic clock, and name no session, label, source, scope or argu
 
 - Each histogram is `count`, `sumMicros`, `maxMicros` and six `buckets`, each holding only its
   own interval: up to 10 ms, 50 ms, 250 ms, 1 s, 5 s (`bucketBoundsMs`, a bound in the bucket it
-  bounds), and above 5 s.
+  bounds), and above 5 s. Each number is read on its own, without a lock, so an answer read while
+  acquisitions end can be torn: `count` may differ from the sum of `buckets`, and `sumMicros`
+  from either, by the observations in progress. The next answer holds them.
 - `acquisitions` counts every acquisition admitted, answered or failed after its admission (a
   read-back included); one refused before it adds nothing. `total` is the whole call.
   `serviceLockWait` is its wait for the gateway's lock, summed over the registry check, the
@@ -789,10 +791,16 @@ read from its monotonic clock, and name no session, label, source, scope or argu
   to take it again is in this and in `serviceLockWait`. `receiptConnectionWait` and
   `receiptStatements` are the receipt step's transactions on the PostgreSQL kind (its payload,
   its series, its receipt), the wait for a pooled connection and the time in statements and
-  commit, each summed over the step; `receiptTransactions` is how many there were in all. The
-  reads before the source (a label, the registry for a session this process does not hold, the
-  session's first claim) are not in these two; they are in `pool.transactions`. The parts are
+  commit, each summed over the step, observed only for a step that ran a transaction, so the
+  filesystem kind adds none; `receiptTransactions` is how many there were in all. The parts are
   disjoint except as named: a wait for a lock is in no other part.
+- From engine version 68 (`acquisitionLogVersion`), `admissionConnectionWait` and
+  `admissionStatements` are the reads before the source on the PostgreSQL kind -- the label's
+  lookup, the registry read for a session this process does not hold, the series' first claim --
+  observed only for an acquisition that ran one, and `admissionTransactions` how many there were
+  in all. Below version 68 these reads are counted in `pool.transactions` alone and the three
+  members are not given. The acquisition line (below, "Acquisition lines on stderr") writes the
+  same parts for one acquisition.
 - `connectionWaitRefusals`, given only with `storage.connectionWaitSeconds` (engine version 68,
   below), is how many requests were answered `503` `store_unavailable` because no pooled connection
   came free within it.
@@ -4211,6 +4219,53 @@ event = "refusal" AND role = "signer" AND code = "source_throttled"
 
 Add the summary's counts where they exist (`notWritten.source_throttled`), since past 300 lines a
 minute a refusal is counted there and not written.
+
+## Acquisition lines on stderr (ADR-0074, amendment of 2026-12-22; engine version 68)
+
+From engine version 68 (`acquisitionLogVersion`), the top-level member `"acquisitionLog": true`
+makes `gateway serve` write one line on stderr for each acquisition `/acquire` answers after its
+admission, answered or refused, on the main listener and on `mcp.signer.listen` alike. It is off
+where absent, and `false` writes nothing: a configuration without it writes on stderr what it
+wrote before. Below version 68 the member is refused by name ("acquisitionLog is a version-68
+member; engineVersion N has no acquisitionLog"). `gateway mcp` writes no such line, and a
+request refused before its admission (a token, a body, a source or scope refused, a session held
+elsewhere, a limit) writes none either: its refusal line says why. A read-back of `/act` is
+counted in `timings` but writes no line.
+
+```json
+{"event":"acquisition","role":"signer","route":"/acquire","status":200,"source":"records/live","scope":"team-a","micros":{"total":48211,"serviceLockWait":9,"sessionLockWait":3,"admissionConnectionWait":61,"admissionStatements":2950,"source":40102,"signing":310,"receiptStep":4870,"receiptConnectionWait":12,"receiptStatements":4410},"admissionTransactions":3,"receiptTransactions":3}
+{"event":"acquisition","role":"signer","route":"/acquire","status":429,"code":"source_throttled","source":"records/live","micros":{"total":1532,"serviceLockWait":4,"source":1490}}
+```
+
+- `route` is `/acquire`; `status` the answer's; `code`, only where the status is 400 or more,
+  the refusal's code from the refusal line's table (above), `request_refused` where none was noted.
+- `source` and `scope` follow the refusal line's rule: written only where the configuration holds
+  a source of that name, or fixes a platform to that scope identifier. Nothing else that names
+  the request is written: no session id or label, no caller, subject, token, header, argument,
+  digest, trail or byte of the source's answer.
+- `micros` are the acquisition's durations in microseconds, by the names of `/posture`'s
+  `timings.acquisitions` histograms (above), in the order shown, and only the stages it reached:
+  a refusal at the source has no `signing` or receipt step, a source with no token step no
+  `tokenStep`, the filesystem kind no connection waits or statements. `total` is the same number
+  the histogram observes.
+- `admissionTransactions` and `receiptTransactions`, on the PostgreSQL kind, count the
+  transactions of the reads before the source and of the receipt step; `receiptTransactions` is
+  present wherever the receipt step began.
+
+The lines are handed off once the answer is written and every lock is let go, through a queue of
+256 that never waits and one writer: a slow, blocked or failing stderr delays and changes no
+answer. They are bounded apart from the refusal lines, with the same mechanism and a budget of
+their own: at most 300 lines in each 60-second window per process, the rest counted and written
+as one summary when the window ends, the answered first and then each refusal code in the table's
+order. One line cannot take the other's room.
+
+```json
+{"event":"acquisition-summary","role":"signer","seconds":60,"notWritten":{"answered":5120,"source_failed":3}}
+```
+
+At the longest line (about 450 bytes), at most about 135 KB a minute per process. Under steady
+traffic above 300 acquisitions a minute the lines are the first of each minute; the histograms in
+`/posture` remain the count of all of them.
 
 ## The MCP front in a unit of its own (ADR-0075; engine version 57)
 
