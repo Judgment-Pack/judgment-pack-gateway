@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--timeout <seconds>]
+const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
 Removes, beside the instances serving the database, the rows of each sealed
 session of a scope identifier whose seal an acknowledgment names exactly, once
 the configuration's retention.window has passed since the later of the seal's
@@ -28,7 +28,8 @@ under the migration's lock. A session-removal record for each is kept
 in the same transaction, signed by the key in force (signingKeyVersion, else the seed). It refuses as
 gateway retain does, and nothing is removed. It exits as gateway retain does; 3
 where the migration's lock is held (store migrate, retain, remove-scope,
-rotate-key or rotate running), tried without waiting, nothing done.`
+rotate-key or rotate running), tried without waiting, nothing done. --limit
+bounds the sessions a run removes as gateway retain's does.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -37,7 +38,7 @@ func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, now func() time.Time) int {
 	const command = "store retain"
 	usage := "usage:\n" + storeRetainUsage
-	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--scope", "--by", "--timeout"}, command, usage, stderr)
+	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--scope", "--by", "--limit", "--timeout"}, command, usage, stderr)
 	if code != 0 {
 		return code
 	}
@@ -53,6 +54,11 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 		fmt.Fprintf(stderr, "%s: --by is a label of the form of a scope identifier: %s\n%s\n", command, scopeForm, usage)
 		return 2
 	}
+	limit, why := retainLimitOf(flags)
+	if why != "" {
+		fmt.Fprintf(stderr, "%s: %s\n%s\n", command, why, usage)
+		return 2
+	}
 	timeout, ok := storeTimeout(flags, command, usage, stderr)
 	if !ok {
 		return 2
@@ -61,7 +67,7 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	if code != 0 {
 		return code
 	}
-	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"]}
+	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit}
 	out, err := storeRetain(spec, pgRoles{owner: flags["--owner"], runtime: flags["--runtime"]}, o, timeout, stamp, now().UTC())
 	for _, record := range out.appended {
 		fmt.Fprintf(stdout, "%s\n", canon(record))
@@ -415,6 +421,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if len(choice.refused) > 0 {
 		return refuse(choice.notes, choice.refused)
 	}
+	choice.limitTo(o.limit)
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		if !c.broken {

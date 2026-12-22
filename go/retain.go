@@ -27,6 +27,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -73,6 +74,11 @@ const (
 	retainExitRefused = 1
 	retainExitHeld    = 3
 	retainExitKept    = 4
+	// a run removes at most --limit sessions: retainDefaultLimit where the
+	// flag is not given, and at most retainMaxLimit, as many as an
+	// acknowledgment file holds lines
+	retainDefaultLimit = 1000
+	retainMaxLimit     = maxRetentionAckLines
 	// retainNoteCap is how many sessions kept for one reason a call names,
 	// a note each; past it one note counts the rest, so a run's output does
 	// not grow with every session ever sealed
@@ -90,6 +96,9 @@ type retainCounts struct {
 	// refuses the whole call (ADR-0048); the sink's kept lines, a later
 	// change, keep one per session (amendment §3.3).
 	unacknowledged, window, scope, operator int
+	// limit is the run's --limit, and due how many sessions past
+	// retention under an acknowledgment it left for the next run
+	limit, due int
 }
 
 // kept is how many sessions the counts keep, whatever the reason.
@@ -97,10 +106,26 @@ func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope 
 
 // retainSummaryLine is the fixed line a retention call that committed, or
 // found nothing to remove, says last on stderr: counts alone, no session
-// named, each name=value in this order, every one always there.
+// named, each name=value in this order, every one always there. due above
+// 0 is a run the limit stopped.
 func retainSummaryLine(removed int, k retainCounts) string {
-	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d operator=%d",
-		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.operator)
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d operator=%d limit=%d due=%d",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.operator, k.limit, k.due)
+}
+
+// retainLimitOf is the --limit a command was given, retainDefaultLimit
+// where it was not, or why it is not one: a whole number of sessions from
+// 1 to retainMaxLimit, in decimal, with no sign and no leading zero.
+func retainLimitOf(flags map[string]string) (int, string) {
+	text, given := flags["--limit"]
+	if !given {
+		return retainDefaultLimit, ""
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 1 || n > retainMaxLimit || strconv.Itoa(n) != text {
+		return 0, fmt.Sprintf("--limit is a whole number of sessions from 1 to %d", retainMaxLimit)
+	}
+	return n, ""
 }
 
 // retainExit is the exit status of a retention call that ran: the lock held
@@ -358,8 +383,52 @@ type retentionChoice struct {
 	finish  map[string]string
 	notes   []string
 	refused []string
-	// kept counts the sealed sessions kept, by reason
-	kept retainCounts
+	// kept counts the sealed sessions kept, by reason, and those the
+	// limit left; since is, for each session taken, the later of its
+	// seal's time and its acknowledgment's
+	kept  retainCounts
+	since map[string]time.Time
+}
+
+// limitTo keeps, of the sessions the call would remove, the first n:
+// those recorded as removed already whose files or rows are left, by
+// session id, then the rest oldest first, by the later of the seal's time
+// and the acknowledgment's, then by session id. The others are left
+// whole, for the next run, and counted as due: the run is the call on the
+// sessions it keeps, judged and refused as that call is, and a run that
+// follows takes up where it stopped.
+func (c *retentionChoice) limitTo(n int) {
+	c.kept.limit = n
+	if n < 1 || len(c.take)+len(c.finish) <= n {
+		return
+	}
+	type due struct {
+		session string
+		finish  bool
+		at      time.Time
+	}
+	all := make([]due, 0, len(c.take)+len(c.finish))
+	for session := range c.finish {
+		all = append(all, due{session: session, finish: true})
+	}
+	for session := range c.take {
+		all = append(all, due{session: session, at: c.since[session]})
+	}
+	sort.Slice(all, func(i, j int) bool {
+		switch {
+		case all[i].finish != all[j].finish:
+			return all[i].finish
+		case !all[i].at.Equal(all[j].at):
+			return all[i].at.Before(all[j].at)
+		}
+		return all[i].session < all[j].session
+	})
+	for _, left := range all[n:] {
+		delete(c.take, left.session)
+		delete(c.finish, left.session)
+	}
+	c.kept.due = len(all) - n
+	c.notes = append(c.notes, fmt.Sprintf("--limit %d stopped this run: %d more session(s) past retention under an acknowledgment are left for the next run", n, c.kept.due))
 }
 
 // chooseRetained judges every acknowledgment that verified against the
@@ -371,7 +440,7 @@ type retentionChoice struct {
 // record's scope identifier, and is removed with no record signed again.
 func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfig, now time.Time, onlyScope string,
 	removed func(session string, s seal) (string, bool), hold func(session string) retentionHold) retentionChoice {
-	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}}
+	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}, since: map[string]time.Time{}}
 	named := map[string]bool{}
 	// keep counts a session kept for a reason, and names it in a note up
 	// to retainNoteCap of that reason
@@ -454,6 +523,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			continue
 		}
 		c.take[ack.sessionID] = h.scope
+		c.since[ack.sessionID] = later
 	}
 	// Every sealed session no acknowledgment names is kept, and named, so a
 	// call says what it left as well as what it took; a re-run with a
@@ -506,7 +576,7 @@ func retentionSummary(removed int, sum string, keyIDs []string) string {
 	return fmt.Sprintf("removed %d session(s) under the acknowledgments %s, acknowledged by key(s) %s", removed, sum, strings.Join(keyIDs, ", "))
 }
 
-const retainUsage = `usage: gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label>
+const retainUsage = `usage: gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]
 Removes, the gateway stopped, each sealed session of a scope identifier (the
 one --scope names, if given) whose seal a line of the acknowledgment file
 names exactly, signed under the configuration's retention.acknowledgedBy,
@@ -520,12 +590,15 @@ than the seal's or later than the clock, and a receipt left in the store
 that cites a session the call would remove, refuse the whole call, by name,
 and nothing is removed. A configuration with no retention member removes
 nothing. On the PostgreSQL kind, gateway store retain removes the rows.
-Exit status: 0 removed, or nothing to remove; 1 refused or failed, nothing
+--limit bounds the sessions a run removes, 1000 by default and at most
+10000: those recorded as removed already first, then the oldest by the later
+of the seal's time and the acknowledgment's; the rest are left for the next
+run. It does not bound what a run reads. Exit status: 0 removed, or nothing to remove; 1 refused or failed, nothing
 removed; 2 usage; 3 the registry is held (a gateway serving, or another
 command), taken without waiting, nothing done; 4 removed, and a session kept
 for a person. A run that exits 0 or 4 says last, on stderr, its summary:
 summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n>
-window=<n> scope=<n> operator=<n>.`
+window=<n> scope=<n> operator=<n> limit=<n> due=<n>.`
 
 type retainOptions struct {
 	config, acks, scope, by string
@@ -537,13 +610,15 @@ type retainOptions struct {
 	// ackDigest is the acknowledgment file's SHA-256, its entry's
 	// acknowledgments
 	ackDigest string
+	// limit is how many sessions a run removes at most (--limit)
+	limit int
 }
 
 func parseRetain(args []string) (retainOptions, string) {
 	flags := map[string]string{}
 	for rest := args; len(rest) > 0; rest = rest[2:] {
 		switch rest[0] {
-		case "--config", "--acknowledgments", "--scope", "--by":
+		case "--config", "--acknowledgments", "--scope", "--by", "--limit":
 		default:
 			return retainOptions{}, ""
 		}
@@ -564,7 +639,11 @@ func parseRetain(args []string) (retainOptions, string) {
 	if !isScopeIdentifier(flags["--by"]) {
 		return retainOptions{}, "--by is a label of the form of a scope identifier: " + scopeForm
 	}
-	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"]}, "ok"
+	limit, why := retainLimitOf(flags)
+	if why != "" {
+		return retainOptions{}, why
+	}
+	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit}, "ok"
 }
 
 // retainConfig is the engine configuration a retention command reads, held
@@ -731,6 +810,9 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	choice := chooseRetained(acks, walk, cfg, now, o.scope, removedUnder(ret), func(session string) retentionHold {
 		return fsRetentionHold(listed[session], held[session])
 	})
+	if len(choice.refused) == 0 {
+		choice.limitTo(o.limit)
+	}
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.refused) > 0 {
 		out.refused = append(choice.refused, "nothing was removed")

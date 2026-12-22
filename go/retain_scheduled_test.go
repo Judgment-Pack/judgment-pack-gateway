@@ -16,7 +16,7 @@ import (
 )
 
 // retainSummaryForm is the summary line's one form, as the guides state it.
-var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ operator=\d+$`)
+var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ operator=\d+ limit=\d+ due=\d+$`)
 
 // lastLine is the last line of what a command said.
 func lastLine(said string) string {
@@ -56,12 +56,12 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 		t.Fatalf("the removal: %d %q %q", code, stdout, stderr)
 	}
 	// p1, of no scope, is named by no acknowledgment
-	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 operator=0", removed[1], removed[2])
+	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0", removed[1], removed[2])
 	if last := lastLine(stderr); last != want || !retainSummaryForm.MatchString(last) || removed[1] != "4" {
 		t.Fatalf("the summary: %q, want %q", last, want)
 	}
 	code, stdout, stderr = runRetain(config, acks, now)
-	if code != 0 || stdout != "" || lastLine(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0" {
+	if code != 0 || stdout != "" || lastLine(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0" {
 		t.Fatalf("a run with nothing left to remove: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -90,8 +90,8 @@ func TestRetainExitStatusOfAnOutcome(t *testing.T) {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
-	line := retainSummaryLine(5, retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4})
-	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 operator=4" || !retainSummaryForm.MatchString("retain: "+line) {
+	line := retainSummaryLine(5, retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4, limit: 50, due: 6})
+	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 operator=4 limit=50 due=6" || !retainSummaryForm.MatchString("retain: "+line) {
 		t.Fatalf("the summary line: %q", line)
 	}
 }
