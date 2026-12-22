@@ -56,6 +56,12 @@ type storageSpec struct {
 	// records written at a clean stop. Only in the several-instances mode;
 	// false, the default, is the stop and the answers as before.
 	handOver bool
+	// connectionWait is storage.connectionWaitSeconds (engineVersion 68,
+	// gateway #772): the longest a request's store step that comes before
+	// its source and before any write of its own waits for a pooled
+	// connection (admission_wait.go); zero waits until the operation's
+	// deadline, as before.
+	connectionWait time.Duration
 	// version is the configuration's engineVersion: from
 	// storeSocketLoginVersion the connection string may take the socket
 	// form (pgsocket.go).
@@ -79,7 +85,7 @@ type storageSpec struct {
 	byCommand bool
 }
 
-var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false, "drainSeconds": false, "handOver": false}
+var storageMembers = map[string]bool{"kind": true, "connection": true, "connections": false, "operationSeconds": false, "startWaitSeconds": false, "instances": false, "connectorUser": false, "drainSeconds": false, "handOver": false, "connectionWaitSeconds": false}
 
 // maxConnectorUID bounds storage.connectorUser: a uid the kernel reports,
 // short of the 32-bit value that means none.
@@ -214,6 +220,24 @@ func parseStorage(v value, version string) (*storageSpec, error) {
 			return nil, errors.New("storage.handOver is true or false")
 		}
 		spec.handOver = bool(on)
+	}
+	if _, present := obj.get("connectionWaitSeconds"); present {
+		if !versionAtLeast(version, connectionWaitVersion) {
+			return nil, fmt.Errorf("storage.connectionWaitSeconds is a version-%s member; engineVersion %s has no storage.connectionWaitSeconds", connectionWaitVersion, version)
+		}
+		n, _, err := integerMember(obj, "connectionWaitSeconds")
+		if err != nil {
+			return nil, errors.New("storage.connectionWaitSeconds must be an integer")
+		}
+		// shorter than the operation, or it would bound nothing
+		// (pgKind.transact)
+		switch most := int64(spec.operation/time.Second) - 1; {
+		case most < 1:
+			return nil, errors.New("storage.connectionWaitSeconds is for a storage.operationSeconds of 2 or more: the wait is shorter than the operation")
+		case n < 1 || n > most:
+			return nil, fmt.Errorf("storage.connectionWaitSeconds %d is outside 1 to %d, one less than storage.operationSeconds", n, most)
+		}
+		spec.connectionWait = time.Duration(n) * time.Second
 	}
 	if _, present := obj.get("connectorUser"); present {
 		if !versionAtLeast(version, storeSocketLoginVersion) {

@@ -703,6 +703,41 @@ The review of the limiter added three changes: a second charge of one request is
 answers (`500`, nothing served), not a panic; a full callers' table is swept at most once a second;
 and the `callers` sentence says "or a spent bucket".
 
+## Amendment (2026-12-22): a total cap, and in-flight values changed at a re-read (gateway #772)
+
+An operator with a platform in front that caps its concurrency, and a pool of `storage.connections`,
+could bound the requests of each scope and those not yet tied to one, but not every request at
+once: the sum of the scopes' caps grows with each scope added. From engine version 68
+(`totalInFlightVersion`):
+
+1. **`limits.total`**, `{"inFlight": n}`, 1 to 65536, optional, is the most requests this instance
+   holds at once from their arrival to their answer, of every scope and of none: every route the
+   gateway-wide cap holds, `/registry` and `/posture` among them. A request takes its place in the
+   total before the gateway-wide cap, when its headers have arrived, and gives it back with its
+   answer, whatever the answer: a request a scope refuses, one its route refuses and one whose
+   source fails each give it back. Over the cap the request is answered `429`, `Retry-After: 1`,
+   `limit` `total-in-flight`, with the fixed sentence `limit: the gateway has as many requests in
+   flight in all as it is allowed; send it again after Retry-After`, which names no scope. It comes
+   before the token is read, so it is counted in `unauthenticatedRefusals` and journaled for no
+   scope (ADR-0059), and is charged to no scope; `/act` adds no `refusedAt`, as for
+   `gateway-in-flight`. Taken before the token is read, like the gateway-wide cap, the total counts
+   a request without a valid token while it is answered, so a flood of them can fill it and refuse
+   `/posture` and authenticated callers alike; `/ready` and the public-key routes are outside it.
+   Each instance holds its own total, under `shared` too. Without the member nothing changes. Below
+   version 68 it is refused by name.
+2. **A re-read** (ADR-0064) may change in place, with no restart: `beforeScope`, `total` (given,
+   changed or taken away), and, outside `shared`, the `inFlight` of `default` and of each `scopes`
+   entry that already gives one. A lowered cap ends no request: new ones are refused until enough
+   have been answered. Every other change of `limits` still refuses the whole re-read. Every request
+   is counted in the total whether a cap is set or not, so a total set at a re-read counts the
+   requests already in flight.
+3. **`/posture`**'s `request-limits` line adds, where `total` is set, `the total cap holds <n>
+   requests in flight in all, of every scope and of none, on this instance alone`.
+
+SPEC.md's request-limits paragraph and its code table name `total-in-flight` from version 68. The
+design note is `docs/design/engine-config.md`, "Request limits" and "In-flight values changed at a
+re-read (engine version 68)".
+
 ## More information
 
 Gateway #507; ADR-0054 decision 6 and its acceptance; ADR-0026, ADR-0029, ADR-0035, ADR-0036,

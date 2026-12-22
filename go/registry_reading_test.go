@@ -240,3 +240,34 @@ func TestRegistryReadingQuestionsAskedAtOnceSeeEverySealAppendedBeforeThem(t *te
 	}
 	t.Logf("%d questions, %d reads of the log", questions.Load(), log.reads)
 }
+
+// A read refused at its own wait for a pooled connection
+// (errConnectionWaitPassed) is that question's alone: a question that waited
+// for the reading with it, asked before its read began, reads again itself
+// and is answered by its own read, not refused.
+func TestRegistryReadingNeverSharesARefusalAtTheConnectionWait(t *testing.T) {
+	k0 := rotationKey("zero")
+	own := edKey(publicOf(k0))
+	log := &registryBytes{}
+	log.appendLine(sealLine(t, k0, "s000", 1))
+	r := &registryReading{}
+	waitPassed := func(int64) ([]byte, error) { return nil, errConnectionWaitPassed }
+	// both asked while the reading is held: the bounded one first in line
+	r.mu.Lock()
+	bounded, other := make(chan error, 1), make(chan string, 1)
+	go func() { bounded <- r.ask(waitPassed, own, func(*registryWalk) {}) }()
+	time.Sleep(200 * time.Millisecond)
+	go func() { other <- r.says(log, own) }()
+	time.Sleep(200 * time.Millisecond)
+	r.mu.Unlock()
+	if err := <-bounded; !errors.Is(err, errConnectionWaitPassed) {
+		t.Fatalf("the bounded question: %v", err)
+	}
+	got := <-other
+	if log.reads != 1 {
+		t.Fatalf("%d reads of the log, want the second question's own", log.reads)
+	}
+	if want := (&registryReading{}).says(log, own); got != want {
+		t.Fatalf("the question behind it: %s, want %s", got, want)
+	}
+}

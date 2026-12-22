@@ -12,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
@@ -63,6 +64,7 @@ type registryReading struct {
 	// begun counts the reads begun. answered is the count of the read the
 	// last question was answered by, with what it answered for the key
 	// answeredFor: a question asked before that read began takes its answer.
+	// A read refused at its own connection wait is never that read (ask).
 	begun       atomic.Uint64
 	answered    uint64
 	answeredFor heldKey
@@ -76,6 +78,17 @@ type registryReading struct {
 // key own: answer is given the walk, under the reading's lock, and keeps
 // nothing of it past its return. read answers the log's bytes from a place
 // on; a place past its end is refused (faultRefused).
+//
+// A read that failed because its own wait for a pooled connection passed
+// storage.connectionWaitSeconds (errConnectionWaitPassed, a view
+// waitingAtMost made: admission_wait.go) is that question's alone: it is
+// answered to the question that read it and kept for no other, so a
+// question asked before that read began, bounded or not, reads again
+// itself, with its own view's wait, and a question on a path that keeps
+// the operation's deadline is never refused at another's shorter bound. A
+// question waits for the reading's lock without a bound of its own: one
+// asked behind a read in progress waits for that read to end, and the bound
+// covers the connection wait of its own read, not that wait.
 func (r *registryReading) ask(read func(from int64) ([]byte, error), own heldKey, answer func(*registryWalk)) error {
 	asked := r.begun.Load()
 	r.mu.Lock()
@@ -90,6 +103,10 @@ func (r *registryReading) ask(read func(from int64) ([]byte, error), own heldKey
 	}
 	n := r.begun.Add(1)
 	walk, err := r.read(read, own)
+	if errors.Is(err, errConnectionWaitPassed) {
+		// nothing was read: kept for no other question
+		return err
+	}
 	r.answered, r.answeredFor, r.answer, r.answerErr = n, own, walk, err
 	if err != nil {
 		return err

@@ -211,6 +211,7 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 	// with storage.handOver (ADR-0084, decision 3): the mark at the stop
 	// signal, with the stop's bound, and the answer session_handing_over
 	// with the renewal interval as its Retry-After
+	started.service.admissionWait = cfg.storage.connectionWait
 	var mark func()
 	if cfg.storage.handOver {
 		bound := int64((cfg.storage.drain + 2*cfg.storage.operation) / time.Second)

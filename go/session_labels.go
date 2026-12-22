@@ -727,7 +727,7 @@ func (g *gatewayService) unlabelledOpen() ([]string, error) {
 			continue
 		}
 		if g.kind == nil {
-			if refusal, _ := g.leftInStoreRefusal(s, "", false); refusal == "" {
+			if refusal, _ := g.leftInStoreRefusal(s, "", false, false); refusal == "" {
 				continue
 			}
 		}

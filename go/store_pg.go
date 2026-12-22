@@ -143,11 +143,22 @@ func (p *pgPool) clock() time.Time {
 // past the bound is closed here, and so is every one idle longer than it,
 // since the idle list is in the order of release.
 func (p *pgPool) acquire(deadline time.Time) (*pgConn, error) {
-	wait := time.NewTimer(time.Until(deadline))
+	return p.acquireWithin(deadline, deadline, nil)
+}
+
+// acquireWithin is acquire whose wait for a free slot ends at slotBy, at or
+// before deadline, with passed, where it is not nil, in place of the
+// deadline's failure; a fresh connection is still opened by deadline.
+func (p *pgPool) acquireWithin(slotBy, deadline time.Time, passed error) (*pgConn, error) {
+	wait := time.NewTimer(time.Until(slotBy))
 	defer wait.Stop()
 	select {
 	case p.slots <- struct{}{}:
 	case <-wait.C:
+		if passed != nil {
+			p.times.waitRefusals.Add(1)
+			return nil, passed
+		}
 		return nil, &pgTransportError{"no connection to the database came free before the operation's deadline"}
 	}
 	p.mu.Lock()
@@ -286,6 +297,11 @@ type pgKind struct {
 	// times, on a view timedBy makes, is the acquisition each of the
 	// view's transactions adds its durations to (#769); nil adds none
 	times *acquisitionTimes
+	// connectionWait, on a view waitingAtMost makes, is the longest each
+	// of the view's transactions waits for a pooled connection before it
+	// fails with errConnectionWaitPassed (admission_wait.go); zero waits
+	// until the operation's deadline
+	connectionWait time.Duration
 }
 
 // timedBy is the view that adds each of its transactions' wait for a
@@ -427,7 +443,11 @@ func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
 	asked := time.Now()
 	deadline := asked.Add(k.operation)
 	k.pool.times.waiting.Add(1)
-	c, err := k.pool.acquire(deadline)
+	slotBy, passed := deadline, error(nil)
+	if k.connectionWait > 0 && asked.Add(k.connectionWait).Before(deadline) {
+		slotBy, passed = asked.Add(k.connectionWait), errConnectionWaitPassed
+	}
+	c, err := k.pool.acquireWithin(slotBy, deadline, passed)
 	k.pool.times.waiting.Add(-1)
 	held := time.Now()
 	waited := held.Sub(asked)
