@@ -242,12 +242,19 @@ func (l pgLabels) labelsOf(scope string) ([]labelEntry, error) {
 // names (unlabelledOpen).
 //
 // The statement asks of each series, by the entries' primary key, whether
-// one entry is there (pgSeriesHoldingEntries): its cost follows the scope's
-// series, and neither the size of gateway.entries nor that table's
-// statistics (#762).
+// one entry is there (pgSeriesHoldingEntries), in a transaction that probes
+// by the key alone (pgProbeByKey): its cost follows the scope's series, and
+// neither the size of gateway.entries nor that table's statistics (#762).
 func (k *pgKind) seriesHoldingEntries() ([]string, error) {
 	var names []string
 	err := k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
+		// everyScope calls fn first for the rows of no scope, in every
+		// transaction it makes: the setting is made once, for all scopes
+		if row == pgNoScope {
+			if err := pgProbeByKey(tx); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.exec(pgSeriesHoldingEntries, row)
 		names = append(names, pgNames(rows)...)
 		return err
@@ -256,6 +263,25 @@ func (k *pgKind) seriesHoldingEntries() ([]string, error) {
 		return nil, pgFailure("list-series", false, err)
 	}
 	return names, nil
+}
+
+// pgProbeByKey makes the rest of tx's transaction read gateway.entries by
+// its primary key, one entry at a time, as SET LOCAL does: no bitmap scan
+// and no sort. The two statements a start asks of every series
+// (pgSeriesHoldingEntries, pgFirstEntries) are each one probe of the key
+// for a series in their form, but which plan answers a probe is the
+// planner's choice, made from gateway.entries' statistics: where the table
+// was never analysed, or was analysed when its series held few entries,
+// the planner read every entry of each series through a bitmap of the key
+// and sorted them for the first, at every start, so that a start grew with
+// the receipts the store holds (#762). With these two off, the probe is an
+// index scan of the key that stops at its first row, whatever the
+// statistics. The settings end with the transaction, so neither a later
+// transaction nor the connection keeps them, and they change no answer:
+// only the plan that gives it.
+func pgProbeByKey(tx pgTx) error {
+	_, err := tx.exec(`SELECT pg_catalog.set_config('enable_bitmapscan', 'off', true), pg_catalog.set_config('enable_sort', 'off', true)`)
+	return err
 }
 
 // pgSeriesHoldingEntries lists the series of the scope $1 that hold an entry.
