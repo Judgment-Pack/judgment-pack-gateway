@@ -3138,30 +3138,48 @@ acknowledgments it acted on.
 **For a scheduler** (ADR-0048, amendment of 2026-12-22, §3), both commands, with `[--limit
 <sessions>]`:
 - **Exit status.** 0: removed what it chose, or nothing to remove, or stopped by `--limit`. 1:
-  refused or failed, nothing removed. 2: usage. 3: another holds the lock the call takes, tried
+  refused, nothing removed; or failed. A failure before the removal began removed nothing; one
+  after it began may have made part of it: on this kind, records appended and some files
+  removed, or records that may be in the file (the run's sentence says which); on the PostgreSQL
+  kind, a commit whose answer was lost, which may have committed. A second run with the same
+  acknowledgments finishes it: a session recorded as removed whose files or rows are left is
+  removed with no record signed again, and one not recorded is judged anew. 2: usage. 3: another holds the lock the call takes, tried
   without waiting, nothing done; on the filesystem kind that is the registry's lock, which a
   serving gateway, a rotation, another `retain` and the other commands that take the registry
   hold, its sentence unchanged (`the registry is held by a running gateway, or by a rotation
   under way: <path>; stop the gateway, then retain`); on a platform that locks no registry
   (Windows) a serving gateway cannot be seen, the run says so, and the job must stop the gateway
   itself. On the PostgreSQL kind it is the migration's lock (docs/postgresql-store.md, "A
-  scheduled run"). 4: removed, and kept a session for a person; no run reaches it while the
-  acknowledgments come from a file, every fault of which refuses the whole call. No other
-  command of the CLI answers 3 or 4.
+  scheduled run"). 4: removed, and kept a session for a person, which no run reaches while the
+  acknowledgments come from a file, every fault of which refuses the whole call; or removed
+  nothing because `--limit` is smaller than every citation group (below). These are `retain`'s
+  own meanings: another command may answer 3 or 4 for something else (`publishers` answers 3).
 - **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
   receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
-  limit=<n> due=<n>`, every field always there, no session named; `due` above 0 is a run the
-  limit stopped. Stdout stays the records appended.
-- **`--limit <sessions>`**, 1000 by default, 1 to 10000: at most so many sessions a run, any
-  recorded as removed already whose files are left first, then the oldest by the later of the
-  seal's time and the acknowledgment's, then by session id; the rest are left whole for the next
-  run, and runs together remove what one unbounded run removes. It does not bound what a run
-  reads: on this kind the registry, the removal records, and every receipt of the store, which
-  the citation check reads. A due session the limit leaves whose receipt cites one the run takes
-  refuses the run by name, as a citing session left always has; a larger `--limit` removes both.
+  limit=<n> due=<n> deferred=<n> group=<n>`, every field always there, no session named; `due` or
+  `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that removed nothing
+  because of it. Stdout stays the records appended.
+- **`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: at most so many
+  sessions a run, any recorded as removed already whose files are left first, then the oldest by
+  the later of the seal's time and the acknowledgment's, then by session id; the rest are left
+  whole for the next run (`due`), and runs together remove what one unbounded run removes. It
+  does not bound what a run reads: on this kind the registry, the removal records, and every
+  receipt of the store, which the citation check reads. The cut is closed under citation: a
+  session it takes that a session past retention in the same call, which it leaves, cites --
+  directly, or through another so left -- is left too (`deferred`), for the run that takes its
+  citer, so the two go together, as in one unbounded run; a receipt of any session not past
+  retention in the call that cites one the cut takes refuses the run by name, as it always has.
+  Where every session the cut takes is so deferred, the run removes nothing and exits 4, and
+  `group` is the least `--limit` that takes a whole citation group; give it, or `--limit 0`, for
+  one run. `--limit 0` is the run with no limit, as before the flag: the escape for a one-off
+  run.
 - **The job** on the filesystem kind is stop the gateway, `retain`, start it, daily; 3 says the
   gateway, or another command, still held the registry. The PostgreSQL kind's runs beside the
   instances (docs/postgresql-store.md, "A scheduled run").
+- **The clock and the configuration.** The window is judged by the clock of the host `retain`
+  runs on: a host a day ahead, with a 1-day window, removes every acknowledged session at once,
+  so that host keeps the time the gateway's does. `retain` reads the configuration it is given,
+  which should be the serving gateway's: its store, its registry, its `retention` member.
 
 **Retiring one scope identifier.** `gateway export --scope <id>`, kept where exports are kept,
 and verified with `gateway verify --scope <id>` on the restored copy; then

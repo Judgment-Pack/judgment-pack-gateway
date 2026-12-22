@@ -241,11 +241,15 @@ Decided by the maintainer on 2026-12-22 (#764), each question at the end as this
 recommended: the sink signs; the least window is 1 day at the new engine configuration version, 7
 below it, zero refused; unattended removal is allowed under the sink's pinned key; and a session
 that cannot be removed is kept and named, the run removing the rest and exiting with a warning
-code. The rest was taken as written here. It is built in two parts, in the order of §5:
+code. Those four are what the maintainer decided. Part A as built below follows from them and
+from the direction. Everything else in part B -- the `--acknowledgments-kept` flag, the 300-second
+clock tolerance on a sink's line, how a line under a key no longer pinned or a seal in conflict is
+handled for one session, and the like -- is **proposed, to be settled when part B is built**. It
+is built in two parts, in the order of §5:
 **part A** (rows 1 to 3: the window, the scheduler's exit codes and summary with a try-lock, and
 `--limit`) is built; **part B** (rows 4 to 6: the sink's signed line, `retain` reading kept lines,
-and the security text) is decided and **not yet built**. Where the text says "proposed" below
-for a part-B item, read "decided, not yet built". The direction is the maintainer's (#764):
+and the security text) is **not yet built**: its four decisions above stand, and its details are
+proposed. The direction is the maintainer's (#764):
 retention stays a command of the owning (migration) login, run beside live instances
 (ADR-0072); the run-time login gains no DELETE; the gateway changes nothing in its store on a
 timer. Within that, the ask is no second signing step per seal where a receipt sink already
@@ -413,10 +417,15 @@ Today (`go/store_retain.go:35-80`, `go/retain.go:299-405`):
   it needs the gateway stopped;
 - one acknowledgment that refuses refuses the whole call.
 
-Decided, for both commands; items 1, 2, 4, 5 (exit 3), 6 and 7 are built (part A), item 3 and
-the kept lines in 5 and 7 are part B:
-1. **Exit codes.** 0: committed, or nothing to remove. 1: refused or failed, nothing removed
-   (unchanged). 2: usage (unchanged). 3: the lock is held by another command (the migration's
+For both commands; items 1, 2, 4, 5 (exit 3), 6 and 7 are built (part A). Item 3 and the kept
+lines in 5 and 7 are part B: that a session kept lines cannot remove is kept and named with exit
+4 is decided (decision 4); which faults count per session, and `--acknowledgments-kept`, are
+proposed, to be settled when part B is built:
+1. **Exit codes.** 0: committed, or nothing to remove. 1: refused, nothing removed; or failed. A
+   failure before the removal began removed nothing; one after it began may have made part of
+   it (on the filesystem kind, records appended and some files removed; on the PostgreSQL kind,
+   a commit whose answer was lost, which may have committed), and a second run with the same
+   acknowledgments finishes it (item 4). 2: usage (unchanged). 3: the lock is held by another command (the migration's
    lock, taken with `pg_try_advisory_xact_lock`; on the filesystem kind the registry's lock, a
    serving gateway among its holders); nothing done, nothing wrong, the next run tries again.
    4: committed, and at least one acknowledged session past its window was kept for a reason
@@ -424,14 +433,18 @@ the kept lines in 5 and 7 are part B:
    registry's lock was a try-lock already (`flock` with `LOCK_NB`): its sentence is unchanged and
    its status is now 3; a platform that locks no registry cannot see a serving gateway, and says
    so. With acknowledgments from a file, nothing reaches 4: every fault there refuses the whole
-   call (1), as this record decides; 4 comes with item 3.
+   call (1), as this record decides; 4 comes with item 3. As built, 4 is also the run of item 6
+   that removed nothing because `--limit` is smaller than every citation group. These are
+   `retain`'s own meanings: another command may answer 3 or 4 for something else (`publishers`
+   answers 3).
 2. **Output.** Stdout is unchanged: the records appended, one per line. Stderr names each
    refusal and each session kept for the operator. As built, the sessions kept for want of an
    acknowledgment, within the window, or of another scope than `--scope` are named up to 20 per
    reason, and one note counts the rest (no `--verbose`); the line naming the acknowledgments'
    SHA-256 and keys is kept as it was. A run that exits 0 or 4 says last, on stderr, one line of
    one fixed form, counts alone and no session named: `summary removed=<n> receipts=<n>
-   payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n>`.
+   payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n>
+   deferred=<n> group=<n>`.
    A summary on stdout was weighed: it would put a line that is not a record among the records,
    which a job keeps as the store's removals.
 3. **Per session, with kept lines alone.** A kept line was checked against its seal when it was
@@ -450,12 +463,18 @@ the kept lines in 5 and 7 are part B:
    filesystem kind is one process with its store: its job is stop, `retain`, start, or the run
    exits 3 while the gateway serves.
 6. **Bounded work.** `--limit <n>` sessions per run, 1000 by default, 1 to 10000 (an
-   acknowledgment file's line bound), oldest first by the later of the seal's time and the
+   acknowledgment file's line bound), or 0 for no limit (the escape for a one-off run), oldest first by the later of the seal's time and the
    acknowledgment's, then by session id, a session recorded as removed already whose files or
    rows are left before them; the rest are counted as due, and a run the limit stopped exits 0.
-   A session a run removes must still not be cited by a receipt it leaves: where the limit
-   leaves a citing session that is due, the run is refused by name as before, and a larger
-   `--limit` removes both. It bounds the rows
+   A session a run removes must still not be cited by a receipt it leaves, so the cut is closed
+   under citation, from the citations the check reads on each kind: a session it takes that a
+   session due in the same call cites, where the cut leaves that citer (directly, or through
+   another so left), is left too and counted as `deferred`, for the run that takes its citer. A
+   receipt of a session not due in the call that cites one the cut takes refuses the run by
+   name, as before. Where every session the cut takes is deferred, the run removes nothing and
+   exits 4, naming in `group` the least `--limit` that takes a whole group; a run with it, or
+   with `--limit 0`, removes the group. Extending the cut by the citers was weighed and not
+   taken: on the PostgreSQL kind it holds rows past the limit and scans again. It bounds the rows
    held and removed. It does not bound two reads that grow with the store: the registry's walk,
    and on the PostgreSQL kind the byte scan of the receipts left in a removed session's scope,
    for citations from before schema version 13 (ADR-0072 §3). Both follow #762.

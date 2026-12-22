@@ -1627,15 +1627,16 @@ privileges do not change.
 2026-12-22, §3). The gateway runs nothing on a timer, and the run-time login gains nothing for
 it: no grant, policy or migration is added.
 
-**Exit status.** No other command of the CLI answers 3 or 4.
+**Exit status.** These are `retain`'s own meanings: another command may answer 3 or 4 for
+something else (`publishers` answers 3).
 
 | Status | When | For the scheduler |
 |---|---|---|
 | 0 | the run removed what it chose, or found nothing to remove; also a run `--limit` stopped | healthy |
-| 1 | refused or failed; nothing removed; the reason is on stderr | an alert |
+| 1 | refused, with nothing removed; or failed, the reason on stderr. A failure before the commit removed nothing; one whose commit answer was lost may have committed, and says so. A second run with the same acknowledgments finishes it: a session recorded as removed whose rows are left is removed with no record signed again, and one not recorded is judged anew | an alert |
 | 2 | a usage error | an alert: the job is wrong |
 | 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
-| 4 | committed, and at least one session kept for a person to look at, each named on stderr | a warning. No run reaches it while acknowledgments come from a file, every fault of which refuses the whole call (1); it comes with the acknowledgments a sink signs and the gateway keeps, decided and not yet built |
+| 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary) | a warning. The first no run reaches while acknowledgments come from a file, every fault of which refuses the whole call (1); it comes with the acknowledgments a sink signs and the gateway keeps, decided and not yet built. The second asks for a run with `--limit` at least `group`, or `--limit 0` |
 
 **Output.** Stdout is the records appended, one canonical line each, as before: keep it. Stderr
 names each refusal; each session kept, up to 20 for each reason, then one line counting the rest;
@@ -1644,15 +1645,19 @@ says last, on stderr, one line of this fixed form, every field always there and 
 named:
 
 ```
-store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n>
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n>
 ```
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
 another scope identifier than `--scope` names, and kept for a person (0 until the sink's lines are
 built). `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
-acknowledgment are left for the next run. A run that exits 1, 2 or 3 says no summary.
+acknowledgment are left for the next run. `deferred` above 0 counts sessions the limit took and
+left again because a session past retention it left cites them (below); `group` above 0 is a run
+that removed nothing for that reason, and the least `--limit` that takes a whole group. A run that
+exits 1, 2 or 3 says no summary.
 
-**`--limit <sessions>`**, 1000 by default, 1 to 10000. A run removes at most so many sessions:
+**`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: the run as before the
+flag, the escape for a one-off run. A run removes at most so many sessions:
 first any session recorded as removed already whose rows a run cut off left, by session id; then
 the oldest by the later of the seal's time and the acknowledgment's, then by session id. The rest
 stay whole, and the next run takes up where this one stopped: runs together remove what one run
@@ -1661,9 +1666,20 @@ without the bound removes. It bounds the rows a run holds and removes, and the r
 removal records and the operator journal, each read whole; the sessions of every scope; the
 receipts of every scope, a page at a time, for citations of the sessions it removes; and, for each
 payload a removed receipt named, a scan of its scope's receipts. A session a run removes must
-still not be cited by a receipt the run leaves: where the limit leaves a due session whose receipt
-cites one it takes, the run is refused by name as before, and a run with a larger `--limit`
-removes both.
+still not be cited by a receipt the run leaves, so the cut is closed under citation: a session it
+takes that a session past retention in the same call cites, where the cut leaves that citer --
+directly, or through another so left -- is left too (`deferred`), for the run that takes its
+citer, and the two go together, as in one run without the bound. The citations are the ones the
+check reads: the bytes of every entry and `gateway.entry_citations`. A receipt of a session not
+past retention in the call (open, unacknowledged, within the window, or outside `--scope`) that
+cites a session the cut takes refuses the run by name, as before. Where every session the cut
+takes is deferred, the run rolls back, removes nothing and exits 4 with `group`, the least
+`--limit` that takes a whole group; give it, or `--limit 0`.
+
+**The clock and the configuration.** The window is judged by the clock of the host the run is on:
+a host a day ahead, with a 1-day window, removes every acknowledged session at once, so keep its
+time with the instances'. The run reads the configuration it is given, which should be the
+serving instances': their `retention` member and store.
 
 **The job.** Daily, as the migration login, never as the run-time login, beside the instances:
 

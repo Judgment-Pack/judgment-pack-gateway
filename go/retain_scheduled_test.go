@@ -16,7 +16,7 @@ import (
 )
 
 // retainSummaryForm is the summary line's one form, as the guides state it.
-var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ operator=\d+ limit=\d+ due=\d+$`)
+var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ operator=\d+ limit=\d+ due=\d+ deferred=\d+ group=\d+$`)
 
 // lastLine is the last line of what a command said.
 func lastLine(said string) string {
@@ -56,12 +56,12 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 		t.Fatalf("the removal: %d %q %q", code, stdout, stderr)
 	}
 	// p1, of no scope, is named by no acknowledgment
-	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0", removed[1], removed[2])
+	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0", removed[1], removed[2])
 	if last := lastLine(stderr); last != want || !retainSummaryForm.MatchString(last) || removed[1] != "4" {
 		t.Fatalf("the summary: %q, want %q", last, want)
 	}
 	code, stdout, stderr = runRetain(config, acks, now)
-	if code != 0 || stdout != "" || lastLine(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0" {
+	if code != 0 || stdout != "" || lastLine(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
 		t.Fatalf("a run with nothing left to remove: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -85,13 +85,16 @@ func TestRetainExitStatusOfAnOutcome(t *testing.T) {
 		{"a refusal", removalOutcome{refused: []string{"nothing was removed"}}, nil, retainExitRefused},
 		{"a refusal beside a session kept", removalOutcome{refused: []string{"nothing was removed"}, counts: retainCounts{operator: 1}}, nil, retainExitRefused},
 		{"a session kept for a person", removalOutcome{removed: 2, counts: retainCounts{operator: 1}}, nil, retainExitKept},
+		{"a limit smaller than every citation group", removalOutcome{counts: retainCounts{limit: 1, deferred: 1, group: 2}}, nil, retainExitKept},
+		{"a refusal beside a limit smaller than every group", removalOutcome{refused: []string{"nothing was removed"}, counts: retainCounts{group: 2}}, nil, retainExitRefused},
+		{"sessions deferred, others removed", removalOutcome{removed: 1, counts: retainCounts{limit: 2, deferred: 1}}, nil, 0},
 	} {
 		if got := retainExit(tc.out, tc.err); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
-	line := retainSummaryLine(5, retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4, limit: 50, due: 6})
-	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 operator=4 limit=50 due=6" || !retainSummaryForm.MatchString("retain: "+line) {
+	line := retainSummaryLine(5, retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4, limit: 50, due: 6, deferred: 2, group: 0})
+	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 operator=4 limit=50 due=6 deferred=2 group=0" || !retainSummaryForm.MatchString("retain: "+line) {
 		t.Fatalf("the summary line: %q", line)
 	}
 }

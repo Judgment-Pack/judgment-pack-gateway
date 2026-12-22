@@ -40,7 +40,7 @@ func TestRetainLimitStopsResumesAndMatchesAnUnlimitedRun(t *testing.T) {
 	acks, now := acksOf(whole)
 	code, stdout, stderr := runRetain(wholeConfig, acks, now)
 	unlimited := removedSessions(stdout)
-	if code != 0 || len(unlimited) != 2 || !strings.HasSuffix(lastLine(stderr), "limit=1000 due=0") {
+	if code != 0 || len(unlimited) != 2 || !strings.HasSuffix(lastLine(stderr), "limit=1000 due=0 deferred=0 group=0") {
 		t.Fatalf("a run with no --limit: %d %q %q", code, stdout, stderr)
 	}
 
@@ -50,14 +50,14 @@ func TestRetainLimitStopsResumesAndMatchesAnUnlimitedRun(t *testing.T) {
 	for i, want := range []struct {
 		session string
 		due     string
-	}{{"b1", "due=1"}, {"a1", "due=0"}, {"", "due=0"}} {
+	}{{"b1", "due=1 deferred=0 group=0"}, {"a1", "due=0 deferred=0 group=0"}, {"", "due=0 deferred=0 group=0"}} {
 		code, stdout, stderr := runRetain(config, acks, now, "--limit", "1")
 		got := removedSessions(stdout)
 		if code != 0 || !retainSummaryForm.MatchString(lastLine(stderr)) || !strings.HasSuffix(lastLine(stderr), "limit=1 "+want.due) ||
 			(want.session == "" && len(got) != 0) || (want.session != "" && !slices.Equal(got, []string{want.session})) {
 			t.Fatalf("run %d with --limit 1: %d %q %q", i+1, code, stdout, stderr)
 		}
-		if stopped := strings.Contains(stderr, "retain: --limit 1 stopped this run: 1 more session(s) past retention under an acknowledgment are left for the next run\n"); stopped != (want.due == "due=1") {
+		if stopped := strings.Contains(stderr, "retain: --limit 1 stopped this run: 1 more session(s) past retention under an acknowledgment are left for the next run\n"); stopped != strings.HasPrefix(want.due, "due=1 ") {
 			t.Fatalf("run %d says it was stopped: %v: %q", i+1, stopped, stderr)
 		}
 		union = append(union, got...)
@@ -68,9 +68,9 @@ func TestRetainLimitStopsResumesAndMatchesAnUnlimitedRun(t *testing.T) {
 		t.Fatalf("the limited runs removed %v, one run with no limit %v", union, unlimited)
 	}
 
-	for _, bad := range []string{"0", "10001", "01", "+5", "-1", "five", ""} {
+	for _, bad := range []string{"10001", "01", "00", "+5", "-1", "-0", "five", ""} {
 		code, stdout, stderr := runRetain(config, acks, now, "--limit", bad)
-		if code != 2 || stdout != "" || (bad != "" && !strings.Contains(stderr, "retain: --limit is a whole number of sessions from 1 to 10000\n")) {
+		if code != 2 || stdout != "" || (bad != "" && !strings.Contains(stderr, "retain: --limit is a whole number of sessions from 1 to 10000, or 0 for no limit\n")) {
 			t.Errorf("--limit %q: %d %q %q", bad, code, stdout, stderr)
 		}
 	}

@@ -257,6 +257,29 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 }
 
+// sessionSpelled is what a receipt's bytes spell where they name the
+// session: "sessionId": and the session id as canonical JSON writes it.
+func sessionSpelled(session string) []byte {
+	return append([]byte(`"sessionId":`), canon(vString(session))...)
+}
+
+// spellsNoOtherSession is whether data spells no session id but, at most,
+// its own series': "sessionId": not at all, or once, followed by the
+// series. A session id is of SPEC.md §3a's form, which canonical JSON
+// writes unescaped between two quotes, so each place "sessionId": is
+// spelled names one session at most, and bytes that spell two sessions
+// spell it twice. It spares the bytes.Contains of every due session's name
+// on a receipt that names none but its own, which is what it answers.
+func spellsNoOtherSession(data []byte, series string) bool {
+	switch bytes.Count(data, []byte(`"sessionId":`)) {
+	case 0:
+		return true
+	case 1:
+		return bytes.Contains(data, sessionSpelled(series))
+	}
+	return false
+}
+
 // retainRanAgain, where a test sets it, is told each run of retainRows
 // after the first, by its number.
 var retainRanAgain func(run int)
@@ -422,6 +445,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		return refuse(choice.notes, choice.refused)
 	}
 	choice.limitTo(o.limit)
+	due := choice.due()
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		if !c.broken {
@@ -474,19 +498,42 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// remove may cite it: its citation would no longer resolve. Its bytes
 	// are judged by what they spell, which refuses where a citation would;
 	// and the citations a write recorded (gateway.entry_citations, schema
-	// version 13) are read as well.
+	// version 13) are read as well. A receipt of a session past retention
+	// in this call, which the limit's cut took or left, is not refused on
+	// them here: what it names of those sessions closes the cut
+	// (closeOverCitations), and the cut left is judged on them again below.
 	var refused []string
 	said := map[string]bool{}
 	names := make([][]byte, len(sessions))
 	for i, session := range sessions {
-		names[i] = append([]byte(`"sessionId":`), canon(vString(session))...)
+		names[i] = sessionSpelled(session)
+	}
+	dueNames := make([][]byte, len(choice.order))
+	for i, session := range choice.order {
+		dueNames[i] = sessionSpelled(session)
+	}
+	cites := map[string][]string{}
+	cited := map[[2]string]bool{}
+	cite := func(citer, session string) {
+		if edge := [2]string{citer, session}; citer != session && !cited[edge] {
+			cited[edge] = true
+			cites[citer] = append(cites[citer], session)
+		}
 	}
 	for _, row := range rowScopes {
 		if err := inScope(row); err != nil {
 			return failed(err)
 		}
 		if err := retainEachEntry(tx, row, "", func(series string, data []byte) {
-			if _, taken := gone[series]; taken {
+			if due[series] {
+				if spellsNoOtherSession(data, series) {
+					return
+				}
+				for i, session := range choice.order {
+					if bytes.Contains(data, dueNames[i]) {
+						cite(series, session)
+					}
+				}
 				return
 			}
 			for i, session := range sessions {
@@ -500,20 +547,64 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		}); err != nil {
 			return failed(err)
 		}
-		cites, err := tx.exec(`SELECT series, cited FROM gateway.entry_citations
-			WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`, row, strings.Join(sessions, "\n"))
+		recorded, err := tx.exec(`SELECT series, cited FROM gateway.entry_citations
+			WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`, row, strings.Join(choice.order, "\n"))
 		if err != nil {
 			return failed(err)
 		}
-		for _, r := range cites.rows {
+		for _, r := range recorded.rows {
 			series, session := string(r[0]), string(r[1])
-			if _, taken := gone[series]; taken {
+			if due[series] {
+				cite(series, session)
+				continue
+			}
+			// a session past retention the cut left, cited from one that
+			// is not: judged by the run that takes it
+			if _, taken := gone[session]; !taken {
 				continue
 			}
 			msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
 			if !said[msg] {
 				said[msg] = true
 				refused = append(refused, msg)
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return refuse(out.notes, refused)
+	}
+	// the cut closed under those citations: a session it took that one past
+	// retention it left cites is deferred with it; every one deferred, the
+	// run removes nothing and says the least --limit that takes one
+	deferred := choice.closeOverCitations(cites)
+	out.notes, out.counts = choice.notes, choice.kept
+	if choice.kept.group > 0 {
+		if !c.broken {
+			c.exec("ROLLBACK")
+		}
+		return out, nil, nil
+	}
+	if len(deferred) > 0 {
+		for session := range deferred {
+			delete(gone, session)
+		}
+		kept := sessions[:0]
+		for _, session := range sessions {
+			if _, taken := gone[session]; taken {
+				kept = append(kept, session)
+			}
+		}
+		sessions = kept
+	}
+	// what is left of the cut, judged again on the citations of the
+	// sessions past retention: none outside it cites one in it
+	for _, citer := range choice.order {
+		if _, taken := gone[citer]; taken {
+			continue
+		}
+		for _, session := range cites[citer] {
+			if _, taken := gone[session]; taken {
+				refused = append(refused, fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", citer, session))
 			}
 		}
 	}
