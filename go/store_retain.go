@@ -495,11 +495,28 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if len(choice.refused) > 0 {
 		return refuse(choice.notes, choice.refused)
 	}
+	// a kept line whose session is recorded as removed and gone goes, as on
+	// the filesystem kind (retainFrom): one the run-time login kept after
+	// its session was removed, its seal delivered late, would otherwise be
+	// noted at every run
+	if err := pgDeleteKeptAcks(c, choice.stale); err != nil {
+		return failed(err)
+	}
 	choice.limitTo(o.limit)
 	due := choice.due()
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
-		if !c.broken {
+		switch {
+		case len(choice.stale) > 0:
+			// the stale lines' deletion alone is committed
+			done, err := c.exec("COMMIT")
+			if err == nil && done.tag != "COMMIT" {
+				err = errors.New("the database rolled it back")
+			}
+			if err != nil {
+				return removalOutcome{}, nil, fmt.Errorf("the kept lines of sessions removed already may not have been removed: %v; nothing else was to be removed, and a second run removes them", err)
+			}
+		case !c.broken:
 			c.exec("ROLLBACK")
 		}
 		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")

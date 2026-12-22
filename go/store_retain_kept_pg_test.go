@@ -246,3 +246,32 @@ func TestAPostgresStoreRetainBoundsAKeptDocumentAndEscapesItsName(t *testing.T) 
 		}
 	}
 }
+
+// A kept line for a session already removed and gone -- one the run-time
+// login kept after the removal, its seal delivered late -- is removed by the
+// next run with kept lines, as on the filesystem kind, and not noted again.
+func TestAPostgresStoreRetainRemovesAKeptLineOfASessionRemovedAlready(t *testing.T) {
+	db, run, seals, _ := pgNoScopeKeptStore(t)
+	keepPgLine(t, db, "s-a", seals["s-a"])
+	now := sealTime(t, seals["s-none"]).Add(31 * 24 * time.Hour)
+	if code, stdout, stderr := run(now); code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) {
+		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
+	}
+	docs := db.open(t, nil).ofNoScope().documents()
+	if _, _, err := docs.getDocument(pgRetentionAckName("s-a")); faultOf(err) != faultAbsent {
+		t.Fatalf("the kept line outlived its session: %v", err)
+	}
+	// kept again after the removal
+	keepPgLine(t, db, "s-a", seals["s-a"])
+	const removedAlready = "session s-a was recorded as removed already"
+	code, stdout, stderr := run(now)
+	if code != 0 || stdout != "" || !strings.Contains(stderr, removedAlready) {
+		t.Fatalf("the run after the line was kept again: %d %q %q", code, stdout, stderr)
+	}
+	if _, _, err := docs.getDocument(pgRetentionAckName("s-a")); faultOf(err) != faultAbsent {
+		t.Fatalf("the stale kept line was not removed: %v", err)
+	}
+	if code, stdout, stderr := run(now); code != 0 || stdout != "" || strings.Contains(stderr, removedAlready) {
+		t.Fatalf("a third run: %d %q %q", code, stdout, stderr)
+	}
+}

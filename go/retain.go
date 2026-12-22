@@ -635,8 +635,9 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			case !h.held:
 				c.notes = append(c.notes, fmt.Sprintf("session %s was recorded as removed already", ack.sessionID))
 				if ack.kept {
-					// a line a run cut off left after its session: it
-					// goes now (the filesystem kind; retainFrom)
+					// a line a run cut off left after its session, or one
+					// kept after it was removed: it goes now (retainFrom,
+					// and retainRun on the PostgreSQL kind)
 					c.stale = append(c.stale, ack.sessionID)
 				}
 			case onlyScope != "" && subtle.ConstantTimeCompare([]byte(scope), []byte(onlyScope)) != 1:

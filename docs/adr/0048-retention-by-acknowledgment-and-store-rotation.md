@@ -564,8 +564,9 @@ else in part B is proposed, built as proposed, and open to review:
   these: retention never removes that session (above, "Sessions of no scope identifier"), and the
   sink signs a line for every seal, so counting it for a person would make every scheduled run
   exit 4. It is kept, noted, and counted as `scope`, as the session of another scope than `--scope`
-  is; a line of a file naming it still refuses the whole call. A kept line goes with its session, by `retain` and by `remove-scope`; on the
-  filesystem kind one a cut-off run leaves is removed by the next run with kept lines.
+  is; a line of a file naming it still refuses the whole call. A kept line goes with its session, by `retain` and by `remove-scope`; one left
+  after its session is recorded as removed and gone -- on the filesystem kind by a cut-off run,
+  on either kind kept after the removal -- is removed by the next run with kept lines.
 - As built, under the member the start refuses an `acknowledgedBy` key that is one the gateway
   signs with (the seed's, the key service's, compared in the same encoding, or one its
   registry's signing-key history reached), and `retain --acknowledgments-kept` and `store retain
