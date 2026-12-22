@@ -69,6 +69,10 @@ func TestAPostgresStoreRetainBySinkLinesKept(t *testing.T) {
 		t.Fatalf("the kept session's line: %v", err)
 	}
 	// store remove-scope takes the scope's kept lines with its sessions
+	// (it runs with every instance stopped)
+	f.server.Close()
+	var said bytes.Buffer
+	f.started.stop(&said)
 	cfg, err := parseEngineConfig([]byte(readFile(t, f.retainConfig)))
 	if err != nil {
 		t.Fatal(err)
