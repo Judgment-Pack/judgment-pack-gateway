@@ -4820,6 +4820,11 @@ The steps it bounds, and only these:
   whose wait comes before anything is written;
 - `/seal`: the registry read for a session this instance does not hold.
 
+A registry read it bounds waits for the instance's reading of the registry (which questions asked
+together share) and then for a connection within one deadline, that many seconds from the
+request's asking: a request that finds the reading in use by other questions is refused at its
+bound, counted among `connectionWaitRefusals`, not after the questions ahead of it.
+
 Every other wait keeps `operationSeconds`: the receipt step's three transactions (payload,
 series, receipt), so a receipt is never abandoned between its payload and its entry; the take-up
 of a handed-over session, which writes; a label's lookup and record; a delegation's count; the

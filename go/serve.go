@@ -1095,7 +1095,10 @@ func (g *gatewayService) registrySealsIn(log appendLog, sessionID string) (bool,
 // refusal, never an empty registry. On the PostgreSQL kind the walk is the
 // reading kept from one question to the next (registryReading), read past
 // where the last question's read stopped; answer is then given it under the
-// reading's lock, and keeps nothing of it past its return.
+// reading's lock, and keeps nothing of it past its return. Through a view
+// waitingAtMost storage.connectionWaitSeconds (admissionLog), the question
+// is bounded: its wait for the reading's lock and its read's waits for a
+// connection end at one deadline, that many seconds from its asking.
 func (g *gatewayService) kindRegistryRead(answer func(*registryWalk)) error {
 	return g.kindRegistryReadIn(g.registry.log, answer)
 }
@@ -1110,7 +1113,16 @@ func (g *gatewayService) kindRegistryReadIn(log appendLog, answer func(*registry
 		return data, err
 	}
 	if _, onKind := g.kind.(*pgKind); onKind {
-		return g.registryReading.ask(read, g.ownHeld(), answer)
+		var bound readingBound
+		if l, bounded := log.(pgLog); bounded && l.k.connectionWait > 0 {
+			// one deadline for the question: its wait for the reading and
+			// its read's waits for a connection (registryReading.ask)
+			bound.by = time.Now().Add(l.k.connectionWait)
+			bound.refused = func() { l.k.pool.times.waitRefusals.Add(1) }
+			l.k = l.k.waitingUntil(bound.by)
+			log = l
+		}
+		return g.registryReading.ask(read, g.ownHeld(), bound, answer)
 	}
 	data, err := read(0)
 	if err != nil {

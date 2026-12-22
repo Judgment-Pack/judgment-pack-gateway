@@ -15,6 +15,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // registryReading is the engine's own reading of the kind's registry as far
@@ -50,7 +51,11 @@ import (
 // until the instance starts again; a whole read at every question would
 // read it.
 type registryReading struct {
-	mu sync.Mutex
+	// held is the reading's lock, a one-slot semaphore (made at its first
+	// use, through slot), so a bounded question waits for it at most to its
+	// bound (lock)
+	once sync.Once
+	held chan struct{}
 	// own is the key the walk kept was judged for; offset is where the
 	// read stopped, at the end of a line; last is the line that ends there,
 	// its line feed with it; keyed whether the bytes walked hold a
@@ -74,25 +79,80 @@ type registryReading struct {
 	wholeReads, tailReads int
 }
 
+// readingBound is a bounded question's (storage.connectionWaitSeconds,
+// admission_wait.go): by is when its wait for the reading's lock and its
+// read's waits for a pooled connection end, one deadline for them all, and
+// refused, where it is not nil, is called when its wait for the lock passes
+// by. The zero value bounds nothing: the question waits for the lock as long
+// as it takes.
+type readingBound struct {
+	by      time.Time
+	refused func()
+}
+
+// slot is the reading's lock, made at its first use.
+func (r *registryReading) slot() chan struct{} {
+	r.once.Do(func() { r.held = make(chan struct{}, 1) })
+	return r.held
+}
+
+// lock takes the reading's lock, waiting for it until by where by is not
+// zero: false where by passed first, with the lock not taken.
+func (r *registryReading) lock(by time.Time) bool {
+	slot := r.slot()
+	if by.IsZero() {
+		slot <- struct{}{}
+		return true
+	}
+	select {
+	case slot <- struct{}{}:
+		return true
+	default:
+	}
+	wait := time.NewTimer(time.Until(by))
+	defer wait.Stop()
+	select {
+	case slot <- struct{}{}:
+		return true
+	case <-wait.C:
+		return false
+	}
+}
+
+// unlock lets the reading's lock go.
+func (r *registryReading) unlock() { <-r.slot() }
+
 // ask answers with the engine's own reading of the log read reads, for the
 // key own: answer is given the walk, under the reading's lock, and keeps
 // nothing of it past its return. read answers the log's bytes from a place
 // on; a place past its end is refused (faultRefused).
 //
+// A bounded question (bound.by not zero) waits for the reading's lock until
+// bound.by and no longer: one asked behind a read in progress, or behind
+// other questions waiting, that has not taken the lock by then is refused
+// with errConnectionWaitPassed, having read nothing and changed nothing of
+// the reading, and bound.refused is called. Its read, once it holds the
+// lock, waits for a pooled connection until the same bound.by (the view
+// kindRegistryReadIn made): one deadline for the question, not one for each
+// wait. A question with no bound waits for the lock as long as it takes.
+//
 // A read that failed because its own wait for a pooled connection passed
 // storage.connectionWaitSeconds (errConnectionWaitPassed, a view
-// waitingAtMost made: admission_wait.go) is that question's alone: it is
-// answered to the question that read it and kept for no other, so a
-// question asked before that read began, bounded or not, reads again
-// itself, with its own view's wait, and a question on a path that keeps
-// the operation's deadline is never refused at another's shorter bound. A
-// question waits for the reading's lock without a bound of its own: one
-// asked behind a read in progress waits for that read to end, and the bound
-// covers the connection wait of its own read, not that wait.
-func (r *registryReading) ask(read func(from int64) ([]byte, error), own heldKey, answer func(*registryWalk)) error {
+// waitingAtMost or waitingUntil made: admission_wait.go) is that question's
+// alone: it is answered to the question that read it and kept for no
+// other, so a question asked before that read began, bounded or not, reads
+// again itself, with its own view's wait, and a question on a path that
+// keeps the operation's deadline is never refused at another's shorter
+// bound.
+func (r *registryReading) ask(read func(from int64) ([]byte, error), own heldKey, bound readingBound, answer func(*registryWalk)) error {
 	asked := r.begun.Load()
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if !r.lock(bound.by) {
+		if bound.refused != nil {
+			bound.refused()
+		}
+		return errConnectionWaitPassed
+	}
+	defer r.unlock()
 	if r.answered > asked && r.answeredFor.is(own) {
 		// a read that began after this question was asked has ended
 		if r.answerErr != nil {

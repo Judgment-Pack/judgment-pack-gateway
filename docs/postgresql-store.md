@@ -1995,7 +1995,10 @@ concurrency cap and a route timeout can hold the three to one another:
 - **A bound on the wait.** From engine version 68 `storage.connectionWaitSeconds`, 1 to one
   less than `operationSeconds`, answers a request whose first store steps find no connection free within it
   `503` `store_unavailable`, `Retry-After: 1`, before its source runs and before anything of it is
-  written; the receipt step's waits keep `operationSeconds`. `timings.acquisitions.connectionWaitRefusals`
+  written; the receipt step's waits keep `operationSeconds`. A registry read it bounds that finds
+  the instance's reading of the registry in use by other questions waits for it within the same
+  seconds, one deadline for the wait for the reading and the wait for a connection, so a request
+  queued behind others is refused at its bound, not after theirs. `timings.acquisitions.connectionWaitRefusals`
   counts them. A platform in front that sends a call again on a `503` then meets a short refusal,
   not a request held for `operationSeconds`. A new session's admission reads or claims its series
   under the service's lock, so while it waits for a connection other admissions, seals and

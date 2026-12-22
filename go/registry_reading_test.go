@@ -54,7 +54,7 @@ func readingSays(w *registryWalk, err error) string {
 
 func (r *registryReading) says(log *registryBytes, own heldKey) string {
 	var got string
-	err := r.ask(log.read, own, func(w *registryWalk) { got = readingSays(w, nil) })
+	err := r.ask(log.read, own, readingBound{}, func(w *registryWalk) { got = readingSays(w, nil) })
 	if err != nil {
 		return readingSays(nil, err)
 	}
@@ -205,7 +205,7 @@ func TestRegistryReadingQuestionsAskedAtOnceSeeEverySealAppendedBeforeThem(t *te
 				}
 				before := appended.Load()
 				missing := ""
-				err := r.ask(log.read, own, func(w *registryWalk) {
+				err := r.ask(log.read, own, readingBound{}, func(w *registryWalk) {
 					for i := int64(0); i < before; i++ {
 						if _, sealed := w.seals[fmt.Sprintf("s%03d", i)]; !sealed {
 							missing = fmt.Sprintf("s%03d", i)
@@ -253,13 +253,13 @@ func TestRegistryReadingNeverSharesARefusalAtTheConnectionWait(t *testing.T) {
 	r := &registryReading{}
 	waitPassed := func(int64) ([]byte, error) { return nil, errConnectionWaitPassed }
 	// both asked while the reading is held: the bounded one first in line
-	r.mu.Lock()
+	r.lock(time.Time{})
 	bounded, other := make(chan error, 1), make(chan string, 1)
-	go func() { bounded <- r.ask(waitPassed, own, func(*registryWalk) {}) }()
+	go func() { bounded <- r.ask(waitPassed, own, readingBound{}, func(*registryWalk) {}) }()
 	time.Sleep(200 * time.Millisecond)
 	go func() { other <- r.says(log, own) }()
 	time.Sleep(200 * time.Millisecond)
-	r.mu.Unlock()
+	r.unlock()
 	if err := <-bounded; !errors.Is(err, errConnectionWaitPassed) {
 		t.Fatalf("the bounded question: %v", err)
 	}
@@ -269,5 +269,112 @@ func TestRegistryReadingNeverSharesARefusalAtTheConnectionWait(t *testing.T) {
 	}
 	if want := (&registryReading{}).says(log, own); got != want {
 		t.Fatalf("the question behind it: %s, want %s", got, want)
+	}
+}
+
+// A bounded question waits for the reading's lock until its bound and no
+// longer: behind a held reading it is refused with errConnectionWaitPassed
+// at its bound, having read nothing, and its refusal is counted; a question
+// with no bound, asked behind the same held reading, is not refused and is
+// answered once the reading is let go; a bounded question whose reading is
+// let go within its bound is answered.
+func TestRegistryReadingBoundedQuestionWaitsForTheReadingAtMostItsBound(t *testing.T) {
+	k0 := rotationKey("zero")
+	own := edKey(publicOf(k0))
+	log := &registryBytes{}
+	log.appendLine(sealLine(t, k0, "s000", 1))
+	want := (&registryReading{}).says(log, own)
+	reads := log.reads
+	r := &registryReading{}
+	r.lock(time.Time{})
+	const bound = 300 * time.Millisecond
+	var refusals atomic.Int64
+	refused := func() { refusals.Add(1) }
+	full := make(chan string, 1)
+	go func() { full <- r.says(log, own) }()
+	asked := time.Now()
+	err := r.ask(log.read, own, readingBound{asked.Add(bound), refused}, func(*registryWalk) { t.Error("a refused question was answered") })
+	waited := time.Since(asked)
+	if !errors.Is(err, errConnectionWaitPassed) {
+		t.Fatalf("the bounded question: %v", err)
+	}
+	if waited < bound || waited > bound+2*time.Second {
+		t.Fatalf("the bounded question refused after %s, its bound %s", waited, bound)
+	}
+	if refusals.Load() != 1 || log.reads != reads {
+		t.Fatalf("%d refusals counted, %d reads of the log", refusals.Load(), log.reads-reads)
+	}
+	select {
+	case got := <-full:
+		t.Fatalf("the question with no bound answered while the reading was held: %s", got)
+	default:
+	}
+	r.unlock()
+	select {
+	case got := <-full:
+		if got != want {
+			t.Fatalf("the question with no bound: %s, want %s", got, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the question with no bound was not answered after the reading was let go")
+	}
+	// let go within the bound: answered, nothing refused
+	r.lock(time.Time{})
+	answered := make(chan error, 1)
+	var got string
+	go func() {
+		answered <- r.ask(log.read, own, readingBound{time.Now().Add(time.Minute), refused}, func(w *registryWalk) { got = readingSays(w, nil) })
+	}()
+	r.unlock()
+	if err := <-answered; err != nil || got != want {
+		t.Fatalf("the bounded question let in within its bound: %v %s, want %s", err, got, want)
+	}
+	if refusals.Load() != 1 {
+		t.Fatalf("%d refusals counted", refusals.Load())
+	}
+}
+
+// Many bounded questions behind a held reading are each refused at about
+// their own bound, not one bound after another: the last is answered within
+// about one bound of its asking, never the sum of theirs.
+func TestRegistryReadingBoundedQuestionsBehindAHeldReadingAllFailWithinOneBound(t *testing.T) {
+	k0 := rotationKey("zero")
+	own := edKey(publicOf(k0))
+	log := &registryBytes{}
+	log.appendLine(sealLine(t, k0, "s000", 1))
+	r := &registryReading{}
+	r.lock(time.Time{})
+	defer r.unlock()
+	const questions, bound = 20, 300 * time.Millisecond
+	var refusals atomic.Int64
+	type outcome struct {
+		err    error
+		waited time.Duration
+	}
+	outcomes := make(chan outcome, questions)
+	for range questions {
+		go func() {
+			asked := time.Now()
+			err := r.ask(log.read, own, readingBound{asked.Add(bound), func() { refusals.Add(1) }}, func(*registryWalk) {})
+			outcomes <- outcome{err, time.Since(asked)}
+		}()
+	}
+	// all of them, unbounded, would never be answered while the reading is held
+	deadline := time.After(questions * bound)
+	for range questions {
+		select {
+		case o := <-outcomes:
+			if !errors.Is(o.err, errConnectionWaitPassed) {
+				t.Fatalf("a bounded question: %v", o.err)
+			}
+			if o.waited < bound || o.waited > bound+2*time.Second {
+				t.Fatalf("a bounded question refused after %s, its bound %s", o.waited, bound)
+			}
+		case <-deadline:
+			t.Fatalf("bounded questions behind a held reading not refused within %s", questions*bound)
+		}
+	}
+	if refusals.Load() != questions || log.reads != 0 {
+		t.Fatalf("%d refusals counted, %d reads of the log", refusals.Load(), log.reads)
 	}
 }
