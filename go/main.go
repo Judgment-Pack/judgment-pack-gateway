@@ -530,6 +530,9 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	}
 	if opts.receiptSink != nil {
 		service.forwarder = newReceiptForwarder(opts.receiptSink)
+		// a seal held for want of the sink's line is said, with its reason
+		// (receiptSink.retentionAcks; sink_retention_ack.go)
+		service.forwarder.say = func(line string) { service.reports.controlf("serve: %s", line) }
 	}
 	// the first key admission, before anything is served (ADR-0068)
 	if err := service.startReceiptKeys(opts.receiptKeyWindow); err != nil {

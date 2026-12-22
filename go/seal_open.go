@@ -352,7 +352,20 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 		}
 		sealAppendedHook(t.sessionID)
 		sealed = append(sealed, record)
-		if forwardSeals && (sinkDown || !sink.deliverSeal(st.forwarding(), record)) {
+		if !forwardSeals {
+			continue
+		}
+		if sinkDown {
+			refused = append(refused, sealHeldRefusal(t.sessionID))
+			continue
+		}
+		// a seal the sink declined (receiptSink.retentionAcks) is held
+		// alone; one it did not answer holds the rest too, as before
+		switch sink.deliverSeal(st.forwarding(), record) {
+		case sealAcknowledged:
+		case sealDeclined:
+			refused = append(refused, sealHeldRefusal(t.sessionID))
+		default:
 			sinkDown = true
 			refused = append(refused, sealHeldRefusal(t.sessionID))
 		}

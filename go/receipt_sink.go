@@ -226,6 +226,13 @@ type heldReceipt struct {
 	// the sink has acknowledged it: the seal's forwarding marker removed.
 	seal         bool
 	acknowledged func()
+	// want, under receiptSink.retentionAcks, is what the sink's line must
+	// name of the seal, keep where the line is kept before acknowledged
+	// runs, and answered, where set, is marked once the sink answers the
+	// seal without a line for it (sink_retention_ack.go)
+	want     *sealWanted
+	keep     func(line []byte) error
+	answered *bool
 }
 
 // refusal is the fixed sentence a delivery stopped at r is refused with.
@@ -298,7 +305,12 @@ type receiptForwarder struct {
 	// retentionAcks, where not nil, is retention as the configuration pins
 	// it, under which each seal's answer carries the sink's signed line
 	// (sink_retention_ack.go); nil is the member off
-	retentionAcks  *retentionConfig
+	retentionAcks *retentionConfig
+	// now is the clock a line's acknowledgedAt is held to, the system's
+	// where nil; say, where set, is where a seal held for want of a line is
+	// said, with its reason
+	now            func() time.Time
+	say            func(string)
 	client         *http.Client
 	attemptTimeout time.Duration
 	backoff        []time.Duration
@@ -473,9 +485,18 @@ func (f *receiptForwarder) attempt(parent context.Context, r heldReceipt) bool {
 		return false
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxReceiptSinkAcknowledgment+1))
-	if err != nil || len(body) > maxReceiptSinkAcknowledgment || response.StatusCode != http.StatusOK {
+	bound := maxReceiptSinkAcknowledgment
+	if r.want != nil {
+		// a seal under receiptSink.retentionAcks: the answer carries the
+		// sink's line (sink_retention_ack.go)
+		bound = maxRetentionAckAnswer
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(bound)+1))
+	if err != nil || len(body) > bound || response.StatusCode != http.StatusOK {
 		return false
+	}
+	if r.want != nil {
+		return f.signedAcknowledges(body, r)
 	}
 	return acknowledges(body, r.digest)
 }
