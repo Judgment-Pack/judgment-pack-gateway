@@ -4342,8 +4342,9 @@ under engine version 35, no seal is delivered.
   docs/design/engine-config.md, "The sink's signed line") a seal's delivery, in either form, also
   carries the member `retentionAck`, `"requested"`, and its acknowledgment is instead exactly the
   canonical JSON of `acknowledged`, the digest, and `retentionAck`, a `retention-ack` line naming
-  this session, seal and `finalCount` under a key `retention.acknowledgedBy` lists, at most 4096
-  bytes with its optional line feed.
+  this session, seal and `finalCount` under a key `retention.acknowledgedBy` lists, its
+  `acknowledgedAt` not earlier than the seal's `sealedAt` and at most 300 seconds ahead of the
+  gateway's clock, at most 4096 bytes with its optional line feed.
 - **Order and at least once.** A seal is appended only once every receipt of its session has
   been acknowledged, and is delivered after them. It is sent, in the same bytes, until it is
   acknowledged, under the retries and deadlines above. A sink keeps each `sealDigest` once.
