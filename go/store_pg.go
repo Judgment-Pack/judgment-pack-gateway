@@ -1054,10 +1054,14 @@ func (x pgIndexed) listSeries() ([]string, error) {
 // firstEntries is the first entry of each series of the scope that holds
 // one, in one statement: the series in listSeries' order, and of each the
 // entry whose name is lowest in byte order, as listEntries sorts them; a
-// series of no entry is not among them.
+// series of no entry is not among them. The transaction probes by the
+// entries' key alone (pgProbeByKey), whatever the table's statistics.
 func (x pgIndexed) firstEntries() ([]seriesFirst, error) {
 	var firsts []seriesFirst
 	err := x.k.transact(pgRead, func(tx pgTx) error {
+		if err := pgProbeByKey(tx); err != nil {
+			return err
+		}
 		rows, err := tx.exec(pgFirstEntries, x.k.row)
 		if err != nil {
 			return err
