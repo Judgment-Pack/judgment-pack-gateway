@@ -958,7 +958,10 @@ func TestAPostgresAdmissionIntoItsOwnScopesSessionDoesNotGrowWithTheScopesRecord
 	if err != nil {
 		t.Fatalf("a new session: %v", err)
 	}
-	if fresh <= 2*199 {
-		t.Fatalf("a new session's admission sent %d statements: it asks every scope recorded, two statements each", fresh)
+	// a name no scope holds is answered by gateway.series' key, two
+	// statements past the source's scope's read (the probe's own lock
+	// bound, then the offer), never by every scope (#766)
+	if fresh != emptyAtOne+2 {
+		t.Fatalf("a new session's admission sent %d statements with 200 scope identifiers recorded, an empty session of the source's scope %d", fresh, emptyAtOne)
 	}
 }
