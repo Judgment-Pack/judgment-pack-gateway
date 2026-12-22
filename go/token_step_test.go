@@ -1098,7 +1098,7 @@ func TestTokenStepOneDeadlineBoundsTheAcquisition(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, _, errs[i] = service.runAcquisitionSource("hung/live", spec, tokenStandInRequest)
+			_, _, _, errs[i] = service.runAcquisitionSource("hung/live", spec, tokenStandInRequest, nil)
 		}()
 	}
 	wg.Wait()
@@ -1114,7 +1114,7 @@ func TestTokenStepOneDeadlineBoundsTheAcquisition(t *testing.T) {
 	dir = t.TempDir()
 	spec = standInSpec(dir, good, 0, "ok", "TOKEN_STAND_IN_TOKEN_PAUSE=600ms", "TOKEN_STAND_IN_RUN_PAUSE=700ms")
 	spec.timeout = time.Second
-	if _, _, _, err := service.runAcquisitionSource("slow/live", spec, tokenStandInRequest); err == nil || err.Error() != timedOut {
+	if _, _, _, err := service.runAcquisitionSource("slow/live", spec, tokenStandInRequest, nil); err == nil || err.Error() != timedOut {
 		t.Fatalf("a token request and a source together past the timeout: %v", err)
 	}
 }
@@ -1130,7 +1130,7 @@ func TestTokenStepRefusesARequestBeforeTheTokenStep(t *testing.T) {
 		`{"path":"/w","method":"GET"}`, `{"path":"/r","method":"PUT"}`, `{"path":"/r/","method":"GET"}`,
 		`{"path":"/w"}`, `{"method":"GET"}`, `{"path":["/r"],"method":"GET"}`, `{"path":"/r","method":1}`, `["/r"]`, `"/r"`, ``,
 	} {
-		if _, _, _, err := service.runAcquisitionSource("records/live", spec, []byte(request)); err == nil || err.Error() != fmt.Sprintf(errTokenRequestNotAdmitted, "records/live") {
+		if _, _, _, err := service.runAcquisitionSource("records/live", spec, []byte(request), nil); err == nil || err.Error() != fmt.Sprintf(errTokenRequestNotAdmitted, "records/live") {
 			t.Fatalf("%s: %v", request, err)
 		}
 	}
@@ -1138,7 +1138,7 @@ func TestTokenStepRefusesARequestBeforeTheTokenStep(t *testing.T) {
 		t.Fatalf("refused requests made %d token requests", len(runs))
 	}
 	for _, request := range []string{`{"path":"/r","method":"GET"}`, `{"path":"/r"}`, `{"body":{},"path":"/r","method":"POST"}`} {
-		if _, _, _, err := service.runAcquisitionSource("records/live", spec, []byte(request)); err != nil {
+		if _, _, _, err := service.runAcquisitionSource("records/live", spec, []byte(request), nil); err != nil {
 			t.Fatalf("%s: %v", request, err)
 		}
 	}
@@ -1203,7 +1203,7 @@ func TestTokenStepReadsTheAdaptersAnswerStrictly(t *testing.T) {
 	// from the cache.
 	spec, dir := standIn(good, 0, "ok")
 	for i := 0; i < 2; i++ {
-		if result, _, _, err := service.runAcquisitionSource("ok/live", spec, tokenStandInRequest); err != nil || result == nil {
+		if result, _, _, err := service.runAcquisitionSource("ok/live", spec, tokenStandInRequest, nil); err != nil || result == nil {
 			t.Fatalf("an acquisition handed the sealed token: %v", err)
 		}
 	}
@@ -1213,24 +1213,24 @@ func TestTokenStepReadsTheAdaptersAnswerStrictly(t *testing.T) {
 	// The source refused the token: dropped, not sent again, and the next
 	// acquisition obtains another.
 	spec, dir = standIn(good, 0, "rejected")
-	if _, _, _, err := service.runAcquisitionSource("rejected/live", spec, tokenStandInRequest); err == nil || err.Error() != fmt.Sprintf(errTokenRejected, "rejected/live") {
+	if _, _, _, err := service.runAcquisitionSource("rejected/live", spec, tokenStandInRequest, nil); err == nil || err.Error() != fmt.Sprintf(errTokenRejected, "rejected/live") {
 		t.Fatalf("a token the source refused: %v", err)
 	}
 	if len(lines(dir, "acquisitions")) != 1 {
 		t.Fatalf("a token the source refused was sent again: %d acquisitions", len(lines(dir, "acquisitions")))
 	}
-	service.runAcquisitionSource("rejected/live", spec, tokenStandInRequest)
+	service.runAcquisitionSource("rejected/live", spec, tokenStandInRequest, nil)
 	if len(lines(dir, "token-runs")) != 2 {
 		t.Fatalf("a refused token was kept: %d token runs", len(lines(dir, "token-runs")))
 	}
 	// A sealed token the adapter could not open: obtained again, and the
 	// acquisition run once more.
 	spec, dir = standIn(good, 0, "unusable-once")
-	if _, _, _, err := service.runAcquisitionSource("renewed/live", spec, tokenStandInRequest); err != nil || len(lines(dir, "token-runs")) != 2 || len(lines(dir, "acquisitions")) != 2 {
+	if _, _, _, err := service.runAcquisitionSource("renewed/live", spec, tokenStandInRequest, nil); err != nil || len(lines(dir, "token-runs")) != 2 || len(lines(dir, "acquisitions")) != 2 {
 		t.Fatalf("a sealed token not opened once: %v, %d token runs, %d acquisitions", err, len(lines(dir, "token-runs")), len(lines(dir, "acquisitions")))
 	}
 	spec, dir = standIn(good, 0, "unusable")
-	if _, _, _, err := service.runAcquisitionSource("unusable/live", spec, tokenStandInRequest); err == nil || err.Error() != fmt.Sprintf(errTokenRefused, "unusable/live") ||
+	if _, _, _, err := service.runAcquisitionSource("unusable/live", spec, tokenStandInRequest, nil); err == nil || err.Error() != fmt.Sprintf(errTokenRefused, "unusable/live") ||
 		len(lines(dir, "token-runs")) != 2 || len(lines(dir, "acquisitions")) != 2 {
 		t.Fatalf("a sealed token never opened: %v, %d token runs, %d acquisitions", err, len(lines(dir, "token-runs")), len(lines(dir, "acquisitions")))
 	}

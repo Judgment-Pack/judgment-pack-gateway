@@ -1691,6 +1691,28 @@ a self-naming label of that form.
   version 14), raise `engineVersion` to `"58"`, and start. A v0.47.0 gateway refuses the migrated
   database.
 
+## Sizing the pool
+
+`/posture`'s `timings` member (`docs/design/engine-config.md`, "Durations and gauges:
+`timings`"), answered to a caller that reaches every source, carries the pool's lines on this
+kind alone, since the start:
+
+- `pool.size` is `storage.connections`, and `pool.inUse` the connections handed out now. A pool
+  whose `inUse` stays at its `size` under load is the limit.
+- `pool.waiting` is how many transactions wait for a connection now, and
+  `pool.longestWaitMicros` the longest wait since the start. A wait includes opening a fresh
+  connection where none was idle, so a few milliseconds is a connection's opening, not a full pool.
+- `pool.transactions.connectionWait` and `pool.transactions.statements` are every transaction's
+  wait and time in statements and commit, the gateway's own (the lease's renewal, the start's
+  reads) among them.
+- `acquisitions.receiptConnectionWait` and `acquisitions.receiptStatements` are those of each
+  acquisition's receipt step, which holds the gateway's lock throughout on this kind; set beside
+  `acquisitions.serviceLockWait` they say how much of a wait for that lock is spent waiting for a
+  connection. The reads before the source are not in them.
+
+A transaction that waits past the operation's bound (`storage.operationSeconds`) fails as before;
+its wait is counted. Nothing here reads the database's clock (below).
+
 ## Time
 
 Receipt and seal times are the gateway's, never the database's. A lease of the store contract
