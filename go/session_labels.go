@@ -519,7 +519,13 @@ func labelFilesOf(keeper labelKeeper, scope string, sessions []string) ([]string
 // the store holds or names already (nonceTaken); where it is one, the
 // label is refused with refusalNonceTaken, whatever names it.
 func (g *gatewayService) labelledSession(label, scope string) (string, bool, error) {
-	id, err := g.labels.labelSession(scope, label)
+	return g.labelledSessionTimed(label, scope, nil)
+}
+
+// labelledSessionTimed is labelledSession whose lookup of the label is
+// told to times, where not nil (#774).
+func (g *gatewayService) labelledSessionTimed(label, scope string, times *acquisitionTimes) (string, bool, error) {
+	id, err := timedLabels(g.labels, times).labelSession(scope, label)
 	if err != nil {
 		return "", false, storeRefusal(err, fmt.Sprintf(refusalLabelUnread, label))
 	}
@@ -727,7 +733,7 @@ func (g *gatewayService) unlabelledOpen() ([]string, error) {
 			continue
 		}
 		if g.kind == nil {
-			if refusal, _ := g.leftInStoreRefusal(s, "", false, false); refusal == "" {
+			if refusal, _ := g.leftInStoreRefusal(s, "", false, false, nil); refusal == "" {
 				continue
 			}
 		}

@@ -513,6 +513,10 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	if opts.refusalLog {
 		service.refusalLog = newRefusalLogger(roleSigner, reportsWriter{service})
 	}
+	if opts.acquisitionLog {
+		service.acquisitionLog = newAcquisitionLogger(reportsWriter{service})
+	}
+	service.admissionTimings = opts.admissionTimings
 	service.answerCodes = opts.answerCodes
 	service.ready = opts.ready
 	service.scopeAnswers = opts.scopeAnswers
@@ -1283,6 +1287,11 @@ type serveOptions struct {
 	// refusalLog is whether a refused request writes its line on stderr
 	// (refusalLogVersion, ADR-0074); false from flags
 	refusalLog bool
+	// acquisitionLog is whether an acquisition writes its line on stderr,
+	// and admissionTimings whether /posture's timings name the reads
+	// before the source (acquisitionLogVersion; acquisition_log.go); false
+	// from flags
+	acquisitionLog, admissionTimings bool
 	// ready is whether GET /ready is served (drainVersion, ADR-0084); false
 	// from flags
 	ready bool
