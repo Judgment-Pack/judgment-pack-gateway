@@ -100,6 +100,9 @@ type postureReport struct {
 	// unauthenticated refusals, each given only where it is not nil.
 	limits          vArray
 	unauthenticated *int64
+	// timings is the serving instance's timings member (#769), given only
+	// where it is not nil
+	timings *vObject
 }
 
 // postureInput is the configuration a posture is judged under: the seed's
@@ -169,6 +172,10 @@ type postureInput struct {
 	// it (ADR-0075 §6, front_drift.go); nil adds none
 	front              *frontReach
 	frontConfiguration []postureLine
+	// timings is the serving instance's durations and gauges
+	// (acquisition_times.go, #769), given to a caller that reaches every
+	// source alone; nil, as gateway posture has, leaves them out
+	timings *vObject
 }
 
 // signingPosture is what posture reads of a key service's signer: the key
@@ -428,6 +435,7 @@ func hostPosture(in postureInput) postureReport {
 		report.limits = limitsPosture(in)
 		report.unauthenticated = in.unauthenticated
 	}
+	report.timings = in.timings
 	return report
 }
 
@@ -595,6 +603,9 @@ func (r postureReport) canonical() []byte {
 	}
 	if r.unauthenticated != nil {
 		top.set("unauthenticatedRefusals", vInt(*r.unauthenticated))
+	}
+	if r.timings != nil {
+		top.set("timings", r.timings)
 	}
 	return canon(top)
 }

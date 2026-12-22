@@ -855,7 +855,7 @@ func TestAnAcquisitionRefusedForTheWalkSaysSo(t *testing.T) {
 	if err := os.WriteFile(registry, []byte(forwardLine(k0, 1, "2026-10-25T00:00:00Z", publicOf(rotationKey("one")))+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if reason := g.sealedElsewhere("unheld"); !strings.Contains(reason, "--resume") || !strings.Contains(reason, statusRotationBreak) {
+	if reason := g.sealedElsewhere("unheld", nil); !strings.Contains(reason, "--resume") || !strings.Contains(reason, statusRotationBreak) {
 		t.Fatalf("the refusal: %q", reason)
 	}
 }

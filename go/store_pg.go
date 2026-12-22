@@ -85,6 +85,9 @@ type pgPool struct {
 	// recorded in gateway.scope_identifiers, shared by its every view
 	// (pgKind.recordScopeRows)
 	recorded pgRecorded
+	// times are the pool's gauges and its transactions' durations
+	// (acquisition_times.go, #769)
+	times pgPoolTimes
 }
 
 // pgRecorded is the scope identifiers, as the scoped tables' rows hold them
@@ -280,7 +283,22 @@ type pgKind struct {
 	// and the questions across scopes would not read (#447); a view ofRow
 	// makes (a shared limit's rates, which no export reads) is not held
 	heldToRecord bool
+	// times, on a view timedBy makes, is the acquisition each of the
+	// view's transactions adds its durations to (#769); nil adds none
+	times *acquisitionTimes
 }
+
+// timedBy is the view that adds each of its transactions' wait for a
+// connection and time in statements to t: an acquisition's receipt step
+// writes through it (store.timedBy). It is the view in every other way.
+func (k *pgKind) timedBy(t *acquisitionTimes) *pgKind {
+	view := *k
+	view.times = t
+	return &view
+}
+
+func (b pgBlobs) timedBy(t *acquisitionTimes) blobSpace      { return pgBlobs{b.k.timedBy(t)} }
+func (x pgIndexed) timedBy(t *acquisitionTimes) indexedSpace { return pgIndexed{x.k.timedBy(t)} }
 
 // pgRowScope is a scope as the rows of the scoped tables hold it, and as a
 // transaction sets gateway.scope: 'none' for no scope, and 'scope:' and the
@@ -401,13 +419,28 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // connection opened for it, within the same deadline. Nothing else is tried
 // again: not a failure of any later statement, not a commit, not a
 // connection the pool opened for this operation.
+//
+// The wait for the connection and the time from holding it to the end of
+// the commit are added to the pool's durations and, on a view timedBy
+// made, to its acquisition's (#769), each by the process's monotonic clock.
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
-	deadline := time.Now().Add(k.operation)
+	asked := time.Now()
+	deadline := asked.Add(k.operation)
+	k.pool.times.waiting.Add(1)
 	c, err := k.pool.acquire(deadline)
+	k.pool.times.waiting.Add(-1)
+	held := time.Now()
+	waited := held.Sub(asked)
+	k.pool.times.connectionWait.observe(waited)
+	k.pool.times.longest.raise(waited.Microseconds())
 	if err != nil {
+		k.times.transaction(waited, 0)
 		return err
 	}
 	defer func() {
+		ran := time.Since(held)
+		k.pool.times.statements.observe(ran)
+		k.times.transaction(waited, ran)
 		if c != nil {
 			k.pool.release(c)
 		}

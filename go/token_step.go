@@ -876,7 +876,10 @@ func exitStatus(waitErr error) int {
 // request, the source, and the run once more -- as it bounds one run of a
 // source with no token step, so what /acquire and the MCP side's forward
 // bound (mcpForwardTimeout) are sized for holds here too.
-func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, stdin []byte) (value, string, string, error) {
+//
+// times, where not nil, is told the token step's time, summed over its
+// attempts (#769); the step is inside the source's time and budget.
+func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, stdin []byte, times *acquisitionTimes) (value, string, string, error) {
 	// A gcp-asset source's adapter obtains its own tokens, and the signer
 	// holds the list token as for a token step (gcp_asset_binding.go).
 	if spec.gcpAsset != nil {
@@ -897,7 +900,12 @@ func (g *gatewayService) runAcquisitionSource(source string, spec sourceSpec, st
 	defer cancel()
 	key := acquisitionTokenKey(source, spec)
 	for attempt := 0; ; attempt++ {
+		asked := time.Now()
 		sealed, err := g.tokens.obtain(ctx, key, func() (string, int, error) { return g.obtainToken(ctx, timeout, source, spec) }, spec.tokenReuse && spec.reuseConnections)
+		if times != nil {
+			times.tokenStep += time.Since(asked)
+			times.tokenRan = true
+		}
 		if err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				// The deadline passed while it waited on another's token

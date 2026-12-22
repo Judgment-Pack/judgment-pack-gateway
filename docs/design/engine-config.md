@@ -759,6 +759,52 @@ on a later report. As `/verify` does, `/posture` takes a bearer token where `ide
 configured, and is open where it is not, as on a desk's local gateway. Nothing the engine does
 depends on the report.
 
+### Durations and gauges: `timings`
+
+A serving gateway adds a `timings` member to the report it answers a caller that reaches every
+source (the installation's caller, `"unchecked"`, or a gateway without `identity`); a caller held
+to scope identifiers is answered no such member, since its numbers are of every scope's
+acquisitions together (ADR-0041). `gateway posture` has none. Every other member and line is as
+before, but the numbers in `timings` move with the traffic, so two answers that carry it differ
+byte for byte; compare the other members. The numbers are kept by this process since its start,
+read from its monotonic clock, and name no session, label, source, scope or argument:
+
+```json
+"timings":{"acquisitions":{"receiptConnectionWait":{"buckets":[0,0,1,0,0,0],"count":1,"maxMicros":160386,"sumMicros":160386},"receiptStatements":{…},"receiptStep":{…},"receiptTransactions":3,"serviceLockWait":{…},"sessionLockWait":{…},"signing":{…},"source":{…},"tokenStep":{…},"total":{…}},"bucketBoundsMs":[10,50,250,1000,5000],"pool":{"inUse":0,"longestWaitMicros":160309,"size":1,"transactions":{"connectionWait":{…},"statements":{…}},"waiting":0},"serviceLock":{"longestWaitMicros":13,"waiting":0}}
+```
+
+- Each histogram is `count`, `sumMicros`, `maxMicros` and six `buckets`, each holding only its
+  own interval: up to 10 ms, 50 ms, 250 ms, 1 s, 5 s (`bucketBoundsMs`, a bound in the bucket it
+  bounds), and above 5 s.
+- `acquisitions` counts every acquisition admitted, answered or failed after its admission (a
+  read-back included); one refused before it adds nothing. `total` is the whole call.
+  `serviceLockWait` is its wait for the gateway's lock, summed over the registry check, the
+  admission and the receipt step. `sessionLockWait` is its wait for its session's lock before the
+  receipt step. `source` is the source's run, a token step's included; `tokenStep` is that step's
+  part alone, summed over its attempts, and counts only a source with one (a `gcp-asset`
+  source's adapter obtains its own token, inside `source`). `signing` is the receipt's signature
+  (the key service's round trip, where one signs). `receiptStep` is from the moment the call holds
+  both locks to the moment it lets them go: the receipt's build, signature and write; on the
+  filesystem kind with the seed's key the gateway's lock is let go during the write, and the wait
+  to take it again is in this and in `serviceLockWait`. `receiptConnectionWait` and
+  `receiptStatements` are the receipt step's transactions on the PostgreSQL kind (its payload,
+  its series, its receipt), the wait for a pooled connection and the time in statements and
+  commit, each summed over the step; `receiptTransactions` is how many there were in all. The
+  reads before the source (a label, the registry for a session this process does not hold, the
+  session's first claim) are not in these two; they are in `pool.transactions`. The parts are
+  disjoint except as named: a wait for a lock is in no other part.
+- There is no wait for a request limit (`limits`): a limit admits or refuses at once, and
+  waits for nothing.
+- `serviceLock`: `waiting` is the acquisitions waiting for the gateway's lock at those three
+  points now, `longestWaitMicros` the longest such wait. Other holders of the lock (a seal, an
+  action) are not counted, though an acquisition's wait behind them is.
+- `pool`, on the PostgreSQL kind alone ([postgresql-store.md](../postgresql-store.md), "Sizing the
+  pool"): `size` is `storage.connections`; `inUse` the connections handed out now, a transaction's
+  or one being opened for it; `waiting` the transactions waiting for one now; `longestWaitMicros`
+  the longest wait since the start; and `transactions` every transaction's `connectionWait` and
+  `statements`, every caller's and the gateway's own. A connection wait includes opening a fresh
+  connection where none is idle. The filesystem kind has no `pool`.
+
 ## Credentials
 
 `credentials` is a path, never a value, and never an environment variable: a file the
