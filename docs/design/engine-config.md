@@ -781,14 +781,15 @@ read from its monotonic clock, and name no session, label, source, scope or argu
 - `acquisitions` counts every acquisition admitted, answered or failed after its admission (a
   read-back included); one refused before it adds nothing. `total` is the whole call.
   `serviceLockWait` is its wait for the gateway's lock, summed over the registry check, the
-  admission and the receipt step. `sessionLockWait` is its wait for its session's lock before the
+  admission and the receipt step's two holds of it (ADR-0087). `sessionLockWait` is its wait for its session's lock before the
   receipt step. `source` is the source's run, a token step's included; `tokenStep` is that step's
   part alone, summed over its attempts, and counts only a source with one (a `gcp-asset`
   source's adapter obtains its own token, inside `source`). `signing` is the receipt's signature
   (the key service's round trip, where one signs). `receiptStep` is from the moment the call holds
-  both locks to the moment it lets them go: the receipt's build, signature and write; on the
-  filesystem kind with the seed's key the gateway's lock is let go during the write, and the wait
-  to take it again is in this and in `serviceLockWait`. `receiptConnectionWait` and
+  both locks to the moment it lets them go: the receipt's build, signature and write. On every
+  kind, signer and sink (ADR-0087) the gateway's lock is held only to build the receipt and to
+  publish it, and let go across the signature and the write, which hold the session's lock alone;
+  the wait to take it again to publish is in this and in `serviceLockWait`. `receiptConnectionWait` and
   `receiptStatements` are the receipt step's transactions on the PostgreSQL kind (its payload,
   its series, its receipt), the wait for a pooled connection and the time in statements and
   commit, each summed over the step, observed only for a step that ran a transaction, so the
