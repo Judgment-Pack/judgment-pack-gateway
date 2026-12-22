@@ -1769,7 +1769,10 @@ sorted, no whitespace), optionally followed by one line feed, at most 4096 bytes
 
 `finalCount`, `sealSignature` and `sessionId` are copied from the seal the delivery carries;
 `acknowledgedAt` is when the sink stored it, UTC to the second, no earlier than the seal's
-`sealedAt` and no more than 300 seconds past the gateway's clock. `signature` is Ed25519 over these
+`sealedAt` and no more than 300 seconds past the gateway's clock. `store retain
+--acknowledgments-kept` reads a kept line stamped up to 300 seconds past its own clock as not yet
+due, its session kept within the window and not counted for a person; one stamped later keeps
+its session for a person and exits 4. `signature` is Ed25519 over these
 bytes, the prefix and then the canonical JSON of the line without `signature`:
 
 ```

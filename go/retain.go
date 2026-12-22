@@ -662,7 +662,13 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 		case ack.acknowledgedAt.Before(sealedAt):
 			refuse(name + " at a time earlier than its seal's")
 			continue
-		case ack.acknowledgedAt.After(now):
+		case ack.acknowledgedAt.After(now) && (!ack.kept || ack.acknowledgedAt.After(now.Add(retentionAckClockTolerance))):
+			// a kept line was held at delivery to no more than
+			// retentionAckClockTolerance past the serving gateway's clock:
+			// stamped within that past this command's, it is not due yet
+			// and its session is kept within the window below, not for a
+			// person; a line of a file, or a kept line beyond it, is as
+			// before
 			refuse(name + " at a time later than this command's clock")
 			continue
 		}

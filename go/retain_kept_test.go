@@ -226,3 +226,31 @@ func TestRetainKeptFlagUsage(t *testing.T) {
 		t.Fatalf("the flag alone: %+v %q", o, msg)
 	}
 }
+
+// A kept line was held at delivery to no more than 300 seconds past the
+// serving gateway's clock (retentionAckClockTolerance): one stamped up to
+// that far past retain's clock is not due yet, its session kept within the
+// window, not for a person, with no exit 4; one stamped past it keeps its
+// session for a person, named, and the call exits 4.
+func TestRetainReadsAKeptLineStampedWithinTheClockToleranceAsNotYetDue(t *testing.T) {
+	g, config := retainStore(t)
+	a1 := sealOf(t, g.regPath, g.publicKey, "a1")
+	b1 := sealOf(t, g.regPath, g.publicKey, "b1")
+	now := sealTime(t, a1).Add(time.Hour)
+	if sb := sealTime(t, b1).Add(time.Hour); sb.After(now) {
+		now = sb
+	}
+	keepLine(t, g.storeRoot, "a1", retentionAckLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(now.Add(retentionAckClockTolerance))))
+	code, stdout, stderr := runRetainKept(config, now)
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "session a1 is within the retention window until ") || strings.Contains(stderr, "the session is kept") ||
+		!strings.Contains(lastSaid(stderr), " window=1 scope=0 operator=0 ") {
+		t.Fatalf("a line %s past the clock: %d %q %q", retentionAckClockTolerance, code, stdout, stderr)
+	}
+	keepLine(t, g.storeRoot, "b1", retentionAckLine(retentionAckKey, "b1", b1.signature, b1.finalCount, stampOf(now.Add(retentionAckClockTolerance+time.Second))))
+	code, stdout, stderr = runRetainKept(config, now)
+	if code != retainExitKept || stdout != "" ||
+		!strings.Contains(stderr, "the acknowledgment kept for session b1 names it at a time later than this command's clock; the session is kept") ||
+		!strings.Contains(lastSaid(stderr), " window=1 scope=0 operator=1 ") {
+		t.Fatalf("a line a second past the tolerance: %d %q %q", code, stdout, stderr)
+	}
+}

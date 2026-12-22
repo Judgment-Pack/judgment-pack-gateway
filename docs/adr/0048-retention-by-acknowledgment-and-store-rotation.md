@@ -537,7 +537,11 @@ else in part B is proposed, built as proposed, and open to review:
   `{"acknowledged":"<digest>","retentionAck":<line>}`, at most 4096 bytes. The request member is
   added where both forms are built (`go/seal_sink.go`); `go/sink_delivery_v3.go` is unchanged.
 - At delivery the line's `acknowledgedAt` is no earlier than the seal's `sealedAt` and no more
-  than 300 seconds past the gateway's clock.
+  than 300 seconds past the gateway's clock. At `retain --acknowledgments-kept` a kept line
+  stamped up to 300 seconds past the command's clock is not due yet: its session is kept within
+  the window (`window`), not counted as `operator`, and the run does not exit 4 for it; one
+  stamped later is counted as `operator` as before. A line of a file is held to the command's
+  clock as before.
 - The line is kept, canonical with one line feed, before the marker is cleared: on the
   filesystem kind as `retention-acks/<session id>`, linked into place and never replaced; on
   PostgreSQL as a document of no scope, `retention-ack.<SHA-256 of the session id>`, inserted
