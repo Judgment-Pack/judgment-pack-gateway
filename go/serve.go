@@ -4249,7 +4249,9 @@ func (g *gatewayService) routes() http.Handler {
 
 	// /posture is gateway posture's report for this gateway as it runs
 	// (posture.go), in canonical JSON so a desk can compare two answers
-	// byte for byte, its reasons naming no path, no account and no address;
+	// byte for byte (but for the timings member a caller of every source
+	// is shown, which moves with traffic), its reasons naming no path, no
+	// account and no address;
 	// it is read as /verify is, with a token where an issuer is configured.
 	// The seed and the sources are judged at each request; the descendants'
 	// probe is kept for the process once it reaches a verdict. The listener
