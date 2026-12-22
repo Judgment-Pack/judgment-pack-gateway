@@ -177,5 +177,8 @@ service's own quota. The consequence "while one signing waits, the others wait f
 within one session only. With short-lived receipt keys, the ring's renewal (a key-service
 signature of the admission, the store's write and the sink's acknowledgment) runs under the ring's
 own mutex or flagged outside it, one at a time; other sessions sign meanwhile with the key that
-covers them; one no key covers, which only a renewal that outlasts its lead leaves, is refused
-naming the renewal.
+covers them. A renewal runs outside the ring's mutex only while a key still covers the call that
+starts it, and a call no key covers is refused naming the renewal only where such a renewal is
+already running and has overrun its lead, so that no key covers any longer. Where no key covers and
+no renewal runs, the call renews under the ring's mutex, and other calls wait for it there (within
+the pause after a failed renewal, a call no key covers is refused saying so instead).
