@@ -19,7 +19,9 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // ofNoScope is the kind's view of no scope, whatever view k is.
@@ -211,16 +213,89 @@ func (k *pgKind) ownScopeFirst(mode pgMode, own *pgKind, fn func(tx pgTx, row st
 	})
 }
 
+// pgSeriesWithEntries reads, of the series $2 of the scope $1, whether it
+// holds an entry: no row where the scope holds no series of the name.
+const pgSeriesWithEntries = `SELECT EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name)
+	FROM gateway.series s WHERE s.scope = $1 AND s.name = $2`
+
+// errProbeUndone ends a transaction that offered a row to a key only to
+// learn whether the key admits it (pgNameFree): it rolls the transaction
+// back, and is never a failure of the operation that made it.
+var errProbeUndone = errors.New("store: a probe of a key is never committed")
+
+// pgNameFree is whether no scope holds a series of the name: it offers the
+// key of gateway.series, the name alone and one across scopes, a series of
+// the name in the scope row, the transaction's own, ON CONFLICT (name) DO
+// NOTHING. A unique index is checked whatever the row security admits, so
+// the key refuses a name any scope holds, the rows of which this
+// transaction never reads; and where it admits the row, no scope held the
+// name when it did. The statement fails nothing, so the transaction is not
+// aborted; its caller rolls it back (errProbeUndone), and the row is never
+// committed. Its transaction is READ COMMITTED: at REPEATABLE READ a series
+// another transaction committed since the snapshot would fail the insert as
+// a serialization failure rather than answer it.
+//
+// A row of the name that another transaction has inserted or deleted and
+// not yet ended -- gateway store retain's, which runs beside the instances
+// -- holds the insert until that transaction ends. The insert's wait is
+// bounded by pgProbeLockWait (pgProbeLockBound), not by the operation's
+// bound, and a wait past it fails the statement as 55P03 (pgProbeWaited):
+// the key answered nothing, the transaction is aborted, and its caller asks
+// the scopes in a transaction of their own.
+func pgNameFree(tx pgTx, row, name string) (bool, error) {
+	if err := pgProbeLockBound(tx); err != nil {
+		return false, err
+	}
+	made, err := tx.exec(`INSERT INTO gateway.series (scope, name) VALUES ($1, $2)
+		ON CONFLICT (name) DO NOTHING RETURNING name`, row, name)
+	if err != nil {
+		return false, err
+	}
+	return len(made.rows) == 1, nil
+}
+
+// pgProbeLockWait is the longest a probe of a key (pgNameFree, and the
+// label's in pgLabels.nonceLabelled) waits on a row another transaction
+// holds, before its answer is left to the walk of every scope. The caller
+// holds the service's lock meanwhile, and a plain read of the scopes never
+// waits on a row lock.
+const pgProbeLockWait = 100 * time.Millisecond
+
+// pgProbeLockBound sets the lock wait of the rest of tx's transaction to
+// pgProbeLockWait, as SET LOCAL does: the setting ends with the
+// transaction, which a probe always rolls back, so neither a later
+// transaction nor the connection keeps it. The operation's statement bound
+// still holds, so the wait is never longer than it.
+func pgProbeLockBound(tx pgTx) error {
+	_, err := tx.exec(`SELECT pg_catalog.set_config('lock_timeout', $1, true)`, strconv.FormatInt(pgProbeLockWait.Milliseconds(), 10))
+	return err
+}
+
+// pgProbeWaited is whether err is a probe's insert that waited past
+// pgProbeLockWait on a row another transaction holds (55P03): the key
+// answered nothing. Any other failure, a statement past the operation's
+// bound among them, is a failure.
+func pgProbeWaited(err error) bool {
+	return pgCode(err) == pgLockNotAvailable
+}
+
 // seriesHeld is whether the kind holds a series of the name, of no scope or
 // of any scope identifier recorded; whether that series is of scope ("" for
 // no scope); and whether it holds an entry. A session's name is one across
 // scopes (gateway.series' key), so at most one scope holds it.
 //
-// The scope asked first is scope's own (ownScopeFirst): a session of that
-// scope is answered by one statement, however many identifiers are
-// recorded. Only a name that scope does not hold -- every new session's --
-// is looked for in no scope and in every other identifier recorded, since
-// the answer "held by another scope" needs them all.
+// The scope asked first is scope's own: a session of that scope is answered
+// by one statement, however many identifiers are recorded. A name that
+// scope does not hold -- every new session's -- is then offered to
+// gateway.series' key in the same transaction (pgNameFree), which is one
+// across scopes: where the key admits it, no scope holds the name, and that
+// is the answer, the insert never committed. Only a name the key refuses,
+// one another scope holds, is looked for in no scope and in every other
+// identifier recorded (ownScopeFirst), as before, so its answer -- which
+// scope, whether it holds an entry, or none recorded -- is what it was. So
+// is a name whose row another transaction holds past pgProbeLockWait
+// (pgProbeWaited): the probe's transaction, aborted, is rolled back, and the
+// walk reads in a new one, so nothing is read on an aborted transaction.
 func (k *pgKind) seriesHeld(name, scope string) (held, ofScope, entries bool, err error) {
 	if !validListedSeries(name) {
 		return false, false, false, pgRefused("list-entries", "not a series' name")
@@ -231,9 +306,37 @@ func (k *pgKind) seriesHeld(name, scope string) (held, ofScope, entries bool, er
 			return false, false, false, pgRefused("list-entries", "not a scope identifier")
 		}
 	}
+	answered := false
+	err = own.transact(pgWriteCommitted, func(tx pgTx) error {
+		rows, err := tx.exec(pgSeriesWithEntries, own.row, name)
+		if err != nil {
+			return err
+		}
+		if len(rows.rows) > 0 {
+			answered, held, ofScope = true, true, true
+			entries, _ = pgBool(rows.rows[0][0])
+			return errProbeUndone
+		}
+		free, err := pgNameFree(tx, own.row, name)
+		answered = free
+		if pgProbeWaited(err) {
+			// the key answered nothing: the walk below answers
+			answered = false
+			return errProbeUndone
+		}
+		if err != nil {
+			return err
+		}
+		return errProbeUndone
+	})
+	if !errors.Is(err, errProbeUndone) {
+		return false, false, false, pgFailure("list-entries", false, err)
+	}
+	if answered {
+		return held, ofScope, entries, nil
+	}
 	err = k.ownScopeFirst(pgReadSnapshot, own, func(tx pgTx, row string) (bool, error) {
-		rows, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name)
-			FROM gateway.series s WHERE s.scope = $1 AND s.name = $2`, row, name)
+		rows, err := tx.exec(pgSeriesWithEntries, row, name)
 		if err != nil || len(rows.rows) == 0 {
 			return false, err
 		}
