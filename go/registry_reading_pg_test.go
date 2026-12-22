@@ -113,7 +113,7 @@ func TestAPostgresNewSessionsAdmissionReadsTheSameAtFewAndThousandsOfSeals(t *te
 	if many.bytes >= int64(len(whole))/100 {
 		t.Fatalf("a new session's admission read %d bytes of a registry of %d", many.bytes, len(whole))
 	}
-	if refusal := c.service.sealedElsewhere(fmt.Sprintf("sealed-%06d", 3+thousands-1)); refusal == "" {
+	if refusal := c.service.sealedElsewhere(fmt.Sprintf("sealed-%06d", 3+thousands-1), nil); refusal == "" {
 		t.Fatal("the last seal appended is not read")
 	}
 }
@@ -134,7 +134,7 @@ func pgRegistryAnswers(t *testing.T, g *gatewayService, kind *pgKind, sessions .
 		} else if _, sealed := walk.seals[session]; sealed {
 			want = "session is sealed in the registry: " + session
 		}
-		if got := g.sealedElsewhere(session); got != want {
+		if got := g.sealedElsewhere(session, nil); got != want {
 			t.Fatalf("%s: %q, the registry read whole answers %q", session, got, want)
 		}
 	}
@@ -159,7 +159,7 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 
 	// another instance's seal, appended after the reading was made
 	appendRecords(t, other, sealLine(t, key, x, 1))
-	if got := g.sealedElsewhere(x); got != "session is sealed in the registry: "+x || reading.wholeReads != 1 {
+	if got := g.sealedElsewhere(x, nil); got != "session is sealed in the registry: "+x || reading.wholeReads != 1 {
 		t.Fatalf("a seal another instance appended: %q, %d whole reads", got, reading.wholeReads)
 	}
 
@@ -167,7 +167,7 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	// sealed and for one it did not
 	c.db.asDatabaseOwner(t, "REVOKE SELECT ON gateway.log_records FROM "+c.db.roles.runtime)
 	for _, session := range []string{x, y} {
-		if got := g.sealedElsewhere(session); got != "the registry could not be read" {
+		if got := g.sealedElsewhere(session, nil); got != "the registry could not be read" {
 			t.Fatalf("%s, the registry unreadable: %q", session, got)
 		}
 	}
@@ -184,14 +184,14 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	}
 	c.db.asDatabaseOwner(t, fmt.Sprintf(`UPDATE gateway.log_records SET data = decode('%s', 'hex') WHERE log = 'registry' AND start = (SELECT max(start) FROM gateway.log_records WHERE log = 'registry')`, hex.EncodeToString([]byte(replaced))))
 	pgRegistryAnswers(t, g, c.kind, x, y)
-	if got := g.sealedElsewhere(y); got == "" || reading.wholeReads != 2 {
+	if got := g.sealedElsewhere(y, nil); got == "" || reading.wholeReads != 2 {
 		t.Fatalf("the last line replaced: %q, %d whole reads", got, reading.wholeReads)
 	}
 
 	// cut shorter: read whole again, and answered as it now is
 	c.db.asDatabaseOwner(t, `DELETE FROM gateway.log_records WHERE log = 'registry' AND start = (SELECT max(start) FROM gateway.log_records WHERE log = 'registry')`)
 	pgRegistryAnswers(t, g, c.kind, x, y, "sealed-000003")
-	if got := g.sealedElsewhere(y); got != "" || reading.wholeReads != 3 {
+	if got := g.sealedElsewhere(y, nil); got != "" || reading.wholeReads != 3 {
 		t.Fatalf("the registry cut shorter: %q, %d whole reads", got, reading.wholeReads)
 	}
 
@@ -210,7 +210,7 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	for round := 0; round < 2; round++ {
 		appendRecords(t, other, sealLine(t, key, fmt.Sprintf("after-%d", round), 1))
 		for _, session := range []string{x, "sealed-000000", fmt.Sprintf("after-%d", round)} {
-			if got := g.sealedElsewhere(session); got != registryRefusal(walkErr) || reading.wholeReads != 3 {
+			if got := g.sealedElsewhere(session, nil); got != registryRefusal(walkErr) || reading.wholeReads != 3 {
 				t.Fatalf("round %d, %s past a forged rotation: %q, %d whole reads; the walk of the whole: %q", round, session, got, reading.wholeReads, registryRefusal(walkErr))
 			}
 		}
@@ -254,14 +254,14 @@ func TestAPostgresQuestionsAskedAtOnceSeeTheSealsAppendedBeforeThem(t *testing.T
 					continue
 				}
 				session := fmt.Sprintf("sealed-%06d", before-1)
-				if got := g.sealedElsewhere(session); got != "session is sealed in the registry: "+session {
+				if got := g.sealedElsewhere(session, nil); got != "session is sealed in the registry: "+session {
 					failures <- fmt.Sprintf("%s, appended before the question: %q", session, got)
 					return
 				}
 			}
 		}()
 	}
-	if got := g.sealedElsewhere("sealed-000000"); got != "" {
+	if got := g.sealedElsewhere("sealed-000000", nil); got != "" {
 		t.Fatalf("before the seals: %q", got)
 	}
 	for i, line := range lines {

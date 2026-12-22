@@ -81,7 +81,7 @@ func (c *pgAdmissionCounter) admitNew(path, name string) (int64, error) {
 			return c.statements.Load() - before, err
 		}
 	}
-	if refusal := g.sealedElsewhere(id); refusal != "" {
+	if refusal := g.sealedElsewhere(id, nil); refusal != "" {
 		return c.statements.Load() - before, fmt.Errorf("%s", refusal)
 	}
 	if err = g.admit(id, "scope-a"); err != nil {

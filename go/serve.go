@@ -587,6 +587,9 @@ type gatewayService struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
+	// timings are the acquisitions' durations and the gauges of mu as they
+	// take it, since the start (acquisition_times.go, #769)
+	timings acquisitionTimings
 	// gate is the signer's admission gate (docs/design/mcp-server.md,
 	// "Rotation"): the one place every acquisition and every action is
 	// admitted, so once it is closed nothing more is admitted, however
@@ -1778,6 +1781,10 @@ func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope
 // names named ("" for none), over the sources given: /acquire's are those of
 // the set its request was admitted under (admittedSources).
 func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
+	// the acquisition's durations, added to the service's once it ends,
+	// after its reservation is released (#769)
+	times := newAcquisitionTimes()
+	defer g.timings.observe(times)
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
@@ -2002,7 +2009,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// on this instance or another -- is answered as that read answers a
 	// value taken, whatever took it (nonceRaced).
 	nonceFirst := labelMinted && nonceEntry(label, sessionID)
-	if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+	if refusal := g.sealedElsewhere(sessionID, times); refusal != "" {
 		if nonceFirst && nonceRaced(refusal, sessionID) {
 			return nil, nonceRefusal(label)
 		}
@@ -2011,7 +2018,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if g.beforeReadAdmit != nil {
 		g.beforeReadAdmit()
 	}
-	admitted := g.admitTarget(sessionID, spec.scope, spec.target)
+	admitted := g.admitTarget(sessionID, spec.scope, spec.target, times)
 	if g.afterReadAdmit != nil {
 		g.afterReadAdmit(admitted)
 	}
@@ -2024,6 +2031,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// held is the session the reservation is of, released on every way out
 	held := sessionID
 	defer func() { g.release(held) }()
+	times.admitted = true
 
 	// What the session holds for the receipt sink goes first (ADR-0049): a
 	// receipt minted and not acknowledged is delivered again before the
@@ -2102,10 +2110,10 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		if recorded != sessionID {
 			g.release(held)
 			held, sessionID = "", recorded
-			if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+			if refusal := g.sealedElsewhere(sessionID, times); refusal != "" {
 				return nil, ofSession(badRequest{errors.New(refusal)})
 			}
-			if refused := g.admitTarget(sessionID, spec.scope, spec.target); refused != nil {
+			if refused := g.admitTarget(sessionID, spec.scope, spec.target, times); refused != nil {
 				return nil, ofSession(refused)
 			}
 			held = sessionID
@@ -2143,7 +2151,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if len(runSpec.httpResponseHeaders) > 0 {
 		runSpec.responseMetadata = &metadata
 	}
-	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin)
+	sourceStart := time.Now()
+	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin, times)
+	times.source, times.sourceRan = time.Since(sourceStart), true
 	if err != nil && (len(metadata) > 0 || runSpec.structuredHTTP) {
 		return nil, &httpMetadataError{error: err, headers: metadata, structured: runSpec.structuredHTTP}
 	}
@@ -2205,6 +2215,8 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// receipt is written (stampOwningAfter): a receipt the signer does not
 	// sign leaves nothing in the store (ADR-0050).
 	resultDigest := "sha256:" + digestOfBytes(payload)
+	// the receipt step's signature and transactions are timed (#769)
+	st = st.timedBy(times)
 	retainPayload := func() error {
 		if spec.notRetained {
 			return nil
@@ -2219,14 +2231,17 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil
 	}
 
+	chainAsked := time.Now()
 	unlockChain := g.receiptLocks.lock(sessionID)
+	times.sessionLockWait, times.sessionLocked = time.Since(chainAsked), true
 	chainHeld := true
 	defer func() {
 		if chainHeld {
 			unlockChain()
 		}
 	}()
-	g.mu.Lock()
+	g.lockFor(times)
+	times.receiptBegan = time.Now()
 	// unlocked by the return, or before encoding the response,
 	// after the chain and forwarding queue are updated
 	locked := true
@@ -2311,7 +2326,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	stored, signature, made, err := g.writeReceipt(st, sessionID, state, core, retainPayload, holds, func() {
 		if !locked {
-			g.mu.Lock()
+			g.lockFor(times)
 			locked = true
 		}
 	})
@@ -2344,6 +2359,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	locked = false
 	unlockChain()
 	chainHeld = false
+	times.receiptStep = time.Since(times.receiptBegan)
 
 	// The receipt in the response is the stored receipt, whole: the same
 	// members written under receipts/<session>/<index>.json, so the caller
@@ -2973,8 +2989,10 @@ func executableDigest(path string) (string, error) {
 // session another process left receipts in is refused there too, so a
 // read, like an action (sessionOpen), never continues the chain of a
 // session from before this start.
-func (g *gatewayService) sealedElsewhere(sessionID string) string {
-	g.mu.Lock()
+//
+// times, where not nil, is told the wait for the gateway's lock (#769).
+func (g *gatewayService) sealedElsewhere(sessionID string, times *acquisitionTimes) string {
+	g.lockFor(times)
 	_, held := g.sessions[sessionID]
 	g.mu.Unlock()
 	if held {
@@ -2995,11 +3013,13 @@ func (g *gatewayService) sealedElsewhere(sessionID string) string {
 // constructed or started; and, on a kind that keeps each scope's rows
 // apart, one whose receipts are of another scope.
 func (g *gatewayService) admit(sessionID, scope string) error {
-	return g.admitTarget(sessionID, scope, nil)
+	return g.admitTarget(sessionID, scope, nil, nil)
 }
 
-func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarget) error {
-	g.mu.Lock()
+// admitTarget is admit for a session of target; times, where not nil, is
+// told the wait for the gateway's lock (#769).
+func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarget, times *acquisitionTimes) error {
+	g.lockFor(times)
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
 	// nothing, whatever the request carries; nor does a draining one admit
@@ -3118,7 +3138,7 @@ func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string
 	// is said to be that, rather than "no such
 	// session" for either (open_sessions.go). The registry is read before
 	// the store, so a sealed session is never said to be left open.
-	if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+	if refusal := g.sealedElsewhere(sessionID, nil); refusal != "" {
 		return nil, badRequest{errors.New(refusal)}
 	}
 	// What the session holds for the receipt sink is delivered before the
@@ -4258,7 +4278,9 @@ func (g *gatewayService) routes() http.Handler {
 
 	// /posture is gateway posture's report for this gateway as it runs
 	// (posture.go), in canonical JSON so a desk can compare two answers
-	// byte for byte, its reasons naming no path, no account and no address;
+	// byte for byte (but for the timings member a caller of every source
+	// is shown, which moves with traffic), its reasons naming no path, no
+	// account and no address;
 	// it is read as /verify is, with a token where an issuer is configured.
 	// The seed and the sources are judged at each request; the descendants'
 	// probe is kept for the process once it reaches a verdict. The listener
@@ -4314,6 +4336,13 @@ func (g *gatewayService) routes() http.Handler {
 		// from descriptorRepinVersion, the repinned sources' snapshots
 		// in force and retiring (descriptor_repin.go)
 		in.configuration = append(in.configuration, g.repinPostureLines(in.reach == nil)...)
+		// The durations and gauges (#769) are of every scope's
+		// acquisitions together, so only a caller that reaches every
+		// source reads them: a caller's report does not change with what
+		// another scope does (ADR-0041).
+		if in.reach == nil {
+			in.timings = g.timingsPosture()
+		}
 		report := hostPosture(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(report.canonical())

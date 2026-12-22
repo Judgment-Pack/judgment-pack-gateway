@@ -256,7 +256,9 @@ func TestPostureEndpoint(t *testing.T) {
 		return resp.StatusCode, body
 	}
 	code, body := get("")
-	want := hostPosture(postureInput{configured: true, sources: service.sources, public: true}).canonical()
+	// every line as before, and the serving instance's timings beside
+	// them (#769), none observed yet
+	want := hostPosture(postureInput{configured: true, sources: service.sources, public: true, timings: service.timingsPosture()}).canonical()
 	if code != http.StatusOK || !bytes.Equal(body, want) {
 		t.Fatalf("/posture: %d\n got %s\nwant %s", code, body, want)
 	}
