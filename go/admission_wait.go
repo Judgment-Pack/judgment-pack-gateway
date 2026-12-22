@@ -23,6 +23,17 @@ package main
 // and its entry, and the seal's own writes, a label's record, a delegation's
 // count and every step after the source. A label's lookup before the
 // admission is not bounded either.
+//
+// The registry read is the engine's reading kept from one question to the
+// next (registryReading), which questions asked together share. A read
+// refused at this bound is never shared: every other question waiting with
+// it -- one that keeps the operation's deadline, such as /verify's and
+// /act's reached keys or the read after a minted label's record, above all
+// -- reads again with its own wait, so no request is refused at the bound
+// that did not ask with it. The other way is not bounded: a bounded request that
+// finds another's read of the registry in progress waits for that read to
+// end, up to the operation's deadline, before its own; the bound is that of
+// its own read's wait for a connection, not of the wait behind another's.
 
 import (
 	"errors"

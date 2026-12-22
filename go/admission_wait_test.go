@@ -51,13 +51,12 @@ func TestConnectionWaitSecondsAtLoad(t *testing.T) {
 	}
 }
 
-// On the PostgreSQL kind with a pool of one connection held by a paused
-// transaction, a call into a new session waits storage.connectionWaitSeconds
-// and is answered store_unavailable, its sentence its own, with nothing run
-// or written for it; the session is usable once the connection is free,
-// /posture counts the refusal, and a wait inside a receipt step longer than
-// the bound is not cut short.
-func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
+// boundedWaitGateway is a service on a migrated database whose pool has one
+// connection, of one source "screening" of no scope, in the
+// several-instances mode where several is set; hold holds the pool's
+// connection in a paused transaction until the release it answers.
+func boundedWaitGateway(t *testing.T, several bool) (g *gatewayService, kind *pgKind, hold func() (release func())) {
+	t.Helper()
 	db := newPgTestDB(t)
 	db.migrate(t)
 	kind, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
@@ -65,25 +64,23 @@ func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{several: several}, testSeed, "gateway:test")
+	if several {
+		// a renewal far past the test: the lease sends nothing while it runs
+		pgTakeForTest(t, kind, pgStartLeasePeriod, time.Hour)
+	}
 	if err := kind.registry().createLog(); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(envSourceHelper, "1")
-	g, err := newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{"screening": {argv: []string{os.Args[0]}, env: helperEnv}})
+	g, err = newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{"screening": {argv: []string{os.Args[0]}, env: helperEnv}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, given := g.timingsPosture().get("acquisitions"); !given {
-		t.Fatal("no acquisitions member")
+	if several != (g.claimer != nil) {
+		t.Fatalf("the service claims series: %v, in the several-instances mode: %v", g.claimer != nil, several)
 	}
-	acq, _ := g.timingsPosture().get("acquisitions")
-	if _, counted := acq.(*vObject).get("connectionWaitRefusals"); counted {
-		t.Fatal("the counter is given without the member")
-	}
-	const bound = time.Second
-	g.admissionWait = bound
-	hold := func() (release func()) {
+	hold = func() (release func()) {
 		holding, done, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() { held <- kind.transact(pgRead, func(pgTx) error { close(holding); <-done; return nil }) }()
 		<-holding
@@ -94,9 +91,29 @@ func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
 			}
 		}
 	}
+	return g, kind, hold
+}
+
+// On the PostgreSQL kind with a pool of one connection held by a paused
+// transaction, a call into a new session waits storage.connectionWaitSeconds
+// and is answered store_unavailable, its sentence its own, with nothing run
+// or written for it; the session is usable once the connection is free,
+// /posture counts the refusal, and a wait inside a receipt step longer than
+// the bound is not cut short.
+func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
+	g, kind, hold := boundedWaitGateway(t, false)
+	if _, given := g.timingsPosture().get("acquisitions"); !given {
+		t.Fatal("no acquisitions member")
+	}
+	acq, _ := g.timingsPosture().get("acquisitions")
+	if _, counted := acq.(*vObject).get("connectionWaitRefusals"); counted {
+		t.Fatal("the counter is given without the member")
+	}
+	const bound = time.Second
+	g.admissionWait = bound
 	release := hold()
 	asked := time.Now()
-	_, err = g.acquire("bounded-1", "screening", vString("x"), nil)
+	_, err := g.acquire("bounded-1", "screening", vString("x"), nil)
 	waited := time.Since(asked)
 	release()
 	if !isStoreUnavailable(err) || !strings.Contains(err.Error(), connectionWaitSentence) {
@@ -141,6 +158,40 @@ func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
 	var refusals int64
 	if err := json.Unmarshal(got.Acquisitions["connectionWaitRefusals"], &refusals); err != nil || refusals != 1 {
 		t.Fatalf("connectionWaitRefusals after the receipt step: %d %v", refusals, err)
+	}
+}
+
+// A registry read refused at storage.connectionWaitSeconds is never another
+// request's answer: a read that keeps the operation's deadline, waiting for
+// the registry's reading while the bounded one is refused, reads again
+// itself and is answered once the connection comes free, not refused.
+func TestABoundedRegistryReadsRefusalIsNotShared(t *testing.T) {
+	g, _, hold := boundedWaitGateway(t, false)
+	const bound = time.Second
+	g.admissionWait = bound
+	release := hold()
+	// both questions asked while the reading is held: the bounded one first
+	// in line for it, the other behind it, asked before its read begins
+	g.registryReading.mu.Lock()
+	bounded, full := make(chan error, 1), make(chan string, 1)
+	go func() { _, err := g.sealedElsewhereWaiting("shared-1", nil, true); bounded <- err }()
+	time.Sleep(200 * time.Millisecond)
+	go func() { full <- g.sealedElsewhere("shared-1", nil) }()
+	time.Sleep(200 * time.Millisecond)
+	g.registryReading.mu.Unlock()
+	if err := <-bounded; !isStoreUnavailable(err) || !strings.Contains(err.Error(), connectionWaitSentence) {
+		release()
+		t.Fatalf("the bounded read: %v", err)
+	}
+	select {
+	case refusal := <-full:
+		release()
+		t.Fatalf("the unbounded read answered while the connection was held: %q", refusal)
+	case <-time.After(bound + 500*time.Millisecond):
+	}
+	release()
+	if refusal := <-full; refusal != "" {
+		t.Fatalf("the unbounded read after the connection came free: %q", refusal)
 	}
 }
 
