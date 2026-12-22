@@ -202,11 +202,15 @@ func (l pgLabels) labelsOf(scope string) ([]labelEntry, error) {
 // identifier recorded that holds an entry, read one scope at a time in one
 // snapshot: the sessions the start at labelsVersion asks whether a label
 // names (unlabelledOpen).
+//
+// The statement asks of each series, by the entries' primary key, whether
+// one entry is there (pgSeriesHoldingEntries): its cost follows the scope's
+// series, and neither the size of gateway.entries nor that table's
+// statistics (#762).
 func (k *pgKind) seriesHoldingEntries() ([]string, error) {
 	var names []string
 	err := k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
-		rows, err := tx.exec(`SELECT s.name FROM gateway.series s WHERE s.scope = $1
-			AND EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name) ORDER BY s.name`, row)
+		rows, err := tx.exec(pgSeriesHoldingEntries, row)
 		names = append(names, pgNames(rows)...)
 		return err
 	})
@@ -215,6 +219,24 @@ func (k *pgKind) seriesHoldingEntries() ([]string, error) {
 	}
 	return names, nil
 }
+
+// pgSeriesHoldingEntries lists the series of the scope $1 that hold an entry.
+// The LATERAL subquery with its LIMIT is the form on purpose: the planner
+// cannot turn it into a join over all of gateway.entries, as it turned an
+// EXISTS into one where the table's statistics were older than the scope,
+// and so each series costs one probe of the primary key (series, name).
+const pgSeriesHoldingEntries = `SELECT s.name FROM gateway.series s
+	CROSS JOIN LATERAL (SELECT 1 FROM gateway.entries e WHERE e.series = s.name AND e.scope = s.scope LIMIT 1) held
+	WHERE s.scope = $1 ORDER BY s.name`
+
+// pgFirstEntries lists, of the scope $1, each series that holds an entry
+// and its entry lowest in byte order, in the series' order: one probe of the
+// entries' primary key for each series, in the form pgSeriesHoldingEntries
+// has and for its reason.
+const pgFirstEntries = `SELECT s.name, first.data FROM gateway.series s
+	CROSS JOIN LATERAL (SELECT e.data FROM gateway.entries e WHERE e.series = s.name AND e.scope = s.scope
+		ORDER BY e.name COLLATE "C" LIMIT 1) first
+	WHERE s.scope = $1 ORDER BY s.name`
 
 // pgLabelsFor is the labels of the database a configuration names, read
 // through the run-time login with no start lease, and what closes the kind:

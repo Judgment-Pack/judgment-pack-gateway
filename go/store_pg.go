@@ -992,8 +992,7 @@ func (x pgIndexed) listSeries() ([]string, error) {
 func (x pgIndexed) firstEntries() ([]seriesFirst, error) {
 	var firsts []seriesFirst
 	err := x.k.transact(pgRead, func(tx pgTx) error {
-		rows, err := tx.exec(`SELECT DISTINCT ON (e.series) e.series, e.data FROM gateway.entries e
-			WHERE e.scope = $1 ORDER BY e.series, e.name COLLATE "C"`, x.k.row)
+		rows, err := tx.exec(pgFirstEntries, x.k.row)
 		if err != nil {
 			return err
 		}
