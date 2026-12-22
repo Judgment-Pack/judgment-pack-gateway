@@ -1273,7 +1273,9 @@ available with this kind yet").
   `go/registry_reading_pg_test.go` counts 6 rows and 506 bytes read, in 11 statements, with 3 seals
   and with 3,003, where reading the registry whole read 3,008 rows and 865,082 bytes with 3,003 (8
   rows and 1,082 bytes with 3). The start's check of the walk, the seals the start compares the
-  store's sessions with, and the keys an action's citations are held to are read the same way. A seal
+  store's sessions with, and the keys an action's citations are held to are read the same way; the
+  start's first question so reads the registry whole once more, after the start's own read of its
+  key ("What a start reads"). A seal
   another instance appended is read at the next question: no question is answered from a read that
   began before it was asked, and questions asked at once share one that began after each. The answer
   is the walk of the whole registry's, refusals included: a record appended that the walk refuses
@@ -1783,8 +1785,9 @@ registry, about 390 bytes, and its `session-removal` record, about 590 bytes wit
 scope identifier (canonical lines, a 32-character session id, Ed25519): about 1 KB a session,
 about 1 GB a million sessions. Beside them, one operator journal entry for each run that removes
 something, and one `gateway.scope_identifiers` row for each identifier ever used. Nothing bounds
-these short of a store rotation ("Rotating the store"): rotate by size, or yearly. Every start and
-every run of `retain` reads them whole.
+these short of a store rotation ("Rotating the store"): rotate by size, or yearly. Every run of
+`retain` reads them whole; a start reads the registry whole, and the removal records too with
+`sealOpenAtStart` ("What a start reads").
 
 ## Session labels
 
@@ -1860,6 +1863,60 @@ a self-naming label of that form.
 - **Upgrading.** Stop every instance, back the database up, run `gateway store migrate` (schema
   version 14), raise `engineVersion` to `"58"`, and start. A v0.47.0 gateway refuses the migrated
   database.
+
+## What a start reads
+
+A start on this kind checks the store before it serves, in both modes, and it checks it at every
+start: no result of an earlier start is recorded and trusted. A recorded "verified" would be a row
+of the database the check is about, carried along by a restore, a failover that lost commits, or an
+owner's change in place, which are what the check is there to find; the start judges the store as
+it is now. Each of its store operations is bounded by `storage.operationSeconds` (1 to 600, 30
+without it), as every operation is: an operation past it fails the start.
+
+What the start reads and writes, and what each grows with (#762):
+
+| What | Grows with | Bounded by retention |
+|---|---|---|
+| The server, the roles, the migrations, the privileges and the catalog ("What the run-time login may do"); again where the start waited for the lease | nothing | -- |
+| The key history a rotation carried | nothing (one row) | -- |
+| The start lease, taken; where `limits.shared` is set, the live instances counted | the instances that ever held a lease | no (a row each) |
+| The registry, read and walked whole by the start's own check of its key | the registry: seals, rotations, hand-overs | **no** |
+| The registry again, whole, by the first question to the instance's kept reading ("Whether the registry seals it"); later questions at the start read only what was appended since | the registry | **no** |
+| The scope identifiers: one row recorded for each scope a source names; the whole list read by each read over every scope | the identifiers ever used | no (`gateway store remove-scope` alone) |
+| The first entry of each series, of no scope and of each scope a source names (the check that no session is under another key) | the sessions held | yes |
+| The admissions of no scope, only where a session's first receipt is under a key the registry's walk did not reach | the keys admitted | no |
+| Each scope's refusal journal: its key and one row | the scopes | -- |
+| From `engineVersion` 39 (labels): the series that hold an entry, in each scope, and every label of every scope | the sessions held, and those labelled | yes |
+| With `sealOpenAtStart`: the registry a third time, whole; the removal records, whole; every series and its holder; and, for each session left open, its receipts and their payloads' digests | the registry and the removed sessions; the sessions held; the open sessions and their receipts | **no** for the registry and the removal records; yes for the series; the open sessions are sealed by the start |
+| Without it, with seals forwarded: the registry a third time, whole, and the names of every record of no scope (the seals pending forwarding among them) | the registry; the admissions and the acknowledgment lines kept | **no** for the registry; partly for the names |
+
+The operator journal and the acknowledgment lines kept are not read at a start; `retain` reads
+them. No read of the start is of a session's receipts past its first, but `sealOpenAtStart`'s of a
+session left open, which it seals.
+
+The two reads over every series ask of each, by `gateway.entries`' primary key, for one entry:
+its first, or whether one is there. Each runs in a transaction that turns bitmap scans and sorts
+off for itself alone, so each series is one probe of the key that stops at its first row whether
+the table was never analysed, was analysed before a scope's sessions grew, or was analysed since:
+the planner's choice no longer follows the statistics. `go/start_size_pg_test.go` reads a start
+through a relay and the server's own counts of what it read, on a table never analysed: the
+statements (89 in its one-instance configuration, 88 in its several-instances one) and the rows
+sent back are the same at 10 and at 100 receipts a session, and the server reads two entries a series
+whatever the receipts.
+
+On one development machine (PostgreSQL 16.15, row security in force, the run-time role's view;
+synthetic data: 14,000 sessions holding 644,000 receipts of 1.9 KB, 161,000 pages, then a new
+scope of 1,800 sessions; each statement from empty database buffers), the reads over every series
+of the released forms read the whole table, 162,000 to 170,000 pages, with or without
+`ANALYZE gateway.entries`; one probe a series read about 7,800 pages a statement for the
+14,000-session scope and 609 for the new one.
+
+**When a start nears `operationSeconds`.** What grows with the sessions is bounded by retention:
+`gateway store retain` ("Retention by acknowledgment") removes the sessions acknowledged, and with
+them their series, entries and labels. The registry, the removal records and the scope identifiers
+are bounded by no retention; they go with the store, by a rotation ("Rotating the store"): rotate
+by size, or yearly. A longer `storage.operationSeconds` is a bridge to either, not a remedy: it
+lengthens every operation's bound, a request's among them.
 
 ## Sizing the pool
 
