@@ -95,6 +95,39 @@ func (g *gatewayService) admissionKeeper() scopeKeeper {
 	return g.keeper
 }
 
+// timedLog, timedClaimer, timedKeeper and timedLabels are the handle whose
+// transactions on the PostgreSQL kind add to t's reads before the source
+// (admissionTimedBy, #774): the handle itself on another kind or where t is
+// nil. Each is the handle in every other way, its bounded wait included.
+func timedLog(log appendLog, t *acquisitionTimes) appendLog {
+	if l, onKind := log.(pgLog); onKind && t != nil {
+		l.k = l.k.admissionTimedBy(t)
+		return l
+	}
+	return log
+}
+
+func timedClaimer(c seriesClaimer, t *acquisitionTimes) seriesClaimer {
+	if k, onKind := c.(*pgKind); onKind && t != nil {
+		return k.admissionTimedBy(t)
+	}
+	return c
+}
+
+func timedKeeper(keeper scopeKeeper, t *acquisitionTimes) scopeKeeper {
+	if k, onKind := keeper.(*pgKind); onKind && t != nil {
+		return k.admissionTimedBy(t)
+	}
+	return keeper
+}
+
+func timedLabels(labels labelKeeper, t *acquisitionTimes) labelKeeper {
+	if l, onKind := labels.(pgLabels); onKind && t != nil {
+		return pgLabels{l.k.admissionTimedBy(t)}
+	}
+	return labels
+}
+
 // poolCeilingLineVersion is the version from which the start writes the
 // pool's line (poolCeilingStartLine): a start of an earlier version writes
 // to stderr exactly what it wrote before (gateway #772).

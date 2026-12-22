@@ -613,7 +613,7 @@ func frontHopRefusalRoute(r *http.Request) (string, bool) {
 // the front's token first, as ever; below that version readyHandler passes
 // every request on.
 func (g *gatewayService) frontHandler(routes http.Handler) http.Handler {
-	return g.readyHandler(refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false)))))
+	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false))))))
 }
 
 // frontListenerSlots is how many requests mcp.signer.listen holds in its

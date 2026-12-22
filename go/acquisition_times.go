@@ -84,14 +84,48 @@ type acquisitionTimes struct {
 	sessionLocked   bool
 	// source is runAcquisitionSource's whole time, the token step's among
 	// it; tokenStep is the token step's part alone
-	source, tokenStep      time.Duration
-	sourceRan, tokenRan    bool
-	receiptBegan           time.Time
-	receiptStep            time.Duration
-	signing                atomic.Int64
-	signed                 atomic.Bool
-	connectionWait, inStmt atomic.Int64
-	transactions           atomic.Int64
+	source, tokenStep   time.Duration
+	sourceRan, tokenRan bool
+	receiptBegan        time.Time
+	receiptStep         time.Duration
+	signing             atomic.Int64
+	signed              atomic.Bool
+	// receiptTx are the receipt step's transactions, admissionTx the store
+	// reads before the source: the label's lookup, the registry read for a
+	// session this process does not hold, the session's first claim (#774)
+	receiptTx, admissionTx txTimes
+	// ended is when the acquisition ended, set as it is observed: the
+	// moment the line's total is of too (acquisition_log.go)
+	ended time.Time
+}
+
+// txTimes are one part's transactions of an acquisition on the PostgreSQL
+// kind: how many, their waits for a pooled connection, and their time in
+// statements and commit, added where the store's view runs them.
+type txTimes struct{ count, wait, ran atomic.Int64 }
+
+func (x *txTimes) add(wait, ran time.Duration) {
+	if x == nil {
+		return
+	}
+	x.count.Add(1)
+	x.wait.Add(int64(wait))
+	x.ran.Add(int64(ran))
+}
+
+// receiptTxs and admissionTxs are t's two parts, nil for a nil t.
+func (t *acquisitionTimes) receiptTxs() *txTimes {
+	if t == nil {
+		return nil
+	}
+	return &t.receiptTx
+}
+
+func (t *acquisitionTimes) admissionTxs() *txTimes {
+	if t == nil {
+		return nil
+	}
+	return &t.admissionTx
 }
 
 func newAcquisitionTimes() *acquisitionTimes {
@@ -101,12 +135,7 @@ func newAcquisitionTimes() *acquisitionTimes {
 // transaction adds one transaction of the receipt step: its wait for a
 // connection, and its time in statements and commit.
 func (t *acquisitionTimes) transaction(wait, ran time.Duration) {
-	if t == nil {
-		return
-	}
-	t.transactions.Add(1)
-	t.connectionWait.Add(int64(wait))
-	t.inStmt.Add(int64(ran))
+	t.receiptTxs().add(wait, ran)
 }
 
 // signedIn adds the signature's time (stampInto).
@@ -126,10 +155,85 @@ type acquisitionTimings struct {
 	total, serviceLockWait, sessionLockWait, source, tokenStep durationHistogram
 	signing, receiptStep, receiptConnectionWait, receiptStmts  durationHistogram
 	receiptTransactions                                        atomic.Int64
+	// the store reads before the source (#774), answered in /posture from
+	// acquisitionLogVersion (admissionTimings)
+	admissionConnectionWait, admissionStmts durationHistogram
+	admissionTransactions                   atomic.Int64
 	// lockWaiting is how many acquisitions wait for g.mu now, at the
 	// admission or the receipt step; lockLongest the longest such wait
 	lockWaiting atomic.Int64
 	lockLongest atomicMax
+}
+
+// timedPart is one duration of an acquisition, by /posture's name.
+type timedPart struct {
+	name string
+	d    time.Duration
+}
+
+// parts are the durations of the stages the acquisition reached, at now,
+// by /posture's names, in the acquisition line's order: a stage it did not
+// reach is not among them. The connection waits and statements of a part
+// are among them only where the part ran a transaction, so the filesystem
+// kind, which runs none, adds none.
+func (t *acquisitionTimes) parts(now time.Time) []timedPart {
+	p := []timedPart{{"total", now.Sub(t.start)}, {"serviceLockWait", t.serviceLockWait}}
+	if t.sessionLocked {
+		p = append(p, timedPart{"sessionLockWait", t.sessionLockWait})
+	}
+	if t.admissionTx.count.Load() > 0 {
+		p = append(p, timedPart{"admissionConnectionWait", time.Duration(t.admissionTx.wait.Load())},
+			timedPart{"admissionStatements", time.Duration(t.admissionTx.ran.Load())})
+	}
+	if t.sourceRan {
+		p = append(p, timedPart{"source", t.source})
+	}
+	if t.tokenRan {
+		p = append(p, timedPart{"tokenStep", t.tokenStep})
+	}
+	if t.signed.Load() {
+		p = append(p, timedPart{"signing", time.Duration(t.signing.Load())})
+	}
+	if !t.receiptBegan.IsZero() {
+		step := t.receiptStep
+		if step == 0 {
+			// it failed before both locks were let go
+			step = now.Sub(t.receiptBegan)
+		}
+		p = append(p, timedPart{"receiptStep", step})
+		if t.receiptTx.count.Load() > 0 {
+			p = append(p, timedPart{"receiptConnectionWait", time.Duration(t.receiptTx.wait.Load())},
+				timedPart{"receiptStatements", time.Duration(t.receiptTx.ran.Load())})
+		}
+	}
+	return p
+}
+
+// histogram is the histogram of a part's name.
+func (a *acquisitionTimings) histogram(name string) *durationHistogram {
+	switch name {
+	case "total":
+		return &a.total
+	case "serviceLockWait":
+		return &a.serviceLockWait
+	case "sessionLockWait":
+		return &a.sessionLockWait
+	case "admissionConnectionWait":
+		return &a.admissionConnectionWait
+	case "admissionStatements":
+		return &a.admissionStmts
+	case "source":
+		return &a.source
+	case "tokenStep":
+		return &a.tokenStep
+	case "signing":
+		return &a.signing
+	case "receiptStep":
+		return &a.receiptStep
+	case "receiptConnectionWait":
+		return &a.receiptConnectionWait
+	}
+	return &a.receiptStmts
 }
 
 // observe adds an acquisition once it has ended; one refused before its
@@ -138,32 +242,14 @@ func (a *acquisitionTimings) observe(t *acquisitionTimes) {
 	if !t.admitted {
 		return
 	}
-	now := time.Now()
-	a.total.observe(now.Sub(t.start))
-	a.serviceLockWait.observe(t.serviceLockWait)
-	if t.sessionLocked {
-		a.sessionLockWait.observe(t.sessionLockWait)
-	}
-	if t.sourceRan {
-		a.source.observe(t.source)
-	}
-	if t.tokenRan {
-		a.tokenStep.observe(t.tokenStep)
-	}
-	if t.signed.Load() {
-		a.signing.observe(time.Duration(t.signing.Load()))
+	t.ended = time.Now()
+	for _, p := range t.parts(t.ended) {
+		a.histogram(p.name).observe(p.d)
 	}
 	if !t.receiptBegan.IsZero() {
-		step := t.receiptStep
-		if step == 0 {
-			// it failed before both locks were let go
-			step = now.Sub(t.receiptBegan)
-		}
-		a.receiptStep.observe(step)
-		a.receiptConnectionWait.observe(time.Duration(t.connectionWait.Load()))
-		a.receiptStmts.observe(time.Duration(t.inStmt.Load()))
-		a.receiptTransactions.Add(t.transactions.Load())
+		a.receiptTransactions.Add(t.receiptTx.count.Load())
 	}
+	a.admissionTransactions.Add(t.admissionTx.count.Load())
 }
 
 // lockFor takes g.mu for an acquisition, adding the wait to its recorder
@@ -174,10 +260,13 @@ func (g *gatewayService) lockFor(t *acquisitionTimes) {
 		return
 	}
 	asked := time.Now()
-	g.timings.lockWaiting.Add(1)
-	g.mu.Lock()
+	func() {
+		// deferred, so no way out of the wait leaves the gauge above zero
+		g.timings.lockWaiting.Add(1)
+		defer g.timings.lockWaiting.Add(-1)
+		g.mu.Lock()
+	}()
 	waited := time.Since(asked)
-	g.timings.lockWaiting.Add(-1)
 	t.serviceLockWait += waited
 	g.timings.lockLongest.raise(waited.Microseconds())
 }
@@ -231,6 +320,12 @@ func (g *gatewayService) timingsPosture() *vObject {
 		acq.set(h.name, h.h.value())
 	}
 	acq.set("receiptTransactions", vInt(a.receiptTransactions.Load()))
+	if g.admissionTimings {
+		// the reads before the source, from acquisitionLogVersion (#774)
+		acq.set("admissionConnectionWait", a.admissionConnectionWait.value())
+		acq.set("admissionStatements", a.admissionStmts.value())
+		acq.set("admissionTransactions", vInt(a.admissionTransactions.Load()))
+	}
 	if k, onKind := g.kind.(*pgKind); onKind && g.admissionWait > 0 {
 		// given only with storage.connectionWaitSeconds (gateway #772)
 		acq.set("connectionWaitRefusals", vInt(k.pool.times.waitRefusals.Load()))

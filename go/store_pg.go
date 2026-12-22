@@ -294,9 +294,10 @@ type pgKind struct {
 	// and the questions across scopes would not read (#447); a view ofRow
 	// makes (a shared limit's rates, which no export reads) is not held
 	heldToRecord bool
-	// times, on a view timedBy makes, is the acquisition each of the
-	// view's transactions adds its durations to (#769); nil adds none
-	times *acquisitionTimes
+	// times, on a view timedBy or admissionTimedBy makes, is the part of an
+	// acquisition each of the view's transactions adds its durations to
+	// (#769, #774); nil adds none
+	times *txTimes
 	// connectionWait, on a view waitingAtMost makes, is the longest each
 	// of the view's transactions waits for a pooled connection before it
 	// fails with errConnectionWaitPassed (admission_wait.go); zero waits
@@ -309,7 +310,16 @@ type pgKind struct {
 // writes through it (store.timedBy). It is the view in every other way.
 func (k *pgKind) timedBy(t *acquisitionTimes) *pgKind {
 	view := *k
-	view.times = t
+	view.times = t.receiptTxs()
+	return &view
+}
+
+// admissionTimedBy is the view that adds them to t's reads before the
+// source instead: the label's lookup, the registry read, the session's
+// first claim (#774).
+func (k *pgKind) admissionTimedBy(t *acquisitionTimes) *pgKind {
+	view := *k
+	view.times = t.admissionTxs()
 	return &view
 }
 
@@ -442,25 +452,28 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
 	asked := time.Now()
 	deadline := asked.Add(k.operation)
-	k.pool.times.waiting.Add(1)
 	slotBy, passed := deadline, error(nil)
 	if k.connectionWait > 0 && asked.Add(k.connectionWait).Before(deadline) {
 		slotBy, passed = asked.Add(k.connectionWait), errConnectionWaitPassed
 	}
-	c, err := k.pool.acquireWithin(slotBy, deadline, passed)
-	k.pool.times.waiting.Add(-1)
+	c, err := func() (*pgConn, error) {
+		// deferred, so no way out of the wait leaves the gauge above zero
+		k.pool.times.waiting.Add(1)
+		defer k.pool.times.waiting.Add(-1)
+		return k.pool.acquireWithin(slotBy, deadline, passed)
+	}()
 	held := time.Now()
 	waited := held.Sub(asked)
 	k.pool.times.connectionWait.observe(waited)
 	k.pool.times.longest.raise(waited.Microseconds())
 	if err != nil {
-		k.times.transaction(waited, 0)
+		k.times.add(waited, 0)
 		return err
 	}
 	defer func() {
 		ran := time.Since(held)
 		k.pool.times.statements.observe(ran)
-		k.times.transaction(waited, ran)
+		k.times.add(waited, ran)
 		if c != nil {
 			k.pool.release(c)
 		}

@@ -546,6 +546,13 @@ type gatewayService struct {
 	// routes, after its answer (refusalLogVersion, ADR-0074); nil writes
 	// none, as before the version
 	refusalLog *refusalLogger
+	// acquisitionLog writes the line of each acquisition /acquire answers
+	// after its admission (acquisitionLogVersion; acquisition_log.go); nil,
+	// as without the member, writes none
+	acquisitionLog *refusalLogger
+	// admissionTimings answers the reads before the source in /posture's
+	// timings, from acquisitionLogVersion (#774)
+	admissionTimings bool
 	// frontReach is mcp.signer's reach, for /posture's front-reach line,
 	// and frontListener mcp.signer.listen as it is bound, which serveOn
 	// serves beside the main listener (frontUnitVersion, ADR-0075); both
@@ -1796,8 +1803,11 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // named is the session id the request's Gateway-Session header names, ""
 // for none (session_headers.go). sources is the set the request was admitted
 // under (admittedSources).
-func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
-	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved, serving)
+//
+// times is the acquisition's recorder where its line keeps it
+// (noteAcquisition), nil for one of its own.
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet, times *acquisitionTimes) (map[string]any, error) {
+	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved, serving, times)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1832,16 +1842,19 @@ func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope
 	if set != nil {
 		sources = set.sources
 	}
-	return g.acquireNamed(sources, sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved, set)
+	return g.acquireNamed(sources, sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved, set, nil)
 }
 
 // acquireNamed is acquireWithScope for a request whose Gateway-Session header
 // names named ("" for none), over the sources given: /acquire's are those of
-// the set its request was admitted under (admittedSources).
-func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
+// the set its request was admitted under (admittedSources). times is its
+// recorder, nil for a new one.
+func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet, times *acquisitionTimes) (map[string]any, error) {
 	// the acquisition's durations, added to the service's once it ends,
 	// after its reservation is released (#769)
-	times := newAcquisitionTimes()
+	if times == nil {
+		times = newAcquisitionTimes()
+	}
 	defer g.timings.observe(times)
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
@@ -2032,7 +2045,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	label, labelMinted := "", false
 	if g.labels != nil && reconciliation == nil {
 		label = sessionID
-		if sessionID, labelMinted, err = g.labelledSession(label, spec.scope); err != nil {
+		if sessionID, labelMinted, err = g.labelledSessionTimed(label, spec.scope, times); err != nil {
 			return nil, err
 		}
 	}
@@ -3105,7 +3118,7 @@ func (g *gatewayService) sealedElsewhereWaiting(sessionID string, times *acquisi
 	if bounded {
 		log = g.admissionLog()
 	}
-	sealed, err := g.registrySealsIn(log, sessionID)
+	sealed, err := g.registrySealsIn(timedLog(log, times), sessionID)
 	if waited := connectionWaitRefusal(err); waited != nil {
 		return "", waited
 	}
@@ -3157,7 +3170,7 @@ func (g *gatewayService) admitTargetWaiting(sessionID, scope string, target *sco
 		// Where instances serve the database beside one another, this
 		// instance records itself as the session's holder here, before the
 		// source runs, and one another live instance holds is refused 409.
-		if refused := g.leftInStoreWaiting(sessionID, scope, true, bounded); refused != nil {
+		if refused := g.leftInStoreWaiting(sessionID, scope, true, bounded, times); refused != nil {
 			return refused
 		}
 		if taken, held := g.sessions[sessionID]; held {
@@ -3463,7 +3476,9 @@ func (g *gatewayService) handler() http.Handler {
 	// (platform_reread.go); below it, as before
 	// from refusalLogVersion the line of a refused request is written
 	// after its answer, outside everything that may answer it (ADR-0074)
-	return g.readyHandler(refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes()))))
+	// with acquisitionLog an acquisition's line is written outside that
+	// too, once its answer is (acquisition_log.go)
+	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes())))))
 }
 
 // readyRoute is GET /ready (drainVersion, ADR-0084, decision 6): the
@@ -3936,7 +3951,7 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }, serving)
+		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }, serving, noteAcquisition(w))
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)
