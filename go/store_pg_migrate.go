@@ -478,10 +478,15 @@ var pgPrivileges = map[string][]string{
 	"limit_rates":       {"SELECT", "INSERT", "UPDATE"},
 	"entry_citations":   {"SELECT", "INSERT"},
 	"capture_pins":      {"SELECT", "INSERT"},
+	"action_entries":    {"SELECT", "INSERT"},
+	"action_records":    {"SELECT", "INSERT"},
+	"action_attempts":   {"SELECT", "INSERT"},
+	"action_key_index":  {"SELECT", "INSERT"},
+	"record_takes":      {"SELECT", "INSERT"},
 }
 
 // pgTables are the schema's tables, in the order the start reads them.
-var pgTables = []string{"blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
+var pgTables = []string{"action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
 
 // pgScopedTables are the tables whose rows carry a scope identifier: row
 // security is enabled and forced on each. The scope identifiers' rows
@@ -490,8 +495,11 @@ var pgTables = []string{"blobs", "capture_pins", "documents", "entries", "entry_
 // 6) are of the series' scope; a session label (schema version 9) is of its
 // namespace's; a shared request rate (schema version 11) is of the scope it
 // counts; a receipt's citations and a descriptor capture's pins (schema
-// version 13) are of the receipt's and the capture's.
-var pgScopedTables = []string{"blobs", "capture_pins", "documents", "entries", "entry_citations", "limit_rates", "removal_records", "scope_identifiers", "series", "series_holders", "session_labels"}
+// version 13) are of the receipt's and the capture's; the action journal's
+// entries, records, dispatch claims and first scopes (schema version 16)
+// are of their journal's; a single-use record's take carries no scope, as
+// the takes are the store's.
+var pgScopedTables = []string{"action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "limit_rates", "removal_records", "scope_identifiers", "series", "series_holders", "session_labels"}
 
 // pgTablePrivileges are the privileges a table has (pgPrivilegesHold); from
 // PostgreSQL 17 a table has MAINTAIN besides (pgTablePrivilegesOn).

@@ -154,10 +154,17 @@ func readKeyIndex(index *os.Root, first actionKeyFirstScope) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	invalid := errors.New("action-journal-invalid: the action key index record does not read; dispatch is forbidden")
 	if err != nil {
-		return false, invalid
+		return false, errors.New("action-journal-invalid: the action key index record does not read; dispatch is forbidden")
 	}
+	return keyIndexHolds(raw, first)
+}
+
+// keyIndexHolds reads a key's first-scope record as raw: whether it is
+// this request's, errActionKeyFirstScope where it is another's, and a
+// refusal where it does not read as a first scope of the key.
+func keyIndexHolds(raw []byte, first actionKeyFirstScope) (bool, error) {
+	invalid := errors.New("action-journal-invalid: the action key index record does not read; dispatch is forbidden")
 	v, err := parseJSON(raw)
 	if err != nil {
 		return false, invalid

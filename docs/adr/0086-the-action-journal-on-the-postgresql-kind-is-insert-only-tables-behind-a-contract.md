@@ -253,6 +253,16 @@ kind does. The contract's index methods are a journal's, and slice 3 writes the 
 | 5 | `gateway store remove-scope`, `gateway store rotate` and retention over the action rows; the growth documented | yes: scope removal |
 | 6 | Engine version `68` lifts the load's refusal and `/act`'s 501 for a write platform; `docs/postgresql-store.md` with the database's duty of option 7 | yes |
 
+Slice 3, as built: migration 0016 makes the five tables of "The tables" with their grants, row
+security and bounds (`go/store_pg/migrations/0016_action_journal.sql`), and `go/action_space_pg.go`
+implements the contract on them, each create-once operation an insert whose unique violation is told
+by the constraint the server names. The conformance suite runs it beside the filesystem kind on the
+PostgreSQL CI jobs. The kind's start still answers the refusing space, the load still refuses a
+write platform and `/act` still answers `501`: only tests construct the new space. Its
+`removeScope` is refused, the rows being the migration login's to remove (slice 5). A dispatch
+claim's row records the instance's row of the start lease and a time of the instance's own clock,
+for slice 4.
+
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,
 and slice 6 replaces the sentence that a write platform is refused on this kind

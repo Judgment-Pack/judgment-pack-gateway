@@ -31,8 +31,11 @@
 -- SELECT and INSERT: a write inserts them, and the migration login, acting
 -- as the owner, removes them with the receipts and the scope they are of;
 -- the foreign keys that hold what they name are checked as the owner, so
--- the role needs no privilege on the tables they name past its own. Nothing
--- is TRUNCATE, REFERENCES, TRIGGER or DDL.
+-- the role needs no privilege on the tables they name past its own. The
+-- action journal's tables (schema version 16) are SELECT and INSERT: an
+-- instance writes each entry, record, dispatch claim, first scope and take
+-- once and never changes or removes it; the migration login, acting as the
+-- owner, removes them. Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
 DECLARE
@@ -42,7 +45,7 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA gateway FROM %I', runtime);
     EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA gateway TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.schema_migrations TO %I', runtime);
-    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.scope_identifiers, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.scope_identifiers, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins, gateway.action_entries, gateway.action_records, gateway.action_attempts, gateway.action_key_index, gateway.record_takes TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON gateway.documents TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.start_lease TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.removal_records TO %I', runtime);

@@ -1157,6 +1157,38 @@ key signed, and establish nothing against the holder of such a key, who can sign
 a new record for each write. On the PostgreSQL kind a write platform is refused,
 so neither is in force there.
 
+From schema version 16 the PostgreSQL kind's database holds the action
+journal's tables ([ADR-0086](docs/adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md));
+this release writes no row of them. The run-time database login may read and
+insert action rows (reservations, answers, marks, dispatch claims, first scopes
+and takes) and may not update, delete or truncate any: it cannot remove a
+dispatch claim, cannot remove a take and so let a record be acted on again, and
+cannot rewrite an answer or a reservation. Row security keeps a transaction to
+its own scope's entries, records, claims and first scopes; a take is of no scope,
+and every transaction reads it: the record's identifier, the platform, the tool,
+the scope's name and the entry that took it.
+
+Whoever holds that login's password can insert rows the gateway did not. No
+action row is signed, so the gateway reads such a row as its own:
+
+- **Deny.** A take refuses a record no key acted on. A dispatch claim or a close
+  holds a key so that it never dispatches; inserted under another scope with a
+  key's namespace, the claim is one that key's own scope cannot see or remove.
+- **A second dispatch.** A not-dispatched record inserted for an attempt whose
+  dispatch is in flight or uncertain reads as that attempt released: the next
+  request under the same key claims the next attempt and sends again, where the
+  design reads the write back first. A single use does not stop it, since the
+  take is that key's own.
+- **A forged answer.** An answer inserted for a reservation that has none is
+  returned to that key's retries as the first result, and the true answer is
+  then refused as a second one.
+
+The same party with write access to the filesystem kind's journal directory can
+do each of these there. The run-time login's password is to be held as the
+store's directory is: by the gateway's instances alone. The
+migration login, acting as the owner, can change and remove every action row,
+and so do what the run-time login cannot.
+
 Recovery uses only the binding's declared live read tool, source identity,
 credentials, sandbox and descriptor approval. The receipt records what that
 target reports, not proof of its honesty or consistency. Neither an unknown

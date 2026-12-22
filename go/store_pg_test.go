@@ -934,7 +934,7 @@ func TestTheStartHoldsTheSchemaToTheDefinitionsItCarries(t *testing.T) {
 		{"a column printed otherwise", changed, "the column data of gateway.entries is not the one the store's migrations make, bytea NOT NULL"},
 		{"an index beside them", append(slices.Clone(pgDefinitions), pgDefinition{"entries", "index", "another", "CREATE INDEX another ON gateway.entries USING btree (name)"}), "gateway.entries holds the index another, which the store's migrations do not make"},
 		{"one read twice", append(slices.Clone(pgDefinitions), pgDefinitions[pkey]), "gateway.log_records holds the constraint log_records_pkey twice"},
-		{"none read", nil, "holds no column data"},
+		{"none read", nil, "gateway.action_attempts holds no column attempt"},
 	} {
 		err := pgDefinitionsHold(tc.held)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -1525,8 +1525,8 @@ func TestAPostgresLogRefusesARecordAnywhereButAtItsEnd(t *testing.T) {
 // them: without the tables a later version made, the record of the scope
 // identifiers (version 3), the removal records (version 5), the series'
 // holders (version 6), the mark of a store rotated away from (version 7),
-// the key history carried (version 8), the session labels (version 9) and
-// the journals (version 10). A
+// the key history carried (version 8), the session labels (version 9),
+// the journals (version 10) and the action journal (version 16). A
 // table
 // named in the grants that the test does not find there fails it, so a
 // grant moved elsewhere is noticed.
@@ -1545,6 +1545,7 @@ func pgGrantsOfVersion(t *testing.T, grants []byte, version int) []byte {
 		{10, ", gateway.journal_records"},
 		{11, "\n    EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.limit_rates TO %I', runtime);"},
 		{13, ", gateway.entry_citations, gateway.capture_pins"},
+		{16, ", gateway.action_entries, gateway.action_records, gateway.action_attempts, gateway.action_key_index, gateway.record_takes"},
 	} {
 		if version >= later.version {
 			continue

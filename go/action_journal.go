@@ -254,13 +254,20 @@ func reservationRecords(identity actionIdentity, scope *vObject) []actionRecord 
 
 // holdsIdentity holds a reservation that was there already to the request.
 func (c *actionClaim) holdsIdentity(identity actionIdentity, scope *vObject) error {
+	return reservationHolds(identity, scope, c.read)
+}
+
+// reservationHolds holds a reservation that was there already to the
+// request, reading its records by name and bound with read: every kind's
+// entry is held by this one reading (action_space.go).
+func reservationHolds(identity actionIdentity, scope *vObject, read func(name string, limit int) ([]byte, error)) error {
 	if scope != nil {
-		recorded, err := c.read("scope.json", actionScopeLimit)
+		recorded, err := read("scope.json", actionScopeLimit)
 		if err != nil || string(recorded) != string(canon(scope)) {
 			return errors.New("action-journal-invalid: the reservation does not record the request's delegated scope; dispatch is forbidden")
 		}
 	}
-	raw, err := c.read("intent.json", 1024)
+	raw, err := read("intent.json", 1024)
 	if err != nil {
 		return errors.New("action-journal-invalid: existing reservation has no readable intent; dispatch is forbidden")
 	}
@@ -532,8 +539,12 @@ func (c *actionClaim) attempt() (n int, begun bool, err error) {
 			return n, true, nil
 		}
 	}
-	return 0, false, errors.New("action-journal-exhausted: this key recorded too many attempts that were never dispatched; choose the request's next step with the operator")
+	return 0, false, errActionJournalExhausted
 }
+
+// errActionJournalExhausted is a key whose every attempt was answered not
+// dispatched.
+var errActionJournalExhausted = errors.New("action-journal-exhausted: this key recorded too many attempts that were never dispatched; choose the request's next step with the operator")
 
 // claimDispatch creates attempt n's dispatch marker exclusively and makes it
 // durable. Only a nil return permits starting the write program. A marker that
