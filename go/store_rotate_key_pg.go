@@ -299,6 +299,11 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 		rowScopes = append(rowScopes, string(r[0]))
 	}
 	var firsts []seriesFirst
+	// the first entries are read by the key, whatever the statistics, as a
+	// start reads them (pgProbeByKey)
+	if err := pgProbeByKey(tx); err != nil {
+		return failed(err)
+	}
 	for _, row := range rowScopes {
 		if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
 			return failed(err)

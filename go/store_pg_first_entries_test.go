@@ -76,4 +76,14 @@ func TestAPostgresStoreReadsEachSeriesFirstEntryInOneStatement(t *testing.T) {
 	if !bytes.Contains(got[2].data, []byte(`"index":10`)) {
 		t.Errorf("the first entry of s-c is not the lowest name in byte order: %s", got[2].data)
 	}
+	// the series holding an entry, of no scope and then of each scope, read
+	// in the transaction that probes by the key alone (pgProbeByKey): the
+	// same series, the empty one passed over
+	holding, err := kind.seriesHoldingEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(holding) != "[s-a s-b s-c s-other]" {
+		t.Errorf("the series holding an entry are %v, not [s-a s-b s-c s-other]", holding)
+	}
 }
