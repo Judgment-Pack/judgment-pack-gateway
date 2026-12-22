@@ -132,8 +132,19 @@ func TestEachAdmittedAcquisitionWritesOneLine(t *testing.T) {
 			t.Fatalf("%s: %d %s", body, got.code, got.body)
 		}
 	}
-	waitLines(t, out, strings.Count(out.String(), "\n"))
-	if m := strings.Count(out.String(), `"event":"acquisition"`); m != n {
+	// the acquisition lines are written in the order they were handed off:
+	// one more admitted acquisition's line is the next after the n, so
+	// neither refusal wrote one before it (the refusal line's stream is
+	// another, and no count of its lines says when this one is at rest)
+	if got := sendRefused(t, http.MethodPost, server.URL+"/acquire", `{"session":"MARKa9","source":"plain","arguments":"x"}`, nil); got.code != 200 {
+		t.Fatalf("the closing acquisition: %d %s", got.code, got.body)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for strings.Count(out.String(), `"event":"acquisition"`) <= n && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	after := acquisitionLinesOf(strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"))
+	if len(after) != n+1 || !strings.Contains(after[n], `"status":200,"source":"plain"`) {
 		t.Fatalf("a request refused before its admission wrote an acquisition line:\n%s", out.String())
 	}
 	if strings.Contains(out.String(), "MARK") {
