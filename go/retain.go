@@ -41,10 +41,15 @@ const retentionAckContext = "judgment-pack-gateway/retention-ack/1:"
 const (
 	retentionAckKind = "retention-ack"
 	// minRetentionWindowDays is the shortest window the configuration
-	// loads: time to find an acknowledgment that was wrong, and to restore
-	// from an export, before anything goes.
+	// loads below shortWindowVersion: time to find an acknowledgment that
+	// was wrong, and to restore from an export, before anything goes.
 	minRetentionWindowDays = 7
-	maxRetentionWindowDays = 36500
+	// minShortRetentionWindowDays is the shortest from shortWindowVersion
+	// (ADR-0048, amendment §2): a day absorbs a clock fault of hours and
+	// leaves one daily read-back of the acknowledging log between a seal
+	// and its removal. No window, 0, is refused at every version.
+	minShortRetentionWindowDays = 1
+	maxRetentionWindowDays      = 36500
 	// an acknowledgment file is read whole, and bounded: each line as a
 	// removal record is, and at most this many lines
 	maxRetentionAckLines = 10000
@@ -80,7 +85,7 @@ func (c *retentionConfig) keyFor(keyID string) (heldKey, bool) {
 }
 
 // parseRetentionConfig holds the member to its form: window, a whole number
-// of days from 7, and acknowledgedBy, a list of one to four distinct Ed25519
+// of days from 7 (from 1 at shortWindowVersion and later), and acknowledgedBy, a list of one to four distinct Ed25519
 // public keys, each 64 lowercase hexadecimal characters, so the acknowledging
 // log's old and new keys overlap while it rotates.
 func parseRetentionConfig(v value, version string) (*retentionConfig, error) {
@@ -93,8 +98,12 @@ func parseRetentionConfig(v value, version string) (*retentionConfig, error) {
 	}
 	windowV, _ := obj.get("window")
 	days, ok := windowV.(vInt)
-	if !ok || days < minRetentionWindowDays || days > maxRetentionWindowDays {
-		return nil, fmt.Errorf("engine configuration: retention.window is a whole number of days from %d to %d; a shorter window is refused", minRetentionWindowDays, maxRetentionWindowDays)
+	least := vInt(minRetentionWindowDays)
+	if versionAtLeast(version, shortWindowVersion) {
+		least = minShortRetentionWindowDays
+	}
+	if !ok || days < least || days > maxRetentionWindowDays {
+		return nil, fmt.Errorf("engine configuration: retention.window is a whole number of days from %d to %d; a shorter window is refused", least, maxRetentionWindowDays)
 	}
 	listed, _ := obj.get("acknowledgedBy")
 	keys, ok := listed.(vArray)

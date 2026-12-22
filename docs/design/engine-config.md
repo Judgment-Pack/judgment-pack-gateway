@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"67"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"68"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -3013,7 +3013,7 @@ Version 38 adds the optional `retention` member
 ```
 
 - `window` is a whole number of days, from 7 to 36500; a shorter window is refused at load.
-  30 is recommended.
+  30 is recommended. **From version 68** it may be as short as 1 day (below).
 - `acknowledgedBy` is a list of 1 to 4 distinct Ed25519 public keys, each 64 lowercase
   hexadecimal characters: the keys of the external audit log, or of the operator's shipper on
   its behalf, that acknowledges a session it holds. A single string is not read. A key listed
@@ -3041,6 +3041,19 @@ length, and a compressed point of another curve is 33 bytes too.
 With no `retention` member nothing is removed by age, as before; nothing runs on a timer, and
 a schedule is the operator's scheduler running the command. A file of version 37 or earlier
 with the member is refused by name: `retention is a version-38 member`.
+
+**A window of 1 day (engine version 68).** From version 68 `window` is a whole number of days
+from 1 to 36500 (docs/adr/0048-retention-by-acknowledgment-and-store-rotation.md, amendment of
+2026-12-22, §2). Below 68 the least stays 7 days, and a shorter window is refused with the
+sentence `engine configuration: retention.window is a whole number of days from 7 to 36500; a
+shorter window is refused`; at 68 and later the same sentence names 1. A window of 0, or less,
+is refused at every version: with none, a clock ahead removes at once what was acknowledged a
+moment before. A day absorbs a clock fault of hours and leaves one daily read-back of the
+acknowledging log between a seal and its removal. What it costs: past the window the store's
+copy of the receipts is gone, and they are where the acknowledging log keeps them, or nowhere.
+Recommended: 7 days or more where the acknowledgments come from a file a person assembles; 1 to
+3 days where the log signs its acknowledgments and is read back daily. Version 68 changes
+nothing else, and a file of version 67 or earlier loads as before.
 
 **An acknowledgment line.** The acknowledgment file holds one canonical JSON object per line
 (SPEC.md §1.1: members sorted, no whitespace), each ending in a line feed and under 4096
