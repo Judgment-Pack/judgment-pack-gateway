@@ -134,34 +134,31 @@ func TestAcquisitionTimesASlowSourceIsTheSources(t *testing.T) {
 	}
 }
 
-// A second acquisition waiting for the service's lock while the first holds
-// it across its receipt step (a kind other than the filesystem's) shows the
-// wait under serviceLockWait and in the lock's gauges.
+// An acquisition waiting for the service's lock while something else holds
+// it -- a seal's registry append, or a new session's admission reading the
+// store, which still hold it across their own I/O; here the test -- shows
+// the wait under serviceLockWait and in the lock's gauges. (A receipt step
+// no longer holds it across its durable part, ADR-0087.) Since that change
+// no receipt step contends for the service's lock long enough to be seen,
+// so the test holds the lock itself to exercise the gauge.
 func TestAcquisitionTimesAWaitForTheServicesLock(t *testing.T) {
 	g, _, _ := followsService(t)
 	const hold = 120 * time.Millisecond
-	var first atomic.Bool
-	paused, release := make(chan struct{}), make(chan struct{})
-	g.beforeStamp = func() {
-		if first.CompareAndSwap(false, true) {
-			close(paused)
-			<-release
-		}
-	}
 	acquire := func(id string) <-chan error {
 		done := make(chan error, 1)
 		go func() { _, err := g.acquire(id, "screening", vString("x"), nil); done <- err }()
 		return done
 	}
 	a := acquire("lock-a")
-	<-paused
+	waitUntil(t, "the first acquisition", func() bool { return readTimings(t, g).histogram(t, "total").Count == 1 })
+	g.mu.Lock()
 	b := acquire("lock-b")
 	waitUntil(t, "the second acquisition to wait for the lock", func() bool { return g.timings.lockWaiting.Load() == 1 })
 	if w := readTimings(t, g).ServiceLock.Waiting; w != 1 {
 		t.Fatalf("waiting now: %d", w)
 	}
 	time.Sleep(hold)
-	close(release)
+	g.mu.Unlock()
 	for _, done := range []<-chan error{a, b} {
 		if err := <-done; err != nil {
 			t.Fatal(err)

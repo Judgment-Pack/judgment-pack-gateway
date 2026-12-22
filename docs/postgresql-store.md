@@ -1871,9 +1871,27 @@ kind alone, since the start:
   wait and time in statements and commit, the gateway's own (the lease's renewal, the start's
   reads) among them.
 - `acquisitions.receiptConnectionWait` and `acquisitions.receiptStatements` are those of each
-  acquisition's receipt step, which holds the gateway's lock throughout on this kind; set beside
-  `acquisitions.serviceLockWait` they say how much of a wait for that lock is spent waiting for a
-  connection. The reads before the source are not in them.
+  acquisition's receipt step. The step holds its session's lock throughout and the gateway's lock
+  only to read the session's last receipt before and to record the new one after its
+  transactions (ADR-0087), so receipt steps of different sessions run at once, up to the pool:
+  under load a full pool shows here, not in `acquisitions.serviceLockWait`. The reads before the
+  source are not in them.
+
+What that changed, on one development machine (a local PostgreSQL 16 server on the same host, a
+seed signer, no sink, a small subprocess as the source, 25 acquisitions per session; synthetic
+numbers, one run each; `BenchmarkReceiptStepAcrossSessions` repeats it):
+
+| Pool | Sessions at once | Calls/s before / after | Lock wait mean before / after (ms) | Receipt step mean before / after (ms) |
+|---|---|---|---|---|
+| 4 | 4 | 76.8 / 69.0 | 1.2 / 0.09 | 7.2 / 9.5 |
+| 4 | 16 | 93.4 / 112.9 | 85.9 / 2.1 | 9.9 / 31.1 |
+| 16 | 4 | 62.5 / 69.1 | 2.9 / 0.07 | 9.1 / 9.3 |
+| 16 | 16 | 74.7 / 104.3 | 103.8 / 0.75 | 11.4 / 32.0 |
+
+Before, one receipt step ran at a time per instance, about 1 / (receipt step) receipts a second;
+after, the steps overlap and each takes longer as they share the pool and the database. The waits
+left for the gateway's lock are a new session's admission and a seal, which still hold it across
+their own reads and writes.
 
 A transaction that waits past the operation's bound (`storage.operationSeconds`) fails as before;
 its wait is counted. Nothing here reads the database's clock (below).

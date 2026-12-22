@@ -54,6 +54,14 @@ type sessionState struct {
 	// from there. Made atomic by Mkdir:
 	// two makers cannot both succeed.
 	created bool
+	// seriesMade is set by a receipt step whose stamp made the session's
+	// directory, from the moment it was made until the step takes the
+	// service's lock again to publish the receipt (writeReceipt), and
+	// cleared there, the write failed or not: in that window the step holds
+	// the session's lock and not the service's, created is not yet set, and
+	// the directory is this process's own (madeMidStamp). Atomic, since the
+	// step writes it without the service's lock.
+	seriesMade atomic.Bool
 	// scope is the scope identifier of the source that first admitted an
 	// acquisition into the session ("" for none). On every kind a session's
 	// receipts are of that one scope (ADR-0036): an acquisition of another,
@@ -97,6 +105,18 @@ type sessionState struct {
 	wentBack bool
 }
 
+// madeMidStamp is, under the gateway's lock, whether the session's
+// directory, there in the store although created is not set, was made by
+// this process's own receipt step still in its durable part: a call is in
+// flight, no receipt is published, and that step's stamp made the directory
+// (seriesMade). The session is then this process's own, as it is once the
+// step publishes its receipt and sets created; a directory this process
+// did not make -- one there before this start, or one another process put
+// there -- never sets seriesMade.
+func (state *sessionState) madeMidStamp() bool {
+	return state.inFlight > 0 && state.index == 0 && state.seriesMade.Load()
+}
+
 // wentBackRefusal is the refusal of a mint into, or a seal of, a session
 // this instance stopped at a receipt's write that did not follow the store
 // (sessionState.wentBack), under the gateway's lock; nil for any other.
@@ -127,6 +147,19 @@ func wentBackRefusal(sessionID string, state *sessionState) error {
 // not run and which the MCP front answers by sending the call again in a
 // new session.
 func (g *gatewayService) writeReceipt(st *store, sessionID string, state *sessionState, core *vObject, before func() error, holds receiptHolds, relock func()) (*vObject, string, bool, error) {
+	// the stamp that makes the session's directory says so at once, so an
+	// action admitted into the session before the receipt is published
+	// finds the directory this process's own (madeMidStamp); cleared as
+	// this returns, under the lock taken again (or on a panic): from there
+	// created says it, set by the caller where the stamp made the
+	// directory and the receipt was written
+	defer state.seriesMade.Store(false)
+	holds.seriesMade = func() {
+		state.seriesMade.Store(true)
+		if g.afterSeriesMade != nil {
+			g.afterSeriesMade()
+		}
+	}
 	stored, signature, made, err := st.stampOwningAfter(core, before, holds)
 	if relock != nil {
 		relock()
@@ -384,6 +417,8 @@ type gatewayService struct {
 	actionLocks actionKeyLocks
 	// A separate namespace for chain writers. Take before mu and only
 	// after admission. Neither admission nor sealing waits on this lock.
+	// A receipt step holds it throughout, and mu only to read the chain
+	// head and to publish the next (ADR-0087).
 	receiptLocks actionKeyLocks
 	httpWorkers  httpWorkerPool
 	// actionStep, when set, is told each named point of a keyed request (a test's
@@ -486,6 +521,13 @@ type gatewayService struct {
 	// have put the session on disk, which the stamp's own exclusive Mkdir
 	// must find rather than claim.
 	beforeStamp func()
+	// beforeActStamp, when a test sets it, runs where /act's receipt step
+	// has let go of the service's lock for its durable part (ADR-0087).
+	beforeActStamp func()
+	// afterSeriesMade, when a test sets it, runs where a receipt step's
+	// stamp has made the session's directory and not yet written the
+	// receipt, under the session's lock and not the service's (ADR-0087).
+	afterSeriesMade func()
 	// identity is who may call (serveOptions.identity); nil when no
 	// issuer is configured, and every receipt then carries caller null.
 	identity *identityConfig
@@ -2306,15 +2348,37 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		scope: spec.scope, scopeSalt: scopeSalt, notRetained: spec.notRetained, callRef: callRef,
 	})
 
-	// The reservation keeps state live and prevents a seal. Both read
-	// and action writers serialize on the session until the new index
-	// and previous signature are visible. Only local filesystem stamps
-	// with a seed signer and no sink can release mu during durable I/O.
-	_, local := st.signing.key().signer.(seedSigner)
-	if local && g.kind == nil && g.forwarder == nil && st.receiptKeys == nil {
-		locked = false
-		g.mu.Unlock()
-	}
+	// The receipt step's two holds of the service's lock (ADR-0087). Lock
+	// order: the session's receipt lock, then g.mu; the receipt-key ring's
+	// own mutex and the store's pool are taken only inside the durable
+	// part, under the session's lock alone, and never wait for g.mu (a
+	// renewal's key service, store and sink take none of them).
+	//
+	// The first hold, ending here, read the chain head (state.index,
+	// state.prev) and drew servedAt, the salts and the scope salt in the
+	// order above; the core is built. The durable part -- signing,
+	// retaining the payload, making the series, writing the receipt --
+	// runs under the session's lock alone, on every kind, signer and sink,
+	// short-lived receipt keys among them: the ring chooses and renews
+	// under its own mutex (receiptKeyRing.keyFor). What a stamp between
+	// the holds relies on, and what holds it:
+	//   - the index and previous signature: written only by a receipt step
+	//     of the session, under its session lock, which is held throughout;
+	//   - the session's entry and its in-flight count: the call's
+	//     reservation, taken at admission and released after the step,
+	//     under which a seal is refused, a hand-over skips the session, a
+	//     release keeps it, an action's admission leaves it, and a stop's
+	//     drain waits (admitTarget, release, sealFor, handoverEligible,
+	//     closeForStop);
+	//   - the sink's queue, created, stampFailed and wentBack: written in
+	//     the second hold (writeReceipt's relock below), in index order by
+	//     the session's lock, and nothing is queued for a receipt not
+	//     written;
+	//   - the configuration the build read and the store view st: read in
+	//     the first hold, and a removed scope's view is torn down only after
+	//     the requests admitted under it end (ADR-0064 §6).
+	locked = false
+	g.mu.Unlock()
 	if g.beforeStamp != nil {
 		g.beforeStamp()
 	}
@@ -2333,8 +2397,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if err != nil {
 		return nil, err
 	}
-	// Held for the sink in the hold that stamped it, so the session's
-	// receipts are held, and delivered, in the order of their indexes.
+	// Held for the sink in the hold that publishes it, under the session's
+	// lock taken before the chain head was read, so the session's receipts
+	// are held, and delivered, in the order of their indexes.
 	var forwarding *forwardQueue
 	minted := state.index
 	if g.forwarder != nil {

@@ -322,6 +322,17 @@ each again under the keys pinned then, so a line it writes removes nothing: a se
 it forged, or removed, is kept. A line it writes first for a seal not yet acknowledged holds that
 seal's delivery until a person removes it.
 
+## Amendment (2026-12-22): the hold that publishes the receipt (ADR-0087)
+
+ADR-0087 lets the gateway's lock go across a receipt step's durable part on every kind, signer
+and sink. Point 4's "in the same hold of the gateway's lock that stamped it" now reads: the
+receipt is held for the sink in the hold of the gateway's lock taken again after the receipt is
+written, the hold that publishes the session's next index and previous signature. The session's
+receipt lock is held from before the chain head is read until the receipt is held for the sink, so
+a session's receipts are still held, and delivered, in the order of their indexes. A receipt not
+written is not held. Point 5 is unchanged: no order holds across sessions, and two sessions'
+receipts may now be written in either order.
+
 ## More information
 
 - SPEC.md §6a, "Receipt forwarding"; `docs/design/engine-config.md`, "A receipt sink (engine
