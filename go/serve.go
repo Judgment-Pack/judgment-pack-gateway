@@ -3080,7 +3080,13 @@ func executableDigest(path string) (string, error) {
 //
 // times, where not nil, is told the wait for the gateway's lock (#769).
 func (g *gatewayService) sealedElsewhere(sessionID string, times *acquisitionTimes) string {
-	refusal, _ := g.sealedElsewhereWaiting(sessionID, times, false)
+	refusal, err := g.sealedElsewhereWaiting(sessionID, times, false)
+	if err != nil && refusal == "" {
+		// a read that failed is a refusal, never the absence of a seal,
+		// whatever the failure: this caller asks with no bounded wait, so
+		// none is expected here, and one that arrived is not dropped
+		return registryRefusal(err)
+	}
 	return refusal
 }
 
