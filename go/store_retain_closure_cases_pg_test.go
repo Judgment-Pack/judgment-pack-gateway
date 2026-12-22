@@ -110,7 +110,7 @@ func TestAPostgresStoreRetainLimitDefersAChainThroughEveryStep(t *testing.T) {
 	db, run := chainPg(t)
 	code, stdout, stderr := run("--limit", "4")
 	union := removedSessions(stdout)
-	if code != 0 || !sortedEqual(union, []string{"s-a", "s-u"}) || !strings.HasSuffix(lastLine(stderr), "limit=4 due=1 deferred=2 group=0") ||
+	if code != 0 || !sortedEqual(union, []string{"s-a", "s-u"}) || !strings.HasSuffix(lastSaid(stderr), "limit=4 due=1 deferred=2 group=0") ||
 		!strings.Contains(stderr, "store retain: 2 session(s) --limit 4 took are cited by a session past retention it left, directly or through another; they are left with it for a later run\n") {
 		t.Fatalf("the first run, --limit 4: %d %q %q", code, stdout, stderr)
 	}
@@ -118,7 +118,7 @@ func TestAPostgresStoreRetainLimitDefersAChainThroughEveryStep(t *testing.T) {
 		t.Fatalf("after the first run, scope-a holds %v", got)
 	}
 	code, stdout, stderr = run("--limit", "3")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"s-c1", "s-c2", "s-c3"}) || !strings.HasSuffix(lastLine(stderr), "limit=3 due=0 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"s-c1", "s-c2", "s-c3"}) || !strings.HasSuffix(lastSaid(stderr), "limit=3 due=0 deferred=0 group=0") {
 		t.Fatalf("a run of --limit 3 on the chain: %d %q %q", code, stdout, stderr)
 	}
 	union = append(union, removedSessions(stdout)...)
@@ -140,7 +140,7 @@ func TestAPostgresStoreRetainLimitNamesTheLeastLimitPastTheNext(t *testing.T) {
 	for _, limit := range []string{"1", "3"} {
 		code, stdout, stderr := run("--limit", limit)
 		due := map[string]string{"1": "4", "3": "2"}[limit]
-		if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastLine(stderr), "limit="+limit+" due="+due+" deferred="+limit+" group=4") ||
+		if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "limit="+limit+" due="+due+" deferred="+limit+" group=4") ||
 			!strings.Contains(stderr, "store retain: --limit "+limit+" is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit 4 takes the first group, or --limit 0 every session; nothing was removed\n") {
 			t.Fatalf("a run of --limit %s on the chain: %d %q %q", limit, code, stdout, stderr)
 		}
@@ -149,7 +149,7 @@ func TestAPostgresStoreRetainLimitNamesTheLeastLimitPastTheNext(t *testing.T) {
 		}
 	}
 	code, stdout, stderr := run("--limit", "4")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"s-d1", "s-d2", "s-d3", "s-d4"}) || !strings.HasSuffix(lastLine(stderr), "limit=4 due=1 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"s-d1", "s-d2", "s-d3", "s-d4"}) || !strings.HasSuffix(lastSaid(stderr), "limit=4 due=1 deferred=0 group=0") {
 		t.Fatalf("the run of the --limit named: %d %q %q", code, stdout, stderr)
 	}
 	if got := pgSeriesOf(t, db, "scope-a"); !slices.Equal(got, []string{"s-a"}) {
@@ -166,7 +166,7 @@ func TestAPostgresStoreRetainLimitDefersForACiterOfAnotherScope(t *testing.T) {
 	}
 	db, run := store()
 	code, stdout, stderr := run("--limit", "2")
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=1 deferred=1 group=0") {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=1 group=0") {
 		t.Fatalf("the first run, --limit 2: %d %q %q", code, stdout, stderr)
 	}
 	if got := pgSeriesOf(t, db, "scope-a"); !slices.Equal(got, []string{"s-x"}) {
@@ -182,7 +182,7 @@ func TestAPostgresStoreRetainLimitDefersForACiterOfAnotherScope(t *testing.T) {
 	code, stdout, stderr = run("--scope", "scope-a", "--limit", "2")
 	if code != retainExitRefused || stdout != "" || strings.Contains(stderr, "summary") ||
 		!strings.Contains(stderr, "store retain: a receipt of session s-y names session s-x, which the call would remove; its citation would no longer resolve\n") ||
-		lastLine(stderr) != "store retain: nothing was removed" {
+		lastSaid(stderr) != "store retain: nothing was removed" {
 		t.Fatalf("a citer kept by --scope: %d %q %q", code, stdout, stderr)
 	}
 	if db.fingerprint(t) != print {
@@ -197,11 +197,11 @@ func TestAPostgresStoreRetainLimitTakesACycleWholeOrDefersIt(t *testing.T) {
 	db, run := citingPg(t, [][2]string{{"s-a", "a"}, {"s-e1", "a"}, {"s-e2", "a"}, {"s-u", "a"}},
 		[]string{"s-a", "s-e1", "s-e2", "s-u"}, [2]string{"s-e1", "s-e2"}, [2]string{"s-e2", "s-e1"})
 	code, stdout, stderr := run("--limit", "2")
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=2 deferred=1 group=0") {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=2 deferred=1 group=0") {
 		t.Fatalf("the cut across the cycle: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = run("--limit", "2")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"s-e1", "s-e2"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=1 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"s-e1", "s-e2"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=0 group=0") {
 		t.Fatalf("the cut around the cycle: %d %q %q", code, stdout, stderr)
 	}
 	if got := pgSeriesOf(t, db, "scope-a"); !slices.Equal(got, []string{"s-u"}) {

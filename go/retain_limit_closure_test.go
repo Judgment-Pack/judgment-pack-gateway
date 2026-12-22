@@ -102,14 +102,14 @@ func TestRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) {
 	}
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "2")
 	if got := removedSessions(stdout); code != 0 || !slices.Equal(got, []string{"a1"}) ||
-		!strings.HasSuffix(lastLine(stderr), "limit=2 due=1 deferred=1 group=0") || !retainSummaryForm.MatchString(lastLine(stderr)) ||
+		!strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=1 group=0") || !retainSummaryForm.MatchString(lastSaid(stderr)) ||
 		!strings.Contains(stderr, "retain: 1 session(s) --limit 2 took are cited by a session past retention it left, directly or through another; they are left with it for a later run\n") {
 		t.Fatalf("the first run, --limit 2: %d %q %q", code, stdout, stderr)
 	}
 	union := removedSessions(stdout)
 
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "1")
-	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastLine(stderr), "removed=0 receipts=0 payloads=0 kept=2 unacknowledged=2 window=0 scope=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
+	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=2 unacknowledged=2 window=0 scope=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
 		!strings.Contains(stderr, "retain: --limit 1 is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit 2 takes the first group, or --limit 0 every session; nothing was removed\n") {
 		t.Fatalf("a run of --limit 1 on the pair: %d %q %q", code, stdout, stderr)
 	}
@@ -120,7 +120,7 @@ func TestRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) {
 	}
 
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "0")
-	if code != 0 || !strings.HasSuffix(lastLine(stderr), "limit=0 due=0 deferred=0 group=0") {
+	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=0 due=0 deferred=0 group=0") {
 		t.Fatalf("--limit 0 on the pair: %d %q %q", code, stdout, stderr)
 	}
 	union = append(union, removedSessions(stdout)...)
@@ -128,13 +128,13 @@ func TestRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) {
 	_, wholeConfig, wholeAcks, wholeNow := closureStore(t)
 	code, stdout, stderr = runRetain(wholeConfig, wholeAcks, wholeNow)
 	unlimited := removedSessions(stdout)
-	if code != 0 || !strings.HasSuffix(lastLine(stderr), "limit=1000 due=0 deferred=0 group=0") {
+	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=1000 due=0 deferred=0 group=0") {
 		t.Fatalf("a run with no --limit: %d %q %q", code, stdout, stderr)
 	}
 	_, zeroConfig, zeroAcks, zeroNow := closureStore(t)
 	code, stdout, stderr = runRetain(zeroConfig, zeroAcks, zeroNow, "--limit", "0")
 	zero := removedSessions(stdout)
-	if code != 0 || !strings.HasSuffix(lastLine(stderr), "limit=0 due=0 deferred=0 group=0") {
+	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=0 due=0 deferred=0 group=0") {
 		t.Fatalf("a first run of --limit 0: %d %q %q", code, stdout, stderr)
 	}
 	for _, removed := range [][]string{union, unlimited, zero} {
@@ -158,7 +158,7 @@ func TestRetainLimitRefusesACitationFromASessionNotDue(t *testing.T) {
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "2")
 	if code != retainExitRefused || stdout != "" || strings.Contains(stderr, "summary") ||
 		!strings.Contains(stderr, "retain: receipt c/1 cites receipt a2/0, of session a2, which the call would remove; its citation would no longer resolve\n") ||
-		lastLine(strings.TrimSuffix(stderr, retainUnlockedLine())) != "retain: nothing was removed" {
+		lastSaid(strings.TrimSuffix(stderr, retainUnlockedLine())) != "retain: nothing was removed" {
 		t.Fatalf("a citer not due: %d %q %q", code, stdout, stderr)
 	}
 	requireRetainUnchanged(t, g, tree, registry)

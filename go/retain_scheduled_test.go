@@ -19,7 +19,7 @@ import (
 var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ operator=\d+ limit=\d+ due=\d+ deferred=\d+ group=\d+$`)
 
 // lastLine is the last line of what a command said.
-func lastLine(said string) string {
+func lastSaid(said string) string {
 	lines := strings.Split(strings.TrimSuffix(said, "\n"), "\n")
 	return lines[len(lines)-1]
 }
@@ -43,7 +43,7 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 	}
 	other := writeAcks(t, retentionAckLine(retentionAckKey, "a1", strings.Repeat("cd", 64), a1.finalCount, stampOf(sealTime(t, a1))))
 	code, stdout, stderr := runRetain(config, other, now)
-	if code != retainExitRefused || stdout != "" || lastLine(stderr) != "retain: nothing was removed" || strings.Contains(stderr, "summary") {
+	if code != retainExitRefused || stdout != "" || lastSaid(stderr) != "retain: nothing was removed" || strings.Contains(stderr, "summary") {
 		t.Fatalf("a refusal: %d %q %q", code, stdout, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(g.storeRoot, removalsFile)); !errors.Is(err, os.ErrNotExist) {
@@ -57,11 +57,11 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 	}
 	// p1, of no scope, is named by no acknowledgment
 	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0", removed[1], removed[2])
-	if last := lastLine(stderr); last != want || !retainSummaryForm.MatchString(last) || removed[1] != "4" {
+	if last := lastSaid(stderr); last != want || !retainSummaryForm.MatchString(last) || removed[1] != "4" {
 		t.Fatalf("the summary: %q, want %q", last, want)
 	}
 	code, stdout, stderr = runRetain(config, acks, now)
-	if code != 0 || stdout != "" || lastLine(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
+	if code != 0 || stdout != "" || lastSaid(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
 		t.Fatalf("a run with nothing left to remove: %d %q %q", code, stdout, stderr)
 	}
 }

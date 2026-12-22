@@ -763,6 +763,14 @@ func (w *registryWalk) loadInterruptionSeal(obj *vObject) {
 // statement that names no key it can read gives own, and the walk from it
 // then finds what it finds.
 func registryFirstKey(data []byte, own heldKey) heldKey {
+	key, _ := registryFirstKeyOf(data, own)
+	return key
+}
+
+// registryFirstKeyOf is registryFirstKey, and whether data holds a
+// key-continuation statement, the first of which decides it: where it holds
+// none, the bytes that follow data decide it (registryReading).
+func registryFirstKeyOf(data []byte, own heldKey) (heldKey, bool) {
 	for _, line := range strings.Split(string(data), "\n") {
 		kind, obj := rotationKindOf(line)
 		if kind != rotationKindReverse {
@@ -772,12 +780,12 @@ func registryFirstKey(data []byte, own heldKey) heldKey {
 		previous, _ := memberString(obj, "previous")
 		if alg, ok := recordAlg(obj, "previousAlg"); ok {
 			if key, err := hex.DecodeString(previous); err == nil && 2*len(key) == publicKeyHexLen(alg) {
-				return heldKey{alg: alg, key: key}
+				return heldKey{alg: alg, key: key}, true
 			}
 		}
-		return own
+		return own, true
 	}
-	return own
+	return own, false
 }
 
 // rotationWalkError is the gateway's own reading of its registry refused: a

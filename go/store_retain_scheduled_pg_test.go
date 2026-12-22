@@ -39,11 +39,11 @@ func TestAPostgresTwoRetainsAtOnceTheSecondExitsHeld(t *testing.T) {
 	})
 	code, stdout, stderr := retain()
 	if second == nil || second.code != retainExitHeld || second.stdout != "" || second.took > 10*time.Second ||
-		lastLine(second.stderr) != "store retain: "+errRetainLockHeld.Error()+"; nothing was removed" || strings.Contains(second.stderr, "summary") {
+		lastSaid(second.stderr) != "store retain: "+errRetainLockHeld.Error()+"; nothing was removed" || strings.Contains(second.stderr, "summary") {
 		t.Fatalf("the second retain: %+v", second)
 	}
 	if code != 0 || strings.Count(stdout, `"kind":"session-removal"`) != 1 ||
-		lastLine(stderr) != "store retain: summary removed=1 receipts=1 payloads=1 kept=0 unacknowledged=0 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
+		lastSaid(stderr) != "store retain: summary removed=1 receipts=1 payloads=1 kept=0 unacknowledged=0 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
 		t.Fatalf("the first retain: %d %q %q", code, stdout, stderr)
 	}
 	if lines := strings.Count(pgRowsFile(t, f.db, "removal_records"), "\n"); lines != 1 {
@@ -93,7 +93,7 @@ func TestAPostgresStoreRetainLimitStopsAndResumes(t *testing.T) {
 	for i, want := range []struct{ session, tail string }{{"s-c", "limit=1 due=2 deferred=0 group=0"}, {"s-a", "limit=1 due=1 deferred=0 group=0"}, {"s-b", "limit=1 due=0 deferred=0 group=0"}, {"", "limit=1 due=0 deferred=0 group=0"}} {
 		code, stdout, stderr := run()
 		got := removedSessions(stdout)
-		if code != 0 || !retainSummaryForm.MatchString(lastLine(stderr)) || !strings.HasSuffix(lastLine(stderr), want.tail) ||
+		if code != 0 || !retainSummaryForm.MatchString(lastSaid(stderr)) || !strings.HasSuffix(lastSaid(stderr), want.tail) ||
 			(want.session == "" && len(got) != 0) || (want.session != "" && !slices.Equal(got, []string{want.session})) {
 			t.Fatalf("run %d with --limit 1: %d %q %q", i+1, code, stdout, stderr)
 		}

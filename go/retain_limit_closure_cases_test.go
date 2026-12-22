@@ -154,7 +154,7 @@ func TestRetainLimitDefersAChainThroughEveryStep(t *testing.T) {
 	g, config, acks, now := chainStore(t)
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "4")
 	union := removedSessions(stdout)
-	if code != 0 || !sortedEqual(union, []string{"a1", "u2"}) || !strings.HasSuffix(lastLine(stderr), "limit=4 due=1 deferred=2 group=0") ||
+	if code != 0 || !sortedEqual(union, []string{"a1", "u2"}) || !strings.HasSuffix(lastSaid(stderr), "limit=4 due=1 deferred=2 group=0") ||
 		!strings.Contains(stderr, "retain: 2 session(s) --limit 4 took are cited by a session past retention it left, directly or through another; they are left with it for a later run\n") {
 		t.Fatalf("the first run, --limit 4: %d %q %q", code, stdout, stderr)
 	}
@@ -164,7 +164,7 @@ func TestRetainLimitDefersAChainThroughEveryStep(t *testing.T) {
 		}
 	}
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "3")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"c1", "c2", "c3"}) || !strings.HasSuffix(lastLine(stderr), "limit=3 due=0 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"c1", "c2", "c3"}) || !strings.HasSuffix(lastSaid(stderr), "limit=3 due=0 deferred=0 group=0") {
 		t.Fatalf("a run of --limit 3 on the chain: %d %q %q", code, stdout, stderr)
 	}
 	union = append(union, removedSessions(stdout)...)
@@ -174,7 +174,7 @@ func TestRetainLimitDefersAChainThroughEveryStep(t *testing.T) {
 		t.Fatalf("the first run, --limit 4, again: %d %q %q", code, stdout, stderr)
 	}
 	if code, stdout, stderr = runRetain(zeroConfig, zeroAcks, zeroNow, "--limit", "0"); code != 0 || !sortedEqual(removedSessions(stdout), []string{"c1", "c2", "c3"}) ||
-		!strings.HasSuffix(lastLine(stderr), "limit=0 due=0 deferred=0 group=0") {
+		!strings.HasSuffix(lastSaid(stderr), "limit=0 due=0 deferred=0 group=0") {
 		t.Fatalf("--limit 0 on the chain: %d %q %q", code, stdout, stderr)
 	}
 
@@ -196,14 +196,14 @@ func TestRetainLimitNamesTheLeastLimitPastTheNext(t *testing.T) {
 	for _, limit := range []string{"1", "3"} {
 		code, stdout, stderr := runRetain(config, acks, now, "--limit", limit)
 		due := map[string]string{"1": "4", "3": "2"}[limit]
-		if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastLine(stderr), "limit="+limit+" due="+due+" deferred="+limit+" group=4") ||
+		if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "limit="+limit+" due="+due+" deferred="+limit+" group=4") ||
 			!strings.Contains(stderr, "retain: --limit "+limit+" is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit 4 takes the first group, or --limit 0 every session; nothing was removed\n") {
 			t.Fatalf("a run of --limit %s on the chain: %d %q %q", limit, code, stdout, stderr)
 		}
 		requireRetainUnchanged(t, g, tree, registry)
 	}
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "4")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"d1", "d2", "d3", "d4"}) || !strings.HasSuffix(lastLine(stderr), "limit=4 due=1 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"d1", "d2", "d3", "d4"}) || !strings.HasSuffix(lastSaid(stderr), "limit=4 due=1 deferred=0 group=0") {
 		t.Fatalf("the run of the --limit named: %d %q %q", code, stdout, stderr)
 	}
 	if hold := fsRetentionHoldOf(t, g, "a1"); !hold.held {
@@ -220,11 +220,11 @@ func TestRetainLimitDefersASessionAReconciliationCites(t *testing.T) {
 		t.Fatalf("the planted read-back leaves r2 %+v", hold)
 	}
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "2")
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"a1"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=1 deferred=1 group=0") {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"a1"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=1 group=0") {
 		t.Fatalf("the first run, --limit 2: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "0")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"r1", "r2"}) || !strings.HasSuffix(lastLine(stderr), "limit=0 due=0 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"r1", "r2"}) || !strings.HasSuffix(lastSaid(stderr), "limit=0 due=0 deferred=0 group=0") {
 		t.Fatalf("--limit 0 on the pair: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -242,7 +242,7 @@ func TestRetainLimitDefersForACiterOfAnotherScope(t *testing.T) {
 		t.Fatalf("the planted citation leaves y1 %+v", hold)
 	}
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "2")
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"a1"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=1 deferred=1 group=0") {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"a1"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=1 group=0") {
 		t.Fatalf("the first run, --limit 2: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "0")
@@ -255,7 +255,7 @@ func TestRetainLimitDefersForACiterOfAnotherScope(t *testing.T) {
 	code, stdout, stderr = runRetain(config, acks, now, "--scope", testScope, "--limit", "2")
 	if code != retainExitRefused || stdout != "" || strings.Contains(stderr, "summary") ||
 		!strings.Contains(stderr, "retain: receipt y1/1 cites receipt x1/0, of session x1, which the call would remove; its citation would no longer resolve\n") ||
-		lastLine(strings.TrimSuffix(stderr, retainUnlockedLine())) != "retain: nothing was removed" {
+		lastSaid(strings.TrimSuffix(stderr, retainUnlockedLine())) != "retain: nothing was removed" {
 		t.Fatalf("a citer kept by --scope: %d %q %q", code, stdout, stderr)
 	}
 	requireRetainUnchanged(t, g, tree, registry)
@@ -268,11 +268,11 @@ func TestRetainLimitTakesACycleWholeOrDefersIt(t *testing.T) {
 	g, config, acks, now := citingStore(t, [][2]string{{"e1", "a"}, {"e2", "a"}, {"u2", "a"}},
 		[]string{"a1", "e1", "e2", "u2"}, [3]string{"e1", "e2", "cites"}, [3]string{"e2", "e1", "cites"})
 	code, stdout, stderr := runRetain(config, acks, now, "--limit", "2")
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"a1"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=2 deferred=1 group=0") {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"a1"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=2 deferred=1 group=0") {
 		t.Fatalf("the cut across the cycle: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "2")
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"e1", "e2"}) || !strings.HasSuffix(lastLine(stderr), "limit=2 due=1 deferred=0 group=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"e1", "e2"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=0 group=0") {
 		t.Fatalf("the cut around the cycle: %d %q %q", code, stdout, stderr)
 	}
 	if hold := fsRetentionHoldOf(t, g, "u2"); !hold.held {

@@ -25,14 +25,14 @@ func TestRetainExitsHeldWhileTheRegistryIsHeld(t *testing.T) {
 	began := time.Now()
 	code, stdout, stderr := runRetain(config, acks, now)
 	if code != retainExitHeld || stdout != "" || time.Since(began) > 10*time.Second ||
-		!strings.HasPrefix(lastLine(stderr), "retain: "+errRegistryHeld.Error()) || !strings.HasSuffix(stderr, "; stop the gateway, then retain\n") || strings.Contains(stderr, "summary") {
+		!strings.HasPrefix(lastSaid(stderr), "retain: "+errRegistryHeld.Error()) || !strings.HasSuffix(stderr, "; stop the gateway, then retain\n") || strings.Contains(stderr, "summary") {
 		t.Fatalf("beside a holder of the registry: %d %q %q", code, stdout, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(g.storeRoot, "receipts", "a1")); err != nil {
 		t.Fatalf("a1 after the run beside the holder: %v", err)
 	}
 	held.Close()
-	if code, stdout, stderr = runRetain(config, acks, now); code != 0 || strings.Count(stdout, `"kind":"session-removal"`) != 1 || !retainSummaryForm.MatchString(lastLine(stderr)) {
+	if code, stdout, stderr = runRetain(config, acks, now); code != 0 || strings.Count(stdout, `"kind":"session-removal"`) != 1 || !retainSummaryForm.MatchString(lastSaid(stderr)) {
 		t.Fatalf("once the lock is let go: %d %q %q", code, stdout, stderr)
 	}
 }
