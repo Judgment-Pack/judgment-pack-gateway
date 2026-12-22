@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,7 +120,9 @@ func TestAcquisitionTimesASlowSourceIsTheSources(t *testing.T) {
 	if source.Count != 1 || source.MaxMicros < hold.Microseconds() {
 		t.Fatalf("source: %+v", source)
 	}
-	if step.Count != 1 || source.SumMicros+step.SumMicros > total.SumMicros || wait.SumMicros != 0 || signing.Count != 1 {
+	// the filesystem kind runs no transaction, so its receipt step adds
+	// nothing to the PostgreSQL kind's connection wait (#774)
+	if step.Count != 1 || source.SumMicros+step.SumMicros > total.SumMicros || wait.Count != 0 || got.histogram(t, "receiptStatements").Count != 0 || signing.Count != 1 {
 		t.Fatalf("the source's time counted elsewhere: step %+v wait %+v signing %+v", step, wait, signing)
 	}
 	if total.Count != 1 || total.MaxMicros < source.MaxMicros {
@@ -263,5 +267,69 @@ func TestAcquisitionTimesAPooledConnectionWait(t *testing.T) {
 	if p == nil || p.Waiting != 0 || p.InUse != 0 || p.LongestWaitMicros < hold.Microseconds() ||
 		p.Transactions["connectionWait"].MaxMicros < hold.Microseconds() || p.Transactions["statements"].Count == 0 {
 		t.Fatalf("pool after: %+v", p)
+	}
+}
+
+// The gate holds for every caller but one of every source: a caller of the
+// sources of no scope identifier alone reads no timings, and nor does a
+// delegated request, which never reaches every source, even under the
+// installation's subject; under "unchecked" every caller reads them, with
+// a claim or without.
+func TestAcquisitionTimesGateEachKindOfCaller(t *testing.T) {
+	callers := callerScopes{entries: map[string]callerEntry{
+		"unscoped":     unscopedEntry,
+		"installation": {installation: true},
+	}}
+	service, server, issuer := callerScopesService(t, callers)
+	if _, raw := postRawWith(t, server, "/posture", ``, tokenFor(t, issuer, "unscoped", nil)); strings.Contains(string(raw), "timings") || !strings.Contains(string(raw), "protections") {
+		t.Fatalf("an unscoped-only caller: %s", raw)
+	}
+	for _, sender := range []*delegatedSender{{kind: "actor"}, {kind: "subject"}, {kind: "host", scopeID: callerScopeA}} {
+		who := &caller{issuer: service.identity.issuer, subject: "installation", delegated: sender}
+		if reach := service.reachOf(who); reach.every {
+			t.Fatalf("a delegated %s request reaches every source: %+v", sender.kind, reach)
+		}
+	}
+	_, unchecked, other := callerScopesService(t, callerScopes{unchecked: true})
+	for _, claim := range []any{nil, []any{callerScopeA}} {
+		if _, raw := postRawWith(t, unchecked, "/posture", ``, tokenFor(t, other, subjectA, claim)); !strings.Contains(string(raw), `"timings":`) {
+			t.Fatalf("unchecked, claim %v: %s", claim, raw)
+		}
+	}
+}
+
+// The pool's waiting gauge is back at zero after a wait that passed its
+// bound and after a transaction asked of a closed pool.
+func TestThePoolsWaitingGaugeAfterATimeoutAndAClosedPool(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kind, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	closeKind := func() { once.Do(kind.close) }
+	t.Cleanup(closeKind)
+	holding, release, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		held <- kind.transact(pgRead, func(pgTx) error { close(holding); <-release; return nil })
+	}()
+	<-holding
+	if err := kind.waitingAtMost(50*time.Millisecond).transact(pgRead, func(pgTx) error { return nil }); !errors.Is(err, errConnectionWaitPassed) {
+		t.Fatalf("a wait past its bound: %v", err)
+	}
+	if w := kind.pool.times.waiting.Load(); w != 0 {
+		t.Fatalf("waiting after the bound passed: %d", w)
+	}
+	close(release)
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	closeKind()
+	if err := kind.transact(pgRead, func(pgTx) error { return nil }); err == nil {
+		t.Fatal("a closed pool handed out a connection")
+	}
+	if w := kind.pool.times.waiting.Load(); w != 0 {
+		t.Fatalf("waiting after a closed pool: %d", w)
 	}
 }
