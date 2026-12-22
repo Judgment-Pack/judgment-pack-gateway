@@ -3115,7 +3115,7 @@ call:
 3. remove the old key only once the file the command is given carries no line under it:
    re-sign those lines under the new key, or leave out the sessions already removed.
 
-**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label>`**,
+**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]`**,
 the gateway stopped, on the filesystem kind; `gateway store retain` on the PostgreSQL kind
 (docs/postgresql-store.md, "Retention by acknowledgment"). It removes each sealed session of a
 scope identifier, the one `--scope` names if given, when a line names its seal exactly and
@@ -3130,9 +3130,38 @@ is needed. It refuses the whole call, by name, before anything is written:
 - a session of no scope identifier, or of more than one (it goes only with its whole store);
 - a receipt left in the store that cites a session the call would remove.
 
-A session no line names, and one still inside the window, stays, and is named in a note. Its
-last line on stderr names the SHA-256 of the acknowledgment file and the acknowledging key's
-id, so the call can be traced to the acknowledgments it acted on.
+A session no line names, and one still inside the window, stays, and is named in a note, up to
+20 for each reason, after which one note counts the rest. A line on stderr names the SHA-256 of
+the acknowledgment file and the acknowledging key's id, so the call can be traced to the
+acknowledgments it acted on.
+
+**For a scheduler** (ADR-0048, amendment of 2026-12-22, §3), both commands, with `[--limit
+<sessions>]`:
+- **Exit status.** 0: removed what it chose, or nothing to remove, or stopped by `--limit`. 1:
+  refused or failed, nothing removed. 2: usage. 3: another holds the lock the call takes, tried
+  without waiting, nothing done; on the filesystem kind that is the registry's lock, which a
+  serving gateway, a rotation, another `retain` and the other commands that take the registry
+  hold, its sentence unchanged (`the registry is held by a running gateway, or by a rotation
+  under way: <path>; stop the gateway, then retain`); on a platform that locks no registry
+  (Windows) a serving gateway cannot be seen, the run says so, and the job must stop the gateway
+  itself. On the PostgreSQL kind it is the migration's lock (docs/postgresql-store.md, "A
+  scheduled run"). 4: removed, and kept a session for a person; no run reaches it while the
+  acknowledgments come from a file, every fault of which refuses the whole call. No other
+  command of the CLI answers 3 or 4.
+- **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
+  receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
+  limit=<n> due=<n>`, every field always there, no session named; `due` above 0 is a run the
+  limit stopped. Stdout stays the records appended.
+- **`--limit <sessions>`**, 1000 by default, 1 to 10000: at most so many sessions a run, any
+  recorded as removed already whose files are left first, then the oldest by the later of the
+  seal's time and the acknowledgment's, then by session id; the rest are left whole for the next
+  run, and runs together remove what one unbounded run removes. It does not bound what a run
+  reads: on this kind the registry, the removal records, and every receipt of the store, which
+  the citation check reads. A due session the limit leaves whose receipt cites one the run takes
+  refuses the run by name, as a citing session left always has; a larger `--limit` removes both.
+- **The job** on the filesystem kind is stop the gateway, `retain`, start it, daily; 3 says the
+  gateway, or another command, still held the registry. The PostgreSQL kind's runs beside the
+  instances (docs/postgresql-store.md, "A scheduled run").
 
 **Retiring one scope identifier.** `gateway export --scope <id>`, kept where exports are kept,
 and verified with `gateway verify --scope <id>` on the restored copy; then

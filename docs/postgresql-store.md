@@ -1406,7 +1406,8 @@ It is refused, with exit status 1, by name:
   holds no lease, so the rotation takes that lock, at session level on a connection of its own,
   before it reads the old registry and journal, and holds it until its mark is committed on that
   connection: a removal then commits before the rotation reads, and the continuation and the
-  `store-continued` entry name it, or waits for the mark and is refused as rotated. Nothing is
+  `store-continued` entry name it, or, started while the rotation holds the lock, exits 3 at
+  once with nothing done, and a run after the mark is refused as rotated. Nothing is
   sealed, and the new database is not migrated.
 - when the new database cannot be migrated, or holds a store: a registry (`it holds a registry`),
   a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded among
@@ -1442,7 +1443,8 @@ operator and made again empty before a rotation into it.
 committed and before the mark leaves the old database unmarked: it still serves, and any command
 may write there. Rerun the rotation, into the same database, before anything else writes to the
 old one, and pause scheduled `gateway store retain` runs for the length of a rotation: a retain
-waits for a running rotation's lock, but nothing holds it between a run cut off and its rerun.
+started while a rotation runs exits 3 at once, but nothing holds the lock between a run cut off
+and its rerun.
 Where something wrote there in between, the rerun is refused, nothing is changed in the new
 database and the old one is left unmarked, and every rerun into that database is refused alike:
 
@@ -1574,10 +1576,11 @@ instances serve is #537.
 
 `gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role>
 --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by
-<label> [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
+<label> [--limit <sessions>] [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
 "Retention by acknowledgment"). The connection is the migration login's; the configuration
 gives the `retention` member and the seed. It runs as the migration login acting as the owner,
-in one transaction that holds the migration's lock. From schema version 13 it runs beside the
+in one transaction that holds the migration's lock, tried without waiting: held by another
+command, the run exits 3 at once ("A scheduled run", below). From schema version 13 it runs beside the
 instances serving the database (ADR-0072): it takes neither the start lease's lock nor its rows,
 in either `instances` mode, and a start is not kept waiting by it. What an instance's write names
 is held by the schema's foreign keys, and retain takes the rows it removes in the order those
@@ -1613,8 +1616,88 @@ refused by name. A session of no scope identifier is refused: it goes only with 
 database. A database rotated away from is refused by the rotation's sentence, *the store was
 rotated away from (store-rotated:...)*, since a removal appended to its registry would break the
 link the new store names. A rotation holds the migration's lock on the old database for its
-run, so a removal commits before the rotation reads the old database, or waits and is refused so
-("Rotating the store"). The run-time role's privileges do not change.
+run, so a removal commits before the rotation reads the old database, or exits 3 while the
+rotation runs and is refused as rotated after it ("Rotating the store"). The run-time role's
+privileges do not change.
+
+### A scheduled run
+
+`gateway store retain` is made to be run by a scheduler
+([ADR-0048](adr/0048-retention-by-acknowledgment-and-store-rotation.md), amendment of
+2026-12-22, §3). The gateway runs nothing on a timer, and the run-time login gains nothing for
+it: no grant, policy or migration is added.
+
+**Exit status.** No other command of the CLI answers 3 or 4.
+
+| Status | When | For the scheduler |
+|---|---|---|
+| 0 | the run removed what it chose, or found nothing to remove; also a run `--limit` stopped | healthy |
+| 1 | refused or failed; nothing removed; the reason is on stderr | an alert |
+| 2 | a usage error | an alert: the job is wrong |
+| 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
+| 4 | committed, and at least one session kept for a person to look at, each named on stderr | a warning. No run reaches it while acknowledgments come from a file, every fault of which refuses the whole call (1); it comes with the acknowledgments a sink signs and the gateway keeps, decided and not yet built |
+
+**Output.** Stdout is the records appended, one canonical line each, as before: keep it. Stderr
+names each refusal; each session kept, up to 20 for each reason, then one line counting the rest;
+and the SHA-256 of the acknowledgment file with the acknowledging keys. A run that exits 0 or 4
+says last, on stderr, one line of this fixed form, every field always there and no session
+named:
+
+```
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n>
+```
+
+`kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
+another scope identifier than `--scope` names, and kept for a person (0 until the sink's lines are
+built). `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
+acknowledgment are left for the next run. A run that exits 1, 2 or 3 says no summary.
+
+**`--limit <sessions>`**, 1000 by default, 1 to 10000. A run removes at most so many sessions:
+first any session recorded as removed already whose rows a run cut off left, by session id; then
+the oldest by the later of the seal's time and the acknowledgment's, then by session id. The rest
+stay whole, and the next run takes up where this one stopped: runs together remove what one run
+without the bound removes. It bounds the rows a run holds and removes, and the records it signs.
+**It does not bound what a run reads**, which grows with the store (#762): the registry, the
+removal records and the operator journal, each read whole; the sessions of every scope; the
+receipts of every scope, a page at a time, for citations of the sessions it removes; and, for each
+payload a removed receipt named, a scan of its scope's receipts. A session a run removes must
+still not be cited by a receipt the run leaves: where the limit leaves a due session whose receipt
+cites one it takes, the run is refused by name as before, and a run with a larger `--limit`
+removes both.
+
+**The job.** Daily, as the migration login, never as the run-time login, beside the instances:
+
+```
+# daily at 03:17, as the migration login, never the run-time login
+17 3 * * *  gateway store retain --connection-file <migration-login file> \
+  --owner gateway_owner --runtime gateway_runtime --config <engine.json> \
+  --acknowledgments <acknowledgment file> --by retention-job --limit 1000 --timeout 600 \
+  >>"<records log>" 2>>"<retain log>"
+```
+
+A container scheduler runs the same command as a job:
+
+```
+job: gateway-retain
+  schedule:    daily, 03:17
+  concurrency: one run at a time; none started while one runs (one that is exits 3)
+  restart:     never; the next scheduled run is the retry
+  secret:      the migration login's connection file, mounted for this job alone,
+               never by the serving instances
+  command:     gateway store retain --connection-file <mounted file> --owner gateway_owner
+               --runtime gateway_runtime --config <engine.json> --acknowledgments <file>
+               --by retention-job --limit 1000 --timeout 600
+  stdout:      kept, as the records
+  exit status: 0 and 3 healthy; 4 a warning; 1 and 2 an alert
+```
+
+**What grows.** Each removed session leaves, for as long as its store is kept: its seal in the
+registry, about 390 bytes, and its `session-removal` record, about 590 bytes with a short label and
+scope identifier (canonical lines, a 32-character session id, Ed25519): about 1 KB a session,
+about 1 GB a million sessions. Beside them, one operator journal entry for each run that removes
+something, and one `gateway.scope_identifiers` row for each identifier ever used. Nothing bounds
+these short of a store rotation ("Rotating the store"): rotate by size, or yearly. Every start and
+every run of `retain` reads them whole.
 
 ## Session labels
 

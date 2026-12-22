@@ -235,9 +235,17 @@ rotation seals what was open.
 - SPEC.md §1.3a ("A removed session"), §3c (sealing after an interruption), §3b (rotation
   statements), §4 step 4, §8.8 (what a witness statement establishes).
 
-## Amendment (2026-12-22, proposed): retention an operator can leave running (#764)
+## Amendment (2026-12-22, decided): retention an operator can leave running (#764)
 
-Proposed, for the maintainer; nothing here is built. The direction is the maintainer's (#764):
+Decided by the maintainer on 2026-12-22 (#764), each question at the end as this record
+recommended: the sink signs; the least window is 1 day at the new engine configuration version, 7
+below it, zero refused; unattended removal is allowed under the sink's pinned key; and a session
+that cannot be removed is kept and named, the run removing the rest and exiting with a warning
+code. The rest was taken as written here. It is built in two parts, in the order of §5:
+**part A** (rows 1 to 3: the window, the scheduler's exit codes and summary with a try-lock, and
+`--limit`) is built; **part B** (rows 4 to 6: the sink's signed line, `retain` reading kept lines,
+and the security text) is decided and **not yet built**. Where the text says "proposed" below
+for a part-B item, read "decided, not yet built". The direction is the maintainer's (#764):
 retention stays a command of the owning (migration) login, run beside live instances
 (ADR-0072); the run-time login gains no DELETE; the gateway changes nothing in its store on a
 timer. Within that, the ask is no second signing step per seal where a receipt sink already
@@ -270,21 +278,22 @@ So today's answer is not a signature under a pinned key over the seal and its re
 sink, and a key adds a second trust root that the ask does not name. It can be added under a
 later version if an operator needs it.").
 
-Counting it as it is was weighed and is not proposed. The gateway would have to record that it
+Counting it as it is was weighed and not taken. The gateway would have to record that it
 saw the answer, and the serving process writes that record as the run-time login. `retain`, the
 owner's command, would then remove what the run-time login says was acknowledged: the run-time
 login would decide what is deleted without holding DELETE, which the direction rules out.
 Pinning the sink's TLS key was weighed too: it authenticates the channel at the moment of
 delivery, not a statement anyone can check later.
 
-**Proposed: the sink answers a seal with a `retention-ack` line it signs, and the gateway keeps
-the line.** It is the smallest addition that makes the answer a signature under a pinned key, and
+**Decided (part B, not yet built): the sink answers a seal with a `retention-ack` line it signs,
+and the gateway keeps the line.** It is the smallest addition that makes the answer a signature under a pinned key, and
 it adds no signature form: the line is this record's, as `docs/design/engine-config.md`
 ("Retention by acknowledgment") and `corpus/retention-ack/` define it, under the prefix
 `judgment-pack-gateway/retention-ack/1:` and the keys `retention.acknowledgedBy` already pins.
 
 1. **The member.** `receiptSink.retentionAcks`, `true` or `false`, `false` when absent, from the
-   next engine configuration version (68 on main today). It is refused by name without `seals`
+   next engine configuration version: 68, the version part A gives the 1-day window (§2), so
+   both come at one version. It is refused by name without `seals`
    (or `deliveryVersion` `"3"`, which implies them), and without a `retention` member, whose
    `acknowledgedBy` the line is checked under. Without it nothing changes.
 2. **The request.** Under the member, each seal delivery carries one more member,
@@ -355,7 +364,7 @@ it adds no signature form: the line is this record's, as `docs/design/engine-con
 - *The line binds the seal and its count, not which chain.* A seal of version 2 or 3 names no
   last receipt, so a session forked by a failover that lost commits (ADR-0084, decision 9) is
   acknowledged by count. A line naming the last receipt's signature would bind the chain; it is
-  not proposed, since it changes the line, the corpus and every signer.
+  not taken, since it changes the line, the corpus and every signer.
 
 ### 2. The least window
 
@@ -376,7 +385,8 @@ What a shorter window risks:
   on `retain`'s clock. A clock ahead by an hour removes an hour early; with no window, a clock
   ahead removes at once what the sink acknowledged a moment before.
 
-Proposed, from the same engine version: the least window is **1 day**, and 0 is refused. A
+Decided, and built (part A), from engine configuration version 68: the least window is **1 day**,
+and 0, or less, is refused at every version (the sentence names the least of the file's version). A
 configuration of an earlier version keeps 7 days, so nothing loaded today changes meaning. The
 guide recommends 7 days where the acknowledgments come from a file, and 1 to 3 days with a sink
 that signs and is read back daily.
@@ -403,20 +413,27 @@ Today (`go/store_retain.go:35-80`, `go/retain.go:299-405`):
   it needs the gateway stopped;
 - one acknowledgment that refuses refuses the whole call.
 
-Proposed, for both commands:
+Decided, for both commands; items 1, 2, 4, 5 (exit 3), 6 and 7 are built (part A), item 3 and
+the kept lines in 5 and 7 are part B:
 1. **Exit codes.** 0: committed, or nothing to remove. 1: refused or failed, nothing removed
    (unchanged). 2: usage (unchanged). 3: the lock is held by another command (the migration's
    lock, taken with `pg_try_advisory_xact_lock`; on the filesystem kind the registry's lock, a
    serving gateway among its holders); nothing done, nothing wrong, the next run tries again.
    4: committed, and at least one acknowledged session past its window was kept for a reason
-   the operator must look at, each named on stderr.
+   the operator must look at, each named on stderr. As built, on the filesystem kind the
+   registry's lock was a try-lock already (`flock` with `LOCK_NB`): its sentence is unchanged and
+   its status is now 3; a platform that locks no registry cannot see a serving gateway, and says
+   so. With acknowledgments from a file, nothing reaches 4: every fault there refuses the whole
+   call (1), as this record decides; 4 comes with item 3.
 2. **Output.** Stdout is unchanged: the records appended, one per line. Stderr names each
-   refusal and each session kept for the operator, and counts without naming the sessions kept
-   for want of an acknowledgment or within the window (`--verbose` names them, as today). The
-   last stderr line is the summary, in one fixed form: `removed <n> session(s) under the
-   acknowledgments sha256:<hex>, acknowledged by key(s) <ids>; kept <k>: <u> named by no
-   acknowledgment, <w> within the retention window, <x> for the operator; <d> more due, left
-   for the next run`.
+   refusal and each session kept for the operator. As built, the sessions kept for want of an
+   acknowledgment, within the window, or of another scope than `--scope` are named up to 20 per
+   reason, and one note counts the rest (no `--verbose`); the line naming the acknowledgments'
+   SHA-256 and keys is kept as it was. A run that exits 0 or 4 says last, on stderr, one line of
+   one fixed form, counts alone and no session named: `summary removed=<n> receipts=<n>
+   payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n>`.
+   A summary on stdout was weighed: it would put a line that is not a record among the records,
+   which a job keeps as the store's removals.
 3. **Per session, with kept lines alone.** A kept line was checked against its seal when it was
    kept, so a line that refuses speaks for one session, not for a wrong file. With
    `--acknowledgments-kept` and no file, what refuses a whole call today refuses that session
@@ -432,12 +449,18 @@ Proposed, for both commands:
    session; a citing write and a payload write are held by the foreign keys (ADR-0072 §3). The
    filesystem kind is one process with its store: its job is stop, `retain`, start, or the run
    exits 3 while the gateway serves.
-6. **Bounded work.** `--limit <n>` sessions per run, 1000 by default, oldest first by the later
-   of the seal's time and the acknowledgment's; the rest are counted as due. It bounds the rows
+6. **Bounded work.** `--limit <n>` sessions per run, 1000 by default, 1 to 10000 (an
+   acknowledgment file's line bound), oldest first by the later of the seal's time and the
+   acknowledgment's, then by session id, a session recorded as removed already whose files or
+   rows are left before them; the rest are counted as due, and a run the limit stopped exits 0.
+   A session a run removes must still not be cited by a receipt it leaves: where the limit
+   leaves a citing session that is due, the run is refused by name as before, and a larger
+   `--limit` removes both. It bounds the rows
    held and removed. It does not bound two reads that grow with the store: the registry's walk,
    and on the PostgreSQL kind the byte scan of the receipts left in a removed session's scope,
    for citations from before schema version 13 (ADR-0072 §3). Both follow #762.
-7. **The documented job.** In the PostgreSQL guide, with placeholders for paths:
+7. **The documented job.** In the PostgreSQL guide, with placeholders for paths. As built in part
+   A the job names `--acknowledgments <file>`; part B adds `--acknowledgments-kept`:
 
    ```
    # daily at 03:17, as the migration login, never the run-time login
@@ -466,8 +489,8 @@ used. Kept lines go with their sessions, and a seal's forwarding marker with its
 Nothing bounds these short of a store rotation (decision outcome 3, S2). The registry is one
 signed chain, and §4 step 4 reads a removed session as removed only by its record, so neither
 shortens without a SPEC change and the verifiers. Every start and every run of `retain` reads
-them whole (#762). Proposed: the guide states the size per session and recommends a store
-rotation by size or yearly. A rotation left in place is a later issue: on the PostgreSQL kind
+them whole (#762). Decided: the guide states the size per session and recommends a store
+rotation by size or yearly (built, part A). A rotation left in place is a later issue: on the PostgreSQL kind
 each rotation is a database the operator provisions.
 
 ### 5. The changes, in build order
@@ -480,6 +503,10 @@ each rotation is a database the operator provisions.
 | 4 | `receiptSink.retentionAcks`: the request member, the answer's form, the checks, the line kept on both kinds before the marker is cleared | a new `go/sink_retention_ack.go`, `go/seal_sink.go`, `go/sink_delivery_v3.go`, `go/receipt_sink.go` | 250 + 400: an answer under an unlisted key, for another seal, past the clock, without the line, each holding the seal; a crash between keeping and clearing; both kinds | the same engine version; SPEC.md §6a, the answer's form |
 | 5 | `--acknowledgments-kept`: read before the registry, put together as a file, kept per session, removed with the session | `go/retain.go`, `go/store_retain.go` | 250 + 450: a forged line written as the run-time login removes nothing; a line copied for another seal removes nothing; a line committed between the reads; both kinds | none |
 | 6 | SECURITY.md (the sink's key now gates removal; a lying or losing sink), the PostgreSQL guide's job, the size per session | docs | 150 | none |
+
+Rows 1 to 3 are built (part A): version 68 is the window's alone so far, and row 4 adds its
+member at the same version. Rows 4 to 6 are decided and not yet built (part B); row 6's job and
+size per session are in the guide already.
 
 No receipt, seal, registry line, removal record or acknowledgment line changes form, and no
 corpus vector changes: the line inside the answer is the corpus's. Mutation checks belong to 4
@@ -515,13 +542,19 @@ registry; a kept line that does not verify removes nothing).
   two. ADR-0049's amendment, decision 6, says the gateway keeps no record of acknowledgments;
   under the new member it keeps the sink's signed line until its session is removed.
 
-### Questions for the maintainer
+### The maintainer's decisions (2026-12-22)
 
-1. What a sink's acknowledgment must be to count: a `retention-ack` line it signs (recommended),
-   today's answer with the sink's TLS key pinned, or none counted.
-2. The least window: 1 day (recommended), 7 kept, or none where a sink's signed line exists.
+Each question as it was put, the options weighed kept, and the answer:
+1. What a sink's acknowledgment must be to count: a `retention-ack` line it signs, today's
+   answer with the sink's TLS key pinned, or none counted. **Decided: the line the sink signs,**
+   under a key in `retention.acknowledgedBy`, checked at delivery and kept; today's unsigned
+   answer never counts (part B).
+2. The least window: 1 day, 7 kept, or none where a sink's signed line exists. **Decided: 1 day
+   at the new engine configuration version, 7 below it, zero refused** (built, part A).
 3. Whether removal may run with no acknowledgment a person signed: yes, under a key pinned for
-   the sink (recommended); only under a person's signed file; or a sink's lines countersigned by
-   a person periodically.
-4. With kept lines, whether a session that cannot be removed is kept and named with exit 4
-   (recommended), or refuses the whole run as a file does.
+   the sink; only under a person's signed file; or a sink's lines countersigned by a person
+   periodically. **Decided: yes, under the sink's pinned key** (part B).
+4. With kept lines, whether a session that cannot be removed is kept and named with exit 4, or
+   refuses the whole run as a file does. **Decided: kept and named, the run removing the rest
+   and exiting 4** (part B; part A built the code, and with a file a fault still refuses the
+   whole call).
