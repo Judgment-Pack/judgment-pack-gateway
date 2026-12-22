@@ -303,8 +303,7 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 		if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
 			return failed(err)
 		}
-		rows, err := tx.exec(`SELECT DISTINCT ON (e.series) e.series, e.data FROM gateway.entries e
-			WHERE e.scope = $1 ORDER BY e.series, e.name COLLATE "C"`, row)
+		rows, err := tx.exec(pgFirstEntries, row)
 		if err != nil {
 			return failed(err)
 		}
