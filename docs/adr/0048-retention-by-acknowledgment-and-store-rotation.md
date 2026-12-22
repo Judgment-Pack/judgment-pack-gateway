@@ -235,7 +235,7 @@ rotation seals what was open.
 - SPEC.md §1.3a ("A removed session"), §3c (sealing after an interruption), §3b (rotation
   statements), §4 step 4, §8.8 (what a witness statement establishes).
 
-## Amendment (2026-12-22, decided): retention an operator can leave running (#764)
+## Amendment (2026-12-22, four questions decided, the rest proposed): retention an operator can leave running (#764)
 
 Decided by the maintainer on 2026-12-22 (#764), each question at the end as this record
 recommended: the sink signs; the least window is 1 day at the new engine configuration version, 7
@@ -508,7 +508,7 @@ used. Kept lines go with their sessions, and a seal's forwarding marker with its
 Nothing bounds these short of a store rotation (decision outcome 3, S2). The registry is one
 signed chain, and §4 step 4 reads a removed session as removed only by its record, so neither
 shortens without a SPEC change and the verifiers. Every start and every run of `retain` reads
-them whole (#762). Decided: the guide states the size per session and recommends a store
+them whole (#762). Taken as proposed, not one of the maintainer's four decisions: the guide states the size per session and recommends a store
 rotation by size or yearly (built, part A). A rotation left in place is a later issue: on the PostgreSQL kind
 each rotation is a database the operator provisions.
 
@@ -524,7 +524,7 @@ each rotation is a database the operator provisions.
 | 6 | SECURITY.md (the sink's key now gates removal; a lying or losing sink), the PostgreSQL guide's job, the size per session | docs | 150 | none |
 
 Rows 1 to 3 are built (part A): version 68 is the window's alone so far, and row 4 adds its
-member at the same version. Rows 4 to 6 are decided and not yet built (part B); row 6's job and
+member at the same version. Rows 4 to 6 are not yet built (part B): that the sink signs and the gateway keeps its line is decided, their other details are proposed; row 6's job and
 size per session are in the guide already.
 
 No receipt, seal, registry line, removal record or acknowledgment line changes form, and no
