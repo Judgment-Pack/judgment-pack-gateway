@@ -3256,7 +3256,9 @@ not granted is still refused `401`, and the start and `/posture` say so.
   so of the sources it reaches. The lines that are not of the sources (the seed, custody, the
   listener, the descendants' probe, the delegation's narrowing and sender constraint) are the
   same for every caller. The installation's caller, `"unchecked"` and a gateway without
-  `identity` are given the report of every source.
+  `identity` are given the report of every source, and they alone its `timings` member, the
+  serving instance's durations and gauges over every scope's acquisitions together
+  (`docs/design/engine-config.md`, "Durations and gauges: `timings`").
 
 The receipt's `caller` is the caller as before; the claim is not recorded, the receipt's
 `scope` being the identifier the request was held to. A scoped caller's subject and issuer are
