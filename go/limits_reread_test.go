@@ -146,6 +146,22 @@ func TestAnInFlightChangeBesideAnAddedPlatform(t *testing.T) {
 	}
 }
 
+// A scope added with its limits entry and no cap of the scopes in force
+// changed says no in-flight change: the added scope's entry is the
+// platform's addition, outside the comparison (limitsWithout).
+func TestAnAddedScopesEntryAloneIsNoInFlightChange(t *testing.T) {
+	f := newRereadFixture(t)
+	h := f.rig(t, "68", f.text(t, "68", rereadCallers(), inFlightLimits(64, 2, ""), "alpha", "beta"))
+	h.write(f.text(t, "68", rereadCallers(), inFlightLimits(64, 2, `,"`+limitsScopeC+`":{"inFlight":3}`), "alpha", "beta", "gamma"))
+	said := h.reread()
+	if !strings.Contains(said, "reread: applied: 1 platforms added (gamma), 0 removed; the configuration in force has SHA-256 ") || strings.Contains(said, "in-flight") {
+		t.Fatalf("stderr: %q", said)
+	}
+	if c := h.g.limiter.scopeOf(limitsScopeC); c == nil || c.most.Load() != 3 {
+		t.Fatal("the added scope's cap")
+	}
+}
+
 // A signing key and an in-flight value changed in one file are one change
 // too many: from engine version 63 every re-read holds an admission
 // (assignReloadAdmission), so the rotation's own refusal of anything else
