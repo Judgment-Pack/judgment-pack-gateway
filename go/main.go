@@ -688,6 +688,9 @@ func cmdServeEngine(args []string) int {
 	if line := requestLimitsStartLine(cfg.limits, sources); line != "" {
 		fmt.Fprintln(os.Stderr, "start:", line)
 	}
+	if line := poolCeilingStartLine(cfg.storage, cfg.limits, sources); line != "" {
+		fmt.Fprintln(os.Stderr, "start:", line)
+	}
 	if cfg.refusalJournal != nil {
 		fmt.Fprintln(os.Stderr, "start:", refusalStartLine(len(limitScopeKeys(sources))))
 	}

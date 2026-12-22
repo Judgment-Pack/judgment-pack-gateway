@@ -26,6 +26,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -81,4 +82,52 @@ func (g *gatewayService) admissionKeeper() scopeKeeper {
 		return k.waitingAtMost(g.admissionWait)
 	}
 	return g.keeper
+}
+
+// requestCeiling is how many requests the limits let be in flight at once
+// on this instance, and whether any number does: the gateway-wide cap of
+// those not yet tied to a scope, and each served scope's inFlight, its whole
+// value under limits.shared too, since one live instance holds it all. A
+// served scope with no inFlight, or no limits, bounds nothing.
+func requestCeiling(c *limitsConfig, sources map[string]sourceSpec) (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	keys := limitScopeKeys(sources)
+	entries := c.entries(keys)
+	ceiling := c.beforeScope
+	for key := range keys {
+		e, limited := entries[key]
+		if !limited || e.scope.inFlight == 0 {
+			return 0, false
+		}
+		ceiling += e.scope.inFlight
+	}
+	return ceiling, true
+}
+
+// poolCeilingStartLine is the start's line, on the PostgreSQL kind, where
+// the requests the limits let be in flight at once, or no limit, are more
+// than the pool's connections (gateway #772): each such request may hold
+// one connection at a time, beside the gateway's own work, and one that
+// finds none free waits. It refuses nothing. "" where the ceiling is at or
+// under the pool, and on the filesystem kind.
+func poolCeilingStartLine(storage *storageSpec, c *limitsConfig, sources map[string]sourceSpec) string {
+	if storage == nil {
+		return ""
+	}
+	wait := "storage.operationSeconds"
+	if storage.connectionWait > 0 {
+		wait = "storage.connectionWaitSeconds before it has run anything, and storage.operationSeconds after"
+	}
+	ceiling, bounded := requestCeiling(c, sources)
+	switch {
+	case bounded && ceiling <= storage.connections:
+		return ""
+	case !bounded && c == nil:
+		return fmt.Sprintf("store: no request limit bounds the requests in flight (limits), and the pool has %d connections (storage.connections): a request that finds none free waits for one up to %s", storage.connections, wait)
+	case !bounded:
+		return fmt.Sprintf("store: a served scope with no inFlight leaves the requests in flight unbounded (limits), and the pool has %d connections (storage.connections): a request that finds none free waits for one up to %s", storage.connections, wait)
+	}
+	return fmt.Sprintf("store: the request limits let up to %d requests be in flight at once (limits.beforeScope %d and the served scopes' inFlight %d), more than the pool's %d connections (storage.connections): a request that finds none free waits for one up to %s", ceiling, c.beforeScope, ceiling-c.beforeScope, storage.connections, wait)
 }

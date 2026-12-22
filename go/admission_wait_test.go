@@ -143,3 +143,29 @@ func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
 		t.Fatalf("connectionWaitRefusals after the receipt step: %d %v", refusals, err)
 	}
 }
+
+// The start's line where the limits, or none, let more requests be in
+// flight than the pool has connections, and none where they do not.
+func TestPoolCeilingStartLine(t *testing.T) {
+	sources := map[string]sourceSpec{"a/history": {scope: "east"}, "b/history": {scope: "west"}}
+	pg := &storageSpec{connections: 16, operation: 30 * time.Second}
+	capped := &limitsConfig{beforeScope: 4, scopes: map[string]limitEntry{"east": {scope: limitValues{inFlight: 6}}, "west": {scope: limitValues{inFlight: 6}}}}
+	if line := poolCeilingStartLine(nil, nil, sources); line != "" {
+		t.Fatalf("the filesystem kind: %q", line)
+	}
+	if line := poolCeilingStartLine(pg, capped, sources); line != "" {
+		t.Fatalf("a ceiling of 16 under 16 connections: %q", line)
+	}
+	if line := poolCeilingStartLine(pg, nil, sources); line != "store: no request limit bounds the requests in flight (limits), and the pool has 16 connections (storage.connections): a request that finds none free waits for one up to storage.operationSeconds" {
+		t.Fatalf("no limits: %q", line)
+	}
+	capped.beforeScope = 1024
+	want := "store: the request limits let up to 1036 requests be in flight at once (limits.beforeScope 1024 and the served scopes' inFlight 12), more than the pool's 16 connections (storage.connections): a request that finds none free waits for one up to storage.connectionWaitSeconds before it has run anything, and storage.operationSeconds after"
+	if line := poolCeilingStartLine(&storageSpec{connections: 16, connectionWait: time.Second}, capped, sources); line != want {
+		t.Fatalf("a ceiling of 1036: %q", line)
+	}
+	delete(capped.scopes, "west")
+	if line := poolCeilingStartLine(pg, capped, sources); !strings.HasPrefix(line, "store: a served scope with no inFlight leaves the requests in flight unbounded (limits)") {
+		t.Fatalf("a scope of no cap: %q", line)
+	}
+}

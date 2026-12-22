@@ -4712,6 +4712,26 @@ meets no bounded wait. `/posture`'s `timings` counts the refusals (`connectionWa
 }
 ```
 
+**The start's line on the pool.** On the PostgreSQL kind, at every version, a start whose
+limits let more requests be in flight at once than the pool has connections writes one line to
+stderr, and refuses nothing (gateway #772). The ceiling is `limits.beforeScope` plus the `inFlight`
+of every served scope, each scope's whole value under `shared` too; a served scope with no
+`inFlight`, or no `limits`, bounds nothing. Each request holds at most one connection at a time,
+beside the gateway's own work. The line is one of:
+
+- `start: store: no request limit bounds the requests in flight (limits), and the pool has <n>
+  connections (storage.connections): a request that finds none free waits for one up to <wait>`;
+- `start: store: a served scope with no inFlight leaves the requests in flight unbounded (limits),
+  and the pool has <n> connections (storage.connections): ...`, the same end;
+- `start: store: the request limits let up to <c> requests be in flight at once
+  (limits.beforeScope <b> and the served scopes' inFlight <s>), more than the pool's <n>
+  connections (storage.connections): ...`, the same end;
+
+where `<wait>` is `storage.operationSeconds`, or, with `connectionWaitSeconds`,
+`storage.connectionWaitSeconds before it has run anything, and storage.operationSeconds after`.
+There is no line where the ceiling is at or under `connections`, nor on the filesystem kind. A
+re-read that lowers or raises a cap writes no new line.
+
 Refused by name, `engine configuration: …`: `storage.connectionWaitSeconds` in a file of version
 67 or earlier (`is a version-68 member`), not an integer, or outside 1 to `operationSeconds`. The
 member is read at start; a re-read that changes it is refused as any change of `storage` is.
