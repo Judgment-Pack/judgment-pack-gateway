@@ -68,6 +68,29 @@ type store struct {
 	publicKey   ed25519.PublicKey
 	keyID       string
 	authority   string
+	// times, on a store timedBy makes, is the acquisition its signature and
+	// its spaces' transactions add their durations to (#769); nil adds none
+	times *acquisitionTimes
+}
+
+// timedBy is the store an acquisition's receipt step writes through: the
+// same store, its signature timed and, where its spaces are of a kind that
+// times its transactions (the PostgreSQL kind's), each of them timed, into
+// t. Nothing else of the store differs.
+func (s *store) timedBy(t *acquisitionTimes) *store {
+	timed := *s
+	timed.times = t
+	if b, ok := s.artifacts.(interface {
+		timedBy(*acquisitionTimes) blobSpace
+	}); ok {
+		timed.artifacts = b.timedBy(t)
+	}
+	if x, ok := s.receipts.(interface {
+		timedBy(*acquisitionTimes) indexedSpace
+	}); ok {
+		timed.receipts = x.timedBy(t)
+	}
+	return &timed
 }
 
 // newStore opens the store at root, of the filesystem kind: its artifacts
@@ -230,7 +253,10 @@ func (s *store) stampInto(core *vObject, before func() error, holds receiptHolds
 	// signed, and the signature held to the key, before anything is
 	// written: a signer that does not sign mints nothing and leaves no
 	// session made (ADR-0050)
-	signature, err := key.signVerified(append([]byte(prefix), canon(core)...))
+	message := append([]byte(prefix), canon(core)...)
+	signing := time.Now()
+	signature, err := key.signVerified(message)
+	s.times.signedIn(time.Since(signing))
 	if err != nil {
 		return nil, "", false, err
 	}

@@ -180,7 +180,7 @@ func TestATokenStepThrottledIsAnsweredWithItsClass(t *testing.T) {
 	dir := t.TempDir()
 	spec := standInSpec(dir, `{"throttled":{"retryAfter":12,"status":503}}`, sourceExitThrottled, "ok")
 	for i := 1; i <= 2; i++ {
-		_, _, _, err := service.runAcquisitionSource("records/live", spec, tokenStandInRequest)
+		_, _, _, err := service.runAcquisitionSource("records/live", spec, tokenStandInRequest, nil)
 		var throttled *sourceThrottled
 		if !errors.As(err, &throttled) || throttled.status != 503 || throttled.retryAfter != 12 || strings.Contains(err.Error(), "stand-in-stderr") {
 			t.Fatalf("a throttled token request: %v", err)
@@ -199,7 +199,7 @@ func TestATokenStepThrottledIsAnsweredWithItsClass(t *testing.T) {
 	dir = t.TempDir()
 	spec = standInSpec(dir, `{"sealed":"c2VhbGVk","expiresIn":600}`, 0, "throttled")
 	for i := 1; i <= 2; i++ {
-		_, _, _, err := service.runAcquisitionSource("throttled/live", spec, tokenStandInRequest)
+		_, _, _, err := service.runAcquisitionSource("throttled/live", spec, tokenStandInRequest, nil)
 		var throttled *sourceThrottled
 		if !errors.As(err, &throttled) || throttled.status != 429 || throttled.retryAfter != 45 {
 			t.Fatalf("a throttled request to the source: %v", err)

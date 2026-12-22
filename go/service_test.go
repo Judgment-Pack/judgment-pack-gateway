@@ -1411,7 +1411,7 @@ func TestASealCountingBelowZeroClosesItsSession(t *testing.T) {
 		name string
 		why  func(string) string
 	}{
-		{"an acquisition's registry check", service.sealedElsewhere},
+		{"an acquisition's registry check", func(s string) string { return service.sealedElsewhere(s, nil) }},
 		{"an action's session step", func(s string) string { return service.sessionOpen(s, "") }},
 	} {
 		if got := check.why("below-zero"); !strings.Contains(got, "sealed in the registry") {
