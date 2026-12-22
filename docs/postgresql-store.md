@@ -1659,11 +1659,12 @@ something else (`publishers` answers 3).
 | 1 | refused, with nothing removed; or failed, the reason on stderr. A failure before the commit removed nothing; one whose commit answer was lost may have committed, and says so. A second run with the same acknowledgments finishes it: a session recorded as removed whose rows are left is removed with no record signed again, and one not recorded is judged anew | an alert |
 | 2 | a usage error | an alert: the job is wrong |
 | 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
-| 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary) | a warning. The first no run reaches while acknowledgments come from a file, every fault of which refuses the whole call (1); it comes with the acknowledgments a sink signs and the gateway keeps, decided and not yet built. The second asks for a run with `--limit` at least `group`, or `--limit 0` |
+| 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary) | a warning. The first comes only with `--acknowledgments-kept`: a session whose kept line cannot be used is kept and named, and the run removes the rest; with a file, every fault of the file refuses the whole call (1). The second asks for a run with `--limit` at least `group`, or `--limit 0` |
 
 **Output.** Stdout is the records appended, one canonical line each, as before: keep it. Stderr
 names each refusal; each session kept, up to 20 for each reason, then one line counting the rest;
-and the SHA-256 of the acknowledgment file with the acknowledging keys. A run that exits 0 or 4
+and the SHA-256 of the acknowledgments with the acknowledging keys: of the file, or, with
+`--acknowledgments-kept`, of the file's bytes and then the kept lines', in session-id order. A run that exits 0 or 4
 says last, on stderr, one line of this fixed form, every field always there and no session
 named:
 
@@ -1672,8 +1673,10 @@ store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowled
 ```
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
-another scope identifier than `--scope` names, and kept for a person (0 until the sink's lines are
-built). `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
+another scope identifier than `--scope` names or, under a kept line, of none (`scope`), and kept for
+a person (`operator`: a session whose kept line cannot be used). A session of no scope identifier
+goes only with its whole store, so its kept line, which the sink signs for every seal, is no
+fault: the session is kept, counted under `scope`, and a scheduled run still exits 0. `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
 acknowledgment are left for the next run. `deferred` above 0 counts sessions the limit took and
 left again because a session past retention it left cites them (below); `group` above 0 is a run
 that removed nothing for that reason, and the least `--limit` that takes a whole group. A run that
@@ -1729,6 +1732,51 @@ job: gateway-retain
   stdout:      kept, as the records
   exit status: 0 and 3 healthy; 4 a warning; 1 and 2 an alert
 ```
+
+**With the sink's signed lines.** Where the sink signs (`receiptSink.retentionAcks`, engine
+version 68; docs/design/engine-config.md, "The sink's signed line"), the job needs no file:
+
+```
+17 3 * * *  gateway store retain --connection-file <migration-login file> \
+  --owner gateway_owner --runtime gateway_runtime --config <engine.json> \
+  --acknowledgments-kept --by retention-job --limit 1000 --timeout 600 \
+  >>"<records log>" 2>>"<retain log>"
+```
+
+The run reads the kept lines in its transaction, before the registry, and checks each again under
+the keys `retention.acknowledgedBy` pins when it runs; what the serving instances checked is not
+taken on their word. A line that cannot be used (not one line, not verifying, a key no longer
+pinned, kept under another session's name, for another seal) keeps its session, named on stderr
+as `the acknowledgment kept for session <id> ...; the session is kept`, and the run removes the
+rest and exits 4. A kept line goes with its session, in the same transaction, and with `store
+remove-scope`. `--acknowledgments <file>` may be given beside it: a session the file names is
+taken from the file.
+
+**What the sink must do.** Hold the signing key apart from the gateway's hosts (a key
+`retention.acknowledgedBy` lists that the gateway signs with -- its seed's, its key service's, or
+one of its signing-key history -- refuses the start under the member, and refuses `store retain
+--acknowledgments-kept` whole where it is the key the records are signed with), list its public
+key in `retention.acknowledgedBy`, and answer each seal's delivery that carries
+`"retentionAck":"requested"` with a `200` whose body is exactly, in canonical JSON (members
+sorted, no whitespace), optionally followed by one line feed, at most 4096 bytes:
+
+```
+{"acknowledged":"<the delivery's digest>","retentionAck":{"acknowledgedAt":"2026-11-20T10:00:00Z","finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-ack","sealSignature":"<the seal's signature>","sessionId":"<the seal's sessionId>","signature":"<128 lowercase hexadecimal characters>"}}
+```
+
+`finalCount`, `sealSignature` and `sessionId` are copied from the seal the delivery carries;
+`acknowledgedAt` is when the sink stored it, UTC to the second, no earlier than the seal's
+`sealedAt` and no more than 300 seconds past the gateway's clock. `signature` is Ed25519 over these
+bytes, the prefix and then the canonical JSON of the line without `signature`:
+
+```
+judgment-pack-gateway/retention-ack/1:{"acknowledgedAt":"2026-11-20T10:00:00Z","finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-ack","sealSignature":"<the seal's signature>","sessionId":"<the seal's sessionId>"}
+```
+
+Under a P-256 key, the line carries `"alg":"ES256"` inside what it signs (docs/design/engine-config.md,
+"An acknowledgment line"; vectors in `corpus/retention-ack/`). Any other answer holds the seal,
+named on the control stream with its reason, and `/seal` answers `503` as for a sink that does not
+answer; a sink that never signs leaves every seal held and nothing removed.
 
 **What grows.** Each removed session leaves, for as long as its store is kept: its seal in the
 registry, about 390 bytes, and its `session-removal` record, about 590 bytes with a short label and

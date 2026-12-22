@@ -97,11 +97,15 @@ func sealDigestOf(record *vObject) string { return receiptDigestOf(record) }
 
 // heldSeal is a seal ready for the sink: the delivery request
 // {"deliveryVersion": "2", "seal", "sealDigest"} in canonical form, at
-// sealIndex.
+// sealIndex; under receiptSink.retentionAcks with "retentionAck":
+// "requested" among them, in either form (sink_retention_ack.go).
 func (f *receiptForwarder) heldSeal(record *vObject) heldReceipt {
 	if f.v3 {
 		// "3" (sink_delivery_v3.go): the seal in the envelope
 		body, digest := sinkDeliveryV3Envelope(sinkKindSeal, canon(record), func(r *vObject) {
+			if f.retentionAcks != nil {
+				r.set("retentionAck", vString(retentionAckRequested))
+			}
 			r.set("seal", record)
 		})
 		return heldReceipt{index: sealIndex, body: body, digest: digest, seal: true}
@@ -109,6 +113,9 @@ func (f *receiptForwarder) heldSeal(record *vObject) heldReceipt {
 	digest := sealDigestOf(record)
 	request := newObject()
 	request.set("deliveryVersion", vString(sealDeliveryVersion))
+	if f.retentionAcks != nil {
+		request.set("retentionAck", vString(retentionAckRequested))
+	}
 	request.set("seal", record)
 	request.set("sealDigest", vString(digest))
 	return heldReceipt{index: sealIndex, body: canon(request), digest: digest, seal: true}
@@ -120,6 +127,8 @@ func (g *gatewayService) heldSealOf(sessionID string, record *vObject) heldRecei
 	held := g.forwarder.heldSeal(record)
 	marks := g.sealForwarding()
 	held.acknowledged = func() { _ = marks.clear(sessionID) }
+	// under receiptSink.retentionAcks, the line kept before the marker goes
+	g.forwarder.askRetentionAck(&held, record, marks)
 	return held
 }
 
@@ -289,15 +298,39 @@ func sealRecordIn(data []byte, sessionID string, loaded seal) *vObject {
 	return nil
 }
 
+// sealDelivery is how one seal's delivery ended.
+type sealDelivery int
+
+const (
+	// sealUndelivered: the sink acknowledged nothing, as when it is down
+	sealUndelivered sealDelivery = iota
+	// sealAcknowledged: the sink acknowledged the seal
+	sealAcknowledged
+	// sealDeclined: under receiptSink.retentionAcks, the sink answered the
+	// seal with no line for it, which holds this seal alone: the seals
+	// after it are still asked
+	sealDeclined
+)
+
 // deliverSeal sends one seal, alone in a queue of its own, and removes its
-// marker once the sink acknowledges it.
-func (s *sealOpenSink) deliverSeal(marks sealForwarding, record *vObject) bool {
+// marker once the sink acknowledges it -- under receiptSink.retentionAcks,
+// once its line is kept.
+func (s *sealOpenSink) deliverSeal(marks sealForwarding, record *vObject) sealDelivery {
 	sessionID, _ := memberString(record, "sessionId")
 	held := s.forwarder.heldSeal(record)
 	held.acknowledged = func() { _ = marks.clear(sessionID) }
+	s.forwarder.askRetentionAck(&held, record, marks)
+	answered := false
+	held.answered = &answered
 	queue := newForwardQueue()
 	queue.add(held)
-	return s.forwarder.deliver(s.ctx, queue, sealIndex) == nil
+	switch {
+	case s.forwarder.deliver(s.ctx, queue, sealIndex) == nil:
+		return sealAcknowledged
+	case answered:
+		return sealDeclined
+	}
+	return sealUndelivered
 }
 
 // deliverPending delivers each seal pending forwarding that the registry,
@@ -305,7 +338,9 @@ func (s *sealOpenSink) deliverSeal(marks sealForwarding, record *vObject) bool {
 // whose seal is still held, named, and whether the sink acknowledged every
 // one. A marker is written only once every receipt of its session is
 // acknowledged, so a pending seal is sent alone. Once one delivery fails the
-// sink is not asked for the seals after it, which are named as well. A
+// sink is not asked for the seals after it, which are named as well; a seal
+// the sink declined (sealDeclined) is named, and the seals after it are
+// still asked. The bool is whether the sink was reached for every one. A
 // marker of a session the registry holds no seal of is passed over, as it
 // is. An error is markers that cannot be read.
 func (s *sealOpenSink) deliverPending(marks sealForwarding, data []byte, walk *registryWalk) ([]string, bool, error) {
@@ -324,7 +359,15 @@ func (s *sealOpenSink) deliverPending(marks sealForwarding, data []byte, walk *r
 		if record == nil {
 			continue
 		}
-		if down || !s.deliverSeal(marks, record) {
+		if down {
+			held = append(held, sealHeldRefusal(sessionID))
+			continue
+		}
+		switch s.deliverSeal(marks, record) {
+		case sealAcknowledged:
+		case sealDeclined:
+			held = append(held, sealHeldRefusal(sessionID))
+		default:
 			down = true
 			held = append(held, sealHeldRefusal(sessionID))
 		}

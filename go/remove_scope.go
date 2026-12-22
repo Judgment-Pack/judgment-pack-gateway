@@ -506,6 +506,15 @@ func carryOutRemoval(storeRoot string, plan scopeRemovalPlan) error {
 		}
 	}
 	syncDir(filepath.Join(storeRoot, "receipts"))
+	// the lines the sink signed and the gateway kept go with their sessions
+	// (sink_retention_ack.go), after them: a run cut off between leaves a
+	// line naming a session recorded as removed, which the next retention
+	// run with --acknowledgments-kept removes
+	for _, session := range append(append([]string{}, plan.sessions...), plan.empty...) {
+		if err := removeKeptAck(storeRoot, session); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

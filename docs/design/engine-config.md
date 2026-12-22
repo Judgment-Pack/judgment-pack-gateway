@@ -3193,6 +3193,56 @@ refusal journal, and a full export carries them without their keys.
 `engineVersion` to `"38"` and add the member. A gateway older than this one refuses a
 version-38 file by its version.
 
+**The sink's signed line (engine version 68).** Version 68 adds `receiptSink`'s optional
+`retentionAcks` member (docs/adr/0048-retention-by-acknowledgment-and-store-rotation.md, amendment
+of 2026-12-22, §1 and §5): a seal is answered only once the sink acknowledges it with a
+`retention-ack` line, of the form above, which the gateway checks and keeps, and `retain
+--acknowledgments-kept` removes by.
+
+```json
+"receiptSink": {"url": "https://audit-log.example/receipts", "deliveryVersion": "3", "retentionAcks": true},
+"retention": { "window": 1, "acknowledgedBy": ["<64 lowercase hexadecimal characters>"] }
+```
+
+- Below version 68 it is refused as `receiptSink: retentionAcks is a version-68 member;
+  engineVersion <n> has no retentionAcks`; a value not `true` or `false` as `receiptSink:
+  retentionAcks, when present, is true or false`; `true` on a sink sent no seals (no `seals`
+  `true` and no `deliveryVersion` `"3"`) as `receiptSink: retentionAcks is of a sink sent seals;
+  a receiptSink without seals true or deliveryVersion "3" has no retentionAcks`; and `true`
+  without `retention` as `engine configuration: receiptSink.retentionAcks checks the sink's line
+  under retention.acknowledgedBy; a configuration without retention has no retentionAcks`.
+- With the member on, the start refuses a key `acknowledgedBy` lists that this gateway signs
+  with -- the seed's, the key service's (an ES256 key compared as its compressed point), or one
+  the registry's signing-key history reached -- as `engine configuration:
+  retention.acknowledgedBy[<i>] is a key this gateway signs with; the sink's lines, on which
+  sessions are removed unattended, are signed by a key no host of the gateway holds`; `retain
+  --acknowledgments-kept` refuses the whole call with the same sentence, nothing removed, where a
+  listed key is the one its records are signed with.
+- **The request.** Each seal's delivery, in either form, carries one more member,
+  `"retentionAck":"requested"`. Receipts' deliveries, and every byte without the member, are
+  unchanged.
+- **The answer.** Exactly the canonical JSON `{"acknowledged":"<digest>","retentionAck":<line>}`,
+  optionally followed by one line feed, at most 4096 bytes, where `<digest>` is the delivery's
+  and `<line>` is the line as an object: this session's id, the seal's `signature` and
+  `finalCount`, signed under a key `acknowledgedBy` lists, with `acknowledgedAt` no earlier than
+  the seal's `sealedAt` and no more than 300 seconds past the gateway's clock. Any other answer
+  is not an acknowledgment: the seal is held, as when the sink does not answer, and the control
+  stream says `serve: the seal of session <id> is held: <reason>`. It holds that seal alone; the
+  start and `seal-open` still deliver the seals after it.
+- **What is kept.** The line, canonical, with one line feed, before the seal's marker is
+  cleared: `retention-acks/<session id>` in the store's directory, or, on PostgreSQL, a document
+  of no scope named `retention-ack.` and the SHA-256 of the session id. One a session: a second
+  line for the same seal acknowledges it and is said, the first kept. It goes with its session.
+- **`/posture`** names the member under `receipt-sink-retention-acks` with the count of keys,
+  never a key.
+- **`retain --acknowledgments-kept`** (and `store retain`) reads the kept lines, in place of or
+  beside `--acknowledgments <file>`, and checks each again under the keys pinned when it runs: a
+  line that cannot be used keeps its session, named on stderr, and the run removes the rest and
+  exits 4. A key dropped from `acknowledgedBy` leaves its lines unusable.
+
+Upgrade the sink to sign first, then the configuration. To roll back, remove the member: seals
+are acknowledged as before, and the kept lines stay until their sessions are removed by a file.
+
 ## Session labels (engine version 39)
 
 Version 39 adds no member. It changes what the `session` of a request is

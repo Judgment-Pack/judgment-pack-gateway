@@ -4401,6 +4401,11 @@ func (g *gatewayService) routes() http.Handler {
 		// from descriptorRepinVersion, the repinned sources' snapshots
 		// in force and retiring (descriptor_repin.go)
 		in.configuration = append(in.configuration, g.repinPostureLines(in.reach == nil)...)
+		// from sinkRetentionAcksVersion, whether the sink's seals are answered
+		// with a line it signs (sink_retention_ack.go)
+		if g.forwarder != nil {
+			in.configuration = append(in.configuration, retentionAckPostureLines(g.forwarder.retentionAcks)...)
+		}
 		// The durations and gauges (#769) are of every scope's
 		// acquisitions together, so only a caller that reaches every
 		// source reads them: a caller's report does not change with what
