@@ -1908,8 +1908,8 @@ An operator who sizes the pool, sets the request limits and puts a platform in f
 concurrency cap and a route timeout can hold the three to one another:
 
 - **Connections against requests in flight.** A request holds at most one pooled connection at a
-  time, and the gateway's own work (the lease's renewal, a shared limit's refill, a re-read's
-  record) takes one beside them. The requests the limits let be in flight at once are
+  time, and the gateway's own work (the lease's renewal, the start's reads) takes one beside
+  them. The requests the limits let be in flight at once are
   `limits.beforeScope` (1024 where `limits` gives none) plus every served scope's `inFlight`; a
   served scope with no `inFlight`, or no `limits`, bounds nothing. Where that ceiling is above
   `storage.connections` (4 by default, at most 64), the start says so in one line, `start: store:
