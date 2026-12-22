@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -192,6 +194,75 @@ func TestABoundedRegistryReadsRefusalIsNotShared(t *testing.T) {
 	release()
 	if refusal := <-full; refusal != "" {
 		t.Fatalf("the unbounded read after the connection came free: %q", refusal)
+	}
+}
+
+// With instances "several", an acquisition's claim of its series and a
+// seal's registry read wait storage.connectionWaitSeconds and are answered
+// 503 store_unavailable with Retry-After, with nothing reserved, claimed or
+// written; the session is usable once the connection is free.
+func TestABoundedConnectionWaitOnTheClaimAndTheSeal(t *testing.T) {
+	g, _, hold := boundedWaitGateway(t, true)
+	const bound = time.Second
+	g.admissionWait = bound
+	server := httptest.NewServer(g.handler())
+	t.Cleanup(server.Close)
+	refusedAtTheBound := func(what string, status int, header http.Header, out map[string]any) {
+		t.Helper()
+		if status != http.StatusServiceUnavailable || out["code"] != codeStoreUnavailable || header.Get("Retry-After") != "1" || out["error"] != connectionWaitSentence {
+			t.Fatalf("%s: %d %v Retry-After %q", what, status, out, header.Get("Retry-After"))
+		}
+	}
+	unclaimed := func(what, session string) {
+		t.Helper()
+		g.mu.Lock()
+		_, held := g.sessions[session]
+		g.mu.Unlock()
+		if held {
+			t.Fatalf("%s: the session is held", what)
+		}
+		if claim, holder, err := g.claimer.seriesHolding(session); err != nil || claim != seriesNone {
+			t.Fatalf("%s: the series: %v %q %v", what, claim, holder, err)
+		}
+		if sealed, err := g.registrySeals(session); err != nil || sealed {
+			t.Fatalf("%s: sealed in the registry: %v %v", what, sealed, err)
+		}
+	}
+	// the claim: the registry read done, the connection held before admission
+	var first atomic.Bool
+	stepHeld := make(chan func(), 1)
+	g.beforeReadAdmit = func() {
+		if first.CompareAndSwap(false, true) {
+			stepHeld <- hold()
+		}
+	}
+	acquire := `{"session":"claim-1","source":"screening","arguments":"x"}`
+	asked := time.Now()
+	status, header, out := postFull(t, server, "/acquire", acquire, "")
+	waited := time.Since(asked)
+	(<-stepHeld)()
+	refusedAtTheBound("the claim", status, header, out)
+	if waited < bound || waited > bound+5*time.Second {
+		t.Fatalf("the claim answered after %s, the bound %s", waited, bound)
+	}
+	unclaimed("the claim", "claim-1")
+	if status, _, out := postFull(t, server, "/acquire", acquire, ""); status != http.StatusOK {
+		t.Fatalf("the session after the connection came free: %d %v", status, out)
+	}
+	if claim, holder, err := g.claimer.seriesHolding("claim-1"); err != nil || claim == seriesNone || holder != "" {
+		t.Fatalf("the series after the acquisition: %v %q %v", claim, holder, err)
+	}
+	// the seal: its registry read for a session this instance does not hold
+	release := hold()
+	status, header, out = postFull(t, server, "/seal", `{"session":"seal-1"}`, "")
+	release()
+	refusedAtTheBound("the seal", status, header, out)
+	unclaimed("the seal", "seal-1")
+	if status, _, out := postFull(t, server, "/acquire", `{"session":"seal-1","source":"screening","arguments":"x"}`, ""); status != http.StatusOK {
+		t.Fatalf("the session after the refused seal: %d %v", status, out)
+	}
+	if status, _, out := postFull(t, server, "/seal", `{"session":"seal-1"}`, ""); status != http.StatusOK {
+		t.Fatalf("the seal after the connection came free: %d %v", status, out)
 	}
 }
 
