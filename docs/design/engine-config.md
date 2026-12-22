@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"67"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"68"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -3013,7 +3013,7 @@ Version 38 adds the optional `retention` member
 ```
 
 - `window` is a whole number of days, from 7 to 36500; a shorter window is refused at load.
-  30 is recommended.
+  30 is recommended. **From version 68** it may be as short as 1 day (below).
 - `acknowledgedBy` is a list of 1 to 4 distinct Ed25519 public keys, each 64 lowercase
   hexadecimal characters: the keys of the external audit log, or of the operator's shipper on
   its behalf, that acknowledges a session it holds. A single string is not read. A key listed
@@ -3041,6 +3041,19 @@ length, and a compressed point of another curve is 33 bytes too.
 With no `retention` member nothing is removed by age, as before; nothing runs on a timer, and
 a schedule is the operator's scheduler running the command. A file of version 37 or earlier
 with the member is refused by name: `retention is a version-38 member`.
+
+**A window of 1 day (engine version 68).** From version 68 `window` is a whole number of days
+from 1 to 36500 (docs/adr/0048-retention-by-acknowledgment-and-store-rotation.md, amendment of
+2026-12-22, §2). Below 68 the least stays 7 days, and a shorter window is refused with the
+sentence `engine configuration: retention.window is a whole number of days from 7 to 36500; a
+shorter window is refused`; at 68 and later the same sentence names 1. A window of 0, or less,
+is refused at every version: with none, a clock ahead removes at once what was acknowledged a
+moment before. A day absorbs a clock fault of hours and leaves one daily read-back of the
+acknowledging log between a seal and its removal. What it costs: past the window the store's
+copy of the receipts is gone, and they are where the acknowledging log keeps them, or nowhere.
+Recommended: 7 days or more where the acknowledgments come from a file a person assembles; 1 to
+3 days where the log signs its acknowledgments and is read back daily. Version 68 changes
+nothing else, and a file of version 67 or earlier loads as before.
 
 **An acknowledgment line.** The acknowledgment file holds one canonical JSON object per line
 (SPEC.md §1.1: members sorted, no whitespace), each ending in a line feed and under 4096
@@ -3102,7 +3115,7 @@ call:
 3. remove the old key only once the file the command is given carries no line under it:
    re-sign those lines under the new key, or leave out the sessions already removed.
 
-**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label>`**,
+**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]`**,
 the gateway stopped, on the filesystem kind; `gateway store retain` on the PostgreSQL kind
 (docs/postgresql-store.md, "Retention by acknowledgment"). It removes each sealed session of a
 scope identifier, the one `--scope` names if given, when a line names its seal exactly and
@@ -3117,9 +3130,56 @@ is needed. It refuses the whole call, by name, before anything is written:
 - a session of no scope identifier, or of more than one (it goes only with its whole store);
 - a receipt left in the store that cites a session the call would remove.
 
-A session no line names, and one still inside the window, stays, and is named in a note. Its
-last line on stderr names the SHA-256 of the acknowledgment file and the acknowledging key's
-id, so the call can be traced to the acknowledgments it acted on.
+A session no line names, and one still inside the window, stays, and is named in a note, up to
+20 for each reason, after which one note counts the rest. A line on stderr names the SHA-256 of
+the acknowledgment file and the acknowledging key's id, so the call can be traced to the
+acknowledgments it acted on.
+
+**For a scheduler** (ADR-0048, amendment of 2026-12-22, §3), both commands, with `[--limit
+<sessions>]`:
+- **Exit status.** 0: removed what it chose, or nothing to remove, or stopped by `--limit`. 1:
+  refused, nothing removed; or failed. A failure before the removal began removed nothing; one
+  after it began may have made part of it: on this kind, records appended and some files
+  removed, or records that may be in the file (the run's sentence says which); on the PostgreSQL
+  kind, a commit whose answer was lost, which may have committed. A second run with the same
+  acknowledgments finishes it: a session recorded as removed whose files or rows are left is
+  removed with no record signed again, and one not recorded is judged anew. 2: usage. 3: another holds the lock the call takes, tried
+  without waiting, nothing done; on the filesystem kind that is the registry's lock, which a
+  serving gateway, a rotation, another `retain` and the other commands that take the registry
+  hold, its sentence unchanged (`the registry is held by a running gateway, or by a rotation
+  under way: <path>; stop the gateway, then retain`); on a platform that locks no registry
+  (Windows) a serving gateway cannot be seen, the run says so, and the job must stop the gateway
+  itself. On the PostgreSQL kind it is the migration's lock (docs/postgresql-store.md, "A
+  scheduled run"). 4: removed, and kept a session for a person, which no run reaches while the
+  acknowledgments come from a file, every fault of which refuses the whole call; or removed
+  nothing because `--limit` is smaller than every citation group (below). These are `retain`'s
+  own meanings: another command may answer 3 or 4 for something else (`publishers` answers 3).
+- **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
+  receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
+  limit=<n> due=<n> deferred=<n> group=<n>`, every field always there, no session named; `due` or
+  `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that removed nothing
+  because of it. Stdout stays the records appended.
+- **`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: at most so many
+  sessions a run, any recorded as removed already whose files are left first, then the oldest by
+  the later of the seal's time and the acknowledgment's, then by session id; the rest are left
+  whole for the next run (`due`), and runs together remove what one unbounded run removes. It
+  does not bound what a run reads: on this kind the registry, the removal records, and every
+  receipt of the store, which the citation check reads. The cut is closed under citation: a
+  session it takes that a session past retention in the same call, which it leaves, cites --
+  directly, or through another so left -- is left too (`deferred`), for the run that takes its
+  citer, so the two go together, as in one unbounded run; a receipt of any session not past
+  retention in the call that cites one the cut takes refuses the run by name, as it always has.
+  Where every session the cut takes is so deferred, the run removes nothing and exits 4, and
+  `group` is the least `--limit` that takes a whole citation group; give it, or `--limit 0`, for
+  one run. `--limit 0` is the run with no limit, as before the flag: the escape for a one-off
+  run.
+- **The job** on the filesystem kind is stop the gateway, `retain`, start it, daily; 3 says the
+  gateway, or another command, still held the registry. The PostgreSQL kind's runs beside the
+  instances (docs/postgresql-store.md, "A scheduled run").
+- **The clock and the configuration.** The window is judged by the clock of the host `retain`
+  runs on: a host a day ahead, with a 1-day window, removes every acknowledged session at once,
+  so that host keeps the time the gateway's does. `retain` reads the configuration it is given,
+  which should be the serving gateway's: its store, its registry, its `retention` member.
 
 **Retiring one scope identifier.** `gateway export --scope <id>`, kept where exports are kept,
 and verified with `gateway verify --scope <id>` on the restored copy; then

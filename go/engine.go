@@ -302,7 +302,13 @@ const handOverVersion = "66"
 // name.
 const recordUseVersion = "67"
 
-const engineVersion = recordUseVersion
+// Version 68 (shortWindowVersion; retain.go) lets retention.window be as
+// short as 1 day (ADR-0048, amendment of 2026-12-22, §2; gateway #764):
+// below it 7 days stays the least, with the same refusal, and a window of
+// zero or less is refused at every version.
+const shortWindowVersion = "68"
+
+const engineVersion = shortWindowVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -313,7 +319,7 @@ const engineVersion = recordUseVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true, frontResendVersion: true, handOverVersion: true, recordUseVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true, frontResendVersion: true, handOverVersion: true, recordUseVersion: true, shortWindowVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.

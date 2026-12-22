@@ -19,14 +19,17 @@ import (
 	"time"
 )
 
-const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--timeout <seconds>]
+const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
 Removes, beside the instances serving the database, the rows of each sealed
 session of a scope identifier whose seal an acknowledgment names exactly, once
 the configuration's retention.window has passed since the later of the seal's
 time and the acknowledgment's, as the migration login acting as the owner role,
 under the migration's lock. A session-removal record for each is kept
 in the same transaction, signed by the key in force (signingKeyVersion, else the seed). It refuses as
-gateway retain does, and nothing is removed.`
+gateway retain does, and nothing is removed. It exits as gateway retain does; 3
+where the migration's lock is held (store migrate, retain, remove-scope,
+rotate-key or rotate running), tried without waiting, nothing done. --limit
+bounds the sessions a run removes as gateway retain's does.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -35,7 +38,7 @@ func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, now func() time.Time) int {
 	const command = "store retain"
 	usage := "usage:\n" + storeRetainUsage
-	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--scope", "--by", "--timeout"}, command, usage, stderr)
+	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--scope", "--by", "--limit", "--timeout"}, command, usage, stderr)
 	if code != 0 {
 		return code
 	}
@@ -51,6 +54,11 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 		fmt.Fprintf(stderr, "%s: --by is a label of the form of a scope identifier: %s\n%s\n", command, scopeForm, usage)
 		return 2
 	}
+	limit, why := retainLimitOf(flags)
+	if why != "" {
+		fmt.Fprintf(stderr, "%s: %s\n%s\n", command, why, usage)
+		return 2
+	}
 	timeout, ok := storeTimeout(flags, command, usage, stderr)
 	if !ok {
 		return 2
@@ -59,7 +67,7 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	if code != 0 {
 		return code
 	}
-	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"]}
+	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit}
 	out, err := storeRetain(spec, pgRoles{owner: flags["--owner"], runtime: flags["--runtime"]}, o, timeout, stamp, now().UTC())
 	for _, record := range out.appended {
 		fmt.Fprintf(stdout, "%s\n", canon(record))
@@ -72,12 +80,8 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, command+":", err)
-		return 1
 	}
-	if len(out.refused) > 0 {
-		return 1
-	}
-	return 0
+	return retainSaid(out, err, command, stderr)
 }
 
 func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time.Duration, stamp func() string, now time.Time) (removalOutcome, error) {
@@ -253,6 +257,29 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 }
 
+// sessionSpelled is what a receipt's bytes spell where they name the
+// session: "sessionId": and the session id as canonical JSON writes it.
+func sessionSpelled(session string) []byte {
+	return append([]byte(`"sessionId":`), canon(vString(session))...)
+}
+
+// spellsNoOtherSession is whether data spells no session id but, at most,
+// its own series': "sessionId": not at all, or once, followed by the
+// series. A session id is of SPEC.md §3a's form, which canonical JSON
+// writes unescaped between two quotes, so each place "sessionId": is
+// spelled names one session at most, and bytes that spell two sessions
+// spell it twice. It spares the bytes.Contains of every due session's name
+// on a receipt that names none but its own, which is what it answers.
+func spellsNoOtherSession(data []byte, series string) bool {
+	switch bytes.Count(data, []byte(`"sessionId":`)) {
+	case 0:
+		return true
+	case 1:
+		return bytes.Contains(data, sessionSpelled(series))
+	}
+	return false
+}
+
 // retainRanAgain, where a test sets it, is told each run of retainRows
 // after the first, by its number.
 var retainRanAgain func(run int)
@@ -297,11 +324,28 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if _, err := c.exec("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"); err != nil {
 		return out, err, err
 	}
-	if _, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
+	locked, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
 		pg_catalog.set_config('search_path', 'pg_catalog', true),
 		pg_catalog.set_config('gateway.scope', $2, true),
-		pg_catalog.pg_advisory_xact_lock($3)`, roles.owner, pgNoScope, int64(pgMigrationLock)); err != nil {
+		pg_catalog.pg_try_advisory_xact_lock($3)`, roles.owner, pgNoScope, int64(pgMigrationLock))
+	if err != nil {
 		return failed(err)
+	}
+	// the migration's lock tried, never waited for (ADR-0048, amendment
+	// §3): held by another command -- migrate, another retain,
+	// remove-scope, rotate-key, or a rotation at session level -- the run
+	// ends at once with nothing done, and a scheduler's next run tries
+	// again. What the lock keeps out is what it kept out when waited for.
+	if len(locked.rows) != 1 || len(locked.rows[0]) != 4 {
+		return failed(errors.New("store: the migration's lock did not answer"))
+	}
+	if got, ok := pgBool(locked.rows[0][3]); !ok {
+		return failed(errors.New("store: the migration's lock did not answer"))
+	} else if !got {
+		if !c.broken {
+			c.exec("ROLLBACK")
+		}
+		return removalOutcome{}, errRetainLockHeld, fmt.Errorf("%w; nothing was removed", errRetainLockHeld)
 	}
 	set := pgShippedMigrations()
 	recorded, err := pgAppliedMigrations(c, roles.owner)
@@ -400,7 +444,9 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if len(choice.refused) > 0 {
 		return refuse(choice.notes, choice.refused)
 	}
-	out.notes = choice.notes
+	choice.limitTo(o.limit)
+	due := choice.due()
+	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		if !c.broken {
 			c.exec("ROLLBACK")
@@ -452,19 +498,42 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// remove may cite it: its citation would no longer resolve. Its bytes
 	// are judged by what they spell, which refuses where a citation would;
 	// and the citations a write recorded (gateway.entry_citations, schema
-	// version 13) are read as well.
+	// version 13) are read as well. A receipt of a session past retention
+	// in this call, which the limit's cut took or left, is not refused on
+	// them here: what it names of those sessions closes the cut
+	// (closeOverCitations), and the cut left is judged on them again below.
 	var refused []string
 	said := map[string]bool{}
 	names := make([][]byte, len(sessions))
 	for i, session := range sessions {
-		names[i] = append([]byte(`"sessionId":`), canon(vString(session))...)
+		names[i] = sessionSpelled(session)
+	}
+	dueNames := make([][]byte, len(choice.order))
+	for i, session := range choice.order {
+		dueNames[i] = sessionSpelled(session)
+	}
+	cites := map[string][]string{}
+	cited := map[[2]string]bool{}
+	cite := func(citer, session string) {
+		if edge := [2]string{citer, session}; citer != session && !cited[edge] {
+			cited[edge] = true
+			cites[citer] = append(cites[citer], session)
+		}
 	}
 	for _, row := range rowScopes {
 		if err := inScope(row); err != nil {
 			return failed(err)
 		}
 		if err := retainEachEntry(tx, row, "", func(series string, data []byte) {
-			if _, taken := gone[series]; taken {
+			if due[series] {
+				if spellsNoOtherSession(data, series) {
+					return
+				}
+				for i, session := range choice.order {
+					if bytes.Contains(data, dueNames[i]) {
+						cite(series, session)
+					}
+				}
 				return
 			}
 			for i, session := range sessions {
@@ -478,20 +547,64 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		}); err != nil {
 			return failed(err)
 		}
-		cites, err := tx.exec(`SELECT series, cited FROM gateway.entry_citations
-			WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`, row, strings.Join(sessions, "\n"))
+		recorded, err := tx.exec(`SELECT series, cited FROM gateway.entry_citations
+			WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`, row, strings.Join(choice.order, "\n"))
 		if err != nil {
 			return failed(err)
 		}
-		for _, r := range cites.rows {
+		for _, r := range recorded.rows {
 			series, session := string(r[0]), string(r[1])
-			if _, taken := gone[series]; taken {
+			if due[series] {
+				cite(series, session)
+				continue
+			}
+			// a session past retention the cut left, cited from one that
+			// is not: judged by the run that takes it
+			if _, taken := gone[session]; !taken {
 				continue
 			}
 			msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
 			if !said[msg] {
 				said[msg] = true
 				refused = append(refused, msg)
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return refuse(out.notes, refused)
+	}
+	// the cut closed under those citations: a session it took that one past
+	// retention it left cites is deferred with it; every one deferred, the
+	// run removes nothing and says the least --limit that takes one
+	deferred := choice.closeOverCitations(cites)
+	out.notes, out.counts = choice.notes, choice.kept
+	if choice.kept.group > 0 {
+		if !c.broken {
+			c.exec("ROLLBACK")
+		}
+		return out, nil, nil
+	}
+	if len(deferred) > 0 {
+		for session := range deferred {
+			delete(gone, session)
+		}
+		kept := sessions[:0]
+		for _, session := range sessions {
+			if _, taken := gone[session]; taken {
+				kept = append(kept, session)
+			}
+		}
+		sessions = kept
+	}
+	// what is left of the cut, judged again on the citations of the
+	// sessions past retention: none outside it cites one in it
+	for _, citer := range choice.order {
+		if _, taken := gone[citer]; taken {
+			continue
+		}
+		for _, session := range cites[citer] {
+			if _, taken := gone[session]; taken {
+				refused = append(refused, fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", citer, session))
 			}
 		}
 	}
@@ -714,6 +827,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		return removalOutcome{}, nil, errors.New("the database rolled the removal back; nothing was removed")
 	}
 	out.removed = len(sessions)
+	out.counts.receipts, out.counts.payloads = receipts, payloads
 	out.notes = append(out.notes, fmt.Sprintf("removed %d session(s), holding %d receipt(s), and %d payload(s)", out.removed, receipts, payloads))
 	return out, nil, nil
 }

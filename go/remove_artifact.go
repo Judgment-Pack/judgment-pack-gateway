@@ -278,6 +278,8 @@ type removalOutcome struct {
 	// removed is how many sessions a retention call removed, those
 	// recorded already among them
 	removed int
+	// counts are a retention call's, for its summary line
+	counts retainCounts
 }
 
 // storedReceipt is one file of the store's receipts: where it is, its bytes,

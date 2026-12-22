@@ -27,6 +27,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,10 +42,15 @@ const retentionAckContext = "judgment-pack-gateway/retention-ack/1:"
 const (
 	retentionAckKind = "retention-ack"
 	// minRetentionWindowDays is the shortest window the configuration
-	// loads: time to find an acknowledgment that was wrong, and to restore
-	// from an export, before anything goes.
+	// loads below shortWindowVersion: time to find an acknowledgment that
+	// was wrong, and to restore from an export, before anything goes.
 	minRetentionWindowDays = 7
-	maxRetentionWindowDays = 36500
+	// minShortRetentionWindowDays is the shortest from shortWindowVersion
+	// (ADR-0048, amendment §2): a day absorbs a clock fault of hours and
+	// leaves one daily read-back of the acknowledging log between a seal
+	// and its removal. No window, 0, is refused at every version.
+	minShortRetentionWindowDays = 1
+	maxRetentionWindowDays      = 36500
 	// an acknowledgment file is read whole, and bounded: each line as a
 	// removal record is, and at most this many lines
 	maxRetentionAckLines = 10000
@@ -53,6 +59,106 @@ const (
 	// log's key in force, and the ones it overlaps while it rotates
 	maxAcknowledgingKeys = 4
 )
+
+// The exit statuses of gateway retain and gateway store retain, for the
+// operator's scheduler (ADR-0048, amendment of 2026-12-22, §3): 0 where the
+// call removed what it chose, or found nothing to remove; 1 where it was
+// refused, and nothing was removed, or failed -- before the removal began,
+// with nothing removed, or after, with part of it made, which a second run
+// finishes; 2 for a usage error; retainExitHeld where another command holds
+// the lock the call takes (the registry's on the filesystem kind, a serving
+// gateway among its holders; the migration's on the PostgreSQL kind), taken
+// without waiting, and nothing was done; retainExitKept where the call
+// committed and kept at least one session past its window for a person to
+// look at, or removed nothing because --limit is smaller than every group
+// of sessions past retention that cite one another (group in the summary).
+// These are retain's own meanings: another command of the CLI may answer 3
+// or 4 for something else.
+const (
+	retainExitRefused = 1
+	retainExitHeld    = 3
+	retainExitKept    = 4
+	// a run removes at most --limit sessions: retainDefaultLimit where the
+	// flag is not given, and at most retainMaxLimit, as many as an
+	// acknowledgment file holds lines; --limit 0 is no limit, every session
+	// past retention in one run, as before the flag
+	retainDefaultLimit = 1000
+	retainMaxLimit     = maxRetentionAckLines
+	// retainNoteCap is how many sessions kept for one reason a call names,
+	// a note each; past it one note counts the rest, so a run's output does
+	// not grow with every session ever sealed
+	retainNoteCap = 20
+)
+
+// retainCounts is what a retention call removed and kept, for its summary
+// line (retainSummaryLine).
+type retainCounts struct {
+	receipts, payloads int64
+	// the sealed sessions kept, by reason: named by no acknowledgment,
+	// within the window, of another scope identifier than --scope names,
+	// and kept for a person to look at. No session is kept for a person
+	// while acknowledgments come from a file alone, whose every fault
+	// refuses the whole call (ADR-0048); the sink's kept lines, a later
+	// change, keep one per session (amendment §3.3).
+	unacknowledged, window, scope, operator int
+	// limit is the run's --limit, and due how many sessions past
+	// retention under an acknowledgment it left for the next run
+	limit, due int
+	// deferred is how many sessions the limit took that the run left
+	// again, each cited by a session past retention the limit left
+	// (closeOverCitations); group, where every session the limit took was
+	// so left and nothing was removed, the least --limit that takes a
+	// session, 0 otherwise
+	deferred, group int
+}
+
+// kept is how many sessions the counts keep, whatever the reason.
+func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope + k.operator }
+
+// retainSummaryLine is the fixed line a retention call that committed, or
+// found nothing to remove, says last on stderr: counts alone, no session
+// named, each name=value in this order, every one always there. due or
+// deferred above 0 is a run the limit stopped; group above 0 a run that
+// removed nothing, its limit smaller than every citation group.
+func retainSummaryLine(removed int, k retainCounts) string {
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d operator=%d limit=%d due=%d deferred=%d group=%d",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.operator, k.limit, k.due, k.deferred, k.group)
+}
+
+// retainLimitOf is the --limit a command was given, retainDefaultLimit
+// where it was not, or why it is not one: a whole number of sessions from
+// 1 to retainMaxLimit, or 0 for no limit, in decimal, with no sign and no
+// leading zero.
+func retainLimitOf(flags map[string]string) (int, string) {
+	text, given := flags["--limit"]
+	if !given {
+		return retainDefaultLimit, ""
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 0 || n > retainMaxLimit || strconv.Itoa(n) != text {
+		return 0, fmt.Sprintf("--limit is a whole number of sessions from 1 to %d, or 0 for no limit", retainMaxLimit)
+	}
+	return n, ""
+}
+
+// retainExit is the exit status of a retention call that ran: the lock held
+// by another, a refusal or a failure, a session kept for a person or a limit
+// smaller than every citation group, or done.
+func retainExit(out removalOutcome, err error) int {
+	switch {
+	case err != nil && (errors.Is(err, errRegistryHeld) || errors.Is(err, errRetainLockHeld)):
+		return retainExitHeld
+	case err != nil, len(out.refused) > 0:
+		return retainExitRefused
+	case out.counts.operator > 0, out.counts.group > 0:
+		return retainExitKept
+	}
+	return 0
+}
+
+// errRetainLockHeld is the migration's lock on the PostgreSQL kind held by
+// another command when gateway store retain tries it (retainRun).
+var errRetainLockHeld = errors.New("the migration's lock on the database is held: gateway store migrate, retain, remove-scope, rotate-key or rotate is running there; a later run tries again")
 
 // retentionConfig is the configuration's retention member.
 type retentionConfig struct {
@@ -80,7 +186,7 @@ func (c *retentionConfig) keyFor(keyID string) (heldKey, bool) {
 }
 
 // parseRetentionConfig holds the member to its form: window, a whole number
-// of days from 7, and acknowledgedBy, a list of one to four distinct Ed25519
+// of days from 7 (from 1 at shortWindowVersion and later), and acknowledgedBy, a list of one to four distinct Ed25519
 // public keys, each 64 lowercase hexadecimal characters, so the acknowledging
 // log's old and new keys overlap while it rotates.
 func parseRetentionConfig(v value, version string) (*retentionConfig, error) {
@@ -93,8 +199,12 @@ func parseRetentionConfig(v value, version string) (*retentionConfig, error) {
 	}
 	windowV, _ := obj.get("window")
 	days, ok := windowV.(vInt)
-	if !ok || days < minRetentionWindowDays || days > maxRetentionWindowDays {
-		return nil, fmt.Errorf("engine configuration: retention.window is a whole number of days from %d to %d; a shorter window is refused", minRetentionWindowDays, maxRetentionWindowDays)
+	least := vInt(minRetentionWindowDays)
+	if versionAtLeast(version, shortWindowVersion) {
+		least = minShortRetentionWindowDays
+	}
+	if !ok || days < least || days > maxRetentionWindowDays {
+		return nil, fmt.Errorf("engine configuration: retention.window is a whole number of days from %d to %d; a shorter window is refused", least, maxRetentionWindowDays)
 	}
 	listed, _ := obj.get("acknowledgedBy")
 	keys, ok := listed.(vArray)
@@ -287,6 +397,154 @@ type retentionChoice struct {
 	finish  map[string]string
 	notes   []string
 	refused []string
+	// kept counts the sealed sessions kept, by reason, and those the
+	// limit left; since is, for each session taken, the later of its
+	// seal's time and its acknowledgment's
+	kept  retainCounts
+	since map[string]time.Time
+	// order is every session the call would remove were there no limit,
+	// in the order limitTo takes them in (limitTo sets it)
+	order []string
+}
+
+// due is every session the call would remove were there no limit: past
+// retention under an acknowledgment, of --scope where it is given, or
+// recorded as removed already with its files or rows left.
+func (c *retentionChoice) due() map[string]bool {
+	due := make(map[string]bool, len(c.order))
+	for _, session := range c.order {
+		due[session] = true
+	}
+	return due
+}
+
+// limitTo keeps, of the sessions the call would remove, the first n:
+// those recorded as removed already whose files or rows are left, by
+// session id, then the rest oldest first, by the later of the seal's time
+// and the acknowledgment's, then by session id. The others are left
+// whole, for the next run, and counted as due: the run is the call on the
+// sessions it keeps, judged and refused as that call is, and a run that
+// follows takes up where it stopped. n of 0 is no limit. The cut is then
+// closed under citation (closeOverCitations).
+func (c *retentionChoice) limitTo(n int) {
+	c.kept.limit = n
+	type due struct {
+		session string
+		finish  bool
+		at      time.Time
+	}
+	all := make([]due, 0, len(c.take)+len(c.finish))
+	for session := range c.finish {
+		all = append(all, due{session: session, finish: true})
+	}
+	for session := range c.take {
+		all = append(all, due{session: session, at: c.since[session]})
+	}
+	sort.Slice(all, func(i, j int) bool {
+		switch {
+		case all[i].finish != all[j].finish:
+			return all[i].finish
+		case !all[i].at.Equal(all[j].at):
+			return all[i].at.Before(all[j].at)
+		}
+		return all[i].session < all[j].session
+	})
+	c.order = make([]string, len(all))
+	for i, d := range all {
+		c.order[i] = d.session
+	}
+	if n < 1 || len(all) <= n {
+		return
+	}
+	for _, left := range all[n:] {
+		delete(c.take, left.session)
+		delete(c.finish, left.session)
+	}
+	c.kept.due = len(all) - n
+	c.notes = append(c.notes, fmt.Sprintf("--limit %d stopped this run: %d more session(s) past retention under an acknowledgment are left for the next run", n, c.kept.due))
+}
+
+// closeOverCitations closes the limit's cut under citation (ADR-0048,
+// amendment §3.6): a session the cut took that a session past retention it
+// left cites -- directly, or through a session the cut so leaves -- is left
+// too, deferred to the run that takes its citer, and counted. An unlimited
+// call removes the two together; removing the cited one alone would leave
+// its citer's citation unresolved, and the call would be refused, on this
+// run and every one after it that cuts in the same place. Only a citer
+// that is itself past retention in this call defers: a receipt of any
+// other session citing one the cut took refuses the call as before, which
+// the citation checks judge against what the cut took (citationGuard).
+//
+// cites is, for each session the call would remove, the others of them its
+// receipts cite, read from the facts the kind's citation check reads. It
+// answers the sessions deferred. Where every session the cut took is
+// deferred, nothing is removed, and group is the least --limit whose cut
+// keeps one: the run says so, rather than end as done while every run
+// after it would cut in the same place.
+func (c *retentionChoice) closeOverCitations(cites map[string][]string) map[string]bool {
+	inCut := map[string]bool{}
+	for session := range c.take {
+		inCut[session] = true
+	}
+	for session := range c.finish {
+		inCut[session] = true
+	}
+	deferred := closeCut(c.order, inCut, cites)
+	if len(deferred) == 0 {
+		return deferred
+	}
+	for session := range deferred {
+		delete(c.take, session)
+		delete(c.finish, session)
+	}
+	c.kept.deferred = len(deferred)
+	if len(inCut) > 0 {
+		c.notes = append(c.notes, fmt.Sprintf("%d session(s) --limit %d took are cited by a session past retention it left, directly or through another; they are left with it for a later run", len(deferred), c.kept.limit))
+		return deferred
+	}
+	// the least n whose cut keeps a session: a cut of the first n keeps
+	// one where some session's citers, through every step, are all among
+	// them, so the answer grows with n, and the whole order keeps all
+	lo, hi := c.kept.limit+1, len(c.order)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		first := map[string]bool{}
+		for _, session := range c.order[:mid] {
+			first[session] = true
+		}
+		if closeCut(c.order, first, cites); len(first) > 0 {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	c.kept.group = lo
+	c.notes = append(c.notes, fmt.Sprintf("--limit %d is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit %d takes the first group, or --limit 0 every session; nothing was removed", c.kept.limit, lo))
+	return deferred
+}
+
+// closeCut removes from inCut, and answers, each session that a session of
+// order outside it cites, through any number of steps of cites.
+func closeCut(order []string, inCut map[string]bool, cites map[string][]string) map[string]bool {
+	deferred := map[string]bool{}
+	var outside []string
+	for _, session := range order {
+		if !inCut[session] {
+			outside = append(outside, session)
+		}
+	}
+	for len(outside) > 0 {
+		citer := outside[len(outside)-1]
+		outside = outside[:len(outside)-1]
+		for _, cited := range cites[citer] {
+			if inCut[cited] {
+				delete(inCut, cited)
+				deferred[cited] = true
+				outside = append(outside, cited)
+			}
+		}
+	}
+	return deferred
 }
 
 // chooseRetained judges every acknowledgment that verified against the
@@ -298,9 +556,15 @@ type retentionChoice struct {
 // record's scope identifier, and is removed with no record signed again.
 func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfig, now time.Time, onlyScope string,
 	removed func(session string, s seal) (string, bool), hold func(session string) retentionHold) retentionChoice {
-	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}}
+	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}, since: map[string]time.Time{}}
 	named := map[string]bool{}
-	window := 0
+	// keep counts a session kept for a reason, and names it in a note up
+	// to retainNoteCap of that reason
+	keep := func(reason *int, note string) {
+		if *reason++; *reason <= retainNoteCap {
+			c.notes = append(c.notes, note)
+		}
+	}
 	for _, ack := range acks {
 		named[ack.sessionID] = true
 		name := fmt.Sprintf("acknowledgment line %d names session %s", ack.line, ack.sessionID)
@@ -325,7 +589,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			case !h.held:
 				c.notes = append(c.notes, fmt.Sprintf("session %s was recorded as removed already", ack.sessionID))
 			case onlyScope != "" && subtle.ConstantTimeCompare([]byte(scope), []byte(onlyScope)) != 1:
-				c.notes = append(c.notes, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
+				keep(&c.kept.scope, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
 			case h.why != "":
 				c.refused = append(c.refused, name+", recorded as removed already, which "+h.why)
 			case h.scope == "" && !h.empty:
@@ -363,7 +627,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			continue
 		}
 		if onlyScope != "" && subtle.ConstantTimeCompare([]byte(h.scope), []byte(onlyScope)) != 1 {
-			c.notes = append(c.notes, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
+			keep(&c.kept.scope, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
 			continue
 		}
 		later := sealedAt
@@ -371,11 +635,11 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			later = ack.acknowledgedAt
 		}
 		if until := later.Add(cfg.window); now.Before(until) {
-			c.notes = append(c.notes, fmt.Sprintf("session %s is within the retention window until %s; it is kept", ack.sessionID, until.UTC().Format(time.RFC3339)))
-			window++
+			keep(&c.kept.window, fmt.Sprintf("session %s is within the retention window until %s; it is kept", ack.sessionID, until.UTC().Format(time.RFC3339)))
 			continue
 		}
 		c.take[ack.sessionID] = h.scope
+		c.since[ack.sessionID] = later
 	}
 	// Every sealed session no acknowledgment names is kept, and named, so a
 	// call says what it left as well as what it took; a re-run with a
@@ -388,10 +652,23 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	}
 	sort.Strings(unnamed)
 	for _, session := range unnamed {
-		c.notes = append(c.notes, fmt.Sprintf("session %s is named by no acknowledgment; it is kept", session))
+		keep(&c.kept.unacknowledged, fmt.Sprintf("session %s is named by no acknowledgment; it is kept", session))
+	}
+	// past the cap, a count in place of a note a session
+	for _, past := range []struct {
+		n    int
+		what string
+	}{
+		{c.kept.window, "within the retention window"},
+		{c.kept.scope, "of another scope identifier than --scope names"},
+		{c.kept.unacknowledged, "named by no acknowledgment"},
+	} {
+		if past.n > retainNoteCap {
+			c.notes = append(c.notes, fmt.Sprintf("%d more session(s) are %s; they are kept, and not named here", past.n-retainNoteCap, past.what))
+		}
 	}
 	if len(c.refused) == 0 {
-		c.notes = append(c.notes, fmt.Sprintf("kept %d sealed session(s): %d named by no acknowledgment, %d within the retention window", len(unnamed)+window, len(unnamed), window))
+		c.notes = append(c.notes, fmt.Sprintf("kept %d sealed session(s): %d named by no acknowledgment, %d within the retention window", c.kept.unacknowledged+c.kept.window, c.kept.unacknowledged, c.kept.window))
 	}
 	return c
 }
@@ -415,7 +692,7 @@ func retentionSummary(removed int, sum string, keyIDs []string) string {
 	return fmt.Sprintf("removed %d session(s) under the acknowledgments %s, acknowledged by key(s) %s", removed, sum, strings.Join(keyIDs, ", "))
 }
 
-const retainUsage = `usage: gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label>
+const retainUsage = `usage: gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]
 Removes, the gateway stopped, each sealed session of a scope identifier (the
 one --scope names, if given) whose seal a line of the acknowledgment file
 names exactly, signed under the configuration's retention.acknowledgedBy,
@@ -428,7 +705,21 @@ session, a session of no scope identifier or of several, a time earlier
 than the seal's or later than the clock, and a receipt left in the store
 that cites a session the call would remove, refuse the whole call, by name,
 and nothing is removed. A configuration with no retention member removes
-nothing. On the PostgreSQL kind, gateway store retain removes the rows.`
+nothing. On the PostgreSQL kind, gateway store retain removes the rows.
+--limit bounds the sessions a run removes, 1000 by default, at most 10000,
+and 0 for no limit: those recorded as removed already first, then the oldest
+by the later of the seal's time and the acknowledgment's; the rest are left
+for the next run, and so is a session it took that one past retention it
+left cites (deferred). It does not bound what a run reads. Exit status: 0
+removed, or nothing to remove; 1 refused, nothing removed, or failed, where
+a failure after the removal began may leave part of it made, which a second
+run finishes; 2 usage; 3 the registry is held (a gateway serving, or another
+command), taken without waiting, nothing done; 4 removed, and a session kept
+for a person, or nothing removed because every session the limit took was
+deferred (group names the least --limit that takes one). A run that exits 0
+or 4 says last, on stderr, its summary: summary removed=<n> receipts=<n>
+payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
+limit=<n> due=<n> deferred=<n> group=<n>.`
 
 type retainOptions struct {
 	config, acks, scope, by string
@@ -440,13 +731,15 @@ type retainOptions struct {
 	// ackDigest is the acknowledgment file's SHA-256, its entry's
 	// acknowledgments
 	ackDigest string
+	// limit is how many sessions a run removes at most (--limit)
+	limit int
 }
 
 func parseRetain(args []string) (retainOptions, string) {
 	flags := map[string]string{}
 	for rest := args; len(rest) > 0; rest = rest[2:] {
 		switch rest[0] {
-		case "--config", "--acknowledgments", "--scope", "--by":
+		case "--config", "--acknowledgments", "--scope", "--by", "--limit":
 		default:
 			return retainOptions{}, ""
 		}
@@ -467,7 +760,11 @@ func parseRetain(args []string) (retainOptions, string) {
 	if !isScopeIdentifier(flags["--by"]) {
 		return retainOptions{}, "--by is a label of the form of a scope identifier: " + scopeForm
 	}
-	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"]}, "ok"
+	limit, why := retainLimitOf(flags)
+	if why != "" {
+		return retainOptions{}, why
+	}
+	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit}, "ok"
 }
 
 // retainConfig is the engine configuration a retention command reads, held
@@ -518,12 +815,18 @@ func cmdRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, n
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "retain:", err)
-		return 1
 	}
-	if len(out.refused) > 0 {
-		return 1
+	return retainSaid(out, err, "retain", stderr)
+}
+
+// retainSaid is a retention call's exit status, its summary line said last
+// where the call committed or found nothing to remove.
+func retainSaid(out removalOutcome, err error, command string, stderr io.Writer) int {
+	code := retainExit(out, err)
+	if code == 0 || code == retainExitKept {
+		fmt.Fprintln(stderr, command+":", retainSummaryLine(out.removed, out.counts))
 	}
-	return 0
+	return code
 }
 
 // retain is the command on the filesystem kind: the configuration and the
@@ -628,12 +931,18 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	choice := chooseRetained(acks, walk, cfg, now, o.scope, removedUnder(ret), func(session string) retentionHold {
 		return fsRetentionHold(listed[session], held[session])
 	})
-	out.notes = choice.notes
+	guard := &citationGuard{}
+	if len(choice.refused) == 0 {
+		choice.limitTo(o.limit)
+		guard.due = choice.due()
+		guard.deferred = choice.closeOverCitations(fsDueCitations(all, guard.due))
+	}
+	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.refused) > 0 {
 		out.refused = append(choice.refused, "nothing was removed")
 		return out, nil
 	}
-	if len(choice.take) == 0 && len(choice.finish) == 0 {
+	if len(choice.take) == 0 && len(choice.finish) == 0 && choice.kept.group == 0 {
 		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")
 		return out, nil
 	}
@@ -643,9 +952,14 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 		}
 		scope, finish := choice.finish[session]
 		return scope, finish
-	})
+	}, guard)
 	if len(refused) > 0 {
 		out.refused = append(refused, "nothing was removed")
+		return out, nil
+	}
+	// every session the limit took deferred: the citations judged as the
+	// cut's, and nothing removed
+	if choice.kept.group > 0 {
 		return out, nil
 	}
 	// the label of each session removed goes with it (ADR-0051)
@@ -688,8 +1002,31 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 		return out, err
 	}
 	out.removed = len(plan.sessions) + len(plan.empty)
+	out.counts.receipts, out.counts.payloads = int64(len(plan.receipts)), int64(len(plan.payloads))
 	out.notes = append(out.notes, fmt.Sprintf("removed %d session(s), holding %d receipt(s), and %d payload(s)", out.removed, len(plan.receipts), len(plan.payloads)))
 	return out, nil
+}
+
+// fsDueCitations is, for each session of due, the others of due its
+// receipts cite: the citations planScopeRemoval refuses on
+// (receiptCitations), of the receipts the call read.
+func fsDueCitations(all []*storedReceipt, due map[string]bool) map[string][]string {
+	cites := map[string][]string{}
+	seen := map[[2]string]bool{}
+	for _, s := range all {
+		if s.r == nil || !due[s.sessionID] {
+			continue
+		}
+		for _, c := range receiptCitations(s) {
+			edge := [2]string{s.sessionID, c.sessionID}
+			if c.sessionID == s.sessionID || !due[c.sessionID] || seen[edge] {
+				continue
+			}
+			seen[edge] = true
+			cites[s.sessionID] = append(cites[s.sessionID], c.sessionID)
+		}
+	}
+	return cites
 }
 
 // fsRetentionHold is what a store of the filesystem kind holds of a
