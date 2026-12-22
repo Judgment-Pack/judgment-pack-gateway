@@ -257,8 +257,12 @@ type scopeLimiter struct {
 	journal *refusalScope
 	rate    *gcra
 	tat     atomic.Int64
-	most    int64
-	held    atomic.Int64
+	// most is the scope's cap on its requests in flight, 0 for none. From
+	// engine version 68 a platform re-read may change a set cap to another
+	// (setInFlight), never set or clear one, so held is counted exactly
+	// where most is above 0, from the limiter's making on
+	most atomic.Int64
+	held atomic.Int64
 
 	// callers is nil where the entry has no perCaller
 	callerRate *gcra
@@ -322,7 +326,9 @@ func (s *scopeLimiter) sweep(now int64) {
 type requestLimiter struct {
 	clock limitClock
 
-	beforeMost      int64
+	// beforeMost is the gateway-wide cap, which a platform re-read may
+	// change from engine version 68 (setInFlight)
+	beforeMost      atomic.Int64
 	beforeHeld      atomic.Int64
 	unauthenticated atomic.Int64
 
@@ -343,7 +349,8 @@ func newRequestLimiter(clock limitClock, beforeScope int, entries map[string]lim
 	if beforeScope < 1 || beforeScope > maxBeforeScope {
 		return nil, errLimitBefore
 	}
-	l := &requestLimiter{clock: clock, beforeMost: int64(beforeScope), scopes: make(map[string]*scopeLimiter, len(entries))}
+	l := &requestLimiter{clock: clock, scopes: make(map[string]*scopeLimiter, len(entries))}
+	l.beforeMost.Store(int64(beforeScope))
 	for key, e := range entries {
 		s, err := newScopeLimiter(e)
 		if err != nil {
@@ -363,7 +370,8 @@ func newScopeLimiter(e limitEntry) (*scopeLimiter, error) {
 	if err := e.scope.check(nil); err != nil {
 		return nil, err
 	}
-	s := &scopeLimiter{rate: gcraOf(e.scope), most: int64(e.scope.inFlight)}
+	s := &scopeLimiter{rate: gcraOf(e.scope)}
+	s.most.Store(int64(e.scope.inFlight))
 	if e.perCaller != nil {
 		if *e.perCaller == (limitValues{}) {
 			return nil, errLimitEmpty
@@ -396,6 +404,29 @@ func (l *requestLimiter) swapScopes(added map[string]*scopeLimiter, removed []st
 	}
 	for key, s := range added {
 		l.scopes[key] = s
+	}
+}
+
+// setInFlight is a platform re-read's change of the in-flight caps (engine
+// version 68, inFlightRereadVersion; platform_reread.go): the gateway-wide
+// cap, and the cap of each scope of entries that this limiter limits and
+// that has one. It runs under mu, the lock swapScopes takes, within the
+// re-read's swap under the service's lock, so a charge reads the scopes and
+// their caps as before or after it. A cap lowered below the requests a
+// scope holds ends none of them: the scope refuses the next ones until
+// enough are answered. A scope counted by limits.shared, and a scope with
+// no cap or an entry with none, keep theirs: the re-read refuses a change
+// of either before it is applied.
+func (l *requestLimiter) setInFlight(beforeScope int, entries map[string]limitEntry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.beforeMost.Store(int64(beforeScope))
+	for key, e := range entries {
+		s := l.scopes[key]
+		if s == nil || s.shared != nil || s.most.Load() == 0 || e.scope.inFlight == 0 {
+			continue
+		}
+		s.most.Store(int64(e.scope.inFlight))
 	}
 }
 
@@ -458,7 +489,7 @@ func (l *requestLimiter) enter() (*limitPass, *limitRefusal) {
 	if l == nil {
 		return &limitPass{}, nil
 	}
-	if !takeSlot(&l.beforeHeld, l.beforeMost) {
+	if !takeSlot(&l.beforeHeld, l.beforeMost.Load()) {
 		l.unauthenticated.Add(1)
 		r := limitFull(limitGatewayInFlight)
 		return &limitPass{l: l, refused: r}, r
@@ -529,7 +560,7 @@ func (s *scopeLimiter) take(caller *limitCallerKey, now int64) (scopeHold, *limi
 			return h, refused
 		}
 	}
-	if s.most > 0 && !takeSlot(&s.held, s.inFlightCap()) {
+	if s.most.Load() > 0 && !takeSlot(&s.held, s.inFlightCap()) {
 		dropCaller(h.caller)
 		return h, limitFull(limitScopeInFlight)
 	}
@@ -592,7 +623,7 @@ func (h scopeHold) release() {
 }
 
 func dropScope(s *scopeLimiter) {
-	if s.most > 0 {
+	if s.most.Load() > 0 {
 		s.held.Add(-1)
 	}
 }
@@ -628,7 +659,7 @@ func (p *limitPass) holdBefore() *limitRefusal {
 	if p.l == nil || p.charged || p.before {
 		return nil
 	}
-	if !takeSlot(&p.l.beforeHeld, p.l.beforeMost) {
+	if !takeSlot(&p.l.beforeHeld, p.l.beforeMost.Load()) {
 		return limitFull(limitGatewayInFlight)
 	}
 	p.before = true

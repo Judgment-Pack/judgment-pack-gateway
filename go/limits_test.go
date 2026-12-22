@@ -610,12 +610,12 @@ func TestLimitConcurrentTakeAndRelease(t *testing.T) {
 	if admitted.Load() == 0 {
 		t.Fatal("nothing admitted")
 	}
-	if n := highest[""].Load(); n > l.beforeMost {
-		t.Fatalf("the gateway-wide cap of %d held %d", l.beforeMost, n)
+	if n := highest[""].Load(); n > l.beforeMost.Load() {
+		t.Fatalf("the gateway-wide cap of %d held %d", l.beforeMost.Load(), n)
 	}
 	for key, s := range l.scopes {
-		if n := highest[key].Load(); s.most > 0 && n > s.most || s.most == 0 && n != 0 {
-			t.Fatalf("scope %s, cap %d, held %d", key, s.most, n)
+		if most, n := s.most.Load(), highest[key].Load(); most > 0 && n > most || most == 0 && n != 0 {
+			t.Fatalf("scope %s, cap %d, held %d", key, most, n)
 		}
 	}
 	if highest["east-ledger"].Load() == 0 || highest["west-ledger"].Load() == 0 {

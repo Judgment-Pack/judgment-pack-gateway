@@ -3395,7 +3395,8 @@ re-read runs at a time.
   below). Outside `platforms` only these may differ, and only for a scope that is added
   (an added platform names it and none in force does) or removed (only removed platforms name it):
   its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
-  removed), and its place in a delegation host's `scopeIds`. A removed scope's may be kept or taken away, never added (host by host):
+  removed), and its place in a delegation host's `scopeIds`. From version 68 the limits' in-flight
+  values may change too ("In-flight values changed at a re-read (engine version 68)", below). A removed scope's may be kept or taken away, never added (host by host):
   its `limits.scopes` entry cannot stay, as every key there names a scope some platform of the file
   names, and a grant of it or a host's `scopeIds` place of it added refuses. Any other difference
   refuses the whole re-read, naming the first changed entry and member and repeating no value. A
@@ -3696,6 +3697,48 @@ configuration may carry a top-level `limits` member. Below that version it is re
   before, byte for byte. The limits are read at start; below engine version 53 a `SIGHUP` does not
   change them, and from 53 a re-read changes only the `scopes` entries of a scope it adds or
   removes ("Platform entries added and removed at a re-read", below).
+
+### In-flight values changed at a re-read (engine version 68)
+
+From engine version 68 (`inFlightRereadVersion` in `go/engine.go`; gateway #772) a re-read also
+accepts a change of the in-flight values, raised or lowered, with no restart:
+
+- `beforeScope.inFlight`, given, changed or taken away (back to its 1024);
+- the `inFlight` of `default` and of each `scopes` entry that already gives one, outside
+  `shared`.
+
+Nothing else of `limits` may change: a rate, a burst, `perCaller` (its `inFlight` among them),
+`shared`, an entry added to or taken from `scopes` but for a scope the re-read adds or removes,
+`default` added or taken away, and an `inFlight` given to an entry that had none or taken from
+one that had it each refuse the whole re-read, naming `limits.<member>` and no value, as before.
+A scope's requests in flight are counted only where its entry has a cap from the start, so a cap
+can be moved and never set or cleared in place.
+
+- **Applied in the swap.** The new caps take effect in the re-read's swap, under the service's
+  lock and the limiter's own, with the platforms it adds and removes: a request is charged against
+  the caps before it or after it, never a mix of one scope's. A scope the re-read adds is made with
+  its own entry; a scope it removes keeps its cap until its teardown.
+- **A lowered cap interrupts nothing.** A request already admitted runs to its answer. A scope
+  holding more requests than its new cap refuses each new one `429` `scope-in-flight` until enough
+  have been answered; a gateway-wide cap lowered so refuses `gateway-in-flight` the same way.
+- **Beside other changes.** An in-flight change may come in the same re-read as platforms added or
+  removed, so an operator can add a scope with its entry and lower the others' caps at once. It is
+  refused beside a repin, which changes nothing outside `platforms`, and beside a signing key
+  rotation, which needs an otherwise unchanged file.
+- **The record.** The re-read is journaled as every re-read is: a `platform-reread` entry,
+  `outcome` `applied`, its `added` and `removed`, and `config`, the SHA-256 of the file whose
+  values are in force; the entry holds no value and is bounded at 4096 bytes as before. stderr's
+  `reread: applied: ...` line adds `; the request limits' in-flight values changed`, and
+  `/posture`'s `limits` member gives the new values.
+- **Under `shared`.** A scope's caps are split by the live instances, ceil(limit/N), and the
+  instances are not compared, so a change of `default` or `scopes` in-flight values stays a
+  stop-all change and is refused at a re-read. The gateway-wide cap, each instance's own, may
+  change.
+- **`gateway mcp`** compares its own file under the same rule, so the front accepts the re-read
+  that serve accepts; it holds no limiter, and the change is serve's alone.
+
+Below version 68 a re-read refuses every change of `limits` but the `scopes` entries of a scope it
+adds or removes, byte for byte as before.
 
 ## The refusal journal (ADR-0059; engine version 48)
 

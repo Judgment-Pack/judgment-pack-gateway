@@ -308,6 +308,13 @@ const recordUseVersion = "67"
 // zero or less is refused at every version.
 const shortWindowVersion = "68"
 
+// Version 68 also (inFlightRereadVersion; platform_reread.go, gateway #772)
+// lets a platform re-read change the request limits' in-flight values: the
+// gateway-wide cap (limits.beforeScope) and the inFlight of limits.default
+// and of each limits.scopes entry that gives one, outside limits.shared for
+// the last two. Below it a re-read refuses any change of limits as before.
+const inFlightRereadVersion = shortWindowVersion
+
 const engineVersion = shortWindowVersion
 
 // actScopeVersion is the engine configuration version from which a platform

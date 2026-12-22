@@ -867,7 +867,8 @@ records itself as the session's holder when it admits the call, before the sourc
   (`beforeScope`) stays each instance's own. A refill is a write fenced on the instance's start
   lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change: the start
   lease does not compare them between instances, so stop every instance, change the
-  configuration, and start them.
+  configuration, and start them. A re-read refuses such a change, but for the gateway-wide cap
+  (`beforeScope`), each instance's own, which from engine version 68 a re-read may change.
 - **Platforms added and removed at a re-read** (engine version 53; ADR-0064). Each instance reads
   its own configuration file again, at `SIGHUP` and when the file's SHA-256 changes, with no
   coordination between instances. Roll every change to every instance: change each instance's
