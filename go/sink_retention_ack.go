@@ -78,15 +78,11 @@ func acknowledgedByOwnKey(cfg *retentionConfig, own []heldKey) error {
 	return nil
 }
 
-// acknowledgingKeysAtStart is, under receiptSink.retentionAcks, a start's
-// refusal of an acknowledging key this gateway signs with (acknowledgedByOwnKey):
-// the seed's key, own (the key in force: a key service's, or the seed's),
-// and every key the registry's walk reached, its signing-key history.
-// Without the member nothing is refused, as before.
-func acknowledgingKeysAtStart(cfg engineConfig, seed []byte, own heldKey, history []reachedKey) error {
-	if cfg.receiptSink == nil || !cfg.receiptSink.retentionAcks {
-		return nil
-	}
+// keysSignedWith are the keys this gateway signs with, as a start and
+// retain --acknowledgments-kept count them: own (the key in force: a key
+// service's, or the seed's), the seed's key, and every key the registry's
+// walk reached, its signing-key history.
+func keysSignedWith(seed []byte, own heldKey, history []reachedKey) []heldKey {
 	keys := []heldKey{own}
 	if len(seed) == ed25519.SeedSize {
 		keys = append(keys, edKey(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)))
@@ -94,7 +90,17 @@ func acknowledgingKeysAtStart(cfg engineConfig, seed []byte, own heldKey, histor
 	for _, k := range history {
 		keys = append(keys, heldKey{alg: k.alg, key: k.key})
 	}
-	return acknowledgedByOwnKey(cfg.retention, keys)
+	return keys
+}
+
+// acknowledgingKeysAtStart is, under receiptSink.retentionAcks, a start's
+// refusal of an acknowledging key this gateway signs with (acknowledgedByOwnKey,
+// keysSignedWith). Without the member nothing is refused, as before.
+func acknowledgingKeysAtStart(cfg engineConfig, seed []byte, own heldKey, history []reachedKey) error {
+	if cfg.receiptSink == nil || !cfg.receiptSink.retentionAcks {
+		return nil
+	}
+	return acknowledgedByOwnKey(cfg.retention, keysSignedWith(seed, own, history))
 }
 
 // protectionRetentionAcks is the posture line the member adds.

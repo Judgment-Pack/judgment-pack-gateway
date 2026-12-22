@@ -3228,8 +3228,8 @@ of 2026-12-22, §1 and §5): a seal is answered only once the sink acknowledges 
   the registry's signing-key history reached -- as `engine configuration:
   retention.acknowledgedBy[<i>] is a key this gateway signs with; the sink's lines, on which
   sessions are removed unattended, are signed by a key no host of the gateway holds`; `retain
-  --acknowledgments-kept` refuses the whole call with the same sentence, nothing removed, where a
-  listed key is the one its records are signed with.
+  --acknowledgments-kept` and `store retain --acknowledgments-kept` refuse the whole call with the
+  same sentence, nothing removed, where a listed key is any of those same keys.
 - **The request.** Each seal's delivery, in either form, carries one more member,
   `"retentionAck":"requested"`. Receipts' deliveries, and every byte without the member, are
   unchanged.

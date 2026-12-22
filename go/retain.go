@@ -808,6 +808,10 @@ type retainOptions struct {
 	// ackData is the file's bytes, which they are put after
 	kept    bool
 	ackData []byte
+	// signsWith is, under kept on the PostgreSQL kind, the key in force and
+	// the seed's key, keys this gateway signs with that no acknowledging key
+	// may be, beside those the registry's walk reached (keysSignedWith)
+	signsWith []heldKey
 }
 
 func parseRetain(args []string) (retainOptions, string) {
@@ -977,14 +981,6 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 		return out, false, err
 	}
 	key := newSigningKey(sig)
-	// the sink's kept lines remove sessions unattended: none is taken while
-	// an acknowledging key is the one the records are signed with
-	if o.kept {
-		if err := acknowledgedByOwnKey(cfg.retention, []heldKey{key.held()}); err != nil {
-			out.refused = []string{err.Error(), "nothing was removed"}
-			return out, false, nil
-		}
-	}
 	hold, err := holdEngineRegistryKey(seedNames, cfg.registry, key.held())
 	if err != nil {
 		if errors.Is(err, errRegistryHeld) {
@@ -1010,6 +1006,16 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	walk, err := engineWalk(data, key.held())
 	if err != nil {
 		return out, unlocked, err
+	}
+	// the sink's kept lines remove sessions unattended: none is taken while
+	// an acknowledging key is one this gateway signs with, as a start counts
+	// them (keysSignedWith): the key in force, the seed's, and the keys the
+	// walk reached
+	if o.kept {
+		if err := acknowledgedByOwnKey(cfg.retention, keysSignedWith(seed, key.held(), walk.keys)); err != nil {
+			out.refused = []string{err.Error(), "nothing was removed"}
+			return out, unlocked, nil
+		}
 	}
 	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts(), fsAdmissions(cfg.store)); err != nil {
 		return out, unlocked, err

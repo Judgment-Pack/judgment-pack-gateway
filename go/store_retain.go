@@ -129,9 +129,12 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	}
 	key := newSigningKey(sig)
 	// the sink's kept lines remove sessions unattended: none is taken while
-	// an acknowledging key is the one the records are signed with
+	// an acknowledging key is one this gateway signs with, the seed's key
+	// among them; the keys the registry's walk reached are held to it in the
+	// run (retainRun)
 	if o.kept {
-		if err := acknowledgedByOwnKey(cfg.retention, []heldKey{key.held()}); err != nil {
+		o.signsWith = keysSignedWith(seed, key.held(), nil)
+		if err := acknowledgedByOwnKey(cfg.retention, o.signsWith); err != nil {
 			return removalOutcome{refused: []string{err.Error(), "nothing was removed"}}, nil
 		}
 	}
@@ -429,6 +432,15 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	walk, err := engineWalk(data, priv.held())
 	if err != nil {
 		return failed(err)
+	}
+	// the sink's kept lines remove sessions unattended: none is taken while
+	// an acknowledging key is one this gateway signs with, as a start counts
+	// them (keysSignedWith): the key in force, the seed's, and the keys the
+	// walk reached
+	if o.kept {
+		if err := acknowledgedByOwnKey(cfg, append(keysSignedWith(nil, priv.held(), walk.keys), o.signsWith...)); err != nil {
+			return refuse(nil, []string{err.Error()})
+		}
 	}
 	// the key in force signs here: a registry holding records under a key
 	// the walk did not reach, the seed's or a key service's, is refused
