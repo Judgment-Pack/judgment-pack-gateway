@@ -43,7 +43,7 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 	}
 	other := writeAcks(t, retentionAckLine(retentionAckKey, "a1", strings.Repeat("cd", 64), a1.finalCount, stampOf(sealTime(t, a1))))
 	code, stdout, stderr := runRetain(config, other, now)
-	if code != retainExitRefused || stdout != "" || lastSaid(stderr) != "retain: nothing was removed" || strings.Contains(stderr, "summary") {
+	if code != retainExitRefused || stdout != "" || lastSaid(strings.TrimSuffix(stderr, retainUnlockedLine())) != "retain: nothing was removed" || strings.Contains(stderr, "summary") {
 		t.Fatalf("a refusal: %d %q %q", code, stdout, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(g.storeRoot, removalsFile)); !errors.Is(err, os.ErrNotExist) {
