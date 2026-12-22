@@ -1752,7 +1752,10 @@ rest and exits 4. A kept line goes with its session, in the same transaction, an
 remove-scope`. `--acknowledgments <file>` may be given beside it: a session the file names is
 taken from the file.
 
-**What the sink must do.** Hold the signing key apart from the gateway's hosts, list its public
+**What the sink must do.** Hold the signing key apart from the gateway's hosts (a key
+`retention.acknowledgedBy` lists that the gateway signs with -- its seed's, its key service's, or
+one of its signing-key history -- refuses the start under the member, and refuses `store retain
+--acknowledgments-kept` whole where it is the key the records are signed with), list its public
 key in `retention.acknowledgedBy`, and answer each seal's delivery that carries
 `"retentionAck":"requested"` with a `200` whose body is exactly, in canonical JSON (members
 sorted, no whitespace), optionally followed by one line feed, at most 4096 bytes:

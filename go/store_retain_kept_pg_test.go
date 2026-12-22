@@ -92,8 +92,9 @@ func TestAPostgresStoreRetainBySinkLinesKept(t *testing.T) {
 // pgNoScopeKeptStore is a stopped store of the PostgreSQL kind with a sealed
 // session of scope-a, s-a, one of scope-b, s-b, and one of no scope
 // identifier, s-none, each with the sink's line kept; its configuration at
-// the retention version, and the store retain command over it at now.
-func pgNoScopeKeptStore(t *testing.T) (db *pgTestDB, run func(now time.Time) (int, string, string), seals map[string]seal) {
+// the retention version, at its path, and the store retain command over it
+// at now.
+func pgNoScopeKeptStore(t *testing.T) (db *pgTestDB, run func(now time.Time) (int, string, string), seals map[string]seal, config string) {
 	t.Helper()
 	db = newPgTestDB(t)
 	db.migrate(t)
@@ -141,7 +142,7 @@ func pgNoScopeKeptStore(t *testing.T) (db *pgTestDB, run func(now time.Time) (in
 			&out, &errs, fixedStamp(removalStamp), func() time.Time { return now })
 		return code, out.String(), errs.String()
 	}
-	return db, run, seals
+	return db, run, seals, config
 }
 
 // keepPgLine keeps the sink's line for the session as the serving process
@@ -167,7 +168,7 @@ func pgRowSeries(t *testing.T, db *pgTestDB, row string) (got []string) {
 // under scope=, with no warning, exits 0, and removes the scoped session
 // past the window.
 func TestAPostgresScheduledRunKeepsASessionOfNoScopeUnderItsKeptLineWithoutAWarning(t *testing.T) {
-	db, run, seals := pgNoScopeKeptStore(t)
+	db, run, seals, _ := pgNoScopeKeptStore(t)
 	keepPgLine(t, db, "s-a", seals["s-a"])
 	keepPgLine(t, db, "s-none", seals["s-none"])
 	now := sealTime(t, seals["s-none"]).Add(31 * 24 * time.Hour)
@@ -182,5 +183,26 @@ func TestAPostgresScheduledRunKeepsASessionOfNoScopeUnderItsKeptLineWithoutAWarn
 	}
 	if got := pgRowSeries(t, db, pgRowScope("scope-a")); len(got) != 0 {
 		t.Fatalf("scope-a holds %v", got)
+	}
+}
+
+// store retain --acknowledgments-kept refuses the whole call, nothing
+// removed, while a key it pins is the one its records are signed with.
+func TestAPostgresStoreRetainWithKeptLinesRefusesAnAcknowledgingKeyItSignsWith(t *testing.T) {
+	db, run, seals, config := pgNoScopeKeptStore(t)
+	keepPgLine(t, db, "s-a", seals["s-a"])
+	sinkKey := hex.EncodeToString(retentionAckKey.Public().(ed25519.PublicKey))
+	own := hex.EncodeToString(ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey))
+	text := strings.Replace(readFile(t, config), `"`+sinkKey+`"`, `"`+sinkKey+`","`+own+`"`, 1)
+	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	print := db.fingerprint(t)
+	code, stdout, stderr := run(sealTime(t, seals["s-none"]).Add(31 * 24 * time.Hour))
+	if code != retainExitRefused || stdout != "" || !strings.Contains(stderr, ownKeyRefusal) || !strings.Contains(stderr, "nothing was removed") {
+		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
+	}
+	if db.fingerprint(t) != print {
+		t.Fatal("a refused call changed the database")
 	}
 }

@@ -3211,6 +3211,13 @@ of 2026-12-22, §1 and §5): a seal is answered only once the sink acknowledges 
   a receiptSink without seals true or deliveryVersion "3" has no retentionAcks`; and `true`
   without `retention` as `engine configuration: receiptSink.retentionAcks checks the sink's line
   under retention.acknowledgedBy; a configuration without retention has no retentionAcks`.
+- With the member on, the start refuses a key `acknowledgedBy` lists that this gateway signs
+  with -- the seed's, the key service's (an ES256 key compared as its compressed point), or one
+  the registry's signing-key history reached -- as `engine configuration:
+  retention.acknowledgedBy[<i>] is a key this gateway signs with; the sink's lines, on which
+  sessions are removed unattended, are signed by a key no host of the gateway holds`; `retain
+  --acknowledgments-kept` refuses the whole call with the same sentence, nothing removed, where a
+  listed key is the one its records are signed with.
 - **The request.** Each seal's delivery, in either form, carries one more member,
   `"retentionAck":"requested"`. Receipts' deliveries, and every byte without the member, are
   unchanged.

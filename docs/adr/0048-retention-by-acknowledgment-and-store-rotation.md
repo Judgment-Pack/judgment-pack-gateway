@@ -562,6 +562,11 @@ else in part B is proposed, built as proposed, and open to review:
   exit 4. It is kept, noted, and counted as `scope`, as the session of another scope than `--scope`
   is; a line of a file naming it still refuses the whole call. A kept line goes with its session, by `retain` and by `remove-scope`; on the
   filesystem kind one a cut-off run leaves is removed by the next run with kept lines.
+- As built, under the member the start refuses an `acknowledgedBy` key that is one the gateway
+  signs with (the seed's, the key service's, compared in the same encoding, or one its
+  registry's signing-key history reached), and `retain --acknowledgments-kept` refuses the whole
+  call where a listed key is the one its records are signed with: with removal unattended, the
+  serving host's key must not sign its own removal. With a file alone nothing changes.
 - Exports: a PostgreSQL export cut carries the kept lines as it carries the markers, documents
   of no scope; no verifier reads them, and a filesystem export does not carry them.
 

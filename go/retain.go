@@ -978,6 +978,14 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 		return out, false, err
 	}
 	key := newSigningKey(sig)
+	// the sink's kept lines remove sessions unattended: none is taken while
+	// an acknowledging key is the one the records are signed with
+	if o.kept {
+		if err := acknowledgedByOwnKey(cfg.retention, []heldKey{key.held()}); err != nil {
+			out.refused = []string{err.Error(), "nothing was removed"}
+			return out, false, nil
+		}
+	}
 	hold, err := holdEngineRegistryKey(seedNames, cfg.registry, key.held())
 	if err != nil {
 		if errors.Is(err, errRegistryHeld) {

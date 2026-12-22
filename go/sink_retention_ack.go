@@ -15,6 +15,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -56,6 +57,45 @@ const (
 	// kind's documents of no scope, as sealForwardingDocument does a marker's.
 	retentionAckDocument = "retention-ack."
 )
+
+// acknowledgedByOwnKey refuses a key retention.acknowledgedBy pins that is
+// one of own, the keys this gateway signs with: with the sink's lines a
+// session is removed unattended, on a signature that must come from a key
+// no host of the gateway holds, or the serving host could sign its own
+// removal. Keys are one key where they are of one algorithm and one
+// encoding, an ES256 key its compressed point in both (heldKey.is).
+func acknowledgedByOwnKey(cfg *retentionConfig, own []heldKey) error {
+	if cfg == nil {
+		return nil
+	}
+	for i, pinned := range cfg.acknowledgedBy {
+		for _, k := range own {
+			if pinned.is(k) {
+				return fmt.Errorf("engine configuration: retention.acknowledgedBy[%d] is a key this gateway signs with; the sink's lines, on which sessions are removed unattended, are signed by a key no host of the gateway holds", i)
+			}
+		}
+	}
+	return nil
+}
+
+// acknowledgingKeysAtStart is, under receiptSink.retentionAcks, a start's
+// refusal of an acknowledging key this gateway signs with (acknowledgedByOwnKey):
+// the seed's key, own (the key in force: a key service's, or the seed's),
+// and every key the registry's walk reached, its signing-key history.
+// Without the member nothing is refused, as before.
+func acknowledgingKeysAtStart(cfg engineConfig, seed []byte, own heldKey, history []reachedKey) error {
+	if cfg.receiptSink == nil || !cfg.receiptSink.retentionAcks {
+		return nil
+	}
+	keys := []heldKey{own}
+	if len(seed) == ed25519.SeedSize {
+		keys = append(keys, edKey(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)))
+	}
+	for _, k := range history {
+		keys = append(keys, heldKey{alg: k.alg, key: k.key})
+	}
+	return acknowledgedByOwnKey(cfg.retention, keys)
+}
 
 // protectionRetentionAcks is the posture line the member adds.
 const protectionRetentionAcks = "receipt-sink-retention-acks"

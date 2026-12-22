@@ -127,10 +127,18 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	if err != nil {
 		return removalOutcome{}, err
 	}
+	key := newSigningKey(sig)
+	// the sink's kept lines remove sessions unattended: none is taken while
+	// an acknowledging key is the one the records are signed with
+	if o.kept {
+		if err := acknowledgedByOwnKey(cfg.retention, []heldKey{key.held()}); err != nil {
+			return removalOutcome{refused: []string{err.Error(), "nothing was removed"}}, nil
+		}
+	}
 	// the operator journal's entry names the acknowledgments and the
 	// configuration's version gates it (ADR-0056 §4, §7)
 	o.engineVersion, o.ackDigest = cfg.version, strings.TrimPrefix(sum, "sha256:")
-	out, err := retainRows(dsn, roles, o, cfg.retention, retainCapturePins(cfg.platforms), acks, newSigningKey(sig), timeout, stamp, now)
+	out, err := retainRows(dsn, roles, o, cfg.retention, retainCapturePins(cfg.platforms), acks, key, timeout, stamp, now)
 	if out.ackSum != "" {
 		// the kept lines read in the run's transaction, after the file
 		sum = out.ackSum
