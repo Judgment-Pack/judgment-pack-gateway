@@ -378,6 +378,10 @@ func (f fsRetentionAcks) keep(sessionID string, line []byte) error {
 // the process id, twelve hexadecimal characters and .tmp (fsWriteFile).
 var fsStagingName = regexp.MustCompile(`\.[0-9]+\.[0-9a-f]{12}\.tmp$`)
 
+// keptNameBound is how much of the name a kept line is kept under a note
+// quotes, where the line names no session it can be held to.
+const keptNameBound = 80
+
 // keptAck is one line kept, as the store holds it: under its name (the
 // session id on the filesystem kind, the document's name on the PostgreSQL
 // kind) and its bytes, the line and its line feed.
@@ -498,7 +502,7 @@ func keptRetentionAck(k keptAck, cfg *retentionConfig, nameOf func(string) strin
 	// the session the line names, read with no signature checked, only to
 	// name it, and only where it is the session the line is kept under
 	session := ""
-	if v, err := parseJSON(line); err == nil {
+	if v, err := parseJSON(line); err == nil && n <= removalLineBound {
 		if obj, ok := v.(*vObject); ok {
 			if id, ok := memberString(obj, "sessionId"); ok && requireSession(id) == nil && nameOf(id) == k.name {
 				session = id
@@ -507,9 +511,14 @@ func keptRetentionAck(k keptAck, cfg *retentionConfig, nameOf func(string) strin
 	}
 	problem := func(why string) (retentionAck, string) {
 		if session == "" {
-			return retentionAck{kept: true, problem: fmt.Sprintf("the acknowledgment kept as %s %s", k.name, why)}, k.name
+			// the name is whatever a writer of the store gave it: printed
+			// bounded, and with no control character
+			return retentionAck{kept: true, problem: fmt.Sprintf("the acknowledgment kept as %s %s", printable(boundedText(k.name, keptNameBound)), why)}, k.name
 		}
 		return retentionAck{sessionID: session, kept: true, problem: fmt.Sprintf("the acknowledgment kept for session %s %s", session, why)}, session
+	}
+	if n > removalLineBound {
+		return problem(fmt.Sprintf("is larger than %d bytes", removalLineBound))
 	}
 	if n == 0 || k.data[n-1] != '\n' || bytes.IndexByte(line, '\n') >= 0 {
 		return problem("is not one line and a line feed")
@@ -555,9 +564,13 @@ func pgDeleteKeptAcks(c *pgConn, sessions []string) error {
 }
 
 // pgKeptAcks reads every kept line, documents of no scope, in the
-// transaction the caller holds with gateway.scope set to no scope.
+// transaction the caller holds with gateway.scope set to no scope. Each is
+// read to one byte past removalLineBound, as the filesystem kind's file is
+// read to the bound: a longer document is its session's problem
+// (keptRetentionAck), never a failure of the run, and never read whole.
 func pgKeptAcks(tx pgTx) ([]keptAck, error) {
-	docs, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND pg_catalog.starts_with(name, $2) ORDER BY name`, pgNoScope, retentionAckDocument)
+	docs, err := tx.exec(`SELECT name, pg_catalog.substr(data, 1, $3::pg_catalog.int4) FROM gateway.documents WHERE scope = $1 AND pg_catalog.starts_with(name, $2) ORDER BY name`,
+		pgNoScope, retentionAckDocument, int64(removalLineBound+1))
 	if err != nil {
 		return nil, err
 	}

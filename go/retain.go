@@ -608,12 +608,10 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 				c.refused = append(c.refused, why)
 				return
 			}
-			c.kept.operator++
-			c.notes = append(c.notes, why+"; the session is kept")
+			keep(&c.kept.operator, why+"; the session is kept")
 		}
 		if ack.problem != "" {
-			c.kept.operator++
-			c.notes = append(c.notes, ack.problem+"; the session is kept")
+			keep(&c.kept.operator, ack.problem+"; the session is kept")
 			continue
 		}
 		s, sealed := walk.seals[ack.sessionID]
@@ -727,6 +725,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 		{c.kept.scope, "of another scope identifier than --scope names"},
 		{noScope, "of no scope identifier, each under a kept acknowledgment"},
 		{c.kept.unacknowledged, "named by no acknowledgment"},
+		{c.kept.operator, "of a kept acknowledgment that cannot be used"},
 	} {
 		if past.n > retainNoteCap {
 			c.notes = append(c.notes, fmt.Sprintf("%d more session(s) are %s; they are kept, and not named here", past.n-retainNoteCap, past.what))

@@ -206,3 +206,43 @@ func TestAPostgresStoreRetainWithKeptLinesRefusesAnAcknowledgingKeyItSignsWith(t
 		t.Fatal("a refused call changed the database")
 	}
 }
+
+// A document of the kept form the run-time login wrote past the bound, under
+// a name holding control characters, is that one session's problem: read no
+// further than the bound, named bounded and escaped, exit 4, and the usable
+// line's session removed.
+func TestAPostgresStoreRetainBoundsAKeptDocumentAndEscapesItsName(t *testing.T) {
+	db, run, seals, _ := pgNoScopeKeptStore(t)
+	keepPgLine(t, db, "s-a", seals["s-a"])
+	name := retentionAckDocument + "\x1b]0;forged\x07\r\n" + strings.Repeat("n", 200)
+	c := db.runtimeConn(t)
+	if err := c.script("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, []any{pgNoScope}},
+		{`INSERT INTO gateway.documents (scope, name, revision, data) VALUES ($1, $2, pg_catalog.repeat('0', 32), pg_catalog.decode(pg_catalog.repeat('7b', 5000), 'hex'))`, []any{pgNoScope, name}},
+	} {
+		if _, err := c.exec(statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.sql, err)
+		}
+	}
+	if err := c.script("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := run(sealTime(t, seals["s-none"]).Add(31 * 24 * time.Hour))
+	escaped := printable(boundedText(name, keptNameBound))
+	if code != retainExitKept || !slices.Equal(removedSessions(stdout), []string{"s-a"}) ||
+		!strings.Contains(stderr, "the acknowledgment kept as "+escaped+" is larger than 4096 bytes; the session is kept") ||
+		!strings.Contains(escaped, `\u001b]0;forged\u0007\r\n`) || !strings.Contains(lastSaid(stderr), " operator=1 ") {
+		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
+	}
+	for _, b := range []byte(strings.ReplaceAll(stderr, "\n", "")) {
+		if b < 0x20 || b == 0x7f {
+			t.Fatalf("a control character reached stderr: %q", stderr)
+		}
+	}
+}
