@@ -124,7 +124,9 @@ def main(argv=None, run=go):
               args.shard, args.count, len(own), total, len(listing), pattern, args.count), flush=True)
     if args.dry_run:
         return 0
-    return subprocess.run(['go', 'test', '-run', pattern, './...'], cwd=args.dir,
+    # An explicit ceiling, the Linux leg's: Go's default of 10 minutes is the whole test binary's,
+    # and a Windows shard of the core passed it on a slow runner (600 s, twice on 2026-12-22).
+    return subprocess.run(['go', 'test', '-timeout', '30m', '-run', pattern, './...'], cwd=args.dir,
                           stdin=subprocess.DEVNULL).returncode
 
 
