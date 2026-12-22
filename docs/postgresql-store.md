@@ -1229,18 +1229,33 @@ available with this kind yet").
   session before it makes an empty registry, and an acquisition's or a seal's question whether a
   session of its name is held in some scope, which asks its own scope first (below). No statement is
   admitted to the rows of two scopes at once, and no login, policy or function admits every scope.
-- **What a session this process does not hold costs.** An acquisition into such a session, and a
-  seal of one, ask the scope of the source first (of no scope for a seal), in one transaction of
-  four statements, its begin and commit among them: a session of that scope, with receipts or none,
-  is answered there, however many scope identifiers are recorded. A name that scope does not hold,
-  which is every new session's, is then looked for in no scope and in every other identifier
-  recorded, in the same transaction, two statements each (2N + 5 statements for an acquisition with
-  N identifiers recorded), so that a name another scope holds is refused. The question is asked
-  under the service's lock, so other acquisitions, releases and seals wait for it, and an
-  identifier leaves the record only by a removal, which no instance serves beside. Measured on the test container (PostgreSQL 16 on loopback, one
-  connection, 31 admissions each), a new session's admission took a median of about 100 ms with 100
-  identifiers recorded (205 statements) and about 1 s with 1,000 (2,005 statements); an admission
-  into a session of the source's own scope took about 2 ms at either.
+- **What a session this process does not hold costs.** An acquisition into such a session asks
+  the scope of the source first, in one transaction: a session of that scope, with receipts or
+  none, is answered there, in four statements, its begin and its end among them, however many
+  scope identifiers are recorded. A name that scope does not hold, which is every new session's,
+  is then offered to the key of `gateway.series` in the same transaction (`INSERT … ON CONFLICT
+  (name) DO NOTHING RETURNING name`, rolled back, never committed). The key is the name alone, one
+  across scopes, and a unique index is checked whatever row security admits: where it admits the
+  row, no scope holds the name, and the acquisition is answered in five statements, reading no
+  other scope's rows. In the several-instances mode the claim makes the new session's series in
+  the source's scope by the same key, and commits it. A label of the nonce form is offered to the
+  keys of `gateway.session_labels` the same way, in the namespace of no scope, before its first use.
+  Only a name a key refuses, one another scope or no scope holds, is looked for in no scope and in
+  every other identifier recorded, two statements each, so that its refusal is the one it was: that
+  walk is a refused acquisition's, never a new session's. A seal of a session this process does
+  not hold asks every scope for the scope it is of, two statements per identifier, before it is
+  judged (#766 leaves it so). These questions are asked under the service's lock, so other
+  acquisitions, releases and seals wait for them, and an identifier leaves the record only by a
+  removal, which no instance serves beside. `go/store_pg_new_session_test.go` counts a new
+  session's admission, up to its source's start, at one identifier and at fifty, and holds them
+  equal: in the one-instance mode 10 statements for a session id, 26 for a label minted an id and 36
+  for a label of the nonce form; in the several-instances mode 10, 27 and 37. Before #766 the
+  one-instance mode's grew to 110, 126 and 338 at fifty identifiers, and a nonce label's to 239 in
+  the several-instances mode. Measured then on the test container (PostgreSQL 16 on loopback, one
+  connection, 31 admissions each), a walk took a median of about 100 ms with 100 identifiers
+  recorded (205 statements) and about 1 s with 1,000 (2,005 statements), which is now the cost of a
+  refusal of another scope's name and of such a seal; an admission into a session of the source's
+  own scope took about 2 ms at either.
 - **The registry** is one chain across scopes: its tables carry no scope column, and every view
   reads the whole registry. Its lines are seals (SPEC.md §3, §3c): a session's id, its count of
   receipts, its time, the key's identifier and a signature, and, for a session of a scope
