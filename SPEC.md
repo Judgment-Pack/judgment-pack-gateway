@@ -3020,7 +3020,11 @@ HTTP: the gateway terminates no TLS on either form.
 `limits` (`docs/design/engine-config.md`), any route but `/publickey`, `/publickey/history` and `/ready`
 may answer **`429`** with `Retry-After: 1` and
 `{"error":"limit: the gateway has as many requests in flight that are not yet tied to a scope as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"gateway-in-flight"}`
-while the gateway-wide cap is full, before its token is read. `/acquire`, `/act` (a dry-run among
+while the gateway-wide cap is full, before its token is read. From version 68, where `limits` sets
+`total`, any such route may likewise answer **`429`** with `Retry-After: 1` and
+`{"error":"limit: the gateway has as many requests in flight in all as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"total-in-flight"}`
+while the instance holds that many requests from their arrival to their answer, of every scope and
+of none, before its token is read. `/acquire`, `/act` (a dry-run among
 them), `/seal` and `/verify` may answer **`429`** with `Retry-After` in whole seconds and
 `{"error", "code": "limit_reached", "limit"}`, `limit` one of `scope-rate`, `scope-in-flight`,
 `caller-rate`, `caller-in-flight` and `callers`, each with its fixed sentence (ADR-0057, decision 3),
@@ -4240,10 +4244,10 @@ Generic failures use fixed text in place of earlier adapter diagnostics.
 | `source_throttled` | — | Classified 429 or 503, retain Retry-After when available |
 | `source_access_refused` | — | Classified access refusal, retain endpointCode |
 | `source_reference_expired` | — | Classified expired reference |
-| `limit_reached` | `gateway-in-flight`, `scope-rate`, `scope-in-flight`, `caller-rate`, `caller-in-flight`, `callers` | Local admission refused before dispatch |
+| `limit_reached` | `gateway-in-flight`, `scope-rate`, `scope-in-flight`, `caller-rate`, `caller-in-flight`, `callers`; from version 68 `total-in-flight` | Local admission refused before dispatch |
 
 Use `code` and `reason` together for generic adapter failures and `code`
-and `limit` together for the six local refusals. Existing specialized
+and `limit` together for the six local refusals, seven from version 68. Existing specialized
 challenges retain their own codes. Only approved response metadata can
 appear in `providerHeaders`. These observations are unsigned and grant
 no authority to retry or widen access.

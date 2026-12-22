@@ -311,6 +311,30 @@ const recordUseVersion = "67"
 // under retention.acknowledgedBy, which the gateway checks and keeps.
 const shortWindowVersion = "68"
 
+// Version 68 also (inFlightRereadVersion; platform_reread.go, gateway #772)
+// lets a platform re-read change the request limits' in-flight values: the
+// gateway-wide cap (limits.beforeScope) and the inFlight of limits.default
+// and of each limits.scopes entry that gives one, outside limits.shared for
+// the last two. Below it a re-read refuses any change of limits as before.
+const inFlightRereadVersion = shortWindowVersion
+
+// Version 68 also (connectionWaitVersion; admission_wait.go, gateway #772)
+// adds storage.connectionWaitSeconds, from 1 to one less than
+// storage.operationSeconds:
+// the longest a request's store step that comes before its source and
+// before any write of its own waits for a pooled connection, past which
+// the request is answered 503 store_unavailable. An earlier version
+// refuses it by name.
+const connectionWaitVersion = shortWindowVersion
+
+// Version 68 also (totalInFlightVersion; limits.go, gateway #772) adds
+// limits.total, {"inFlight": n} from 1 to 65536: every request in flight on
+// this instance, from its arrival to its answer, of every scope and of
+// none, refused 429 limit_reached total-in-flight over it. Each instance
+// holds its own, under limits.shared too. An earlier version refuses it by
+// name.
+const totalInFlightVersion = shortWindowVersion
+
 const engineVersion = shortWindowVersion
 
 // actScopeVersion is the engine configuration version from which a platform
@@ -1333,6 +1357,9 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		}
 		limits, err := parseLimitsConfig(value, scopes, cfg.identity != nil)
 		if err != nil {
+			return engineConfig{}, err
+		}
+		if err := holdTotalLimit(limits, version); err != nil {
 			return engineConfig{}, err
 		}
 		if err := holdSharedLimits(limits, version, cfg.storage); err != nil {

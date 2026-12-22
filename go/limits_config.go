@@ -25,8 +25,12 @@ const defaultBeforeScope = 1024
 // PostgreSQL database then count the scopes' limits together.
 type limitsConfig struct {
 	beforeScope int
-	byDefault   *limitEntry
-	scopes      map[string]limitEntry
+	// total is limits.total's inFlight (engine version 68), 0 where it is
+	// not given: every request in flight on this instance, of every scope
+	// and of none
+	total     int
+	byDefault *limitEntry
+	scopes    map[string]limitEntry
 	// shared is limits.shared; sharedGiven is whether the member is there,
 	// true or false, which an engineVersion before 51 refuses by name
 	shared, sharedGiven bool
@@ -40,6 +44,7 @@ var (
 	errLimitsUnknown   = errors.New("engine configuration: limits.scopes: a key is a scope identifier some platform is fixed to, or \"unscoped\" where some platform is of none")
 	errLimitsPerCaller = errors.New("engine configuration: limits: perCaller counts each caller, and this configuration has no identity to name one")
 	errLimitsShared    = errors.New("engine configuration: limits.shared is true or false")
+	errLimitsTotal     = errors.New("engine configuration: limits.total is {\"inFlight\": n}, an integer from 1 to 65536")
 )
 
 // parseLimitsConfig holds the limits member to its form. platformScopes are
@@ -50,7 +55,7 @@ func parseLimitsConfig(v value, platformScopes map[string]bool, identity bool) (
 	if !ok || len(obj.names) == 0 {
 		return nil, errLimitsForm
 	}
-	if exactlyMembers(obj, map[string]bool{"beforeScope": false, "default": false, "scopes": false, "shared": false}, "engine configuration: limits") != nil {
+	if exactlyMembers(obj, map[string]bool{"beforeScope": false, "default": false, "scopes": false, "shared": false, "total": false}, "engine configuration: limits") != nil {
 		return nil, errLimitsForm
 	}
 	cfg := &limitsConfig{beforeScope: defaultBeforeScope, scopes: map[string]limitEntry{}}
@@ -72,6 +77,18 @@ func parseLimitsConfig(v value, platformScopes map[string]bool, identity bool) (
 			return nil, errLimitsBefore
 		}
 		cfg.beforeScope = int(in)
+	}
+	if total, present := obj.get("total"); present {
+		b, isObject := total.(*vObject)
+		if !isObject || len(b.names) != 1 || exactlyMembers(b, map[string]bool{"inFlight": true}, "") != nil {
+			return nil, errLimitsTotal
+		}
+		n, _ := b.get("inFlight")
+		in, isInt := n.(vInt)
+		if !isInt || in < 1 || in > maxTotalInFlight {
+			return nil, errLimitsTotal
+		}
+		cfg.total = int(in)
 	}
 	if def, present := obj.get("default"); present {
 		e, err := parseLimitEntry(def)
@@ -209,6 +226,9 @@ func limiterFor(c *limitsConfig, sources map[string]sourceSpec) (*requestLimiter
 	}
 	entries := c.entries(limitScopeKeys(sources))
 	l, err := newRequestLimiter(monotonicLimitClock(), c.beforeScope, entries)
+	if err == nil {
+		l.totalMost.Store(int64(c.total))
+	}
 	if err == nil && c.shared {
 		// counted by this instance alone until the start shares it
 		// (shareOn), once the start lease is held
@@ -284,6 +304,9 @@ func requestLimitsLines(in postureInput) []postureLine {
 		whose = "this caller's token reaches"
 	}
 	before := fmt.Sprintf("the gateway-wide cap holds %d requests before their scope", in.limits.beforeScope)
+	if in.limits.total > 0 {
+		before += fmt.Sprintf("; the total cap holds %d requests in flight in all, of every scope and of none, on this instance alone", in.limits.total)
+	}
 	if len(keys) == 0 {
 		return line(postureNotApplicable, fmt.Sprintf("%s no source, so there is no scope to judge; %s; %s", whose, before, counting))
 	}
@@ -340,6 +363,14 @@ func limitValuesObject(v limitValues) *vObject {
 		}
 	}
 	return o
+}
+
+// holdTotalLimit holds limits.total to its version (gateway #772).
+func holdTotalLimit(c *limitsConfig, version string) error {
+	if c != nil && c.total > 0 && !versionAtLeast(version, totalInFlightVersion) {
+		return fmt.Errorf("engine configuration: limits.total is a version-%s member; engineVersion %s has no limits.total", totalInFlightVersion, version)
+	}
+	return nil
 }
 
 // holdSharedLimits holds limits.shared to its version and its storage: a

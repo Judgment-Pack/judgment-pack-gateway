@@ -793,6 +793,9 @@ read from its monotonic clock, and name no session, label, source, scope or argu
   reads before the source (a label, the registry for a session this process does not hold, the
   session's first claim) are not in these two; they are in `pool.transactions`. The parts are
   disjoint except as named: a wait for a lock is in no other part.
+- `connectionWaitRefusals`, given only with `storage.connectionWaitSeconds` (engine version 68,
+  below), is how many requests were answered `503` `store_unavailable` because no pooled connection
+  came free within it.
 - There is no wait for a request limit (`limits`): a limit admits or refuses at once, and
   waits for nothing.
 - `serviceLock`: `waiting` is the acquisitions waiting for the gateway's lock at those three
@@ -2419,6 +2422,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
 | `drainSeconds` | integer, 0 to 600, from version 65, with `instances` `"several"` alone; 0, the stop as it was, without it ("A drain at the stop and GET /ready", below) | outside the range, not an integer, at version 64 or earlier, without `"several"` |
 | `handOver` | `true` or `false`, from version 66, with `instances` `"several"` alone; `false` without it ("A hand-over record at the stop", below) | not a boolean, at version 65 or earlier, without `"several"`, beside a `receiptSink` with `seals` and no `deliveryVersion` `"3"` |
+| `connectionWaitSeconds` | integer, 1 to one less than `operationSeconds`, from version 68: the longest a request's store steps before its source wait for a pooled connection; without it they wait up to `operationSeconds` ("A bounded wait for a pooled connection", below) | outside the range, not an integer, at version 67 or earlier |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at
 the start and by `gateway export --config`; a variable is read at the start and removed from the
@@ -3445,7 +3449,8 @@ re-read runs at a time.
   below). Outside `platforms` only these may differ, and only for a scope that is added
   (an added platform names it and none in force does) or removed (only removed platforms name it):
   its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
-  removed), and its place in a delegation host's `scopeIds`. A removed scope's may be kept or taken away, never added (host by host):
+  removed), and its place in a delegation host's `scopeIds`. From version 68 the limits' in-flight
+  values may change too ("In-flight values changed at a re-read (engine version 68)", below). A removed scope's may be kept or taken away, never added (host by host):
   its `limits.scopes` entry cannot stay, as every key there names a scope some platform of the file
   names, and a grant of it or a host's `scopeIds` place of it added refuses. Any other difference
   refuses the whole re-read, naming the first changed entry and member and repeating no value. A
@@ -3688,6 +3693,21 @@ configuration may carry a top-level `limits` member. Below that version it is re
   and `/publickey/history`, and from version 65 `/ready`; `/registry` is under it. A request takes a slot when its headers have
   arrived and gives it back once its token is read, so a slow client holds none: the listener cuts
   headers after 10 seconds and the whole request, body included, after 30.
+- **`total`** (engine version 68, `totalInFlightVersion`; gateway #772, ADR-0057's amendment) is
+  `{"inFlight": n}`, 1 to 65536, optional: the most requests this instance holds at once from their
+  arrival to their answer, of every scope and of none, on every route `beforeScope` holds. A request
+  takes its place before `beforeScope`'s slot and gives it back with its answer, whatever it is.
+  Over it the answer is `429`, `Retry-After: 1`, `{"error":"limit: the gateway has as many requests
+  in flight in all as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"total-in-flight"}`,
+  before the token is read: counted in `unauthenticatedRefusals`, charged to no scope, journaled
+  for none, and with no `refusedAt` on `/act`, as `gateway-in-flight`. Taken before the token is
+  read, like the gateway-wide cap, it counts a request without a valid token while it is answered,
+  so a flood of them can fill it and refuse `/posture` and authenticated callers alike; `/ready` and
+  the public-key routes are outside it. Each instance holds its own, under `shared` too. The `request-limits` posture line adds `; the total cap holds <n> requests in
+  flight in all, of every scope and of none, on this instance alone` after the gateway-wide cap's
+  clause. Below version 68: `engine configuration: limits.total is a version-68 member;
+  engineVersion <m> has no limits.total`; out of form: `engine configuration: limits.total is
+  {"inFlight": n}, an integer from 1 to 65536`.
 - **What is counted.** `/acquire`, `/act` (a dry-run among them), `/seal` and `/verify`, at the first
   step that knows the request's scope: before the body for a caller whose token reaches one scope
   alone; after the route's scope step for one that reaches several (`/act` step 8a, before the session
@@ -3746,6 +3766,52 @@ configuration may carry a top-level `limits` member. Below that version it is re
   before, byte for byte. The limits are read at start; below engine version 53 a `SIGHUP` does not
   change them, and from 53 a re-read changes only the `scopes` entries of a scope it adds or
   removes ("Platform entries added and removed at a re-read", below).
+
+### In-flight values changed at a re-read (engine version 68)
+
+From engine version 68 (`inFlightRereadVersion` in `go/engine.go`; gateway #772) a re-read also
+accepts a change of the in-flight values, raised or lowered, with no restart:
+
+- `beforeScope.inFlight`, given, changed or taken away (back to its 1024);
+- `total.inFlight`, given, changed or taken away: every request is counted in the total whether a
+  cap is set or not, so a total given at a re-read counts the requests already in flight, and one
+  taken away bounds nothing after the swap;
+- the `inFlight` of `default` and of each `scopes` entry that already gives one, outside
+  `shared`.
+
+Nothing else of `limits` may change: a rate, a burst, `perCaller` (its `inFlight` among them),
+`shared`, an entry added to or taken from `scopes` but for a scope the re-read adds or removes,
+`default` added or taken away, and an `inFlight` given to an entry that had none or taken from
+one that had it each refuse the whole re-read, naming `limits.<member>` and no value, as before.
+A scope's requests in flight are counted only where its entry has a cap from the start, so a cap
+can be moved and never set or cleared in place.
+
+- **Applied in the swap.** The new caps take effect in the re-read's swap, under the service's
+  lock and the limiter's own, with the platforms it adds and removes: a request is charged against
+  the caps before it or after it, never a mix of one scope's. A scope the re-read adds is made with
+  its own entry; a scope it removes keeps its cap until its teardown.
+- **A lowered cap interrupts nothing.** A request already admitted runs to its answer. A scope
+  holding more requests than its new cap refuses each new one `429` `scope-in-flight` until enough
+  have been answered; a gateway-wide cap lowered so refuses `gateway-in-flight` the same way, and
+  a total lowered so `total-in-flight`.
+- **Beside other changes.** An in-flight change may come in the same re-read as platforms added or
+  removed, so an operator can add a scope with its entry and lower the others' caps at once. It is
+  refused beside a repin, which changes nothing outside `platforms`, and beside a signing key
+  rotation, which needs an otherwise unchanged file.
+- **The record.** The re-read is journaled as every re-read is: a `platform-reread` entry,
+  `outcome` `applied`, its `added` and `removed`, and `config`, the SHA-256 of the file whose
+  values are in force; the entry holds no value and is bounded at 4096 bytes as before. stderr's
+  `reread: applied: ...` line adds `; the request limits' in-flight values changed`, and
+  `/posture`'s `limits` member gives the new values.
+- **Under `shared`.** A scope's caps are split by the live instances, ceil(limit/N), and the
+  instances are not compared, so a change of `default` or `scopes` in-flight values stays a
+  stop-all change and is refused at a re-read. The gateway-wide cap and the total, each instance's
+  own, may change.
+- **`gateway mcp`** compares its own file under the same rule, so the front accepts the re-read
+  that serve accepts; it holds no limiter, and the change is serve's alone.
+
+Below version 68 a re-read refuses every change of `limits` but the `scopes` entries of a scope it
+adds or removes, byte for byte as before.
 
 ## The refusal journal (ADR-0059; engine version 48)
 
@@ -4679,6 +4745,71 @@ while it is not ready, serves a roll-out without a caller meeting a refusal for 
 instance holds. Give the old instance a termination grace above its stop's longest run:
 `drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release;
 with `handOver` (version 66, below), `operationSeconds` more for the hand-over records.
+
+## A bounded wait for a pooled connection (engine version 68)
+
+Version 68 (`connectionWaitVersion` in `go/engine.go`; gateway #772) adds `storage`'s optional
+`connectionWaitSeconds`, an integer from 1 to one less than `operationSeconds`, on the PostgreSQL
+kind. Without it a request's transaction waits for a free connection of the pool until the
+operation's deadline, `operationSeconds`, as before. With it, the store steps of a request that come before its source
+runs and before anything of its own is written wait at most that many seconds, and a request
+whose wait passes it is answered the existing `503` `store_unavailable`, `Retry-After: 1`, with
+its own sentence: `store: no connection to the database came free within
+storage.connectionWaitSeconds; nothing was run or written for this request; send it again after
+Retry-After`. Nothing was run, written or held for it, and its session, a new one, is as before.
+
+The steps it bounds, and only these:
+
+- `/acquire`: the registry read for a session this instance does not hold, and the admission's
+  read of the session's series or, with `instances` `"several"`, its claim, a write transaction
+  whose wait comes before anything is written;
+- `/seal`: the registry read for a session this instance does not hold.
+
+Every other wait keeps `operationSeconds`: the receipt step's three transactions (payload,
+series, receipt), so a receipt is never abandoned between its payload and its entry; the take-up
+of a handed-over session, which writes; a label's lookup and record; a delegation's count; the
+seal's own reads after the receipt sink's delivery and its write; and every step after the
+source. A call into a session this instance already holds reads nothing before its source, so it
+meets no bounded wait. `/posture`'s `timings` counts the refusals (`connectionWaitRefusals`).
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "connections": 16,
+  "operationSeconds": 30,
+  "connectionWaitSeconds": 2
+}
+```
+
+**The start's line on the pool.** On the PostgreSQL kind, from engine version 68, a start whose
+limits let more requests be in flight at once than the pool has connections writes one line to
+stderr, and refuses nothing (gateway #772). The ceiling is `limits.total` where it is set and no
+more than the rest, else `limits.beforeScope` plus the `inFlight` of every served scope, each
+scope's whole value under `shared` too; a served scope with no `inFlight`, or no `limits`, bounds
+nothing but `total`. A start of an earlier version writes no such line, so its stderr is as before. Each request holds at most one connection at a time,
+beside the gateway's own work. The line is one of:
+
+- `start: store: no request limit bounds the requests in flight (limits), and the pool has <n>
+  connections (storage.connections): a request that finds none free waits for one up to <wait>`;
+- `start: store: a served scope with no inFlight leaves the requests in flight unbounded (limits),
+  and the pool has <n> connections (storage.connections): ...`, the same end;
+- `start: store: the request limits let up to <c> requests be in flight at once
+  (limits.beforeScope <b> and the served scopes' inFlight <s>), more than the pool's <n>
+  connections (storage.connections): ...`, the same end;
+- `start: store: the request limits let up to <t> requests be in flight at once (limits.total),
+  more than the pool's <n> connections (storage.connections): ...`, the same end;
+
+where `<wait>` is `storage.operationSeconds`, or, with `connectionWaitSeconds`,
+`storage.connectionWaitSeconds before it has run anything, and storage.operationSeconds after`.
+There is no line where the ceiling is at or under `connections`, nor on the filesystem kind. A
+re-read that lowers or raises a cap writes no new line.
+
+Refused by name, `engine configuration: …`: `storage.connectionWaitSeconds` in a file of version
+67 or earlier (`is a version-68 member`), not an integer, or outside 1 to one less than
+`operationSeconds`, since a wait as long as the operation would bound nothing (beside an
+`operationSeconds` of 1, `is for a storage.operationSeconds of 2 or more`). The member is read at
+start; a re-read that changes it is refused as any change of `storage` is.
 
 ## A hand-over record at the stop (ADR-0084; engine version 66)
 

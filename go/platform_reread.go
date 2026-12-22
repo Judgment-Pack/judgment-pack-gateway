@@ -811,8 +811,12 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 		r.refused(g, said, refusal)
 		return false
 	}
-	fmt.Fprintf(said, "reread: applied: %d platforms added%s, %d removed%s; the configuration in force has SHA-256 %s\n",
-		len(diff.added), platformNamesOf(diff.added), len(diff.removed), platformNamesOf(diff.removed), digest)
+	inFlight := ""
+	if diff.inFlight {
+		inFlight = "; the request limits' in-flight values changed"
+	}
+	fmt.Fprintf(said, "reread: applied: %d platforms added%s, %d removed%s%s; the configuration in force has SHA-256 %s\n",
+		len(diff.added), platformNamesOf(diff.added), len(diff.removed), platformNamesOf(diff.removed), inFlight, digest)
 	return false
 }
 
@@ -957,6 +961,9 @@ type rereadDiff struct {
 	// order: from descriptorRepinVersion, alone in their re-read
 	repinned []repinPair
 	reloaded []repinPair // compatible HTTP or retained scope changes, version 63
+	// inFlight is whether the limits' in-flight values changed, and only
+	// they (inFlightRereadVersion): applied at the swap (setInFlight)
+	inFlight bool
 }
 
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
@@ -1088,6 +1095,14 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 		}
 		ov, _ := in.doc.get(name)
 		nv, _ := doc.get(name)
+		// from inFlightRereadVersion the limits' in-flight values may
+		// change beside what else the re-read does, a repin excepted,
+		// which changes nothing outside platforms
+		if name == "limits" && cfg.limits != nil && len(d.repinned) == 0 && versionAtLeast(cfg.version, inFlightRereadVersion) {
+			raw := outsideDifference(name, ov, nv, d.changing, d.removing)
+			ov, nv = limitsInFlightBlind(ov, cfg.limits.shared), limitsInFlightBlind(nv, cfg.limits.shared)
+			d.inFlight = raw != ""
+		}
 		if member := outsideDifference(name, ov, nv, d.changing, d.removing); member != "" {
 			if len(d.repinned) > 0 {
 				return d, &rereadRefusal{reason: reasonOutside, repin: true, detail: fmt.Sprintf("member %s changed; a re-read that repins changes nothing outside platforms", member)}
@@ -1215,6 +1230,62 @@ func limitsWithout(v value, changing map[string]bool) value {
 					continue
 				}
 				m = kept
+			}
+		}
+		out.set(name, m)
+	}
+	return out
+}
+
+// limitsInFlightBlind is a limits member with the in-flight values a
+// re-read may change taken out of its comparison (inFlightRereadVersion):
+// beforeScope whole, the gateway-wide cap, whose absence is its 1024, total
+// whole, the total cap, which every request is counted in whether it is set
+// or not, and,
+// where the limits are not shared, the inFlight of default and of each
+// scopes entry, put at 0, so an entry that gains or loses the member still
+// differs: a scope's requests in flight are counted only where it has a
+// cap from the start (limits.go). Under limits.shared a scope's caps are
+// split by the live instances and changed with every instance stopped, as
+// before; the gateway-wide and total caps are each instance's own. Rates,
+// bursts, perCaller and shared are compared as before.
+func limitsInFlightBlind(v value, shared bool) value {
+	obj := asObject(v)
+	if obj == nil {
+		return v
+	}
+	blind := func(e value) value {
+		entry := asObject(e)
+		if entry == nil {
+			return e
+		}
+		out := newObject()
+		for _, name := range entry.names {
+			m, _ := entry.get(name)
+			if name == "inFlight" {
+				m = vInt(0)
+			}
+			out.set(name, m)
+		}
+		return out
+	}
+	out := newObject()
+	for _, name := range obj.names {
+		m, _ := obj.get(name)
+		switch {
+		case name == "beforeScope" || name == "total":
+			continue
+		case shared:
+		case name == "default":
+			m = blind(m)
+		case name == "scopes":
+			if scopes := asObject(m); scopes != nil {
+				each := newObject()
+				for _, key := range scopes.names {
+					e, _ := scopes.get(key)
+					each.set(key, blind(e))
+				}
+				m = each
 			}
 		}
 		out.set(name, m)
@@ -1746,6 +1817,19 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		g.limiter.swapScopes(c.limiters, nil)
 		if g.limiter.shared != nil {
 			g.limiter.shared.swapScopes(c.shared, nil)
+		}
+		// the in-flight caps of the scopes that stay and the gateway-wide
+		// cap, in the same swap (inFlightRereadVersion): an added scope's
+		// limiter scope was made with its own, and a removed one's keeps
+		// its cap until its teardown
+		if d.inFlight && cfg.limits != nil {
+			staying := map[string]bool{}
+			for key := range nextKeys {
+				if inForceKeys[key] {
+					staying[key] = true
+				}
+			}
+			g.limiter.setInFlight(cfg.limits.beforeScope, cfg.limits.total, cfg.limits.entries(staying))
 		}
 	}
 	if g.refusals != nil {
