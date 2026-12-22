@@ -23,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -402,4 +404,126 @@ func (p pgRetentionAcks) keep(sessionID string, line []byte) error {
 		data, _, err := p.docs.getDocument(name)
 		return data, err
 	})
+}
+
+// --- gateway retain --acknowledgments-kept ----------------------------------
+
+// retainAcknowledgments is the acknowledgments a retention call acts on: a
+// file's lines, then the kept lines of every session the file does not name,
+// each checked again under the keys pinned now (keptRetentionAck), in
+// session-id order. Their bytes, the file's and then each kept line's, are
+// the call's acknowledgments, whose SHA-256 its summary and its operator
+// journal entry name as they name a file's. nameOf is the name the store
+// keeps a session's line under.
+func retainAcknowledgments(fileAcks []retentionAck, fileData []byte, kept []keptAck, cfg *retentionConfig, nameOf func(string) string) ([]retentionAck, string) {
+	fromFile := map[string]bool{}
+	for _, ack := range fileAcks {
+		fromFile[ack.sessionID] = true
+	}
+	type read struct {
+		key  string
+		ack  retentionAck
+		data []byte
+	}
+	var all []read
+	for _, k := range kept {
+		ack, key := keptRetentionAck(k, cfg, nameOf)
+		if ack.sessionID != "" && fromFile[ack.sessionID] {
+			continue
+		}
+		all = append(all, read{key, ack, k.data})
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].key < all[j].key })
+	acks := append([]retentionAck{}, fileAcks...)
+	data := append([]byte{}, fileData...)
+	for _, r := range all {
+		acks = append(acks, r.ack)
+		data = append(data, r.data...)
+	}
+	sum := sha256.Sum256(data)
+	return acks, "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// keptRetentionAck is the acknowledgment one kept line states, checked as a
+// line of a file is (retentionAckOf: its form and its signature under a key
+// retention.acknowledgedBy lists now) and held to the name it is kept under;
+// what the serving process checked when it kept it is not taken on its word.
+// A line that is not taken is an acknowledgment of its session's problem
+// alone, which keeps the session, named (chooseRetained). The key is what it
+// sorts by: its session id, or the name it is kept under where it names
+// none.
+func keptRetentionAck(k keptAck, cfg *retentionConfig, nameOf func(string) string) (retentionAck, string) {
+	n := len(k.data)
+	line := bytes.TrimSuffix(k.data, []byte{'\n'})
+	// the session the line names, read with no signature checked, only to
+	// name it, and only where it is the session the line is kept under
+	session := ""
+	if v, err := parseJSON(line); err == nil {
+		if obj, ok := v.(*vObject); ok {
+			if id, ok := memberString(obj, "sessionId"); ok && requireSession(id) == nil && nameOf(id) == k.name {
+				session = id
+			}
+		}
+	}
+	problem := func(why string) (retentionAck, string) {
+		if session == "" {
+			return retentionAck{kept: true, problem: fmt.Sprintf("the acknowledgment kept as %s %s", k.name, why)}, k.name
+		}
+		return retentionAck{sessionID: session, kept: true, problem: fmt.Sprintf("the acknowledgment kept for session %s %s", session, why)}, session
+	}
+	if n == 0 || k.data[n-1] != '\n' || bytes.IndexByte(line, '\n') >= 0 {
+		return problem("is not one line and a line feed")
+	}
+	ack, why := retentionAckOf(line, cfg)
+	if why != "" {
+		return problem(why)
+	}
+	if nameOf(ack.sessionID) != k.name {
+		return problem("names another session than the one it is kept under")
+	}
+	ack.kept = true
+	return ack, ack.sessionID
+}
+
+// removeKeptAck removes the session's kept line on the filesystem kind; one
+// not there is no failure.
+func removeKeptAck(storeRoot, sessionID string) error {
+	dir := filepath.Join(storeRoot, retentionAcksDir)
+	if err := os.Remove(filepath.Join(dir, sessionID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the acknowledgment kept for session %s could not be removed: %v; the records stand, and a second run completes the removal", sessionID, err)
+	}
+	syncDir(dir)
+	return nil
+}
+
+// pgDeleteKeptAcks removes the kept lines of the sessions, documents of no
+// scope, in the transaction the caller holds as the owner role: one
+// statement, a session with none being no failure.
+func pgDeleteKeptAcks(c *pgConn, sessions []string) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	names := make([]string, len(sessions))
+	for i, session := range sessions {
+		names[i] = pgRetentionAckName(session)
+	}
+	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
+		return err
+	}
+	_, err := c.exec(`DELETE FROM gateway.documents WHERE scope = $1 AND name = ANY (pg_catalog.string_to_array($2, E'\n'))`, pgNoScope, strings.Join(names, "\n"))
+	return err
+}
+
+// pgKeptAcks reads every kept line, documents of no scope, in the
+// transaction the caller holds with gateway.scope set to no scope.
+func pgKeptAcks(tx pgTx) ([]keptAck, error) {
+	docs, err := tx.exec(`SELECT name, data FROM gateway.documents WHERE scope = $1 AND pg_catalog.starts_with(name, $2) ORDER BY name`, pgNoScope, retentionAckDocument)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]keptAck, 0, len(docs.rows))
+	for _, d := range docs.rows {
+		kept = append(kept, keptAck{name: string(d[0]), data: d[1]})
+	}
+	return kept, nil
 }

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
+const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
 Removes, beside the instances serving the database, the rows of each sealed
 session of a scope identifier whose seal an acknowledgment names exactly, once
 the configuration's retention.window has passed since the later of the seal's
@@ -29,7 +29,10 @@ in the same transaction, signed by the key in force (signingKeyVersion, else the
 gateway retain does, and nothing is removed. It exits as gateway retain does; 3
 where the migration's lock is held (store migrate, retain, remove-scope,
 rotate-key or rotate running), tried without waiting, nothing done. --limit
-bounds the sessions a run removes as gateway retain's does.`
+bounds the sessions a run removes as gateway retain's does.
+--acknowledgments-kept reads the lines the receipt sink signed and the
+gateway kept, in the run's transaction before the registry, and checks each
+again as gateway retain does.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -38,11 +41,16 @@ func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, now func() time.Time) int {
 	const command = "store retain"
 	usage := "usage:\n" + storeRetainUsage
+	args, kept, why := withoutKeptFlag(args)
+	if why != "" {
+		fmt.Fprintf(stderr, "%s: %s\n%s\n", command, why, usage)
+		return 2
+	}
 	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--scope", "--by", "--limit", "--timeout"}, command, usage, stderr)
 	if code != 0 {
 		return code
 	}
-	if flags["--config"] == "" || flags["--acknowledgments"] == "" || flags["--by"] == "" {
+	if flags["--config"] == "" || (flags["--acknowledgments"] == "" && !kept) || flags["--by"] == "" {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -67,7 +75,7 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	if code != 0 {
 		return code
 	}
-	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit}
+	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept}
 	out, err := storeRetain(spec, pgRoles{owner: flags["--owner"], runtime: flags["--runtime"]}, o, timeout, stamp, now().UTC())
 	for _, record := range out.appended {
 		fmt.Fprintf(stdout, "%s\n", canon(record))
@@ -92,12 +100,17 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	if cfg.storage == nil {
 		return removalOutcome{}, errors.New("the engine configuration names the filesystem kind; gateway retain removes its files")
 	}
-	acks, sum, refused, err := readRetentionAcks(o.acks, cfg.retention)
-	if err != nil {
-		return removalOutcome{}, fmt.Errorf("%v; nothing was removed", err)
-	}
-	if len(refused) > 0 {
-		return removalOutcome{refused: append(refused, "nothing was removed")}, nil
+	var acks []retentionAck
+	var sum string
+	if o.acks != "" {
+		var refused []string
+		acks, o.ackData, sum, refused, err = readRetentionAckFile(o.acks, cfg.retention)
+		if err != nil {
+			return removalOutcome{}, fmt.Errorf("%v; nothing was removed", err)
+		}
+		if len(refused) > 0 {
+			return removalOutcome{refused: append(refused, "nothing was removed")}, nil
+		}
 	}
 	seed, err := loadSeed(cfg.seed)
 	if err != nil {
@@ -118,6 +131,10 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	// configuration's version gates it (ADR-0056 §4, §7)
 	o.engineVersion, o.ackDigest = cfg.version, strings.TrimPrefix(sum, "sha256:")
 	out, err := retainRows(dsn, roles, o, cfg.retention, retainCapturePins(cfg.platforms), acks, newSigningKey(sig), timeout, stamp, now)
+	if out.ackSum != "" {
+		// the kept lines read in the run's transaction, after the file
+		sum = out.ackSum
+	}
 	if err == nil && len(out.refused) == 0 {
 		out.notes = append(out.notes, retentionSummary(out.removed, sum, cfg.retention.keyIDs))
 	}
@@ -379,6 +396,20 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	journalRows, err := pgJournalFile(tx, operatorJournal)
 	if err != nil {
 		return failed(err)
+	}
+	// the kept lines before the registry, so each names a seal the
+	// registry read holds: a line is kept only after its seal is appended
+	// (sink_retention_ack.go). Each is checked again here, under the keys
+	// pinned now; the run-time login that wrote it is not taken on its word.
+	if o.kept {
+		kept, err := pgKeptAcks(tx)
+		if err != nil {
+			return failed(err)
+		}
+		var sum string
+		acks, sum = retainAcknowledgments(acks, o.ackData, kept, cfg, pgRetentionAckName)
+		o.ackDigest = strings.TrimPrefix(sum, "sha256:")
+		out.ackSum = sum
 	}
 	data, present, err := pgLog{name: "registry"}.readTx(tx, 0)
 	if err != nil {
@@ -701,6 +732,11 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		if done.tag != "DELETE 1" {
 			return failed(errors.New("the session's rows changed while they were removed"))
 		}
+	}
+	// the lines the sink signed and the gateway kept go with their sessions
+	// (sink_retention_ack.go), in this transaction
+	if err := pgDeleteKeptAcks(c, sessions); err != nil {
+		return failed(err)
 	}
 
 	// The payloads last (ADR-0072 §3.3), after every session's rows, in

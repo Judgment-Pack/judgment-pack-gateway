@@ -506,6 +506,11 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		}
 		next++
 	}
+	// the lines the sink signed and the gateway kept for the scope's
+	// sessions, documents of no scope, go with them (sink_retention_ack.go)
+	if err := pgDeleteKeptAcks(c, held.series); err != nil {
+		return failed(err)
+	}
 	// the scope's refusal journal, its key and its cursor, under the
 	// journal's lock, and their trace in the entry (ADR-0059 §8). Where the
 	// scope holds no record, a journal holding entries goes alone, under an
