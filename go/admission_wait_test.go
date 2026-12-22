@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// storage.connectionWaitSeconds is a version-68 member from 1 to
-// storage.operationSeconds, refused by name below it (gateway #772).
+// storage.connectionWaitSeconds is a version-68 member from 1 to one less
+// than storage.operationSeconds, refused by name below it (gateway #772).
 func TestConnectionWaitSecondsAtLoad(t *testing.T) {
 	at := func(version, storage string) string {
 		return strings.Replace(storageConfig(t, storage, ``, ``), `"engineVersion":"24"`, `"engineVersion":"`+version+`"`, 1)
@@ -24,7 +24,7 @@ func TestConnectionWaitSecondsAtLoad(t *testing.T) {
 	}{
 		{pg + `}`, 0},
 		{pg + `,"connectionWaitSeconds":1}`, time.Second},
-		{pg + `,"operationSeconds":5,"connectionWaitSeconds":5}`, 5 * time.Second},
+		{pg + `,"operationSeconds":5,"connectionWaitSeconds":4}`, 4 * time.Second},
 	} {
 		cfg, err := parseEngineConfig([]byte(at("68", tc.storage)))
 		if err != nil {
@@ -38,9 +38,13 @@ func TestConnectionWaitSecondsAtLoad(t *testing.T) {
 		{"version 67", at("67", pg+`,"connectionWaitSeconds":2}`),
 			"engine configuration: storage.connectionWaitSeconds is a version-68 member; engineVersion 67 has no storage.connectionWaitSeconds"},
 		{"zero", at("68", pg+`,"connectionWaitSeconds":0}`),
-			"engine configuration: storage.connectionWaitSeconds 0 is outside 1 to 30, storage.operationSeconds"},
+			"engine configuration: storage.connectionWaitSeconds 0 is outside 1 to 29, one less than storage.operationSeconds"},
+		{"the operation's own", at("68", pg+`,"operationSeconds":5,"connectionWaitSeconds":5}`),
+			"engine configuration: storage.connectionWaitSeconds 5 is outside 1 to 4, one less than storage.operationSeconds"},
 		{"past the operation", at("68", pg+`,"operationSeconds":5,"connectionWaitSeconds":6}`),
-			"engine configuration: storage.connectionWaitSeconds 6 is outside 1 to 5, storage.operationSeconds"},
+			"engine configuration: storage.connectionWaitSeconds 6 is outside 1 to 4, one less than storage.operationSeconds"},
+		{"an operation of one second", at("68", pg+`,"operationSeconds":1,"connectionWaitSeconds":1}`),
+			"engine configuration: storage.connectionWaitSeconds is for a storage.operationSeconds of 2 or more: the wait is shorter than the operation"},
 		{"a string", at("68", pg+`,"connectionWaitSeconds":"2"}`),
 			"engine configuration: storage.connectionWaitSeconds must be an integer"},
 	} {

@@ -319,7 +319,8 @@ const shortWindowVersion = "68"
 const inFlightRereadVersion = shortWindowVersion
 
 // Version 68 also (connectionWaitVersion; admission_wait.go, gateway #772)
-// adds storage.connectionWaitSeconds, from 1 to storage.operationSeconds:
+// adds storage.connectionWaitSeconds, from 1 to one less than
+// storage.operationSeconds:
 // the longest a request's store step that comes before its source and
 // before any write of its own waits for a pooled connection, past which
 // the request is answered 503 store_unavailable. An earlier version

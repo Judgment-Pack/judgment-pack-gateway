@@ -229,8 +229,13 @@ func parseStorage(v value, version string) (*storageSpec, error) {
 		if err != nil {
 			return nil, errors.New("storage.connectionWaitSeconds must be an integer")
 		}
-		if most := int64(spec.operation / time.Second); n < 1 || n > most {
-			return nil, fmt.Errorf("storage.connectionWaitSeconds %d is outside 1 to %d, storage.operationSeconds", n, most)
+		// shorter than the operation, or it would bound nothing
+		// (pgKind.transact)
+		switch most := int64(spec.operation/time.Second) - 1; {
+		case most < 1:
+			return nil, errors.New("storage.connectionWaitSeconds is for a storage.operationSeconds of 2 or more: the wait is shorter than the operation")
+		case n < 1 || n > most:
+			return nil, fmt.Errorf("storage.connectionWaitSeconds %d is outside 1 to %d, one less than storage.operationSeconds", n, most)
 		}
 		spec.connectionWait = time.Duration(n) * time.Second
 	}

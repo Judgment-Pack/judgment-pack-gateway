@@ -2422,7 +2422,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
 | `drainSeconds` | integer, 0 to 600, from version 65, with `instances` `"several"` alone; 0, the stop as it was, without it ("A drain at the stop and GET /ready", below) | outside the range, not an integer, at version 64 or earlier, without `"several"` |
 | `handOver` | `true` or `false`, from version 66, with `instances` `"several"` alone; `false` without it ("A hand-over record at the stop", below) | not a boolean, at version 65 or earlier, without `"several"`, beside a `receiptSink` with `seals` and no `deliveryVersion` `"3"` |
-| `connectionWaitSeconds` | integer, 1 to `operationSeconds`, from version 68: the longest a request's store steps before its source wait for a pooled connection; without it they wait up to `operationSeconds` ("A bounded wait for a pooled connection", below) | outside the range, not an integer, at version 67 or earlier |
+| `connectionWaitSeconds` | integer, 1 to one less than `operationSeconds`, from version 68: the longest a request's store steps before its source wait for a pooled connection; without it they wait up to `operationSeconds` ("A bounded wait for a pooled connection", below) | outside the range, not an integer, at version 67 or earlier |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at
 the start and by `gateway export --config`; a variable is read at the start and removed from the
@@ -4747,9 +4747,9 @@ with `handOver` (version 66, below), `operationSeconds` more for the hand-over r
 ## A bounded wait for a pooled connection (engine version 68)
 
 Version 68 (`connectionWaitVersion` in `go/engine.go`; gateway #772) adds `storage`'s optional
-`connectionWaitSeconds`, an integer from 1 to `operationSeconds`, on the PostgreSQL kind. Without
-it a request's transaction waits for a free connection of the pool until the operation's deadline,
-`operationSeconds`, as before. With it, the store steps of a request that come before its source
+`connectionWaitSeconds`, an integer from 1 to one less than `operationSeconds`, on the PostgreSQL
+kind. Without it a request's transaction waits for a free connection of the pool until the
+operation's deadline, `operationSeconds`, as before. With it, the store steps of a request that come before its source
 runs and before anything of its own is written wait at most that many seconds, and a request
 whose wait passes it is answered the existing `503` `store_unavailable`, `Retry-After: 1`, with
 its own sentence: `store: no connection to the database came free within
@@ -4804,8 +4804,10 @@ There is no line where the ceiling is at or under `connections`, nor on the file
 re-read that lowers or raises a cap writes no new line.
 
 Refused by name, `engine configuration: …`: `storage.connectionWaitSeconds` in a file of version
-67 or earlier (`is a version-68 member`), not an integer, or outside 1 to `operationSeconds`. The
-member is read at start; a re-read that changes it is refused as any change of `storage` is.
+67 or earlier (`is a version-68 member`), not an integer, or outside 1 to one less than
+`operationSeconds`, since a wait as long as the operation would bound nothing (beside an
+`operationSeconds` of 1, `is for a storage.operationSeconds of 2 or more`). The member is read at
+start; a re-read that changes it is refused as any change of `storage` is.
 
 ## A hand-over record at the stop (ADR-0084; engine version 66)
 

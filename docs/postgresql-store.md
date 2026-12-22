@@ -1925,8 +1925,8 @@ concurrency cap and a route timeout can hold the three to one another:
   table above, one development machine's, gives what that is in time: about 9 to 32 ms a receipt
   step and 69 to 113 calls a second per instance at 4 and 16 connections. Measure your own with
   `/posture`'s `timings`.
-- **A bound on the wait.** From engine version 68 `storage.connectionWaitSeconds`, 1 to
-  `operationSeconds`, answers a request whose first store steps find no connection free within it
+- **A bound on the wait.** From engine version 68 `storage.connectionWaitSeconds`, 1 to one
+  less than `operationSeconds`, answers a request whose first store steps find no connection free within it
   `503` `store_unavailable`, `Retry-After: 1`, before its source runs and before anything of it is
   written; the receipt step's waits keep `operationSeconds`. `timings.acquisitions.connectionWaitRefusals`
   counts them. A platform in front that sends a call again on a `503` then meets a short refusal,
