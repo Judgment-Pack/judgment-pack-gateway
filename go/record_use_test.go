@@ -412,7 +412,7 @@ func TestARecordsAge(t *testing.T) {
 // held to their form, singleUse and maxRecordAgeSeconds only beside
 // requireSignedRecord, and each in the policy's digest.
 func TestRecordUsePolicyMembers(t *testing.T) {
-	if engineVersion != recordUseVersion || recordUseVersion != "67" || !engineVersions["67"] {
+	if recordUseVersion != "67" || !engineVersions["67"] || !versionAtLeast(engineVersion, recordUseVersion) {
 		t.Fatalf("the engine's version: %q", engineVersion)
 	}
 	key := keyFromSeed(t, vectorSeed1).public

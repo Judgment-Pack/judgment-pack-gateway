@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // pgLockWaiting is whether a session of db's database waits for a lock
@@ -29,10 +28,11 @@ func pgLockWaiting(t *testing.T, db *pgTestDB) bool {
 }
 
 // A retain started while a rotation is between its read of the old
-// database and its mark waits on the rotation's lock, and is refused as
-// rotated once the mark is committed: the old database takes no removal
-// record, no journal entry and no row's removal past what the
-// continuation names.
+// database and its mark finds the rotation's lock held and exits 3 at
+// once, nothing done (ADR-0048, amendment of 2026-12-22, §3: tried, never
+// waited for); one run once the mark is committed is refused as rotated:
+// the old database takes no removal record, no journal entry and no row's
+// removal past what the continuation names.
 func TestAPostgresARetainBesideARotationBeforeItsMarkIsRefusedAsRotated(t *testing.T) {
 	f := newBesideFixture(t)
 	retain := pgRetainLater(t, f.db, f.config, f.retainConfig, f.pub, "s-a")
@@ -45,42 +45,24 @@ func TestAPostgresARetainBesideARotationBeforeItsMarkIsRefusedAsRotated(t *testi
 		code           int
 		stdout, stderr string
 	}
-	done := make(chan result, 1)
-	var early *result
+	var beside *result
 	setHook(t, &rotateContinued, func() error {
-		go func() {
-			code, stdout, stderr := retain()
-			done <- result{code, stdout, stderr}
-		}()
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			select {
-			case r := <-done:
-				early = &r
-				return nil
-			default:
-			}
-			if pgLockWaiting(t, f.db) {
-				return nil
-			}
-		}
-		return errors.New("the retain beside the rotation neither waited nor ended")
+		code, stdout, stderr := retain()
+		beside = &result{code, stdout, stderr}
+		return nil
 	})
 	code, stdout, stderr := rotatePg(t, f.retainConfig, target, f.dir)
 	if code != 0 {
 		t.Fatalf("store rotate: %d %q %q", code, stdout, stderr)
 	}
-	if early != nil {
-		t.Fatalf("a retain beside the rotation ended before its mark: %d %q", early.code, early.stderr)
+	if beside == nil || beside.code != retainExitHeld || beside.stdout != "" || !strings.Contains(beside.stderr, "store retain: "+errRetainLockHeld.Error()+"; nothing was removed\n") {
+		t.Fatalf("a retain beside the rotation, before its mark: %+v", beside)
 	}
 	out := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 	mark := rotatedMark([]byte(out[len(out)-1]))
 	var r result
-	select {
-	case r = <-done:
-	case <-time.After(90 * time.Second):
-		t.Fatal("the retain beside the rotation did not end")
-	}
-	if r.code == 0 || !strings.Contains(r.stderr, errStoreRotated(mark).Error()+"; nothing was removed") {
+	r.code, r.stdout, r.stderr = retain()
+	if r.code != retainExitRefused || !strings.Contains(r.stderr, errStoreRotated(mark).Error()+"; nothing was removed") {
 		t.Fatalf("the retain beside the rotation: %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	if session, payload := f.held(t, "s-a"); !session || !payload {

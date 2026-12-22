@@ -234,3 +234,346 @@ rotation seals what was open.
   database, schema version 6), ADR-0031, decision 6.
 - SPEC.md §1.3a ("A removed session"), §3c (sealing after an interruption), §3b (rotation
   statements), §4 step 4, §8.8 (what a witness statement establishes).
+
+## Amendment (2026-12-22, four questions decided, the rest proposed): retention an operator can leave running (#764)
+
+Decided by the maintainer on 2026-12-22 (#764), each question at the end as this record
+recommended: the sink signs; the least window is 1 day at the new engine configuration version, 7
+below it, zero refused; unattended removal is allowed under the sink's pinned key; and a session
+that cannot be removed is kept and named, the run removing the rest and exiting with a warning
+code. Those four are what the maintainer decided. Part A as built below follows from them and
+from the direction. Everything else in part B -- the `--acknowledgments-kept` flag, the 300-second
+clock tolerance on a sink's line, how a line under a key no longer pinned or a seal in conflict is
+handled for one session, and the like -- is **proposed, to be settled when part B is built**. It
+is built in two parts, in the order of §5:
+**part A** (rows 1 to 3: the window, the scheduler's exit codes and summary with a try-lock, and
+`--limit`) is built; **part B** (rows 4 to 6: the sink's signed line, `retain` reading kept lines,
+and the security text) is **not yet built**: its four decisions above stand, and its details are
+proposed. The direction is the maintainer's (#764):
+retention stays a command of the owning (migration) login, run beside live instances
+(ADR-0072); the run-time login gains no DELETE; the gateway changes nothing in its store on a
+timer. Within that, the ask is no second signing step per seal where a receipt sink already
+acknowledges it, a short least window, and a scheduled run ready to use. The questions only the
+maintainer settles are listed at the end, this record's recommendation first.
+
+### 1. What a sink's acknowledgment proves today, and what counts without a second step
+
+**Today.** A seal sent to the sink (ADR-0049, amendment) is acknowledged by a `200` whose body
+is exactly `{"acknowledged":"<sealDigest>"}` (`go/receipt_sink.go:456-461`, `acknowledges`),
+read to 512 bytes (`go/receipt_sink.go:433-454`, `attempt`). That answer:
+- **is not signed.** It repeats a digest the gateway computed and sent. Anyone who saw the
+  request can write it.
+- **is authenticated by the path alone.** For `https`, by a certificate for the url's host
+  under any system root, no key or certificate pinned (`go/receipt_sink.go:281-322`); for plain
+  `http`, by whatever process is bound to the loopback port (SECURITY.md, "The receipt sink").
+- **is bound to one seal**, by the digest, which covers the seal's `sessionId`, `finalCount`
+  and the gateway's signature. A recorded answer replayed acknowledges only the seal it named.
+  It names no gateway or session beyond what the digest covers.
+- **says nothing of the receipts.** The seal is sent only once every receipt of its session
+  was acknowledged (ADR-0049, amendment decision 4), each the same unsigned way. The answer to
+  the seal does not state that the sink holds them.
+- **is not kept.** On the acknowledgment the seal's forwarding marker is removed
+  (`go/seal_sink.go:117-123`, `heldSealOf`), and nothing is written. A store with no marker
+  looks the same for a seal acknowledged, a seal made with no sink, and a seal made before
+  `seals` was on.
+
+So today's answer is not a signature under a pinned key over the seal and its receipts, and
+`retain` cannot check it after the fact. ADR-0049 chose so (K3: "HTTPS already authenticates the
+sink, and a key adds a second trust root that the ask does not name. It can be added under a
+later version if an operator needs it.").
+
+Counting it as it is was weighed and not taken. The gateway would have to record that it
+saw the answer, and the serving process writes that record as the run-time login. `retain`, the
+owner's command, would then remove what the run-time login says was acknowledged: the run-time
+login would decide what is deleted without holding DELETE, which the direction rules out.
+Pinning the sink's TLS key was weighed too: it authenticates the channel at the moment of
+delivery, not a statement anyone can check later.
+
+**Decided (part B, not yet built): the sink answers a seal with a `retention-ack` line it signs,
+and the gateway keeps the line.** It is the smallest addition that makes the answer a signature under a pinned key, and
+it adds no signature form: the line is this record's, as `docs/design/engine-config.md`
+("Retention by acknowledgment") and `corpus/retention-ack/` define it, under the prefix
+`judgment-pack-gateway/retention-ack/1:` and the keys `retention.acknowledgedBy` already pins.
+
+1. **The member.** `receiptSink.retentionAcks`, `true` or `false`, `false` when absent, from the
+   next engine configuration version: 68, the version part A gives the 1-day window (§2), so
+   both come at one version. It is refused by name without `seals`
+   (or `deliveryVersion` `"3"`, which implies them), and without a `retention` member, whose
+   `acknowledgedBy` the line is checked under. Without it nothing changes.
+2. **The request.** Under the member, each seal delivery carries one more member,
+   `"retentionAck": "requested"`, in the `"2"` form and in the `"3"` envelope. A sink not asked
+   is never sent it, so a sink of today sees nothing new.
+3. **The answer.** A `200` whose body is exactly the canonical
+   `{"acknowledged":"<sealDigest>","retentionAck":<line>}`, optionally followed by one line
+   feed, read to at most 4096 bytes (a removal line's bound; an Ed25519 answer is about 570).
+   `<line>` is one `retention-ack` object, whole. Anything else is not an acknowledgment, and
+   the seal is held as today, under ADR-0049's sentence: a sink asked to sign that does not has
+   not acknowledged. Failing closed costs `/seal` its availability while the sink cannot sign.
+   The other choice, a seal acknowledged but not retainable, would let a sink that stopped
+   signing grow the store with no one told.
+4. **The checks, at delivery.** The serving process holds the line to what `retain` will
+   (`retentionAckOf`, `go/retain.go:219`): its form; its signature under the key
+   `retention.acknowledgedBy` lists by its `keyId`; its `sessionId`, `sealSignature` and
+   `finalCount` exactly the seal's delivered; `acknowledgedAt` not earlier than the seal's
+   `sealedAt`, and not later than the gateway's clock by more than 300 seconds. A line that
+   fails any of them is not an acknowledgment.
+5. **Kept, then the marker cleared.** The line is written durably before the seal's forwarding
+   marker is removed, so a crash between leaves the marker, and the next start delivers the seal
+   again (ADR-0049, amendment decision 7). A second line for a session does not replace the
+   first.
+   - Filesystem kind: `retention-acks/<sessionId>` in the store's root, the line and a line
+     feed, staged, synced and renamed as a marker is.
+   - PostgreSQL kind: a document of the session's own scope named `retention-ack.` and the
+     lowercase hexadecimal SHA-256 of the session id, inserted `ON CONFLICT DO NOTHING`. The
+     run-time role's grants on `gateway.documents` already cover it: no table, migration or
+     grant is added. Being of the session's scope, it goes with `store remove-scope`.
+
+   No verifier reads it, and `gateway verify`'s verdict is the same with or without it.
+6. **`retain` reads them.** `gateway retain` and `gateway store retain` take
+   `--acknowledgments-kept`, in place of or beside `--acknowledgments <file>`. The kept lines
+   are read **before** the registry, so each names a seal the registry read then holds (a line is
+   kept only after its seal is appended). They are put together, in session-id order, each with
+   a line feed, into the bytes of an acknowledgment file, and the call is the call on those
+   bytes: its summary and the operator journal's entry name their SHA-256 as they name a file's.
+   A session both a file and the store name is taken from the file. A kept line is removed in
+   the transaction that removes its session, after the session-removal record (on the
+   filesystem kind, with the session's files).
+7. **What the sink implements.** Before it signs, it holds the seal and every receipt the seal
+   counts: `callIndex` 0 to `finalCount − 1` of the session, each verifying under the gateway's
+   key history (ADR-0052), each naming the one before by `prevSignature`. It signs with a key no
+   host of the gateway holds. It may sign again for a seal delivered again, with a later
+   `acknowledgedAt`; the gateway keeps the first.
+8. **Pinning and rotating the sink's key.** As for a file's signer today: `acknowledgedBy` lists
+   1 to 4 keys, and a line names its key by `keyId`. The sink rotates by adding its new key to
+   the list, switching, and dropping the old key once no kept line names it. A kept line under
+   a key dropped too early no longer verifies; its session is kept and named (decision 3), and
+   nothing is removed under a key no longer pinned. A rotation of the gateway's key changes
+   nothing here: the line names the seal's signature, which no key rotation changes.
+
+**What can go wrong, and what it causes.**
+- *A sink that lies*, signing without holding the receipts, has sessions removed that nothing
+  holds once the window passes, as a lying signer of a file can today (consequences above). The
+  gateway cannot tell; reading back from the sink within the window can.
+- *A sink that loses data after acknowledging* loses the only copy once the window passes. The
+  sink's own retention must be at least what the operator needs.
+- *A replayed acknowledgment* restates what it stated. The line names the seal's own signature,
+  which only this gateway's key made over this session's seal, and its count. Replayed to
+  another store, or for another seal, it names a seal that store does not hold, and the session
+  is kept (kept lines) or the call refused (a file), by name.
+- *The run-time login* can write a document or file of the kept form. A line it forged does not
+  verify under the pinned keys; a genuine line it copied names only its own seal. It can delete
+  a kept line, and the session is then kept. It cannot sign a line, and it gains no DELETE.
+  `retain` stays the owner's command, and removes exactly what a key the operator pinned
+  acknowledged.
+- *The line binds the seal and its count, not which chain.* A seal of version 2 or 3 names no
+  last receipt, so a session forked by a failover that lost commits (ADR-0084, decision 9) is
+  acknowledged by count. A line naming the last receipt's signature would bind the chain; it is
+  not taken, since it changes the line, the corpus and every signer.
+
+### 2. The least window
+
+This record chose: "When retention is configured, a minimum window of 7 days, with 30
+recommended. That leaves time to find an acknowledgment that was wrong, and to restore from an
+export, before anything goes. A shorter window is refused at load." (`go/retain.go:46`,
+`minRetentionWindowDays`.)
+
+What a shorter window risks:
+- *A receipt disputed, or needed for `/verify`, after removal.* The store then answers the
+  session as `session-removed`. The receipt itself verifies under the key history wherever it
+  is held (ADR-0052), and the sink is where it is held. The window decides only how long the
+  store's own copy is there as well.
+- *A sink failure found late.* A sink that acknowledged and lost data, or signed wrongly, is
+  found by reading back from it. A window shorter than the time between those reads removes the
+  store's copy before the loss is seen.
+- *Clock trouble.* The window runs from the later of the seal's time and the acknowledgment's,
+  on `retain`'s clock. A clock ahead by an hour removes an hour early; with no window, a clock
+  ahead removes at once what the sink acknowledged a moment before.
+
+Decided, and built (part A), from engine configuration version 68: the least window is **1 day**,
+and 0, or less, is refused at every version (the sentence names the least of the file's version). A
+configuration of an earlier version keeps 7 days, so nothing loaded today changes meaning. The
+guide recommends 7 days where the acknowledgments come from a file, and 1 to 3 days with a sink
+that signs and is read back daily.
+
+Weighed: *keep 7*, no new risk and a week of rows on every store; *none where a sink's line
+exists*, at most a day of rows saved, no time for a same-day sink failure or a clock fault, and a
+dispute in the first hours answered by the sink alone. A day absorbs clock faults of hours and
+leaves one daily read-back between a seal and its removal.
+
+What stays verifiable after removal, unchanged: the seal in the registry (the session, its
+count, its time, its scope digest); the session-removal record (that it was removed, when, by
+which label, under which key); and the receipts, wherever they are held, under the key history,
+with the seal's scope digest for a holder of the session's salt.
+
+### 3. The scheduled run
+
+Today (`go/store_retain.go:35-80`, `go/retain.go:299-405`):
+- exit 0 for a call that removed sessions and for one that found nothing to remove; 1 for a
+  refusal or a failure, nothing removed; 2 for a usage error;
+- a stderr note for every sealed session kept, named by no acknowledgment or within the window
+  (`go/retain.go:371-395`), so each run's output grows with every session ever sealed;
+- on the PostgreSQL kind it waits for the migration's lock (`pg_advisory_xact_lock`,
+  `go/store_retain.go:303`) until `--timeout`, then fails with exit 1; on the filesystem kind
+  it needs the gateway stopped;
+- one acknowledgment that refuses refuses the whole call.
+
+For both commands; items 1, 2, 4, 5 (exit 3), 6 and 7 are built (part A). Item 3 and the kept
+lines in 5 and 7 are part B: that a session kept lines cannot remove is kept and named with exit
+4 is decided (decision 4); which faults count per session, and `--acknowledgments-kept`, are
+proposed, to be settled when part B is built:
+1. **Exit codes.** 0: committed, or nothing to remove. 1: refused, nothing removed; or failed. A
+   failure before the removal began removed nothing; one after it began may have made part of
+   it (on the filesystem kind, records appended and some files removed; on the PostgreSQL kind,
+   a commit whose answer was lost, which may have committed), and a second run with the same
+   acknowledgments finishes it (item 4). 2: usage (unchanged). 3: the lock is held by another command (the migration's
+   lock, taken with `pg_try_advisory_xact_lock`; on the filesystem kind the registry's lock, a
+   serving gateway among its holders); nothing done, nothing wrong, the next run tries again.
+   4: committed, and at least one acknowledged session past its window was kept for a reason
+   the operator must look at, each named on stderr. As built, on the filesystem kind the
+   registry's lock was a try-lock already (`flock` with `LOCK_NB`): its sentence is unchanged and
+   its status is now 3; a platform that locks no registry cannot see a serving gateway, and says
+   so. With acknowledgments from a file, nothing reaches 4: every fault there refuses the whole
+   call (1), as this record decides; 4 comes with item 3. As built, 4 is also the run of item 6
+   that removed nothing because `--limit` is smaller than every citation group. These are
+   `retain`'s own meanings: another command may answer 3 or 4 for something else (`publishers`
+   answers 3).
+2. **Output.** Stdout is unchanged: the records appended, one per line. Stderr names each
+   refusal and each session kept for the operator. As built, the sessions kept for want of an
+   acknowledgment, within the window, or of another scope than `--scope` are named up to 20 per
+   reason, and one note counts the rest (no `--verbose`); the line naming the acknowledgments'
+   SHA-256 and keys is kept as it was. A run that exits 0 or 4 says last, on stderr, one line of
+   one fixed form, counts alone and no session named: `summary removed=<n> receipts=<n>
+   payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n>
+   deferred=<n> group=<n>`.
+   A summary on stdout was weighed: it would put a line that is not a record among the records,
+   which a job keeps as the store's removals.
+3. **Per session, with kept lines alone.** A kept line was checked against its seal when it was
+   kept, so a line that refuses speaks for one session, not for a wrong file. With
+   `--acknowledgments-kept` and no file, what refuses a whole call today refuses that session
+   alone: a session of no scope identifier, a seal in conflict, a line under a key no longer
+   pinned, a receipt left that cites it. The session is kept and named, and the run exits 4.
+   With a file, the call is refused whole as today: the file is the operator's, and a wrong file
+   is what the whole refusal is for.
+4. **Idempotent.** A run that removes nothing changes nothing and writes no journal entry, as
+   today. A run takes what the run before left, and a run cut off is finished by the next
+   (`finish`, unchanged).
+5. **Beside live instances.** As ADR-0072 on the PostgreSQL kind. A session being sealed has no
+   kept line until its seal is appended and acknowledged, so a kept line never names an open
+   session; a citing write and a payload write are held by the foreign keys (ADR-0072 §3). The
+   filesystem kind is one process with its store: its job is stop, `retain`, start, or the run
+   exits 3 while the gateway serves.
+6. **Bounded work.** `--limit <n>` sessions per run, 1000 by default, 1 to 10000 (an
+   acknowledgment file's line bound), or 0 for no limit (the escape for a one-off run), oldest first by the later of the seal's time and the
+   acknowledgment's, then by session id, a session recorded as removed already whose files or
+   rows are left before them; the rest are counted as due, and a run the limit stopped exits 0.
+   A session a run removes must still not be cited by a receipt it leaves, so the cut is closed
+   under citation, from the citations the check reads on each kind: a session it takes that a
+   session due in the same call cites, where the cut leaves that citer (directly, or through
+   another so left), is left too and counted as `deferred`, for the run that takes its citer. A
+   receipt of a session not due in the call that cites one the cut takes refuses the run by
+   name, as before. Where every session the cut takes is deferred, the run removes nothing and
+   exits 4, naming in `group` the least `--limit` that takes a whole group; a run with it, or
+   with `--limit 0`, removes the group. Extending the cut by the citers was weighed and not
+   taken: on the PostgreSQL kind it holds rows past the limit and scans again. It bounds the rows
+   held and removed. It does not bound two reads that grow with the store: the registry's walk,
+   and on the PostgreSQL kind the byte scan of the receipts left in a removed session's scope,
+   for citations from before schema version 13 (ADR-0072 §3). Both follow #762.
+7. **The documented job.** In the PostgreSQL guide, with placeholders for paths. As built in part
+   A the job names `--acknowledgments <file>`; part B adds `--acknowledgments-kept`:
+
+   ```
+   # daily at 03:17, as the migration login, never the run-time login
+   17 3 * * *  gateway store retain --connection-file <migration-login file> \
+     --owner gateway_owner --runtime gateway_runtime --config <engine.json> \
+     --acknowledgments-kept --by retention-job --limit 1000 --timeout 600 \
+     >>"<records log>" 2>>"<retain log>"
+   ```
+
+   A container scheduler runs the same command as a job: daily; one run at a time (none started
+   while one runs, and exit 3 where one is); no restart on failure; the migration login's
+   connection file mounted from a secret the serving instances do not mount; stdout kept as the
+   records; 0 and 3 healthy, 4 a warning, 1 an alert.
+
+### 4. What still grows
+
+Each removed session leaves, for as long as its store is kept (canonical lines, a 32-character
+session id, Ed25519):
+- its seal in the registry, about 390 bytes (version 3);
+- its session-removal record, about 590 bytes with a short label and scope identifier;
+
+so about 1 KB a session, about 1 GB a million sessions. Beside them: one operator journal entry
+per run that removes something, and one `gateway.scope_identifiers` row per identifier ever
+used. Kept lines go with their sessions, and a seal's forwarding marker with its acknowledgment.
+
+Nothing bounds these short of a store rotation (decision outcome 3, S2). The registry is one
+signed chain, and §4 step 4 reads a removed session as removed only by its record, so neither
+shortens without a SPEC change and the verifiers. Every start and every run of `retain` reads
+them whole (#762). Taken as proposed, not one of the maintainer's four decisions: the guide states the size per session and recommends a store
+rotation by size or yearly (built, part A). A rotation left in place is a later issue: on the PostgreSQL kind
+each rotation is a database the operator provisions.
+
+### 5. The changes, in build order
+
+| # | Change | Files | Lines, code + tests | Version, SPEC |
+|---|---|---|---|---|
+| 1 | `retention.window` from 1 day at the new version, 7 below it | `go/retain.go`, `docs/design/engine-config.md` | 30 + 60 | engine configuration version |
+| 2 | Exit 3 by a try-lock (both kinds), exit 4, the summary's fixed form, counted notes, `--verbose` | `go/store_retain.go`, `go/retain.go`, usage, `docs/postgresql-store.md` | 120 + 200, a PostgreSQL test with the lock held by another session | none, command line |
+| 3 | `--limit`, oldest first | `go/retain.go`, `go/store_retain.go` | 60 + 100, both kinds | none |
+| 4 | `receiptSink.retentionAcks`: the request member, the answer's form, the checks, the line kept on both kinds before the marker is cleared | a new `go/sink_retention_ack.go`, `go/seal_sink.go`, `go/sink_delivery_v3.go`, `go/receipt_sink.go` | 250 + 400: an answer under an unlisted key, for another seal, past the clock, without the line, each holding the seal; a crash between keeping and clearing; both kinds | the same engine version; SPEC.md §6a, the answer's form |
+| 5 | `--acknowledgments-kept`: read before the registry, put together as a file, kept per session, removed with the session | `go/retain.go`, `go/store_retain.go` | 250 + 450: a forged line written as the run-time login removes nothing; a line copied for another seal removes nothing; a line committed between the reads; both kinds | none |
+| 6 | SECURITY.md (the sink's key now gates removal; a lying or losing sink), the PostgreSQL guide's job, the size per session | docs | 150 | none |
+
+Rows 1 to 3 are built (part A): version 68 is the window's alone so far, and row 4 adds its
+member at the same version. Rows 4 to 6 are not yet built (part B): that the sink signs and the gateway keeps its line is decided, their other details are proposed; row 6's job and
+size per session are in the guide already.
+
+No receipt, seal, registry line, removal record or acknowledgment line changes form, and no
+corpus vector changes: the line inside the answer is the corpus's. Mutation checks belong to 4
+(the signature check, the seal binding, keeping before clearing) and 5 (reading before the
+registry; a kept line that does not verify removes nothing).
+
+### Consequences of the amendment
+
+- Good, because a gateway whose sink signs retains with no step of the operator's per seal, and
+  the gate is still a signature under a key the operator pins.
+- Good, because the line is this record's: one form, one check, the corpus as it stands.
+- Good, because nothing the run-time login writes widens what `retain` removes.
+- Bad, because a sink must change to sign, and hold its key apart from the gateway's hosts. A
+  sink of today gains nothing.
+- Bad, because under the member a sink that cannot sign stops `/seal`, as an unavailable sink
+  does.
+- Bad, because a window of a day leaves a day to find a sink that lied or lost data. Past it the
+  receipts are where the sink keeps them, or nowhere.
+- Bad, because with kept lines a session that cannot be removed no longer refuses the run: it is
+  named and the run exits 4, which an operator who reads no exit code does not see.
+- Neutral, because the filesystem kind still needs the gateway stopped for `retain`.
+- Neutral, because seals and removal records still grow by about 1 KB a session until a rotation.
+
+### What this changes in earlier text
+
+- This record's drivers say every removal runs "with the gateway stopped". ADR-0072 lifted that
+  on the PostgreSQL kind; the filesystem kind keeps it.
+- This record refuses the whole call on any one acknowledgment; decision 3.3 makes that per
+  session for kept lines.
+- ADR-0049, K3, declined a signed acknowledgment as a second trust root. The key here is
+  retention's, already pinned, not a third.
+- ADR-0049, decision 3, fixes the answer to one member; under the new member a seal's answer has
+  two. ADR-0049's amendment, decision 6, says the gateway keeps no record of acknowledgments;
+  under the new member it keeps the sink's signed line until its session is removed.
+
+### The maintainer's decisions (2026-12-22)
+
+Each question as it was put, the options weighed kept, and the answer:
+1. What a sink's acknowledgment must be to count: a `retention-ack` line it signs, today's
+   answer with the sink's TLS key pinned, or none counted. **Decided: the line the sink signs,**
+   under a key in `retention.acknowledgedBy`, checked at delivery and kept; today's unsigned
+   answer never counts (part B).
+2. The least window: 1 day, 7 kept, or none where a sink's signed line exists. **Decided: 1 day
+   at the new engine configuration version, 7 below it, zero refused** (built, part A).
+3. Whether removal may run with no acknowledgment a person signed: yes, under a key pinned for
+   the sink; only under a person's signed file; or a sink's lines countersigned by a person
+   periodically. **Decided: yes, under the sink's pinned key** (part B).
+4. With kept lines, whether a session that cannot be removed is kept and named with exit 4, or
+   refuses the whole run as a file does. **Decided: kept and named, the run removing the rest
+   and exiting 4** (part B; part A built the code, and with a file a fault still refuses the
+   whole call).

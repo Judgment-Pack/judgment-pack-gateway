@@ -99,7 +99,10 @@ func TestRetainRemovesAnAcknowledgedSessionPastTheWindow(t *testing.T) {
 
 	code, stdout, stderr := runRetain(config, acks, now)
 	summary := "retain: " + retentionSummary(1, "sha256:"+sum, []string{keyIDFor(retentionAckKey.Public().(ed25519.PublicKey))}) + "\n"
-	if code != 0 || !strings.Contains(stderr, "retain: removed 1 session(s), holding 2 receipt(s)") || !strings.HasSuffix(strings.TrimSuffix(stderr, retainUnlockedLine()), summary) {
+	// the summary line last, and the acknowledgments' line before it
+	last := lastSaid(stderr)
+	said := strings.TrimSuffix(stderr, last+"\n")
+	if code != 0 || !strings.Contains(stderr, "retain: removed 1 session(s), holding 2 receipt(s)") || !strings.HasSuffix(strings.TrimSuffix(said, retainUnlockedLine()), summary) || !retainSummaryForm.MatchString(last) {
 		t.Fatalf("retain: %d %q %q", code, stdout, stderr)
 	}
 	if lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"kind":"session-removal"`) || !strings.Contains(lines[0], `"sessionId":"a1"`) {
