@@ -935,12 +935,10 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			}
 			return nil
 		}
-		// the durable part under the session's lock alone (the term for
-		// short-lived receipt keys aside), as the acquisition's
-		if g.store.receiptKeys == nil {
-			locked = false
-			g.mu.Unlock()
-		}
+		// the durable part under the session's lock alone, as the
+		// acquisition's
+		locked = false
+		g.mu.Unlock()
 		if g.beforeActStamp != nil {
 			g.beforeActStamp()
 		}

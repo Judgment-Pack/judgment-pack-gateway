@@ -174,4 +174,8 @@ published: a receipt step signs, and writes, under it alone, and takes the servi
 read the chain head and to publish. A key service's round trip no longer holds up other sessions'
 acquisitions, admissions or seals; two sessions' signings may be in flight at once, up to the
 service's own quota. The consequence "while one signing waits, the others wait for it" now holds
-within one session only.
+within one session only. With short-lived receipt keys, the ring's renewal (a key-service
+signature of the admission, the store's write and the sink's acknowledgment) runs under the ring's
+own mutex or flagged outside it, one at a time; other sessions sign meanwhile with the key that
+covers them; one no key covers, which only a renewal that outlasts its lead leaves, is refused
+naming the renewal.

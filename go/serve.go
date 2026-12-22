@@ -2314,14 +2314,16 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// The receipt step's two holds of the service's lock (ADR-0087). Lock
 	// order: the session's receipt lock, then g.mu; the receipt-key ring's
 	// own mutex and the store's pool are taken only inside the durable
-	// part, under the session's lock alone, and never wait for g.mu.
+	// part, under the session's lock alone, and never wait for g.mu (a
+	// renewal's key service, store and sink take none of them).
 	//
 	// The first hold, ending here, read the chain head (state.index,
 	// state.prev) and drew servedAt, the salts and the scope salt in the
 	// order above; the core is built. The durable part -- signing,
 	// retaining the payload, making the series, writing the receipt --
-	// runs under the session's lock alone, on every kind, signer and sink
-	// (the term for short-lived receipt keys aside). What a stamp between
+	// runs under the session's lock alone, on every kind, signer and sink,
+	// short-lived receipt keys among them: the ring chooses and renews
+	// under its own mutex (receiptKeyRing.keyFor). What a stamp between
 	// the holds relies on, and what holds it:
 	//   - the index and previous signature: written only by a receipt step
 	//     of the session, under its session lock, which is held throughout;
@@ -2338,10 +2340,8 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	//   - the configuration the build read and the store view st: read in
 	//     the first hold, and a removed scope's view is torn down only after
 	//     the requests admitted under it end (ADR-0064 §6).
-	if st.receiptKeys == nil {
-		locked = false
-		g.mu.Unlock()
-	}
+	locked = false
+	g.mu.Unlock()
 	if g.beforeStamp != nil {
 		g.beforeStamp()
 	}

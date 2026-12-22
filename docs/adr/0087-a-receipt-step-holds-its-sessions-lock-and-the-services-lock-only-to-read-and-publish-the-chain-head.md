@@ -212,7 +212,7 @@ only inside the durable part. What covers each item of the table above now:
    bytes are unchanged.
 6. Configuration the build reads: read in the first hold; a re-read swaps it under the lock.
 7. The signing key: its atomic holder, unchanged.
-8. The receipt-key ring: still under the service's lock in this step (step 2).
+8. The receipt-key ring: its own mutex (step 2, below).
 9. The sink's queue: created and appended in the second hold, in index order by the session's
    lock; nothing is queued for a receipt not written.
 10. `created`, `stampFailed`, `wentBack`: set in the second hold, taken again on success and
@@ -225,6 +225,20 @@ A seal of the session is refused while the call is in flight; a hand-over skips 
 another reservation keeps it; an action's admission proceeds on the same state it would read
 afterwards; a stop's drain waits for it; a failure or a panic between the holds leaves neither
 lock held (tests in `go/receipt_step_lock_test.go`).
+
+**Step 2.** The term for short-lived receipt keys is dropped too: every receipt step lets the
+service's lock go across its durable part, on every kind, signer and sink. The ring
+(`go/receipt_keys.go`) is unchanged: it was built for concurrent callers -- its own mutex, one
+renewal at a time (under the mutex, or flagged by `renewing` while it runs outside it), a key
+joining only once the store holds its admission and the sink has acknowledged it, a retired key
+zeroed only after the signatures in flight under it and failing closed after. Tested under the
+race detector with many signers across renewal boundaries and a key service that is slow, then
+fails, then answers (`go/receipt_keys_concurrent_test.go`). One difference from one stamp at a
+time remains: a renewal outside the mutex starts with a quarter of the usable window left (7.5 s
+at the 60-second minimum); a receipt drawn after the current key's end while that renewal still
+runs is refused, naming the renewal (`errAdmissionRenewing`), where behind the service's lock it
+would have waited and been signed under the next key. Only a renewal that outlasts that lead
+reaches it.
 
 Measured again after step 1 on the same development machine (`BenchmarkReceiptStepAcrossSessions`,
 one run, synthetic): at 16 sessions the mean wait for the service's lock fell from 85.9 / 103.8 ms

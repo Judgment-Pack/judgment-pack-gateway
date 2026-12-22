@@ -165,9 +165,9 @@ scope entry replaces the default entry. See the
 [engine configuration](engine-config.md) for admission and shared limits.
 
 Acquisitions and actions serialize the durable stamp per session, on
-every kind, signer and sink, short-lived receipt keys aside (ADR-0087;
-first, from #726, the filesystem kind with a seed signer, no key schedule
-and no sink). Admission and
+every kind, signer and sink, short-lived receipt keys among them
+(ADR-0087; first, from #726, the filesystem kind with a seed signer, no
+key schedule and no sink). Admission and
 session state updates still briefly take the service lock. Each retained read stages and
 syncs the payload and the receipt separately, including for repeated data,
 and attempts a directory sync after each publication. These writes limit

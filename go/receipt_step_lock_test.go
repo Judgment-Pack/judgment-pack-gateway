@@ -111,7 +111,7 @@ func pgService(t testing.TB, connections int) (*gatewayService, *pgKind) {
 
 // On every configuration the service's lock was held across the durable
 // part before ADR-0087 -- a kind other than the filesystem's, a sink, a
-// key service's signer -- a second session's acquisition is stamped while
+// key service's signer, short-lived receipt keys -- a second session's acquisition is stamped while
 // the first's is paused in its durable part, and /posture's timings show it:
 // the receipt step of the first spans the whole second acquisition, and no
 // acquisition waited for the service's lock as long.
@@ -133,6 +133,15 @@ func TestReceiptStepsOfTwoSessionsOverlapOnEveryConfiguration(t *testing.T) {
 			return g
 		}},
 		{"postgresql kind", "screening", func(t *testing.T) *gatewayService { g, _ := pgService(t, 4); return g }},
+		{"receipt keys", "screening", func(t *testing.T) *gatewayService {
+			standInKeyService(t)
+			g, _, _ := ksService(t, mustKeyServiceSigner(t, ksVersion1))
+			if err := g.startReceiptKeys(3600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(g.closeReceiptKeys)
+			return g
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := c.make(t)
