@@ -26,7 +26,9 @@ the configuration's retention.window has passed since the later of the seal's
 time and the acknowledgment's, as the migration login acting as the owner role,
 under the migration's lock. A session-removal record for each is kept
 in the same transaction, signed by the key in force (signingKeyVersion, else the seed). It refuses as
-gateway retain does, and nothing is removed.`
+gateway retain does, and nothing is removed. It exits as gateway retain does; 3
+where the migration's lock is held (store migrate, retain, remove-scope,
+rotate-key or rotate running), tried without waiting, nothing done.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -72,12 +74,8 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, command+":", err)
-		return 1
 	}
-	if len(out.refused) > 0 {
-		return 1
-	}
-	return 0
+	return retainSaid(out, err, command, stderr)
 }
 
 func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time.Duration, stamp func() string, now time.Time) (removalOutcome, error) {
@@ -297,11 +295,28 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if _, err := c.exec("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"); err != nil {
 		return out, err, err
 	}
-	if _, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
+	locked, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
 		pg_catalog.set_config('search_path', 'pg_catalog', true),
 		pg_catalog.set_config('gateway.scope', $2, true),
-		pg_catalog.pg_advisory_xact_lock($3)`, roles.owner, pgNoScope, int64(pgMigrationLock)); err != nil {
+		pg_catalog.pg_try_advisory_xact_lock($3)`, roles.owner, pgNoScope, int64(pgMigrationLock))
+	if err != nil {
 		return failed(err)
+	}
+	// the migration's lock tried, never waited for (ADR-0048, amendment
+	// §3): held by another command -- migrate, another retain,
+	// remove-scope, rotate-key, or a rotation at session level -- the run
+	// ends at once with nothing done, and a scheduler's next run tries
+	// again. What the lock keeps out is what it kept out when waited for.
+	if len(locked.rows) != 1 || len(locked.rows[0]) != 4 {
+		return failed(errors.New("store: the migration's lock did not answer"))
+	}
+	if got, ok := pgBool(locked.rows[0][3]); !ok {
+		return failed(errors.New("store: the migration's lock did not answer"))
+	} else if !got {
+		if !c.broken {
+			c.exec("ROLLBACK")
+		}
+		return removalOutcome{}, errRetainLockHeld, fmt.Errorf("%w; nothing was removed", errRetainLockHeld)
 	}
 	set := pgShippedMigrations()
 	recorded, err := pgAppliedMigrations(c, roles.owner)
@@ -400,7 +415,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if len(choice.refused) > 0 {
 		return refuse(choice.notes, choice.refused)
 	}
-	out.notes = choice.notes
+	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		if !c.broken {
 			c.exec("ROLLBACK")
@@ -714,6 +729,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		return removalOutcome{}, nil, errors.New("the database rolled the removal back; nothing was removed")
 	}
 	out.removed = len(sessions)
+	out.counts.receipts, out.counts.payloads = receipts, payloads
 	out.notes = append(out.notes, fmt.Sprintf("removed %d session(s), holding %d receipt(s), and %d payload(s)", out.removed, receipts, payloads))
 	return out, nil, nil
 }

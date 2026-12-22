@@ -59,6 +59,68 @@ const (
 	maxAcknowledgingKeys = 4
 )
 
+// The exit statuses of gateway retain and gateway store retain, for the
+// operator's scheduler (ADR-0048, amendment of 2026-12-22, §3): 0 where the
+// call removed what it chose, or found nothing to remove; 1 where it was
+// refused or failed, and nothing was removed; 2 for a usage error;
+// retainExitHeld where another command holds the lock the call takes (the
+// registry's on the filesystem kind, a serving gateway among its holders;
+// the migration's on the PostgreSQL kind), taken without waiting, and
+// nothing was done; retainExitKept where the call committed and kept at
+// least one session past its window for a person to look at. No other
+// command of the CLI answers 3 or 4.
+const (
+	retainExitRefused = 1
+	retainExitHeld    = 3
+	retainExitKept    = 4
+	// retainNoteCap is how many sessions kept for one reason a call names,
+	// a note each; past it one note counts the rest, so a run's output does
+	// not grow with every session ever sealed
+	retainNoteCap = 20
+)
+
+// retainCounts is what a retention call removed and kept, for its summary
+// line (retainSummaryLine).
+type retainCounts struct {
+	receipts, payloads int64
+	// the sealed sessions kept, by reason: named by no acknowledgment,
+	// within the window, of another scope identifier than --scope names,
+	// and kept for a person to look at. No session is kept for a person
+	// while acknowledgments come from a file alone, whose every fault
+	// refuses the whole call (ADR-0048); the sink's kept lines, a later
+	// change, keep one per session (amendment §3.3).
+	unacknowledged, window, scope, operator int
+}
+
+// kept is how many sessions the counts keep, whatever the reason.
+func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope + k.operator }
+
+// retainSummaryLine is the fixed line a retention call that committed, or
+// found nothing to remove, says last on stderr: counts alone, no session
+// named, each name=value in this order, every one always there.
+func retainSummaryLine(removed int, k retainCounts) string {
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d operator=%d",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.operator)
+}
+
+// retainExit is the exit status of a retention call that ran: the lock held
+// by another, a refusal or a failure, a session kept for a person, or done.
+func retainExit(out removalOutcome, err error) int {
+	switch {
+	case err != nil && (errors.Is(err, errRegistryHeld) || errors.Is(err, errRetainLockHeld)):
+		return retainExitHeld
+	case err != nil, len(out.refused) > 0:
+		return retainExitRefused
+	case out.counts.operator > 0:
+		return retainExitKept
+	}
+	return 0
+}
+
+// errRetainLockHeld is the migration's lock on the PostgreSQL kind held by
+// another command when gateway store retain tries it (retainRun).
+var errRetainLockHeld = errors.New("the migration's lock on the database is held: gateway store migrate, retain, remove-scope, rotate-key or rotate is running there; a later run tries again")
+
 // retentionConfig is the configuration's retention member.
 type retentionConfig struct {
 	window     time.Duration
@@ -296,6 +358,8 @@ type retentionChoice struct {
 	finish  map[string]string
 	notes   []string
 	refused []string
+	// kept counts the sealed sessions kept, by reason
+	kept retainCounts
 }
 
 // chooseRetained judges every acknowledgment that verified against the
@@ -309,7 +373,13 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	removed func(session string, s seal) (string, bool), hold func(session string) retentionHold) retentionChoice {
 	c := retentionChoice{take: map[string]string{}, finish: map[string]string{}}
 	named := map[string]bool{}
-	window := 0
+	// keep counts a session kept for a reason, and names it in a note up
+	// to retainNoteCap of that reason
+	keep := func(reason *int, note string) {
+		if *reason++; *reason <= retainNoteCap {
+			c.notes = append(c.notes, note)
+		}
+	}
 	for _, ack := range acks {
 		named[ack.sessionID] = true
 		name := fmt.Sprintf("acknowledgment line %d names session %s", ack.line, ack.sessionID)
@@ -334,7 +404,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			case !h.held:
 				c.notes = append(c.notes, fmt.Sprintf("session %s was recorded as removed already", ack.sessionID))
 			case onlyScope != "" && subtle.ConstantTimeCompare([]byte(scope), []byte(onlyScope)) != 1:
-				c.notes = append(c.notes, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
+				keep(&c.kept.scope, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
 			case h.why != "":
 				c.refused = append(c.refused, name+", recorded as removed already, which "+h.why)
 			case h.scope == "" && !h.empty:
@@ -372,7 +442,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			continue
 		}
 		if onlyScope != "" && subtle.ConstantTimeCompare([]byte(h.scope), []byte(onlyScope)) != 1 {
-			c.notes = append(c.notes, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
+			keep(&c.kept.scope, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
 			continue
 		}
 		later := sealedAt
@@ -380,8 +450,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			later = ack.acknowledgedAt
 		}
 		if until := later.Add(cfg.window); now.Before(until) {
-			c.notes = append(c.notes, fmt.Sprintf("session %s is within the retention window until %s; it is kept", ack.sessionID, until.UTC().Format(time.RFC3339)))
-			window++
+			keep(&c.kept.window, fmt.Sprintf("session %s is within the retention window until %s; it is kept", ack.sessionID, until.UTC().Format(time.RFC3339)))
 			continue
 		}
 		c.take[ack.sessionID] = h.scope
@@ -397,10 +466,23 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	}
 	sort.Strings(unnamed)
 	for _, session := range unnamed {
-		c.notes = append(c.notes, fmt.Sprintf("session %s is named by no acknowledgment; it is kept", session))
+		keep(&c.kept.unacknowledged, fmt.Sprintf("session %s is named by no acknowledgment; it is kept", session))
+	}
+	// past the cap, a count in place of a note a session
+	for _, past := range []struct {
+		n    int
+		what string
+	}{
+		{c.kept.window, "within the retention window"},
+		{c.kept.scope, "of another scope identifier than --scope names"},
+		{c.kept.unacknowledged, "named by no acknowledgment"},
+	} {
+		if past.n > retainNoteCap {
+			c.notes = append(c.notes, fmt.Sprintf("%d more session(s) are %s; they are kept, and not named here", past.n-retainNoteCap, past.what))
+		}
 	}
 	if len(c.refused) == 0 {
-		c.notes = append(c.notes, fmt.Sprintf("kept %d sealed session(s): %d named by no acknowledgment, %d within the retention window", len(unnamed)+window, len(unnamed), window))
+		c.notes = append(c.notes, fmt.Sprintf("kept %d sealed session(s): %d named by no acknowledgment, %d within the retention window", c.kept.unacknowledged+c.kept.window, c.kept.unacknowledged, c.kept.window))
 	}
 	return c
 }
@@ -437,7 +519,13 @@ session, a session of no scope identifier or of several, a time earlier
 than the seal's or later than the clock, and a receipt left in the store
 that cites a session the call would remove, refuse the whole call, by name,
 and nothing is removed. A configuration with no retention member removes
-nothing. On the PostgreSQL kind, gateway store retain removes the rows.`
+nothing. On the PostgreSQL kind, gateway store retain removes the rows.
+Exit status: 0 removed, or nothing to remove; 1 refused or failed, nothing
+removed; 2 usage; 3 the registry is held (a gateway serving, or another
+command), taken without waiting, nothing done; 4 removed, and a session kept
+for a person. A run that exits 0 or 4 says last, on stderr, its summary:
+summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n>
+window=<n> scope=<n> operator=<n>.`
 
 type retainOptions struct {
 	config, acks, scope, by string
@@ -527,12 +615,18 @@ func cmdRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, n
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "retain:", err)
-		return 1
 	}
-	if len(out.refused) > 0 {
-		return 1
+	return retainSaid(out, err, "retain", stderr)
+}
+
+// retainSaid is a retention call's exit status, its summary line said last
+// where the call committed or found nothing to remove.
+func retainSaid(out removalOutcome, err error, command string, stderr io.Writer) int {
+	code := retainExit(out, err)
+	if code == 0 || code == retainExitKept {
+		fmt.Fprintln(stderr, command+":", retainSummaryLine(out.removed, out.counts))
 	}
-	return 0
+	return code
 }
 
 // retain is the command on the filesystem kind: the configuration and the
@@ -637,7 +731,7 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	choice := chooseRetained(acks, walk, cfg, now, o.scope, removedUnder(ret), func(session string) retentionHold {
 		return fsRetentionHold(listed[session], held[session])
 	})
-	out.notes = choice.notes
+	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.refused) > 0 {
 		out.refused = append(choice.refused, "nothing was removed")
 		return out, nil
@@ -697,6 +791,7 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 		return out, err
 	}
 	out.removed = len(plan.sessions) + len(plan.empty)
+	out.counts.receipts, out.counts.payloads = int64(len(plan.receipts)), int64(len(plan.payloads))
 	out.notes = append(out.notes, fmt.Sprintf("removed %d session(s), holding %d receipt(s), and %d payload(s)", out.removed, len(plan.receipts), len(plan.payloads)))
 	return out, nil
 }
