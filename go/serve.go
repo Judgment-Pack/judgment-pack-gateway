@@ -384,6 +384,8 @@ type gatewayService struct {
 	actionLocks actionKeyLocks
 	// A separate namespace for chain writers. Take before mu and only
 	// after admission. Neither admission nor sealing waits on this lock.
+	// A receipt step holds it throughout, and mu only to read the chain
+	// head and to publish the next (ADR-0087).
 	receiptLocks actionKeyLocks
 	httpWorkers  httpWorkerPool
 	// actionStep, when set, is told each named point of a keyed request (a test's
@@ -486,6 +488,9 @@ type gatewayService struct {
 	// have put the session on disk, which the stamp's own exclusive Mkdir
 	// must find rather than claim.
 	beforeStamp func()
+	// beforeActStamp, when a test sets it, runs where /act's receipt step
+	// has let go of the service's lock for its durable part (ADR-0087).
+	beforeActStamp func()
 	// identity is who may call (serveOptions.identity); nil when no
 	// issuer is configured, and every receipt then carries caller null.
 	identity *identityConfig
@@ -2306,12 +2311,34 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		scope: spec.scope, scopeSalt: scopeSalt, notRetained: spec.notRetained, callRef: callRef,
 	})
 
-	// The reservation keeps state live and prevents a seal. Both read
-	// and action writers serialize on the session until the new index
-	// and previous signature are visible. Only local filesystem stamps
-	// with a seed signer and no sink can release mu during durable I/O.
-	_, local := st.signing.key().signer.(seedSigner)
-	if local && g.kind == nil && g.forwarder == nil && st.receiptKeys == nil {
+	// The receipt step's two holds of the service's lock (ADR-0087). Lock
+	// order: the session's receipt lock, then g.mu; the receipt-key ring's
+	// own mutex and the store's pool are taken only inside the durable
+	// part, under the session's lock alone, and never wait for g.mu.
+	//
+	// The first hold, ending here, read the chain head (state.index,
+	// state.prev) and drew servedAt, the salts and the scope salt in the
+	// order above; the core is built. The durable part -- signing,
+	// retaining the payload, making the series, writing the receipt --
+	// runs under the session's lock alone, on every kind, signer and sink
+	// (the term for short-lived receipt keys aside). What a stamp between
+	// the holds relies on, and what holds it:
+	//   - the index and previous signature: written only by a receipt step
+	//     of the session, under its session lock, which is held throughout;
+	//   - the session's entry and its in-flight count: the call's
+	//     reservation, taken at admission and released after the step,
+	//     under which a seal is refused, a hand-over skips the session, a
+	//     release keeps it, an action's admission leaves it, and a stop's
+	//     drain waits (admitTarget, release, sealFor, handoverEligible,
+	//     closeForStop);
+	//   - the sink's queue, created, stampFailed and wentBack: written in
+	//     the second hold (writeReceipt's relock below), in index order by
+	//     the session's lock, and nothing is queued for a receipt not
+	//     written;
+	//   - the configuration the build read and the store view st: read in
+	//     the first hold, and a removed scope's view is torn down only after
+	//     the requests admitted under it end (ADR-0064 §6).
+	if st.receiptKeys == nil {
 		locked = false
 		g.mu.Unlock()
 	}
@@ -2333,8 +2360,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if err != nil {
 		return nil, err
 	}
-	// Held for the sink in the hold that stamped it, so the session's
-	// receipts are held, and delivered, in the order of their indexes.
+	// Held for the sink in the hold that publishes it, under the session's
+	// lock taken before the chain head was read, so the session's receipts
+	// are held, and delivered, in the order of their indexes.
 	var forwarding *forwardQueue
 	minted := state.index
 	if g.forwarder != nil {

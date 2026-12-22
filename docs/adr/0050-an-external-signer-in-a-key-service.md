@@ -164,3 +164,14 @@ alone (#676).
 - **Bad:** the key is at the software protection level, FIPS 140-2 Level 1, not Level 3. Level 3 / HSM (ECDSA P-256) is a later change needing a spec change and a second receipt algorithm in the verifiers.
 - **Bad:** a key service's latency is added to every acquisition and seal, and while one signing waits, the others wait for it.
 - **Bad:** the witness is not yet built for a key service, and refuses beside it; on the PostgreSQL kind a rotation stops every instance (#537), by `gateway store rotate-key` (#563).
+
+## Amendment (2026-12-22): signing outside the service's lock (ADR-0087)
+
+"Effect on other calls" said that signing runs under the service's lock, which orders a session's
+receipts, and that moving it out needs ordering for each session. ADR-0087 gives that ordering by
+the session's receipt lock, held from before the chain head is read until the next index is
+published: a receipt step signs, and writes, under it alone, and takes the service's lock only to
+read the chain head and to publish. A key service's round trip no longer holds up other sessions'
+acquisitions, admissions or seals; two sessions' signings may be in flight at once, up to the
+service's own quota. The consequence "while one signing waits, the others wait for it" now holds
+within one session only.

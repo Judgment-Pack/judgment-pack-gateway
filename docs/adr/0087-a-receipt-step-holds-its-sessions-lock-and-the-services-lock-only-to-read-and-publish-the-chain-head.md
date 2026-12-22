@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-22
 deciders: maintainer
 ---
@@ -164,8 +164,10 @@ database.
 
 ## Decision outcome
 
-Proposed: **(a)**, in two steps, then (c) where measurements on a production-like database ask
-for it.
+Chosen: **(a)**, in two steps, then (c) where measurements on a production-like database ask
+for it. The owner decided to build it for every configuration; receipt-key renewal stays on the
+request path, with race tests; no order across sessions is promised or added; seals' and
+admissions' own holds of the lock, and a one-transaction write, are out of scope.
 
 1. Drop the kind, the sink and the signer terms: these rely only on the per-session order the
    session's lock already gives, on the reservation for seals, hand-overs and stops, and on the
@@ -188,6 +190,47 @@ reservation or the database.
   shared.
 - Revisit when a sink or a verifier is asked to see an order across sessions, or when a seal or a
   new session's admission, which still hold the lock across their own I/O, becomes the bound.
+
+## What was built
+
+**Step 1.** The acquisition's receipt step lets the service's lock go across its durable part
+wherever no short-lived receipt key is configured: the PostgreSQL kind, a sink and a key service's
+signer no longer keep it (`go/serve.go`, the receipt step). `/act` takes the same shape
+(`go/act.go`): the session's receipt lock throughout; the payload retained under it alone; the
+service's lock to read the chain head, draw `servedAt`, the salts and the scope salt and build the
+core; let go across signing and the write; taken again by `writeReceipt` to publish the index, the
+previous signature and the sink's queue, or to mark the failure. The lock order is written where
+the step is: the session's receipt lock, then the service's; the ring's mutex and the store's pool
+only inside the durable part. What covers each item of the table above now:
+
+1. `index` and `prev`: the session's receipt lock, held from before the read to after the publish.
+2. `g.sessions` membership: the call's reservation (`release` removes an entry only with nothing
+   in flight).
+3. In-flight counts: unchanged; written at admission and release.
+4. The scope salt: drawn in the first hold, in today's order.
+5. `servedAt` and the salts: drawn in the first hold, in today's order; a single request's receipt
+   bytes are unchanged.
+6. Configuration the build reads: read in the first hold; a re-read swaps it under the lock.
+7. The signing key: its atomic holder, unchanged.
+8. The receipt-key ring: still under the service's lock in this step (step 2).
+9. The sink's queue: created and appended in the second hold, in index order by the session's
+   lock; nothing is queued for a receipt not written.
+10. `created`, `stampFailed`, `wentBack`: set in the second hold, taken again on success and
+    failure alike (`writeReceipt`).
+11. The store view: chosen before the step; a removed scope is torn down after its requests end.
+12. The payload's retention: content-addressed, held by the write.
+13. Labels, limits, delegation, redelivery: before the step, untouched.
+
+A seal of the session is refused while the call is in flight; a hand-over skips it; a release of
+another reservation keeps it; an action's admission proceeds on the same state it would read
+afterwards; a stop's drain waits for it; a failure or a panic between the holds leaves neither
+lock held (tests in `go/receipt_step_lock_test.go`).
+
+Measured again after step 1 on the same development machine (`BenchmarkReceiptStepAcrossSessions`,
+one run, synthetic): at 16 sessions the mean wait for the service's lock fell from 85.9 / 103.8 ms
+(pool 4 / 16) to 2.1 / 0.75 ms, and calls a second rose from 93.4 / 74.7 to 112.9 / 104.3; the
+receipt step's mean rose to about 31 ms, the pool and the machine now shared by the steps in
+flight. `docs/postgresql-store.md` ("Sizing the pool") has the table.
 
 ## More information
 
