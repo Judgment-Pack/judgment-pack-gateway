@@ -142,11 +142,14 @@ func (s *store) retain(canonical []byte) (string, error) {
 // receiptHolds is what a receipt's write holds in the store besides its
 // session (ADR-0072 §2): the payload its call retained, by the
 // resultDigest the receipt names ("" where it retained none), how to
-// retain it again, and the sessions the receipt cites.
+// retain it again, and the sessions the receipt cites. seriesMade, where
+// not nil, runs once the write made the session's directory and before the
+// receipt is written (writeReceipt).
 type receiptHolds struct {
-	payload string
-	retain  func() error
-	cites   []string
+	payload    string
+	retain     func() error
+	cites      []string
+	seriesMade func()
 }
 
 // payloadRetries is how many times a receipt's write retains its payload
@@ -273,6 +276,9 @@ func (s *store) stampInto(core *vObject, before func() error, holds receiptHolds
 	made, err := s.receipts.makeSeries(string(sessionID))
 	if err != nil {
 		return nil, "", false, err
+	}
+	if made && holds.seriesMade != nil {
+		holds.seriesMade()
 	}
 
 	stored := newObject()

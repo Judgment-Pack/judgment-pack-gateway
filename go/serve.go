@@ -54,6 +54,14 @@ type sessionState struct {
 	// from there. Made atomic by Mkdir:
 	// two makers cannot both succeed.
 	created bool
+	// seriesMade is set by a receipt step whose stamp made the session's
+	// directory, from the moment it was made until the step takes the
+	// service's lock again to publish the receipt (writeReceipt), and
+	// cleared there, the write failed or not: in that window the step holds
+	// the session's lock and not the service's, created is not yet set, and
+	// the directory is this process's own (madeMidStamp). Atomic, since the
+	// step writes it without the service's lock.
+	seriesMade atomic.Bool
 	// scope is the scope identifier of the source that first admitted an
 	// acquisition into the session ("" for none). On every kind a session's
 	// receipts are of that one scope (ADR-0036): an acquisition of another,
@@ -97,6 +105,18 @@ type sessionState struct {
 	wentBack bool
 }
 
+// madeMidStamp is, under the gateway's lock, whether the session's
+// directory, there in the store although created is not set, was made by
+// this process's own receipt step still in its durable part: a call is in
+// flight, no receipt is published, and that step's stamp made the directory
+// (seriesMade). The session is then this process's own, as it is once the
+// step publishes its receipt and sets created; a directory this process
+// did not make -- one there before this start, or one another process put
+// there -- never sets seriesMade.
+func (state *sessionState) madeMidStamp() bool {
+	return state.inFlight > 0 && state.index == 0 && state.seriesMade.Load()
+}
+
 // wentBackRefusal is the refusal of a mint into, or a seal of, a session
 // this instance stopped at a receipt's write that did not follow the store
 // (sessionState.wentBack), under the gateway's lock; nil for any other.
@@ -127,6 +147,19 @@ func wentBackRefusal(sessionID string, state *sessionState) error {
 // not run and which the MCP front answers by sending the call again in a
 // new session.
 func (g *gatewayService) writeReceipt(st *store, sessionID string, state *sessionState, core *vObject, before func() error, holds receiptHolds, relock func()) (*vObject, string, bool, error) {
+	// the stamp that makes the session's directory says so at once, so an
+	// action admitted into the session before the receipt is published
+	// finds the directory this process's own (madeMidStamp); cleared as
+	// this returns, under the lock taken again (or on a panic): from there
+	// created says it, set by the caller where the stamp made the
+	// directory and the receipt was written
+	defer state.seriesMade.Store(false)
+	holds.seriesMade = func() {
+		state.seriesMade.Store(true)
+		if g.afterSeriesMade != nil {
+			g.afterSeriesMade()
+		}
+	}
 	stored, signature, made, err := st.stampOwningAfter(core, before, holds)
 	if relock != nil {
 		relock()
@@ -491,6 +524,10 @@ type gatewayService struct {
 	// beforeActStamp, when a test sets it, runs where /act's receipt step
 	// has let go of the service's lock for its durable part (ADR-0087).
 	beforeActStamp func()
+	// afterSeriesMade, when a test sets it, runs where a receipt step's
+	// stamp has made the session's directory and not yet written the
+	// receipt, under the session's lock and not the service's (ADR-0087).
+	afterSeriesMade func()
 	// identity is who may call (serveOptions.identity); nil when no
 	// issuer is configured, and every receipt then carries caller null.
 	identity *identityConfig

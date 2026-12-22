@@ -1067,7 +1067,9 @@ func (g *gatewayService) sessionMintedHere(sessionID, scope string) string {
 	if state, seen := g.sessions[sessionID]; seen && state.scope != scope {
 		return fmt.Sprintf(refusalActionInScope, sessionID)
 	}
-	if state, seen := g.sessions[sessionID]; seen && state.created {
+	// a session whose directory this process's own receipt step made, its
+	// receipt not yet published, is as one it created (madeMidStamp)
+	if state, seen := g.sessions[sessionID]; seen && (state.created || state.madeMidStamp()) {
 		return ""
 	}
 	// Known but not made by this process -- an old directory holding no
@@ -1138,6 +1140,12 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 		err := os.Mkdir(filepath.Join(g.storeRoot, "receipts", sessionID), 0o755)
 		switch {
 		case err == nil:
+			state.created = true
+		case errors.Is(err, fs.ErrExist) && state.madeMidStamp():
+			// made by this process's receipt step in its durable part, its
+			// receipt not yet published: this process's own, as the
+			// session is once that step publishes it, and as it would be
+			// had this admission made it first and the stamp found it
 			state.created = true
 		case errors.Is(err, fs.ErrExist):
 			if state.index == 0 && state.inFlight == 0 {

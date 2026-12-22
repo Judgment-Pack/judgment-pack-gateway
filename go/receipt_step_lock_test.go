@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,6 +280,249 @@ func TestAnActionsAdmissionIntoASessionMidStamp(t *testing.T) {
 		t.Fatal("the session is not this process's own after the stamp")
 	}
 	mustSeal(t, g, "acting")
+}
+
+// actionReadied is a gateway on the filesystem's kind, with a local seed
+// and no sink, readied for one action into session: it cites a receipt of
+// another session, so session is new until something is minted in it.
+type actionReadied struct {
+	g      *gatewayService
+	server *httptest.Server
+	token  string
+	body   string
+}
+
+func newActionReadied(t *testing.T, session string) actionReadied {
+	t.Helper()
+	service, server := testService(t)
+	env, _ := goodEnvelope()
+	t.Setenv(envSourceEnvelope, envelopeText(t, env))
+	service.sources["boards/write"] = sourceSpec{argv: []string{os.Args[0]}, env: helperEnv,
+		tools: []string{"wit_work_item_comment_write"}, shape: "mcp", endpoint: "https://boards.example"}
+	service.decisionRecords = t.TempDir()
+	issuer := newIssuer(t)
+	id := identityFor(t, issuer)
+	service.identity = &id
+	token := issuer.mint(t, "ec-1", nil, goodClaims(time.Now()))
+	code, first := authed(t, server, "/acquire", `{"session":"cited","source":"screening","arguments":{"q":"example"}}`, token)
+	if code != http.StatusOK {
+		t.Fatalf("acquire: %d %v", code, first)
+	}
+	signature := first["receipt"].(map[string]any)["signature"].(string)
+	cite := `{"sessionId":"cited","callIndex":0,"signature":"` + signature + `"}`
+	line := `{"kind":"evaluation","cites":[` + cite + `]}`
+	if err := os.WriteFile(filepath.Join(service.decisionRecords, "evaluations.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"session":"` + session + `","platform":"boards","tool":"wit_work_item_comment_write","arguments":{"action":"add","workItemId":42,"text":"approved"},` +
+		`"decision":{"recordDigest":"sha256:` + hexOf([]byte(line)) + `","packDigest":"sha256:` + strings.Repeat("b", 64) + `"},"cites":[` + cite + `]}`
+	return actionReadied{g: service, server: server, token: token, body: body}
+}
+
+// act posts the action and answers its receipt, or what came instead.
+func (a actionReadied) act() <-chan map[string]any {
+	done := make(chan map[string]any, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost, a.server.URL+"/act", strings.NewReader(a.body))
+		if err != nil {
+			done <- map[string]any{"err": err.Error()}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+a.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			done <- map[string]any{"err": err.Error()}
+			return
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode != http.StatusOK {
+			out = map[string]any{"code": resp.StatusCode, "body": out}
+		}
+		done <- out
+	}()
+	return done
+}
+
+// waitForSessionLock waits until a second call waits for the session's
+// lock, failing at once if the action ended instead.
+func waitForSessionLock(t *testing.T, g *gatewayService, session string, acted <-chan map[string]any) {
+	t.Helper()
+	waitUntil(t, "the action to wait for the session's lock", func() bool {
+		if len(acted) > 0 {
+			return true
+		}
+		g.receiptLocks.mu.Lock()
+		defer g.receiptLocks.mu.Unlock()
+		k := g.receiptLocks.held[session]
+		return k != nil && k.users == 2
+	})
+	if len(acted) > 0 {
+		t.Fatalf("the action into a session whose stamp made its directory ended before that stamp: %v", <-acted)
+	}
+}
+
+// pauseAfterSeriesMade pauses the first stamp that makes a session's
+// directory, before its receipt is written, running planted first.
+func pauseAfterSeriesMade(g *gatewayService, planted func()) *pausedStamp {
+	p := &pausedStamp{paused: make(chan struct{}), release: make(chan struct{})}
+	g.afterSeriesMade = func() {
+		if p.first.CompareAndSwap(false, true) {
+			if planted != nil {
+				planted()
+			}
+			close(p.paused)
+			<-p.release
+		}
+	}
+	return p
+}
+
+func receiptOf(body map[string]any) (int64, string, any) {
+	r, _ := body["receipt"].(map[string]any)
+	i, ok := r["callIndex"].(float64)
+	if !ok {
+		return -1, "", nil
+	}
+	s, _ := r["signature"].(string)
+	return int64(i), s, r["prevSignature"]
+}
+
+// An action into a session whose first stamp has made its directory and not
+// yet written its receipt -- the directory there, created not yet set -- is
+// admitted, not refused as a session that predates this start: the
+// directory is this process's own, as it was when the service's lock was
+// held across the stamp. The session's lock orders the two receipts, and
+// they are chained at indexes 0 and 1.
+func TestAnActionIntoASessionItsOwnStampMadeIsAdmittedMidStamp(t *testing.T) {
+	a := newActionReadied(t, "acting")
+	p := pauseAfterSeriesMade(a.g, nil)
+	acquired := acquireAsync(a.g, "acting", "screening")
+	p.wait(t)
+	if _, err := os.Lstat(filepath.Join(a.g.storeRoot, "receipts", "acting")); err != nil {
+		t.Fatalf("the stamp paused without the session's directory: %v", err)
+	}
+	a.g.mu.Lock()
+	created := a.g.sessions["acting"].created
+	a.g.mu.Unlock()
+	if created {
+		t.Fatal("the session is marked created before its receipt is published")
+	}
+	acted := a.act()
+	waitForSessionLock(t, a.g, "acting", acted)
+	close(p.release)
+	got := await(t, "the acquisition", acquired)
+	var body map[string]any
+	select {
+	case body = <-acted:
+	case <-time.After(stepWait):
+		t.Fatal("the action did not finish")
+	}
+	if got.err != nil {
+		t.Fatalf("the acquisition: %v", got.err)
+	}
+	actIndex, actSig, actPrev := receiptOf(body)
+	if actIndex < 0 {
+		t.Fatalf("the action: %v", body)
+	}
+	switch {
+	case got.index == 0 && actIndex == 1 && actPrev == got.sig:
+	case actIndex == 0 && got.index == 1 && got.prev == actSig:
+	default:
+		t.Fatalf("not one chain: acquisition %+v, action index %d prev %v", got, actIndex, actPrev)
+	}
+	a.g.mu.Lock()
+	state := a.g.sessions["acting"]
+	created, index := state.created, state.index
+	a.g.mu.Unlock()
+	if !created || index != 2 {
+		t.Fatalf("after both: created %v, index %d", created, index)
+	}
+	mustSeal(t, a.g, "acting")
+}
+
+// The stamp that made the session's directory fails before its receipt is
+// written, an action admitted meanwhile waiting for the session's lock: the
+// session ends as it would have with the action admitted first -- the
+// action's receipt at index 0, the session this process's own -- and the
+// acquisition answers its failure.
+func TestAnActionWaitingOnAStampThatFailsAfterMakingTheSession(t *testing.T) {
+	a := newActionReadied(t, "acting")
+	blocking := filepath.Join(a.g.storeRoot, "receipts", "acting", "0.json")
+	// a file at index 0 fails the stamp's exclusive write of its receipt
+	p := pauseAfterSeriesMade(a.g, func() {
+		if err := os.WriteFile(blocking, []byte("{}"), 0o600); err != nil {
+			panic(err)
+		}
+	})
+	var cleared atomic.Bool
+	a.g.beforeActStamp = func() {
+		if cleared.CompareAndSwap(false, true) {
+			if err := os.Remove(blocking); err != nil {
+				panic(err)
+			}
+		}
+	}
+	acquired := acquireAsync(a.g, "acting", "screening")
+	p.wait(t)
+	acted := a.act()
+	waitForSessionLock(t, a.g, "acting", acted)
+	close(p.release)
+	if got := await(t, "the acquisition", acquired); got.err == nil {
+		t.Fatalf("the acquisition whose write failed: %+v", got)
+	}
+	var body map[string]any
+	select {
+	case body = <-acted:
+	case <-time.After(stepWait):
+		t.Fatal("the action did not finish")
+	}
+	actIndex, actSig, actPrev := receiptOf(body)
+	if actIndex != 0 || actPrev != nil {
+		t.Fatalf("the action: %v", body)
+	}
+	stored, err := os.ReadFile(blocking)
+	if err != nil || !strings.Contains(string(stored), actSig) {
+		t.Fatalf("index 0 is not the action's receipt: %v %s", err, stored)
+	}
+	a.g.mu.Lock()
+	state := a.g.sessions["acting"]
+	created, index, made := state.created, state.index, state.seriesMade.Load()
+	a.g.mu.Unlock()
+	if !created || index != 1 || made {
+		t.Fatalf("after the failure and the action: created %v, index %d, series made %v", created, index, made)
+	}
+	mustSeal(t, a.g, "acting")
+}
+
+// A directory this process did not make stays refused while a stamp of its
+// own into the session is in flight: an acquisition paused in its durable
+// part, no receipt published, does not make an action's admission take
+// the directory for this process's own -- at the session step or at
+// admission, before the stamp and after it.
+func TestAnActionIntoAPredatingSessionMidStampIsRefused(t *testing.T) {
+	g, _ := testService(t)
+	if err := os.MkdirAll(filepath.Join(g.storeRoot, "receipts", "old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := pauseFirstStamp(g)
+	acquired := acquireAsync(g, "old", "screening")
+	p.wait(t)
+	if reason := g.sessionOpen("old", ""); !strings.Contains(reason, "predates this start") {
+		t.Fatalf("the session step mid-stamp: %q", reason)
+	}
+	if err := g.admitAction("old", ""); err == nil || !strings.Contains(err.Error(), "predates this start") {
+		t.Fatalf("an action's admission mid-stamp: %v", err)
+	}
+	close(p.release)
+	if got := await(t, "the stamp", acquired); got.err != nil || got.index != 0 {
+		t.Fatalf("the stamp: %+v", got)
+	}
+	if err := g.admitAction("old", ""); err == nil || !strings.Contains(err.Error(), "predates this start") {
+		t.Fatalf("an action's admission after the stamp: %v", err)
+	}
 }
 
 // A stop's drain waits for a stamp in its durable part, which is not cut:
