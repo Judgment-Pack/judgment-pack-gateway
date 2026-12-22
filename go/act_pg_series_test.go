@@ -35,18 +35,20 @@ func pgActSeries(t *testing.T, bed *pgActBed, session string) (string, int, int)
 	t.Helper()
 	rows := asOwnerIn(t, bed.db, pgNoScope, `SELECT
 		COALESCE((SELECT h.holder FROM gateway.series_holders h WHERE h.series = $1 ORDER BY h.turn DESC LIMIT 1), s.holder),
-		(SELECT count(*) FROM gateway.series_holders h WHERE h.series = $1),
-		(SELECT count(*) FROM gateway.entries e WHERE e.series = $1)
+		(SELECT pg_catalog.count(*)::int8 FROM gateway.series_holders h WHERE h.series = $1),
+		(SELECT pg_catalog.count(*)::int8 FROM gateway.entries e WHERE e.series = $1)
 		FROM gateway.series s WHERE s.name = $1`, session)
 	if len(rows.rows) != 1 {
 		t.Fatalf("series %s: %d rows", session, len(rows.rows))
 	}
+	// the result columns are binary: the counts are int8, read as such
 	r := rows.rows[0]
-	var turns, receipts int
-	if _, err := fmt.Sscan(string(r[1])+" "+string(r[2]), &turns, &receipts); err != nil {
-		t.Fatal(err)
+	turns, okTurns := pgInt8(r[1])
+	receipts, okReceipts := pgInt8(r[2])
+	if !okTurns || !okReceipts {
+		t.Fatalf("series %s: counts %x %x are not int8", session, r[1], r[2])
 	}
-	return string(r[0]), turns, receipts
+	return string(r[0]), int(turns), int(receipts)
 }
 
 // pgActUninstalled makes in's write program one that is not installed, so
