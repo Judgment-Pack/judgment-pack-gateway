@@ -30,10 +30,14 @@ package main
 // it -- one that keeps the operation's deadline, such as /verify's and
 // /act's reached keys or the read after a minted label's record, above all
 // -- reads again with its own wait, so no request is refused at the bound
-// that did not ask with it. The other way is not bounded: a bounded request that
-// finds another's read of the registry in progress waits for that read to
-// end, up to the operation's deadline, before its own; the bound is that of
-// its own read's wait for a connection, not of the wait behind another's.
+// that did not ask with it. The other way is bounded too: a bounded request
+// that finds another's read of the registry in progress, or other questions
+// waiting for the reading, waits for the reading at most to its bound, and
+// is refused as above where it has not taken the reading by then. The bound
+// is one deadline for the question, that many seconds from its asking: its
+// wait for the reading and its own read's waits for a connection all end
+// there (registryReading.ask), and a refusal at the reading counts among
+// connectionWaitRefusals.
 
 import (
 	"errors"
@@ -66,6 +70,17 @@ func connectionWaitRefusal(err error) error {
 func (k *pgKind) waitingAtMost(d time.Duration) *pgKind {
 	view := *k
 	view.connectionWait = d
+	return &view
+}
+
+// waitingUntil is the view whose transactions wait for a pooled connection
+// until by and no later, failing with errConnectionWaitPassed past it: a
+// bounded registry question's, whose wait for the registry's reading
+// counts against the same bound (kindRegistryReadIn). It is the view in
+// every other way, and so is every view made of it.
+func (k *pgKind) waitingUntil(by time.Time) *pgKind {
+	view := *k
+	view.connectionBy = by
 	return &view
 }
 

@@ -7,6 +7,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -117,5 +118,36 @@ func TestRetainWithKeptLinesRefusesAnAcknowledgingKeyItSignsWith(t *testing.T) {
 	code = cmdRetainAt([]string{"--config", config, "--acknowledgments", writeAcks(t, line), "--by", "operator-1"}, &out, &errs, fixedStamp(removalStamp), func() time.Time { return now })
 	if code != 0 || len(removedSessions(out.String())) != 1 {
 		t.Fatalf("a file alone: %d %q %q", code, out.String(), errs.String())
+	}
+}
+
+// retain --acknowledgments-kept holds the keys it pins to every key the
+// gateway signs with, as the start does: a key the gateway rotated from,
+// reached by the registry's walk, is refused as the key in force is.
+func TestRetainWithKeptLinesRefusesAKeyTheGatewayRotatedFrom(t *testing.T) {
+	g, config := retainStore(t)
+	a1 := sealOf(t, g.regPath, g.publicKey, "a1")
+	keepLine(t, g.storeRoot, "a1", retentionAckLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(sealTime(t, a1))))
+	cfg, err := retainConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rotateKey(cfg.seed, g.regPath, fixedStamp("2026-10-25T00:00:00Z"), rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	if seed, err := loadSeed(cfg.seed); err != nil || ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey).Equal(g.publicKey) {
+		t.Fatalf("the seed was not rotated: %v", err)
+	}
+	sinkKey := hex.EncodeToString(retentionAckKey.Public().(ed25519.PublicKey))
+	text := strings.Replace(readFile(t, config), `"`+sinkKey+`"`, `"`+sinkKey+`",`+quotedHex(g.publicKey), 1)
+	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runRetainKept(config, sealTime(t, a1).Add(31*24*time.Hour))
+	if code != retainExitRefused || stdout != "" || !strings.Contains(stderr, ownKeyRefusal) || !strings.Contains(stderr, "nothing was removed") {
+		t.Fatalf("retain: %d %q %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(g.storeRoot, "receipts", "a1")); err != nil {
+		t.Fatalf("a1 was removed: %v", err)
 	}
 }

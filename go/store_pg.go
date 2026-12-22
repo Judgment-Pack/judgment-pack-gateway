@@ -303,6 +303,11 @@ type pgKind struct {
 	// fails with errConnectionWaitPassed (admission_wait.go); zero waits
 	// until the operation's deadline
 	connectionWait time.Duration
+	// connectionBy, on a view waitingUntil makes, is when each of the
+	// view's transactions' wait for a pooled connection ends, failing with
+	// errConnectionWaitPassed, where it ends before the other bounds; zero
+	// sets none
+	connectionBy time.Time
 }
 
 // timedBy is the view that adds each of its transactions' wait for a
@@ -455,6 +460,9 @@ func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
 	slotBy, passed := deadline, error(nil)
 	if k.connectionWait > 0 && asked.Add(k.connectionWait).Before(deadline) {
 		slotBy, passed = asked.Add(k.connectionWait), errConnectionWaitPassed
+	}
+	if !k.connectionBy.IsZero() && k.connectionBy.Before(slotBy) {
+		slotBy, passed = k.connectionBy, errConnectionWaitPassed
 	}
 	c, err := func() (*pgConn, error) {
 		// deferred, so no way out of the wait leaves the gauge above zero

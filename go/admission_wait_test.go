@@ -178,13 +178,13 @@ func TestABoundedRegistryReadsRefusalIsNotShared(t *testing.T) {
 	release := hold()
 	// both questions asked while the reading is held: the bounded one first
 	// in line for it, the other behind it, asked before its read begins
-	g.registryReading.mu.Lock()
+	g.registryReading.lock(time.Time{})
 	bounded, full := make(chan error, 1), make(chan string, 1)
 	go func() { _, err := g.sealedElsewhereWaiting("shared-1", nil, true); bounded <- err }()
 	time.Sleep(200 * time.Millisecond)
 	go func() { full <- g.sealedElsewhere("shared-1", nil) }()
 	time.Sleep(200 * time.Millisecond)
-	g.registryReading.mu.Unlock()
+	g.registryReading.unlock()
 	if err := <-bounded; !isStoreUnavailable(err) || !strings.Contains(err.Error(), connectionWaitSentence) {
 		release()
 		t.Fatalf("the bounded read: %v", err)
@@ -198,6 +198,57 @@ func TestABoundedRegistryReadsRefusalIsNotShared(t *testing.T) {
 	release()
 	if refusal := <-full; refusal != "" {
 		t.Fatalf("the unbounded read after the connection came free: %q", refusal)
+	}
+}
+
+// A bounded registry read behind another question's read of the registry
+// waits for the reading within its bound, one deadline with its wait for a
+// connection: behind a held reading it is refused at its bound, counted in
+// connectionWaitRefusals; let in part-way, with the pool's connection held,
+// its read waits only what is left of the same bound.
+func TestABoundedConnectionWaitCoversTheWaitForTheRegistryReading(t *testing.T) {
+	g, _, hold := boundedWaitGateway(t, false)
+	const bound = 2 * time.Second
+	g.admissionWait = bound
+	refusals := func() value {
+		t.Helper()
+		acq, _ := g.timingsPosture().get("acquisitions")
+		n, _ := acq.(*vObject).get("connectionWaitRefusals")
+		return n
+	}
+	g.registryReading.lock(time.Time{})
+	asked := time.Now()
+	_, err := g.sealedElsewhereWaiting("reading-1", nil, true)
+	waited := time.Since(asked)
+	if !isStoreUnavailable(err) || !strings.Contains(err.Error(), connectionWaitSentence) {
+		g.registryReading.unlock()
+		t.Fatalf("the bounded read behind a held reading: %v", err)
+	}
+	if waited < bound || waited > bound+time.Second {
+		g.registryReading.unlock()
+		t.Fatalf("refused after %s, the bound %s", waited, bound)
+	}
+	if n := refusals(); n != vInt(1) {
+		g.registryReading.unlock()
+		t.Fatalf("connectionWaitRefusals: %v", n)
+	}
+	// the reading let go after three quarters of the bound, the connection
+	// still held: refused at the one bound, not a bound after the reading
+	release := hold()
+	defer release()
+	letGo := time.AfterFunc(bound*3/4, g.registryReading.unlock)
+	defer letGo.Stop()
+	asked = time.Now()
+	_, err = g.sealedElsewhereWaiting("reading-2", nil, true)
+	waited = time.Since(asked)
+	if !isStoreUnavailable(err) || !strings.Contains(err.Error(), connectionWaitSentence) {
+		t.Fatalf("the bounded read let in part-way: %v", err)
+	}
+	if waited < bound || waited > bound+bound/2 {
+		t.Fatalf("the bounded read let in part-way refused after %s, the bound %s", waited, bound)
+	}
+	if n := refusals(); n != vInt(2) {
+		t.Fatalf("connectionWaitRefusals: %v", n)
 	}
 }
 

@@ -537,7 +537,11 @@ else in part B is proposed, built as proposed, and open to review:
   `{"acknowledged":"<digest>","retentionAck":<line>}`, at most 4096 bytes. The request member is
   added where both forms are built (`go/seal_sink.go`); `go/sink_delivery_v3.go` is unchanged.
 - At delivery the line's `acknowledgedAt` is no earlier than the seal's `sealedAt` and no more
-  than 300 seconds past the gateway's clock.
+  than 300 seconds past the gateway's clock. At `retain --acknowledgments-kept` a kept line
+  stamped up to 300 seconds past the command's clock is not due yet: its session is kept within
+  the window (`window`), not counted as `operator`, and the run does not exit 4 for it; one
+  stamped later is counted as `operator` as before. A line of a file is held to the command's
+  clock as before.
 - The line is kept, canonical with one line feed, before the marker is cleared: on the
   filesystem kind as `retention-acks/<session id>`, linked into place and never replaced; on
   PostgreSQL as a document of no scope, `retention-ack.<SHA-256 of the session id>`, inserted
@@ -560,13 +564,14 @@ else in part B is proposed, built as proposed, and open to review:
   these: retention never removes that session (above, "Sessions of no scope identifier"), and the
   sink signs a line for every seal, so counting it for a person would make every scheduled run
   exit 4. It is kept, noted, and counted as `scope`, as the session of another scope than `--scope`
-  is; a line of a file naming it still refuses the whole call. A kept line goes with its session, by `retain` and by `remove-scope`; on the
-  filesystem kind one a cut-off run leaves is removed by the next run with kept lines.
+  is; a line of a file naming it still refuses the whole call. A kept line goes with its session, by `retain` and by `remove-scope`; one left
+  after its session is recorded as removed and gone -- on the filesystem kind by a cut-off run,
+  on either kind kept after the removal -- is removed by the next run with kept lines.
 - As built, under the member the start refuses an `acknowledgedBy` key that is one the gateway
   signs with (the seed's, the key service's, compared in the same encoding, or one its
-  registry's signing-key history reached), and `retain --acknowledgments-kept` refuses the whole
-  call where a listed key is the one its records are signed with: with removal unattended, the
-  serving host's key must not sign its own removal. With a file alone nothing changes.
+  registry's signing-key history reached), and `retain --acknowledgments-kept` and `store retain
+  --acknowledgments-kept` refuse the whole call where a listed key is any of those same keys: with
+  removal unattended, the serving host's key must not sign its own removal. With a file alone nothing changes.
 - Exports: a PostgreSQL export cut carries the kept lines as it carries the markers, documents
   of no scope; no verifier reads them, and a filesystem export does not carry them.
 

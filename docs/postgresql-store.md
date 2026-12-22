@@ -1758,7 +1758,7 @@ taken from the file.
 **What the sink must do.** Hold the signing key apart from the gateway's hosts (a key
 `retention.acknowledgedBy` lists that the gateway signs with -- its seed's, its key service's, or
 one of its signing-key history -- refuses the start under the member, and refuses `store retain
---acknowledgments-kept` whole where it is the key the records are signed with), list its public
+--acknowledgments-kept` whole), list its public
 key in `retention.acknowledgedBy`, and answer each seal's delivery that carries
 `"retentionAck":"requested"` with a `200` whose body is exactly, in canonical JSON (members
 sorted, no whitespace), optionally followed by one line feed, at most 4096 bytes:
@@ -1769,7 +1769,10 @@ sorted, no whitespace), optionally followed by one line feed, at most 4096 bytes
 
 `finalCount`, `sealSignature` and `sessionId` are copied from the seal the delivery carries;
 `acknowledgedAt` is when the sink stored it, UTC to the second, no earlier than the seal's
-`sealedAt` and no more than 300 seconds past the gateway's clock. `signature` is Ed25519 over these
+`sealedAt` and no more than 300 seconds past the gateway's clock. `store retain
+--acknowledgments-kept` reads a kept line stamped up to 300 seconds past its own clock as not yet
+due, its session kept within the window and not counted for a person; one stamped later keeps
+its session for a person and exits 4. `signature` is Ed25519 over these
 bytes, the prefix and then the canonical JSON of the line without `signature`:
 
 ```
@@ -1995,7 +1998,10 @@ concurrency cap and a route timeout can hold the three to one another:
 - **A bound on the wait.** From engine version 68 `storage.connectionWaitSeconds`, 1 to one
   less than `operationSeconds`, answers a request whose first store steps find no connection free within it
   `503` `store_unavailable`, `Retry-After: 1`, before its source runs and before anything of it is
-  written; the receipt step's waits keep `operationSeconds`. `timings.acquisitions.connectionWaitRefusals`
+  written; the receipt step's waits keep `operationSeconds`. A registry read it bounds that finds
+  the instance's reading of the registry in use by other questions waits for it within the same
+  seconds, one deadline for the wait for the reading and the wait for a connection, so a request
+  queued behind others is refused at its bound, not after theirs. `timings.acquisitions.connectionWaitRefusals`
   counts them. A platform in front that sends a call again on a `503` then meets a short refusal,
   not a request held for `operationSeconds`. A new session's admission reads or claims its series
   under the service's lock, so while it waits for a connection other admissions, seals and

@@ -76,6 +76,28 @@ func TestAPostgresStoreRetainSignsThroughTheKeyService(t *testing.T) {
 		t.Fatal("the seed's refusal changed the database")
 	}
 
+	// with the sink's kept lines, the seed's key pinned beside the sink's is
+	// refused though the key service's key signs: the seed's is a key this
+	// gateway signs with, as the start counts them
+	sinkKey := `"` + hex.EncodeToString(retentionAckKey.Public().(ed25519.PublicKey)) + `"`
+	seedPinned := strings.Replace(keyed, `"acknowledgedBy":[`+sinkKey+`]`, `"acknowledgedBy":[`+sinkKey+`,"`+hex.EncodeToString(ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey))+`"]`, 1)
+	if seedPinned == keyed {
+		t.Fatal("the seed's key was not pinned")
+	}
+	if err := os.WriteFile(config, []byte(seedPinned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var keptOut, keptErr bytes.Buffer
+	code := cmdStoreRetainAt([]string{"--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
+		"--config", config, "--acknowledgments-kept", "--by", "operator-1", "--timeout", "60"},
+		&keptOut, &keptErr, fixedStamp(removalStamp), func() time.Time { return now })
+	if code != retainExitRefused || keptOut.Len() != 0 || !strings.Contains(keptErr.String(), ownKeyRefusal) || !strings.Contains(keptErr.String(), "nothing was removed") {
+		t.Fatalf("the seed's key pinned under a key service: %d %q %q", code, keptOut.String(), keptErr.String())
+	}
+	if db.fingerprint(t) != print {
+		t.Fatal("the seed's key's refusal changed the database")
+	}
+
 	asked := standIn.requests
 	code, stdout, stderr := run(keyed)
 	if code != 0 || strings.Count(stdout, `"kind":"session-removal"`) != 1 || standIn.requests <= asked {

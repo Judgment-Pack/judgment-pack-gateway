@@ -781,14 +781,15 @@ read from its monotonic clock, and name no session, label, source, scope or argu
 - `acquisitions` counts every acquisition admitted, answered or failed after its admission (a
   read-back included); one refused before it adds nothing. `total` is the whole call.
   `serviceLockWait` is its wait for the gateway's lock, summed over the registry check, the
-  admission and the receipt step. `sessionLockWait` is its wait for its session's lock before the
+  admission and the receipt step's two holds of it (ADR-0087). `sessionLockWait` is its wait for its session's lock before the
   receipt step. `source` is the source's run, a token step's included; `tokenStep` is that step's
   part alone, summed over its attempts, and counts only a source with one (a `gcp-asset`
   source's adapter obtains its own token, inside `source`). `signing` is the receipt's signature
   (the key service's round trip, where one signs). `receiptStep` is from the moment the call holds
-  both locks to the moment it lets them go: the receipt's build, signature and write; on the
-  filesystem kind with the seed's key the gateway's lock is let go during the write, and the wait
-  to take it again is in this and in `serviceLockWait`. `receiptConnectionWait` and
+  both locks to the moment it lets them go: the receipt's build, signature and write. On every
+  kind, signer and sink (ADR-0087) the gateway's lock is held only to build the receipt and to
+  publish it, and let go across the signature and the write, which hold the session's lock alone;
+  the wait to take it again to publish is in this and in `serviceLockWait`. `receiptConnectionWait` and
   `receiptStatements` are the receipt step's transactions on the PostgreSQL kind (its payload,
   its series, its receipt), the wait for a pooled connection and the time in statements and
   commit, each summed over the step, observed only for a step that ran a transaction, so the
@@ -3228,8 +3229,8 @@ of 2026-12-22, §1 and §5): a seal is answered only once the sink acknowledges 
   the registry's signing-key history reached -- as `engine configuration:
   retention.acknowledgedBy[<i>] is a key this gateway signs with; the sink's lines, on which
   sessions are removed unattended, are signed by a key no host of the gateway holds`; `retain
-  --acknowledgments-kept` refuses the whole call with the same sentence, nothing removed, where a
-  listed key is the one its records are signed with.
+  --acknowledgments-kept` and `store retain --acknowledgments-kept` refuse the whole call with the
+  same sentence, nothing removed, where a listed key is any of those same keys.
 - **The request.** Each seal's delivery, in either form, carries one more member,
   `"retentionAck":"requested"`. Receipts' deliveries, and every byte without the member, are
   unchanged.
@@ -4819,6 +4820,11 @@ The steps it bounds, and only these:
   read of the session's series or, with `instances` `"several"`, its claim, a write transaction
   whose wait comes before anything is written;
 - `/seal`: the registry read for a session this instance does not hold.
+
+A registry read it bounds waits for the instance's reading of the registry (which questions asked
+together share) and then for a connection within one deadline, that many seconds from the
+request's asking: a request that finds the reading in use by other questions is refused at its
+bound, counted among `connectionWaitRefusals`, not after the questions ahead of it.
 
 Every other wait keeps `operationSeconds`: the receipt step's three transactions (payload,
 series, receipt), so a receipt is never abandoned between its payload and its entry; the take-up
