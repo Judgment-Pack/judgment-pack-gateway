@@ -523,9 +523,43 @@ each rotation is a database the operator provisions.
 | 5 | `--acknowledgments-kept`: read before the registry, put together as a file, kept per session, removed with the session | `go/retain.go`, `go/store_retain.go` | 250 + 450: a forged line written as the run-time login removes nothing; a line copied for another seal removes nothing; a line committed between the reads; both kinds | none |
 | 6 | SECURITY.md (the sink's key now gates removal; a lying or losing sink), the PostgreSQL guide's job, the size per session | docs | 150 | none |
 
-Rows 1 to 3 are built (part A): version 68 is the window's alone so far, and row 4 adds its
-member at the same version. Rows 4 to 6 are not yet built (part B): that the sink signs and the gateway keeps its line is decided, their other details are proposed; row 6's job and
-size per session are in the guide already.
+Rows 1 to 3 are built (part A). Rows 4 and 5 are built (part B), with row 6's guide text;
+SECURITY.md is not yet changed. Decided by the maintainer (below): that the sink signs a
+`retention-ack` line under a key `retention.acknowledgedBy` pins, which the gateway checks and
+keeps; that removal runs under that key with no second signature; and that a session whose kept
+line cannot be used is kept and named while the run removes the rest and exits 4. Everything
+else in part B is proposed, built as proposed, and open to review:
+
+- The member is `receiptSink.retentionAcks`, `true` or `false`, at version 68, of a sink sent
+  seals (`seals` or `deliveryVersion` `"3"`) beside a `retention` member.
+- The line travels inside the answer: a seal's delivery, in either form, carries
+  `"retentionAck":"requested"`, and the answer is exactly the canonical
+  `{"acknowledged":"<digest>","retentionAck":<line>}`, at most 4096 bytes. The request member is
+  added where both forms are built (`go/seal_sink.go`); `go/sink_delivery_v3.go` is unchanged.
+- At delivery the line's `acknowledgedAt` is no earlier than the seal's `sealedAt` and no more
+  than 300 seconds past the gateway's clock.
+- The line is kept, canonical with one line feed, before the marker is cleared: on the
+  filesystem kind as `retention-acks/<session id>`, linked into place and never replaced; on
+  PostgreSQL as a document of no scope, `retention-ack.<SHA-256 of the session id>`, inserted
+  and never updated. No migration and no grant: the run-time login inserts and reads documents
+  of no scope already, for the markers. Not of the session's scope, because a seal of version 3
+  names its scope only by a salted digest, and a start's delivery of pending seals has no scope
+  to set. One line a session: a second answer for the same seal is acknowledged and logged, the
+  first kept; a line kept for another seal holds the seal.
+- An answer without a usable line is not an acknowledgment: the seal is held, the reason logged
+  (`serve: the seal of session <id> is held: <reason>`), and retried as any unacknowledged seal.
+  It holds that seal alone: the seals after it are still delivered, as they are not after a sink
+  that does not answer.
+- `retain --acknowledgments-kept` and `store retain --acknowledgments-kept`, beside or in place
+  of a file. A session the file names is taken from the file. The acknowledgments' SHA-256 is of
+  the file's bytes, then the kept lines' in session-id order. Each kept line is checked again as
+  a file's line is, under the keys pinned now, and against the name it is kept under; one that
+  is not one line, does not verify (a key dropped from the pin among them), is kept under another
+  session's name, or names another seal or count keeps that session, named, counted as
+  `operator`. A kept line goes with its session, by `retain` and by `remove-scope`; on the
+  filesystem kind one a cut-off run leaves is removed by the next run with kept lines.
+- Exports: a PostgreSQL export cut carries the kept lines as it carries the markers, documents
+  of no scope; no verifier reads them, and a filesystem export does not carry them.
 
 No receipt, seal, registry line, removal record or acknowledgment line changes form, and no
 corpus vector changes: the line inside the answer is the corpus's. Mutation checks belong to 4
@@ -554,7 +588,8 @@ registry; a kept line that does not verify removes nothing).
 - This record's drivers say every removal runs "with the gateway stopped". ADR-0072 lifted that
   on the PostgreSQL kind; the filesystem kind keeps it.
 - This record refuses the whole call on any one acknowledgment; decision 3.3 makes that per
-  session for kept lines.
+  session for kept lines. A citation that refuses a run still refuses it whole, kept lines or
+  not.
 - ADR-0049, K3, declined a signed acknowledgment as a second trust root. The key here is
   retention's, already pinned, not a third.
 - ADR-0049, decision 3, fixes the answer to one member; under the new member a seal's answer has
