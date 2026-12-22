@@ -154,7 +154,7 @@ since a session's name is one across scopes and a view sees only its own scope's
 Decision 3 said a new session's question still asks every scope, two statements each. A name the
 source's scope does not hold is now offered first, in the same transaction and that scope's own
 setting, to the key of `gateway.series`, which is the name alone and one across scopes:
-`INSERT … ON CONFLICT (name) DO NOTHING RETURNING name`, at READ COMMITTED, and the transaction is
+`INSERT … ON CONFLICT DO NOTHING RETURNING name`, at READ COMMITTED, and the transaction is
 rolled back, so the row is never committed. A unique index is checked whatever row security
 admits, so where the key admits the row no scope holds the name, and that is the answer; a new
 session's admission costs the same statements however many identifiers are recorded. A first use

@@ -225,8 +225,11 @@ var errProbeUndone = errors.New("store: a probe of a key is never committed")
 
 // pgNameFree is whether no scope holds a series of the name: it offers the
 // key of gateway.series, the name alone and one across scopes, a series of
-// the name in the scope row, the transaction's own, ON CONFLICT (name) DO
-// NOTHING. A unique index is checked whatever the row security admits, so
+// the name in the scope row, the transaction's own, ON CONFLICT DO NOTHING
+// with no key named: gateway.series has two, the name's and the scope and
+// name's, and a key the statement did not name fails it as 23505 where a
+// transaction not yet ended holds the same scope and name, rather than
+// answer it. A unique index is checked whatever the row security admits, so
 // the key refuses a name any scope holds, the rows of which this
 // transaction never reads; and where it admits the row, no scope held the
 // name when it did. The statement fails nothing, so the transaction is not
@@ -247,7 +250,7 @@ func pgNameFree(tx pgTx, row, name string) (bool, error) {
 		return false, err
 	}
 	made, err := tx.exec(`INSERT INTO gateway.series (scope, name) VALUES ($1, $2)
-		ON CONFLICT (name) DO NOTHING RETURNING name`, row, name)
+		ON CONFLICT DO NOTHING RETURNING name`, row, name)
 	if err != nil {
 		return false, err
 	}
