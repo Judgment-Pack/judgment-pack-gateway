@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1317,11 +1318,9 @@ func (g *gatewayService) resolveCitationWith(c citation, keys []reachedKey, remo
 // (SPEC.md §3b): its own last, each key it rotated from before it.
 func (g *gatewayService) reachedKeys() ([]reachedKey, error) {
 	if g.kind != nil {
-		w, err := g.kindRegistryWalk()
-		if err != nil {
-			return nil, err
-		}
-		return w.keys, nil
+		var keys []reachedKey
+		err := g.kindRegistryRead(func(w *registryWalk) { keys = slices.Clone(w.keys) })
+		return keys, err
 	}
 	data, err := readRegistryOf(g.regPath, true)
 	if err != nil {

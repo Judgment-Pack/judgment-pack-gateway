@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// registryBytes is a registry log in memory, read as the PostgreSQL kind reads
+// its log from a place on: a place past its end is refused.
+type registryBytes struct {
+	mu    sync.Mutex
+	data  []byte
+	reads int
+}
+
+func (l *registryBytes) set(data []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.data = bytes.Clone(data)
+}
+
+func (l *registryBytes) appendLine(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.data = append(l.data, line...)
+}
+
+func (l *registryBytes) read(from int64) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reads++
+	if from < 0 || from > int64(len(l.data)) {
+		return nil, storeFailure(faultRefused, "read-log", errors.New("store: the cursor is not within the log"))
+	}
+	return bytes.Clone(l.data[from:]), nil
+}
+
+// readingSays is what a reading answers, every part of the walk a question
+// takes, or the refusal's words.
+func readingSays(w *registryWalk, err error) string {
+	if err != nil {
+		return "refused: " + err.Error()
+	}
+	return fmt.Sprint(w.order, w.seals, w.conflicted, w.keys, w.handovers, w.continuation, w.lines)
+}
+
+func (r *registryReading) says(log *registryBytes, own heldKey) string {
+	var got string
+	err := r.ask(log.read, own, func(w *registryWalk) { got = readingSays(w, nil) })
+	if err != nil {
+		return readingSays(nil, err)
+	}
+	return got
+}
+
+// readingRegistries are registries of every kind of line the walk reads,
+// each walked from every key it names: rotations followed and refused,
+// seals of each form, conflicts, blank lines, CRLF, an unfinished last line,
+// and a key-continuation whose previous is not the key the lines before it
+// were walked from.
+func readingRegistries(t *testing.T) (regs []string, owns []heldKey) {
+	k0, k1, k2, other := rotationKey("zero"), rotationKey("one"), rotationKey("two"), rotationKey("other")
+	at, at2 := "2026-10-25T00:00:00Z", "2026-10-26T00:00:00Z"
+	rot01, rot12 := rotationLines(k0, k1, 1, at), rotationLines(k1, k2, 2, at2)
+	head := strings.Repeat("ab", 64)
+	interrupted := func(k ed25519.PrivateKey, session string) string {
+		return interruptionSealLineBy(k, keyIDFor(publicOf(k)), session, 2, head, at, sealedViaStart) + "\n"
+	}
+	two := sealLine(t, k0, "a", 1) + rot01 + sealLine(t, k1, "b", 1) + sealLine(t, k1, "b", 2) + rot12 + sealLine(t, k2, "c", 1)
+	regs = []string{
+		two,
+		strings.ReplaceAll(two, "\n", "\r\n"),
+		rot01 + sealLine(t, k0, "a", 1) + sealLine(t, k1, "a", 1) + interrupted(k1, "a") + interrupted(k1, "d") + sealLine(t, k1, "d", 3),
+		sealLine(t, k0, "a", 1) + forwardLine(k0, 1, at, publicOf(k1)) + "\n" + sealLine(t, k0, "b", 1),
+		rot01 + rotationLines(k1, k2, 3, at2) + rot12 + sealLine(t, k1, "b", 1) + sealLine(t, k2, "c", 1),
+		sealLine(t, k0, "a", 1) + "\n\n" + rot01 + "\n" + sealLine(t, k1, "b", 1) + strings.TrimSuffix(sealLine(t, k1, "c", 1), "\n"),
+		// seals under k1, then a rotation from k0 to it: walked whole from
+		// k0, the seals before it load nothing and the walk holds
+		sealLine(t, k1, "a", 1) + sealLine(t, k1, "b", 1) + rotationLines(k0, k1, 1, at) + sealLine(t, k1, "c", 1),
+		sealLine(t, k0, "a", 1) + reverseLine(k1, 1, at, publicOf(other)) + "\n" + sealLine(t, k1, "b", 1),
+		sealLine(t, k0, "a", 1) + rotationLineBy(other, keyIDFor(publicOf(k0)), rotationKindForward, 1, at, publicOf(k1)) + "\n" + reverseLine(k1, 1, at, publicOf(k0)) + "\n" + sealLine(t, k1, "b", 1),
+		sealLine(t, k0, "a", 1) + sealLine(t, other, "b", 1) + sealLine(t, k0, "c", 1) + rotationLines(k0, k1, 1, at) + sealLine(t, other, "d", 1),
+	}
+	for _, k := range []ed25519.PrivateKey{k0, k1, k2, other} {
+		owns = append(owns, edKey(publicOf(k)))
+	}
+	return regs, owns
+}
+
+// The reading answers, at every place it is asked, what engineWalk answers
+// over the log's bytes whole: read whole at one place and on from there at
+// a later one, step by step at each line's end, at a place within a line,
+// and at a place before the one it last read (a log cut shorter).
+func TestTheRegistryReadingIsTheWholeWalkAtEveryPlace(t *testing.T) {
+	regs, owns := readingRegistries(t)
+	continuedHolding := 0
+	for i, registry := range regs {
+		data := []byte(registry)
+		var ends []int // the places that end a line, 0 among them
+		for at := 0; at <= len(data); at++ {
+			if at == 0 || data[at-1] == '\n' {
+				ends = append(ends, at)
+			}
+		}
+		// places within lines: each line's end and a byte either side
+		places := map[int]bool{len(data): true}
+		for _, end := range ends {
+			for _, at := range []int{end - 1, end, end + 1, end + 2} {
+				if at >= 0 && at <= len(data) {
+					places[at] = true
+				}
+			}
+		}
+		for _, own := range owns {
+			whole := map[int]string{}
+			wholeAt := func(at int) string {
+				if s, ok := whole[at]; ok {
+					return s
+				}
+				whole[at] = readingSays(engineWalk(data[:at], own))
+				return whole[at]
+			}
+			log := &registryBytes{}
+			for _, from := range ends {
+				for _, to := range ends {
+					r := &registryReading{}
+					log.set(data[:from])
+					if got := r.says(log, own); got != wholeAt(from) {
+						t.Fatalf("registry %d, own %s, at %d:\n%s\nwhole:\n%s", i, own.keyID(), from, got, wholeAt(from))
+					}
+					log.set(data[:to])
+					if got := r.says(log, own); got != wholeAt(to) {
+						t.Fatalf("registry %d, own %s, at %d then %d:\n%s\nwhole:\n%s", i, own.keyID(), from, to, got, wholeAt(to))
+					}
+					if from > 0 && to > from && r.wholeReads == 1 && !strings.HasPrefix(wholeAt(to), "refused") {
+						continuedHolding++
+					}
+				}
+			}
+			for at := range places {
+				before := ends[0]
+				for _, end := range ends {
+					if end <= at {
+						before = end
+					}
+				}
+				r := &registryReading{}
+				for _, step := range []int{before, at, len(data)} {
+					log.set(data[:step])
+					if got := r.says(log, own); got != wholeAt(step) {
+						t.Fatalf("registry %d, own %s, at %d, %d, then %d:\n%s\nwhole:\n%s", i, own.keyID(), before, at, step, got, wholeAt(step))
+					}
+				}
+			}
+			r := &registryReading{}
+			for _, end := range ends {
+				log.set(data[:end])
+				if got := r.says(log, own); got != wholeAt(end) {
+					t.Fatalf("registry %d, own %s, step by step at %d:\n%s\nwhole:\n%s", i, own.keyID(), end, got, wholeAt(end))
+				}
+			}
+		}
+	}
+	if continuedHolding < 20 {
+		t.Fatalf("a reading read on past its cursor to a walk that holds only %d times", continuedHolding)
+	}
+}
+
+// Many questions asked at once while seals are appended: each is answered
+// by a read that began after it was asked, so a seal appended before a
+// question is asked is in its answer, and no question is answered from a
+// read that began before it.
+func TestRegistryReadingQuestionsAskedAtOnceSeeEverySealAppendedBeforeThem(t *testing.T) {
+	k0 := rotationKey("zero")
+	own := edKey(publicOf(k0))
+	log := &registryBytes{}
+	r := &registryReading{}
+	const seals, askers = 60, 8
+	lines := make([]string, seals)
+	for i := range lines {
+		lines[i] = sealLine(t, k0, fmt.Sprintf("s%03d", i), 1)
+	}
+	var appended atomic.Int64
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	failures := make(chan string, askers)
+	questions := atomic.Int64{}
+	for a := 0; a < askers; a++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				before := appended.Load()
+				missing := ""
+				err := r.ask(log.read, own, func(w *registryWalk) {
+					for i := int64(0); i < before; i++ {
+						if _, sealed := w.seals[fmt.Sprintf("s%03d", i)]; !sealed {
+							missing = fmt.Sprintf("s%03d", i)
+							return
+						}
+					}
+				})
+				questions.Add(1)
+				if err != nil || missing != "" {
+					failures <- fmt.Sprintf("%d appended before the question: %v, %q missing", before, err, missing)
+					return
+				}
+			}
+		}()
+	}
+	for i := range lines {
+		log.appendLine(lines[i])
+		appended.Store(int64(i + 1))
+		// questions asked between two appends, some of them at once
+		for asked, deadline := questions.Load(), time.Now().Add(10*time.Second); questions.Load() < asked+2*askers && time.Now().Before(deadline) && len(failures) == 0; {
+			runtime.Gosched()
+		}
+	}
+	close(stop)
+	wg.Wait()
+	close(failures)
+	for f := range failures {
+		t.Fatal(f)
+	}
+	if r.wholeReads != 1 || questions.Load() < seals*askers {
+		t.Fatalf("%d whole reads for %d questions", r.wholeReads, questions.Load())
+	}
+	t.Logf("%d questions, %d reads of the log", questions.Load(), log.reads)
+}

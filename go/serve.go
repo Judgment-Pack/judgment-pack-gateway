@@ -546,6 +546,9 @@ type gatewayService struct {
 	// nonceNamed is what nonce labels' first uses have read of the registry
 	// and the removal records (session_labels_index.go).
 	nonceNamed nonceNamed
+	// registryReading is the engine's own reading of the registry the
+	// PostgreSQL kind keeps, as far as it was read (registry_reading.go).
+	registryReading registryReading
 	// mintID, when a test sets it, mints a label's session id in place of
 	// mintSessionID, so a test can hand it an id that is taken
 	mintID func() (string, error)
@@ -1006,25 +1009,51 @@ func (g *gatewayService) engineSeals() (map[string]seal, error) {
 	if g.kind == nil {
 		return loadEngineSeals(g.regPath, g.ownHeld())
 	}
-	w, err := g.kindRegistryWalk()
-	if err != nil {
-		return nil, err
-	}
-	return w.seals, nil
+	var seals map[string]seal
+	err := g.kindRegistryRead(func(w *registryWalk) { seals = maps.Clone(w.seals) })
+	return seals, err
 }
 
-// kindRegistryWalk is engineWalk over the registry the kind keeps, which
-// the engine made at its start: one that is not there is a refusal, never
-// an empty registry.
-func (g *gatewayService) kindRegistryWalk() (*registryWalk, error) {
-	data, err := g.registry.log.readLog(0)
-	if faultOf(err) == faultAbsent {
-		return nil, fmt.Errorf("the registry the engine made at its start is not there: %s", g.registry.path)
+// registrySeals is whether the engine's own reading of its registry seals
+// sessionID, as engineSeals reads it.
+func (g *gatewayService) registrySeals(sessionID string) (bool, error) {
+	if g.kind == nil {
+		seals, err := loadEngineSeals(g.regPath, g.ownHeld())
+		_, sealed := seals[sessionID]
+		return sealed, err
 	}
+	var sealed bool
+	err := g.kindRegistryRead(func(w *registryWalk) { _, sealed = w.seals[sessionID] })
+	return sealed, err
+}
+
+// kindRegistryRead answers with engineWalk over the registry the kind
+// keeps, which the engine made at its start: one that is not there is a
+// refusal, never an empty registry. On the PostgreSQL kind the walk is the
+// reading kept from one question to the next (registryReading), read past
+// where the last question's read stopped; answer is then given it under the
+// reading's lock, and keeps nothing of it past its return.
+func (g *gatewayService) kindRegistryRead(answer func(*registryWalk)) error {
+	read := func(from int64) ([]byte, error) {
+		data, err := g.registry.log.readLog(from)
+		if faultOf(err) == faultAbsent {
+			return nil, fmt.Errorf("the registry the engine made at its start is not there: %s", g.registry.path)
+		}
+		return data, err
+	}
+	if _, onKind := g.kind.(*pgKind); onKind {
+		return g.registryReading.ask(read, g.ownHeld(), answer)
+	}
+	data, err := read(0)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return engineWalk(data, g.ownHeld())
+	w, err := engineWalk(data, g.ownHeld())
+	if err != nil {
+		return err
+	}
+	answer(w)
+	return nil
 }
 
 // dropProvenanceKeys drops the reached keys kept, so the next use walks the
@@ -2951,11 +2980,11 @@ func (g *gatewayService) sealedElsewhere(sessionID string) string {
 	if held {
 		return ""
 	}
-	seals, err := g.engineSeals()
+	sealed, err := g.registrySeals(sessionID)
 	if err != nil {
 		return registryRefusal(err)
 	}
-	if _, sealed := seals[sessionID]; sealed {
+	if sealed {
 		return "session is sealed in the registry: " + sessionID
 	}
 	return ""
