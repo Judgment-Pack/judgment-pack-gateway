@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -74,13 +75,13 @@ func pgActionStep(t *testing.T, point string) (reached, release chan struct{}, r
 	t.Helper()
 	was := pgActionClaimStep
 	reached, release = make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	// not a sync.Once: a Once holds every later caller until the first
+	// returns, and the later claims are the ones that must pass
+	var first atomic.Bool
 	pgActionClaimStep = func(at string) {
-		if at == point {
-			once.Do(func() {
-				close(reached)
-				<-release
-			})
+		if at == point && first.CompareAndSwap(false, true) {
+			close(reached)
+			<-release
 		}
 	}
 	restore = func() { pgActionClaimStep = was }
