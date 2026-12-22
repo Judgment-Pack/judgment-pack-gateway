@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 15 (below) is the last of this release.
+0010. Schema version 16 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -378,6 +378,36 @@ a stopped instance's row never inherits its mark. A row from before reads NULL i
 are unchanged: the run-time login holds UPDATE on the table already ("What the run-time login may
 do"). Migration 0015 is one-way as 0010 is: a gateway whose migrations end at version 14 (v0.52.0
 and earlier) refuses a database at schema version 15, by its start and by its
+`gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
+back the database up, then run `gateway store migrate` once before the instances of this release
+start.
+
+Schema version 16 (migration 0016, [ADR-0086](adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md),
+"The tables") makes the action journal's tables. This release writes none of their rows: a write
+platform and `/act` are still refused on this kind ("Not available with this kind yet"), and the
+tables are there for the release that lifts the refusal.
+
+| Table | Holds | Key | Bounds |
+|---|---|---|---|
+| `gateway.action_entries` | an action key's reservation, its intent and the delegated scope it was reserved in, or a delegated subject's first scope | `(scope, name)` | intent 1 to 1024 bytes, delegated scope 1 to 16384; at least one of them |
+| `gateway.action_records` | an entry's answer, its single-use record's mark, and each attempt's not-dispatched answer | `(scope, entry, name)` | answer 1 byte to 16 MiB, mark 1 to 4096 bytes, not-dispatched answer 1 to 1024 |
+| `gateway.action_attempts` | attempt n's one dispatch claim, a marker or a close, naming the instance's row of the start lease and the time the instance's own clock read; under a delegation, the admission and the credential's digest | `(namespace, attempt)` | attempt 1 to 16; admission 1 to 16384 bytes, with a digest or neither; a close records no admission |
+| `gateway.action_key_index` | an action key's first scope | `(scope, key)` | 1 to 16384 bytes |
+| `gateway.record_takes` | a single-use record's take, naming its entry and the mark's nonce | `(id)` | 1 to 4096 bytes |
+
+The first four carry a scope, under forced row security and the scope policy; a take carries none:
+a record is taken once across the store ([ADR-0085](adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)).
+No foreign key ties an action row to a receipt. Each create-once write is an insert the table's key
+admits once, across the instances of one database; a dispatch claim that takes a single-use record
+inserts the key's mark, the take and the marker in one transaction, so a take refused leaves
+neither the mark nor the marker. The run-time login may read and insert the rows, and never update,
+delete or truncate them ("What the run-time login may do"); the migration login, acting as the
+owner, is the one that removes them. An instance does not remove a scope identifier's action rows,
+and `gateway store remove-scope` does not yet either (ADR-0086, slice 5); while this release writes
+none, there are none to remove.
+
+No row changes. Migration 0016 is one-way as 0010 is: a gateway whose migrations end at version 15
+(v0.53.0 and earlier) refuses a database at schema version 16, by its start and by its
 `gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
 back the database up, then run `gateway store migrate` once before the instances of this release
 start.
@@ -1012,6 +1042,8 @@ start refuses a table it was not restored on.
 | `gateway.limit_rates` (schema version 11: a scope's shared request rate, ADR-0061) | SELECT, INSERT, UPDATE | its scope's |
 | `gateway.entry_citations` (schema version 13: the sessions each receipt cites, ADR-0072) | SELECT, INSERT | its scope's |
 | `gateway.capture_pins` (schema version 13: the blobs of each descriptor capture, ADR-0072) | SELECT, INSERT | its scope's |
+| `gateway.action_entries`, `gateway.action_records`, `gateway.action_attempts`, `gateway.action_key_index` (schema version 16: the action journal, ADR-0086) | SELECT, INSERT | its scope's |
+| `gateway.record_takes` (schema version 16: a single-use record's take, ADR-0085) | SELECT, INSERT | every one: it carries no scope |
 
 Append-only by privilege: nothing but a document, the start lease's rows and a scope's shared rate are changed once written,
 and nothing but a document is removed; a scope identifier, once recorded, stays, and a removal

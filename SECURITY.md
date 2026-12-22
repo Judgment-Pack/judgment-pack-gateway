@@ -1157,6 +1157,21 @@ key signed, and establish nothing against the holder of such a key, who can sign
 a new record for each write. On the PostgreSQL kind a write platform is refused,
 so neither is in force there.
 
+From schema version 16 the PostgreSQL kind's database holds the action
+journal's tables ([ADR-0086](docs/adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md));
+this release writes no row of them. The run-time database login may read and
+insert action rows (reservations, answers, marks, dispatch claims, first scopes
+and takes) and may not update, delete or truncate any: it cannot remove a
+dispatch claim and so free a key for a second dispatch, cannot remove a take and
+so let a record be acted on again, and cannot rewrite an answer or a reservation.
+Row security keeps a transaction to its own scope's entries, records, claims and
+first scopes; a take is of no scope and every transaction reads it. Whoever holds
+that login's password can insert rows the gateway did not, and so deny: a take
+refuses a record no key acted on, and a dispatch claim or a close holds a key so
+that it never dispatches. Such a row is a refusal, never a dispatch. The
+migration login, acting as the owner, can change and remove every action row,
+and so do what the run-time login cannot.
+
 Recovery uses only the binding's declared live read tool, source identity,
 credentials, sandbox and descriptor approval. The receipt records what that
 target reports, not proof of its honesty or consistency. Neither an unknown
