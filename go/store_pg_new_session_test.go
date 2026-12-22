@@ -264,11 +264,37 @@ func TestAPostgresANameOfferedToTheKeysIsNeverKept(t *testing.T) {
 			t.Fatalf("the labels of %s: %v", row, got)
 		}
 	}
-	// and the name is free for the session that makes it
+	// a name the keys refuse, one another scope holds, and a nonce another
+	// namespace's label names, leave no row in the caller's scope or in none
+	other, err := c.kind.inScope("scope-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made, err := other.receipts().makeSeries("of-another"); err != nil || !made {
+		t.Fatalf("the series of scope-001: %v %v", made, err)
+	}
+	held, ofScope, _, err := c.kind.seriesHeld("of-another", "scope-a")
+	if err != nil || !held || ofScope {
+		t.Fatalf("a name another scope holds: held %v, of scope-a %v, %v", held, ofScope, err)
+	}
+	labelled := freshNonce(t)
+	if got, err := (pgLabels{k: c.kind}).recordLabel("scope-001", labelled, labelled); err != nil || got != labelled {
+		t.Fatalf("the label of scope-001: %q %v", got, err)
+	}
+	if named, err := (pgLabels{k: c.kind}).nonceLabelled(labelled); err != nil || !named {
+		t.Fatalf("a nonce another namespace's label names: %v %v", named, err)
+	}
 	a, err := c.kind.inScope("scope-a")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if names, err := a.receipts().listSeries(); err != nil || len(names) != 0 {
+		t.Fatalf("the series of scope-a after the refused probe: %v %v", names, err)
+	}
+	if got := pgLabelRowsIn(t, c.db, pgNoScope); len(got) != 0 {
+		t.Fatalf("the labels of no scope after the refused probe: %v", got)
+	}
+	// and the name is free for the session that makes it
 	if made, err := a.receipts().makeSeries("never-kept"); err != nil || !made {
 		t.Fatalf("the series after its probe: %v %v", made, err)
 	}
@@ -332,5 +358,146 @@ func TestTwoPostgresInstancesRacingOneNewNameWhileItIsAsked(t *testing.T) {
 				t.Fatalf("%s: the series' rows of %s: %v", name, scope, rows.rows)
 			}
 		}
+	}
+}
+
+// pgHoldOpen begins a transaction as the owner on a connection of its own,
+// in the rows of row, sends query, which answers tag, and answers the
+// connection with the transaction open: the rows it changed are held, as
+// gateway store retain holds the rows it deletes until it commits, until the
+// caller ends it (the connection's close at the test's end rolls back what
+// is left).
+func pgHoldOpen(t *testing.T, db *pgTestDB, row, tag, query string, args ...any) *pgConn {
+	t.Helper()
+	c, err := pgConnect(db.migrator, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.close)
+	if err := c.script("BEGIN; SET LOCAL ROLE " + db.roles.owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
+		t.Fatal(err)
+	}
+	done, err := c.exec(query, args...)
+	if err != nil || done.tag != tag {
+		t.Fatalf("%s: %q %v", query, done.tag, err)
+	}
+	return c
+}
+
+// withinTheProbesBound runs ask, which offers a name to a key whose row
+// another transaction holds, and fails the test where it took less than a
+// probe's lock wait -- the key never met the held row -- or longer than that
+// wait and a walk of the scopes take, a small part of the operation's bound.
+func withinTheProbesBound(t *testing.T, k *pgKind, what string, ask func()) {
+	t.Helper()
+	if k.operation < 10*time.Second {
+		t.Fatalf("the operation's bound is %v: the test tells a probe's wait from it at 10s and more", k.operation)
+	}
+	start := time.Now()
+	ask()
+	took := time.Since(start)
+	if took < pgProbeLockWait {
+		t.Fatalf("%s took %v, less than a probe's lock wait of %v: the key never met the held row", what, took, pgProbeLockWait)
+	}
+	if took > 3*time.Second {
+		t.Fatalf("%s took %v: the probe waited past its bound of %v on the held row (the operation's is %v)", what, took, pgProbeLockWait, k.operation)
+	}
+}
+
+// A name or a nonce whose row another transaction has deleted or inserted
+// and not yet ended -- gateway store retain deletes many sessions' series
+// and labels in one transaction, beside the instances -- is answered within
+// a probe's own lock wait and a walk of the scopes, never after the
+// operation's bound, while the service's lock is held: the walk answers it,
+// as it did before the keys were asked, from what is committed. Once the
+// other transaction commits, the name's answer is what the commit left.
+func TestAPostgresAProbeOfAKeyWaitsOnlyItsOwnBoundOnARowAnotherTransactionHolds(t *testing.T) {
+	c := newPgAdmissionCounter(t, false)
+	c.recordIdentifiers(3)
+	other, err := c.kind.inScope("scope-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := pgRowScope("scope-001")
+	labels := pgLabels{k: c.kind}
+
+	// a series another scope holds, its deletion not yet committed
+	if made, err := other.receipts().makeSeries("being-removed"); err != nil || !made {
+		t.Fatalf("the series of scope-001: %v %v", made, err)
+	}
+	holder := pgHoldOpen(t, c.db, row, "DELETE 1", `DELETE FROM gateway.series WHERE scope = $1 AND name = $2`, row, "being-removed")
+	withinTheProbesBound(t, c.kind, "a series being removed", func() {
+		held, ofScope, entries, err := c.kind.seriesHeld("being-removed", "scope-a")
+		if err != nil || !held || ofScope || entries {
+			t.Fatalf("a series being removed: held %v, of scope-a %v, entries %v, %v", held, ofScope, entries, err)
+		}
+	})
+	if err := holder.script("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if held, _, _, err := c.kind.seriesHeld("being-removed", "scope-a"); err != nil || held {
+		t.Fatalf("a series removed: %v %v", held, err)
+	}
+
+	// a series another scope is making, not yet committed
+	holder = pgHoldOpen(t, c.db, row, "INSERT 0 1", `INSERT INTO gateway.series (scope, name) VALUES ($1, $2)`, row, "being-made")
+	withinTheProbesBound(t, c.kind, "a series being made", func() {
+		if held, _, _, err := c.kind.seriesHeld("being-made", "scope-a"); err != nil || held {
+			t.Fatalf("a series being made: %v %v", held, err)
+		}
+	})
+	if err := holder.script("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if held, ofScope, _, err := c.kind.seriesHeld("being-made", "scope-a"); err != nil || !held || ofScope {
+		t.Fatalf("a series made: held %v, of scope-a %v, %v", held, ofScope, err)
+	}
+
+	// a label another namespace holds, its deletion not yet committed
+	removed := freshNonce(t)
+	if got, err := labels.recordLabel("scope-001", removed, removed); err != nil || got != removed {
+		t.Fatalf("the label of scope-001: %q %v", got, err)
+	}
+	holder = pgHoldOpen(t, c.db, row, "DELETE 1", `DELETE FROM gateway.session_labels WHERE scope = $1 AND series = $2`, row, removed)
+	withinTheProbesBound(t, c.kind, "a label being removed", func() {
+		if named, err := labels.nonceLabelled(removed); err != nil || !named {
+			t.Fatalf("a label being removed: %v %v", named, err)
+		}
+	})
+	if err := holder.script("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if named, err := labels.nonceLabelled(removed); err != nil || named {
+		t.Fatalf("a label removed: %v %v", named, err)
+	}
+
+	// a label another namespace is recording, not yet committed
+	recorded := freshNonce(t)
+	holder = pgHoldOpen(t, c.db, row, "INSERT 0 1", `INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, $2, $2)`, row, recorded)
+	withinTheProbesBound(t, c.kind, "a label being recorded", func() {
+		if named, err := labels.nonceLabelled(recorded); err != nil || named {
+			t.Fatalf("a label being recorded: %v %v", named, err)
+		}
+	})
+	if err := holder.script("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if named, err := labels.nonceLabelled(recorded); err != nil || !named {
+		t.Fatalf("a label recorded: %v %v", named, err)
+	}
+
+	// no probe kept a row, in the caller's scope or in none
+	a, err := c.kind.inScope("scope-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, err := a.receipts().listSeries(); err != nil || len(names) != 0 {
+		t.Fatalf("the series of scope-a after the probes: %v %v", names, err)
+	}
+	if got := pgLabelRowsIn(t, c.db, pgNoScope); len(got) != 0 {
+		t.Fatalf("the labels of no scope after the probes: %v", got)
 	}
 }

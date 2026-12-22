@@ -167,9 +167,18 @@ of a label of the nonce form offers its value to the keys of `gateway.session_la
 2. No statement reads another scope's rows; the key answers only whether some scope holds the
    name, which the refusal of an acquisition into it already says. No function, policy, grant or
    migration is added: the run-time login inserts into both tables already.
-3. A seal of a session the process does not hold still asks every scope for the scope it is of.
+3. A seal of a session the process does not hold still asks every scope who holds it in the
+   several-instances mode. In the one-instance mode it asks the acquisition's question of no
+   scope, so a name no scope holds is answered by the key. In either mode a seal by a caller held
+   to scope identifiers first asks every scope for the scope the session is of.
 4. ADR-0035's option C, "each new session asks every recorded scope (2N + 5 statements)", no
    longer holds: a new session's admission reads no scope but the source's.
+5. A probe's insert waits on a row of the name another transaction has changed and not ended
+   (`gateway store retain` runs beside the instances) for at most 100 ms, a `lock_timeout` local
+   to the probe's own transaction, not the operation's bound, since the service's lock is held
+   meanwhile. Past it (SQLSTATE 55P03, and no other failure) the probe's transaction is rolled
+   back and the name is looked for in every scope in a new one, by plain reads that wait on no
+   row lock, as in point 1.
 
 `docs/postgresql-store.md`, "What a session this process does not hold costs", gives the counts;
 `go/store_pg_new_session_test.go` holds them.

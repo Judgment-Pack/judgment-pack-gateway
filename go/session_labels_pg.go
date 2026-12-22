@@ -137,14 +137,25 @@ func (l pgLabels) idLabelled(scope, id string) (bool, error) {
 // value in that namespace, and that is the answer, whatever the number of
 // scope identifiers recorded. Only a value a key refuses is looked for in
 // each namespace's rows, one scope at a time in one snapshot, as before, so
-// its answer is what it was.
+// its answer is what it was. So is a value whose row another transaction
+// holds -- gateway store retain's deletion of a session's labels -- past
+// pgProbeLockWait (pgProbeLockBound, pgProbeWaited): the probe's
+// transaction, aborted, is rolled back, and the namespaces are read in a
+// new one, so nothing is read on an aborted transaction.
 func (l pgLabels) nonceLabelled(id string) (bool, error) {
 	if nonceLabelPattern.MatchString(id) {
 		view := l.k.ofNoScope()
 		free := false
 		err := view.transact(pgWriteCommitted, func(tx pgTx) error {
+			if err := pgProbeLockBound(tx); err != nil {
+				return err
+			}
 			rows, err := tx.exec(`INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, $2, $2)
 				ON CONFLICT DO NOTHING RETURNING series`, view.row, id)
+			if pgProbeWaited(err) {
+				// the keys answered nothing: the namespaces below answer
+				return errProbeUndone
+			}
 			if err != nil {
 				return err
 			}
