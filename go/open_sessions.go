@@ -168,10 +168,18 @@ var leftInStoreBatch = 64
 // could not be made there; one of its own scope, and a seal, are judged by
 // its receipts.
 func (g *gatewayService) leftInStore(sessionID, scope string, acquiring bool) error {
+	return g.leftInStoreWaiting(sessionID, scope, acquiring, false)
+}
+
+// leftInStoreWaiting is leftInStore; where bounded, its read or its claim
+// waits at most storage.connectionWaitSeconds for a pooled connection, and
+// a wait that passes it is answered storeUnavailable with a sentence of its
+// own (admission_wait.go). A take-up is never bounded: it writes.
+func (g *gatewayService) leftInStoreWaiting(sessionID, scope string, acquiring, bounded bool) error {
 	if g.claimer != nil {
-		return g.heldInStore(sessionID, scope, acquiring)
+		return g.heldInStore(sessionID, scope, acquiring, bounded)
 	}
-	refusal, unread := g.leftInStoreRefusal(sessionID, scope, acquiring)
+	refusal, unread := g.leftInStoreRefusal(sessionID, scope, acquiring, bounded)
 	switch {
 	case refusal == "":
 		return nil
@@ -190,14 +198,21 @@ func (g *gatewayService) leftInStore(sessionID, scope string, acquiring bool) er
 // holder's row has ended is taken up from its hand-over record, by an
 // acquisition and by a seal alike (takeUp), and held in g.sessions; where it
 // cannot be, the refusal says no record could be used.
-func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) error {
+func (g *gatewayService) heldInStore(sessionID, scope string, acquiring, bounded bool) error {
 	var claim seriesClaim
 	var holder string
 	var err error
+	claimer := g.claimer
+	if bounded {
+		claimer = g.admissionClaimer()
+	}
 	if acquiring {
-		claim, holder, err = g.claimer.claimSeries(sessionID, scope)
+		claim, holder, err = claimer.claimSeries(sessionID, scope)
 	} else {
-		claim, holder, err = g.claimer.seriesHolding(sessionID)
+		claim, holder, err = claimer.seriesHolding(sessionID)
+	}
+	if waited := connectionWaitRefusal(err); waited != nil {
+		return waited
 	}
 	if err == nil && claim == seriesLeftOpen && g.taker != nil {
 		if !acquiring {
@@ -219,13 +234,20 @@ func (g *gatewayService) heldInStore(sessionID, scope string, acquiring bool) er
 // whether it is that the database or its connection failed (storeFaulted);
 // every other refusal, a store's refusal of the session's name among them,
 // is answered as it was.
-func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring bool) (string, bool) {
+func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring, bounded bool) (string, bool) {
 	refused := func(why string) (string, bool) { return fmt.Sprintf(why, sessionID), false }
 	unread := func(err error) (string, bool) {
+		if errors.Is(err, errConnectionWaitPassed) {
+			return connectionWaitSentence, true
+		}
 		return fmt.Sprintf(refusalUnread, sessionID), storeFaulted(err)
 	}
 	if g.keeper != nil {
-		held, ofScope, receipts, err := g.keeper.seriesHeld(sessionID, scope)
+		keeper := g.keeper
+		if bounded {
+			keeper = g.admissionKeeper()
+		}
+		held, ofScope, receipts, err := keeper.seriesHeld(sessionID, scope)
 		switch {
 		case err != nil:
 			return unread(err)

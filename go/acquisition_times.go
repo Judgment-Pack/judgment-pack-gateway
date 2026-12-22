@@ -188,6 +188,9 @@ type pgPoolTimes struct {
 	waiting                    atomic.Int64
 	longest                    atomicMax
 	connectionWait, statements durationHistogram
+	// waitRefusals are the transactions refused at
+	// storage.connectionWaitSeconds (admission_wait.go)
+	waitRefusals atomic.Int64
 }
 
 // poolTimer is a kind with a pool (the PostgreSQL kind's), whose lines
@@ -228,6 +231,10 @@ func (g *gatewayService) timingsPosture() *vObject {
 		acq.set(h.name, h.h.value())
 	}
 	acq.set("receiptTransactions", vInt(a.receiptTransactions.Load()))
+	if k, onKind := g.kind.(*pgKind); onKind && g.admissionWait > 0 {
+		// given only with storage.connectionWaitSeconds (gateway #772)
+		acq.set("connectionWaitRefusals", vInt(k.pool.times.waitRefusals.Load()))
+	}
 	lock := newObject()
 	lock.set("waiting", vInt(a.lockWaiting.Load()))
 	lock.set("longestWaitMicros", vInt(a.lockLongest.v.Load()))

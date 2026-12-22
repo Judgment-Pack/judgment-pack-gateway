@@ -660,6 +660,11 @@ type gatewayService struct {
 	// lease's renewal interval in whole seconds (runOnKind); 0 answers the
 	// interval of pgStartLeaseRenewal
 	handOverRetryAfter int
+	// admissionWait is storage.connectionWaitSeconds (engine version 68,
+	// gateway #772): the longest a request's store step before its source
+	// and before any write of its own waits for a pooled connection
+	// (admission_wait.go); zero waits until the operation's deadline
+	admissionWait time.Duration
 	// reports is where the gate's transitions are said, on the signer's
 	// stderr unless a test gives it another writer (reportsOut)
 	reports    *diagnosticStream
@@ -1062,13 +1067,19 @@ func (g *gatewayService) engineSeals() (map[string]seal, error) {
 // registrySeals is whether the engine's own reading of its registry seals
 // sessionID, as engineSeals reads it.
 func (g *gatewayService) registrySeals(sessionID string) (bool, error) {
+	return g.registrySealsIn(g.registry.log, sessionID)
+}
+
+// registrySealsIn is registrySeals reading the kind's registry through log:
+// the registry's own, or a view of it waitingAtMost (admission_wait.go).
+func (g *gatewayService) registrySealsIn(log appendLog, sessionID string) (bool, error) {
 	if g.kind == nil {
 		seals, err := loadEngineSeals(g.regPath, g.ownHeld())
 		_, sealed := seals[sessionID]
 		return sealed, err
 	}
 	var sealed bool
-	err := g.kindRegistryRead(func(w *registryWalk) { _, sealed = w.seals[sessionID] })
+	err := g.kindRegistryReadIn(log, func(w *registryWalk) { _, sealed = w.seals[sessionID] })
 	return sealed, err
 }
 
@@ -1079,8 +1090,13 @@ func (g *gatewayService) registrySeals(sessionID string) (bool, error) {
 // where the last question's read stopped; answer is then given it under the
 // reading's lock, and keeps nothing of it past its return.
 func (g *gatewayService) kindRegistryRead(answer func(*registryWalk)) error {
+	return g.kindRegistryReadIn(g.registry.log, answer)
+}
+
+// kindRegistryReadIn is kindRegistryRead through log.
+func (g *gatewayService) kindRegistryReadIn(log appendLog, answer func(*registryWalk)) error {
 	read := func(from int64) ([]byte, error) {
-		data, err := g.registry.log.readLog(from)
+		data, err := log.readLog(from)
 		if faultOf(err) == faultAbsent {
 			return nil, fmt.Errorf("the registry the engine made at its start is not there: %s", g.registry.path)
 		}
@@ -2051,7 +2067,14 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// on this instance or another -- is answered as that read answers a
 	// value taken, whatever took it (nonceRaced).
 	nonceFirst := labelMinted && nonceEntry(label, sessionID)
-	if refusal := g.sealedElsewhere(sessionID, times); refusal != "" {
+	// Its store steps here, before the source and before any write of the
+	// call's own, wait at most storage.connectionWaitSeconds for a pooled
+	// connection (admission_wait.go).
+	refusal, waited := g.sealedElsewhereWaiting(sessionID, times, true)
+	if waited != nil {
+		return nil, ofSession(waited)
+	}
+	if refusal != "" {
 		if nonceFirst && nonceRaced(refusal, sessionID) {
 			return nil, nonceRefusal(label)
 		}
@@ -2060,7 +2083,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if g.beforeReadAdmit != nil {
 		g.beforeReadAdmit()
 	}
-	admitted := g.admitTarget(sessionID, spec.scope, spec.target, times)
+	admitted := g.admitTargetWaiting(sessionID, spec.scope, spec.target, times, true)
 	if g.afterReadAdmit != nil {
 		g.afterReadAdmit(admitted)
 	}
@@ -3057,20 +3080,36 @@ func executableDigest(path string) (string, error) {
 //
 // times, where not nil, is told the wait for the gateway's lock (#769).
 func (g *gatewayService) sealedElsewhere(sessionID string, times *acquisitionTimes) string {
+	refusal, _ := g.sealedElsewhereWaiting(sessionID, times, false)
+	return refusal
+}
+
+// sealedElsewhereWaiting is sealedElsewhere; where bounded, for a request
+// that has run and written nothing yet, its registry read waits at most
+// storage.connectionWaitSeconds for a pooled connection, and a wait that
+// passes it is the error, a storeUnavailable (admission_wait.go).
+func (g *gatewayService) sealedElsewhereWaiting(sessionID string, times *acquisitionTimes, bounded bool) (string, error) {
 	g.lockFor(times)
 	_, held := g.sessions[sessionID]
 	g.mu.Unlock()
 	if held {
-		return ""
+		return "", nil
 	}
-	sealed, err := g.registrySeals(sessionID)
+	log := g.registry.log
+	if bounded {
+		log = g.admissionLog()
+	}
+	sealed, err := g.registrySealsIn(log, sessionID)
+	if waited := connectionWaitRefusal(err); waited != nil {
+		return "", waited
+	}
 	if err != nil {
-		return registryRefusal(err)
+		return registryRefusal(err), nil
 	}
 	if sealed {
-		return "session is sealed in the registry: " + sessionID
+		return "session is sealed in the registry: " + sessionID, nil
 	}
-	return ""
+	return "", nil
 }
 
 // admit reserves an acquisition of a source fixed to scope ("" for none)
@@ -3084,6 +3123,13 @@ func (g *gatewayService) admit(sessionID, scope string) error {
 // admitTarget is admit for a session of target; times, where not nil, is
 // told the wait for the gateway's lock (#769).
 func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarget, times *acquisitionTimes) error {
+	return g.admitTargetWaiting(sessionID, scope, target, times, false)
+}
+
+// admitTargetWaiting is admitTarget; where bounded, for a request that has
+// run and written nothing yet, its store step waits at most
+// storage.connectionWaitSeconds for a pooled connection (admission_wait.go).
+func (g *gatewayService) admitTargetWaiting(sessionID, scope string, target *scopeTarget, times *acquisitionTimes, bounded bool) error {
 	g.lockFor(times)
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
@@ -3105,7 +3151,7 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 		// Where instances serve the database beside one another, this
 		// instance records itself as the session's holder here, before the
 		// source runs, and one another live instance holds is refused 409.
-		if refused := g.leftInStore(sessionID, scope, true); refused != nil {
+		if refused := g.leftInStoreWaiting(sessionID, scope, true, bounded); refused != nil {
 			return refused
 		}
 		if taken, held := g.sessions[sessionID]; held {
@@ -3203,7 +3249,13 @@ func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string
 	// is said to be that, rather than "no such
 	// session" for either (open_sessions.go). The registry is read before
 	// the store, so a sealed session is never said to be left open.
-	if refusal := g.sealedElsewhere(sessionID, nil); refusal != "" {
+	// the seal's first store step, before anything of it is written,
+	// waits at most storage.connectionWaitSeconds (admission_wait.go)
+	refusal, waited := g.sealedElsewhereWaiting(sessionID, nil, true)
+	if waited != nil {
+		return nil, waited
+	}
+	if refusal != "" {
 		return nil, badRequest{errors.New(refusal)}
 	}
 	// What the session holds for the receipt sink is delivered before the

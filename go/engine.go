@@ -315,6 +315,14 @@ const shortWindowVersion = "68"
 // the last two. Below it a re-read refuses any change of limits as before.
 const inFlightRereadVersion = shortWindowVersion
 
+// Version 68 also (connectionWaitVersion; admission_wait.go, gateway #772)
+// adds storage.connectionWaitSeconds, from 1 to storage.operationSeconds:
+// the longest a request's store step that comes before its source and
+// before any write of its own waits for a pooled connection, past which
+// the request is answered 503 store_unavailable. An earlier version
+// refuses it by name.
+const connectionWaitVersion = shortWindowVersion
+
 const engineVersion = shortWindowVersion
 
 // actScopeVersion is the engine configuration version from which a platform

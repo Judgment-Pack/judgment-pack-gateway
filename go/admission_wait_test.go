@@ -1,0 +1,145 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// storage.connectionWaitSeconds is a version-68 member from 1 to
+// storage.operationSeconds, refused by name below it (gateway #772).
+func TestConnectionWaitSecondsAtLoad(t *testing.T) {
+	at := func(version, storage string) string {
+		return strings.Replace(storageConfig(t, storage, ``, ``), `"engineVersion":"24"`, `"engineVersion":"`+version+`"`, 1)
+	}
+	pg := strings.TrimSuffix(storageByFile(t), `}`)
+	for _, tc := range []struct {
+		storage string
+		want    time.Duration
+	}{
+		{pg + `}`, 0},
+		{pg + `,"connectionWaitSeconds":1}`, time.Second},
+		{pg + `,"operationSeconds":5,"connectionWaitSeconds":5}`, 5 * time.Second},
+	} {
+		cfg, err := parseEngineConfig([]byte(at("68", tc.storage)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.storage, err)
+		}
+		if cfg.storage.connectionWait != tc.want {
+			t.Fatalf("%s: %s, want %s", tc.storage, cfg.storage.connectionWait, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, config, want string }{
+		{"version 67", at("67", pg+`,"connectionWaitSeconds":2}`),
+			"engine configuration: storage.connectionWaitSeconds is a version-68 member; engineVersion 67 has no storage.connectionWaitSeconds"},
+		{"zero", at("68", pg+`,"connectionWaitSeconds":0}`),
+			"engine configuration: storage.connectionWaitSeconds 0 is outside 1 to 30, storage.operationSeconds"},
+		{"past the operation", at("68", pg+`,"operationSeconds":5,"connectionWaitSeconds":6}`),
+			"engine configuration: storage.connectionWaitSeconds 6 is outside 1 to 5, storage.operationSeconds"},
+		{"a string", at("68", pg+`,"connectionWaitSeconds":"2"}`),
+			"engine configuration: storage.connectionWaitSeconds must be an integer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseEngineConfig([]byte(tc.config))
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// On the PostgreSQL kind with a pool of one connection held by a paused
+// transaction, a call into a new session waits storage.connectionWaitSeconds
+// and is answered store_unavailable, its sentence its own, with nothing run
+// or written for it; the session is usable once the connection is free,
+// /posture counts the refusal, and a wait inside a receipt step longer than
+// the bound is not cut short.
+func TestABoundedConnectionWaitRefusesBeforeAnythingRuns(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kind, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(kind.close)
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	if err := kind.registry().createLog(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSourceHelper, "1")
+	g, err := newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{"screening": {argv: []string{os.Args[0]}, env: helperEnv}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, given := g.timingsPosture().get("acquisitions"); !given {
+		t.Fatal("no acquisitions member")
+	}
+	acq, _ := g.timingsPosture().get("acquisitions")
+	if _, counted := acq.(*vObject).get("connectionWaitRefusals"); counted {
+		t.Fatal("the counter is given without the member")
+	}
+	const bound = time.Second
+	g.admissionWait = bound
+	hold := func() (release func()) {
+		holding, done, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() { held <- kind.transact(pgRead, func(pgTx) error { close(holding); <-done; return nil }) }()
+		<-holding
+		return func() {
+			close(done)
+			if err := <-held; err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	release := hold()
+	asked := time.Now()
+	_, err = g.acquire("bounded-1", "screening", vString("x"), nil)
+	waited := time.Since(asked)
+	release()
+	if !isStoreUnavailable(err) || !strings.Contains(err.Error(), connectionWaitSentence) {
+		t.Fatalf("the call: %v", err)
+	}
+	if waited < bound || waited > bound+5*time.Second {
+		t.Fatalf("answered after %s, the bound %s", waited, bound)
+	}
+	// nothing written for it, and nothing held
+	if entries, err := g.store.receipts.listEntries("bounded-1"); err == nil && len(entries) > 0 {
+		t.Fatalf("receipts of the refused call: %v", entries)
+	}
+	if _, held := g.sessions["bounded-1"]; held {
+		t.Fatal("the refused call's session is held")
+	}
+	if _, err := g.acquire("bounded-1", "screening", vString("x"), nil); err != nil {
+		t.Fatalf("the session after the connection came free: %v", err)
+	}
+	acq, _ = g.timingsPosture().get("acquisitions")
+	n, _ := acq.(*vObject).get("connectionWaitRefusals")
+	if n != vInt(1) {
+		t.Fatalf("connectionWaitRefusals: %v", n)
+	}
+	// a receipt step's wait keeps the operation's deadline: the connection
+	// held past the bound while the step waits for it
+	var first atomic.Bool
+	stepHeld := make(chan func(), 1)
+	g.beforeStamp = func() {
+		if first.CompareAndSwap(false, true) {
+			stepHeld <- hold()
+		}
+	}
+	done := make(chan error, 1)
+	go func() { _, err := g.acquire("bounded-2", "screening", vString("x"), nil); done <- err }()
+	waitUntil(t, "the receipt step to wait for the connection", func() bool { return kind.pool.times.waiting.Load() == 1 })
+	time.Sleep(bound + 500*time.Millisecond)
+	(<-stepHeld)()
+	if err := <-done; err != nil {
+		t.Fatalf("a receipt step that waited past the bound: %v", err)
+	}
+	got := readTimings(t, g)
+	var refusals int64
+	if err := json.Unmarshal(got.Acquisitions["connectionWaitRefusals"], &refusals); err != nil || refusals != 1 {
+		t.Fatalf("connectionWaitRefusals after the receipt step: %d %v", refusals, err)
+	}
+}

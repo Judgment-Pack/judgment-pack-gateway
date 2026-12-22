@@ -793,6 +793,9 @@ read from its monotonic clock, and name no session, label, source, scope or argu
   reads before the source (a label, the registry for a session this process does not hold, the
   session's first claim) are not in these two; they are in `pool.transactions`. The parts are
   disjoint except as named: a wait for a lock is in no other part.
+- `connectionWaitRefusals`, given only with `storage.connectionWaitSeconds` (engine version 68,
+  below), is how many requests were answered `503` `store_unavailable` because no pooled connection
+  came free within it.
 - There is no wait for a request limit (`limits`): a limit admits or refuses at once, and
   waits for nothing.
 - `serviceLock`: `waiting` is the acquisitions waiting for the gateway's lock at those three
@@ -4672,6 +4675,46 @@ while it is not ready, serves a roll-out without a caller meeting a refusal for 
 instance holds. Give the old instance a termination grace above its stop's longest run:
 `drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release;
 with `handOver` (version 66, below), `operationSeconds` more for the hand-over records.
+
+## A bounded wait for a pooled connection (engine version 68)
+
+Version 68 (`connectionWaitVersion` in `go/engine.go`; gateway #772) adds `storage`'s optional
+`connectionWaitSeconds`, an integer from 1 to `operationSeconds`, on the PostgreSQL kind. Without
+it a request's transaction waits for a free connection of the pool until the operation's deadline,
+`operationSeconds`, as before. With it, the store steps of a request that come before its source
+runs and before anything of its own is written wait at most that many seconds, and a request
+whose wait passes it is answered the existing `503` `store_unavailable`, `Retry-After: 1`, with
+its own sentence: `store: no connection to the database came free within
+storage.connectionWaitSeconds; nothing was run or written for this request; send it again after
+Retry-After`. Nothing was run, written or held for it, and its session, a new one, is as before.
+
+The steps it bounds, and only these:
+
+- `/acquire`: the registry read for a session this instance does not hold, and the admission's
+  read of the session's series or, with `instances` `"several"`, its claim, a write transaction
+  whose wait comes before anything is written;
+- `/seal`: the registry read for a session this instance does not hold.
+
+Every other wait keeps `operationSeconds`: the receipt step's three transactions (payload,
+series, receipt), so a receipt is never abandoned between its payload and its entry; the take-up
+of a handed-over session, which writes; a label's lookup and record; a delegation's count; the
+seal's own reads after the receipt sink's delivery and its write; and every step after the
+source. A call into a session this instance already holds reads nothing before its source, so it
+meets no bounded wait. `/posture`'s `timings` counts the refusals (`connectionWaitRefusals`).
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "connections": 16,
+  "operationSeconds": 30,
+  "connectionWaitSeconds": 2
+}
+```
+
+Refused by name, `engine configuration: …`: `storage.connectionWaitSeconds` in a file of version
+67 or earlier (`is a version-68 member`), not an integer, or outside 1 to `operationSeconds`. The
+member is read at start; a re-read that changes it is refused as any change of `storage` is.
 
 ## A hand-over record at the stop (ADR-0084; engine version 66)
 
