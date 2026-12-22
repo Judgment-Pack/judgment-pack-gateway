@@ -720,8 +720,11 @@ once: the sum of the scopes' caps grows with each scope added. From engine versi
    flight in all as it is allowed; send it again after Retry-After`, which names no scope. It comes
    before the token is read, so it is counted in `unauthenticatedRefusals` and journaled for no
    scope (ADR-0059), and is charged to no scope; `/act` adds no `refusedAt`, as for
-   `gateway-in-flight`. Each instance holds its own total, under `shared` too. Without the member
-   nothing changes. Below version 68 it is refused by name.
+   `gateway-in-flight`. Taken before the token is read, like the gateway-wide cap, the total counts
+   a request without a valid token while it is answered, so a flood of them can fill it and refuse
+   `/posture` and authenticated callers alike; `/ready` and the public-key routes are outside it.
+   Each instance holds its own total, under `shared` too. Without the member nothing changes. Below
+   version 68 it is refused by name.
 2. **A re-read** (ADR-0064) may change in place, with no restart: `beforeScope`, `total` (given,
    changed or taken away), and, outside `shared`, the `inFlight` of `default` and of each `scopes`
    entry that already gives one. A lowered cap ends no request: new ones are refused until enough

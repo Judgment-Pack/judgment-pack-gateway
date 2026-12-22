@@ -3700,8 +3700,10 @@ configuration may carry a top-level `limits` member. Below that version it is re
   Over it the answer is `429`, `Retry-After: 1`, `{"error":"limit: the gateway has as many requests
   in flight in all as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"total-in-flight"}`,
   before the token is read: counted in `unauthenticatedRefusals`, charged to no scope, journaled
-  for none, and with no `refusedAt` on `/act`, as `gateway-in-flight`. Each instance holds its own,
-  under `shared` too. The `request-limits` posture line adds `; the total cap holds <n> requests in
+  for none, and with no `refusedAt` on `/act`, as `gateway-in-flight`. Taken before the token is
+  read, like the gateway-wide cap, it counts a request without a valid token while it is answered,
+  so a flood of them can fill it and refuse `/posture` and authenticated callers alike; `/ready` and
+  the public-key routes are outside it. Each instance holds its own, under `shared` too. The `request-limits` posture line adds `; the total cap holds <n> requests in
   flight in all, of every scope and of none, on this instance alone` after the gateway-wide cap's
   clause. Below version 68: `engine configuration: limits.total is a version-68 member;
   engineVersion <m> has no limits.total`; out of form: `engine configuration: limits.total is
