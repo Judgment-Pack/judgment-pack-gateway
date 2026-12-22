@@ -270,9 +270,20 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
 - **Every step of `/act` that touched the disk reads the kind.** The session's claim is its series:
   admission inserts it for this instance, or finds it this instance's own (turn 0 held by this
   instance's row of the start lease, holding no receipt this process does not hold), where the
-  filesystem kind makes the directory; any other series of the name is refused in the filesystem
-  kind's sentence. A refused request leaves its empty series, held by this instance, which its next
-  admission here finds its own; no instance removes a series. Seals come through the kind's
+  filesystem kind makes the directory. A series of the request's scope holding no receipt is
+  judged as an acquisition's claim judges it (`claimSeries`, ADR-0084): another live instance's
+  is answered `409` `session_held_elsewhere` naming that instance in `Gateway-Instance` (`503`
+  `session_handing_over` where it hands its sessions over), in the form `/acquire` answers it,
+  before the source runs and before the key is read; one whose holder's row has ended is taken
+  up at admission by that rule (the old holder's row held, the series read again, this instance
+  at the next turn, whose key a second taker meets and is answered `409`), and is this run's own
+  once taken, since nothing in it was minted by another. ADR-0084's "an `/act` never takes a
+  session up" is of a session holding receipts. Any other series of the name -- one holding a
+  receipt this process does not hold, or of another scope -- is refused in the filesystem kind's
+  sentence. Each request refused after its admission leaves one empty series row, held by the
+  instance that admitted it, where the filesystem kind removes the directory: the same request
+  is acted on at that instance, or at any once its row has ended. No instance removes a series;
+  slice 5's removal and retention take these rows. Seals come through the kind's
   registry. Citations, and the receipt a key's answer carries, are read through the store contract
   in the cited session's scope, under the removal records of no scope, each step in the filesystem
   kind's sentence.
@@ -290,7 +301,10 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
 - **Where the `409` is answered.** At the key's first read, before anything is admitted, counted,
   minted or sent; and where a request that read no marker loses the claim to another instance's.
   There admission and the delegation's count have happened, and the session the request was
-  admitted into is given up, holding nothing; nothing is minted or sent. A marker this instance
+  admitted into is given up, holding no receipt; nothing is sent and no receipt is minted. What
+  stays is the session's empty series row and, where the request's session was a label it
+  minted, the label's record naming that session: the same request under the label resolves to
+  it at every instance. A marker this instance
   holds is read back as before.
 - **The claim.** The mark is inserted where the entry holds none and held to the one there from
   attempt 2 on. A refused take rolls the whole claim back, the mark with it, where the filesystem
@@ -298,8 +312,11 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
   request is refused the same on both kinds. The take's conflict and the marker's are told by the
   constraint the server names. A claim whose commit goes unanswered is refused as
   `action-journal-unavailable`, and never answered as not dispatched: where it was recorded, the
-  same request sent again is read back as uncertain at this instance, and answered `409` at
-  another until the bound passes or this instance's row ends, then read back.
+  same request sent again is read back as uncertain at this instance; at another, in a session
+  of its own it is answered `409` `action_held_elsewhere` until the bound passes or this
+  instance's row ends, then read back; in the same session it is answered `409`
+  `session_held_elsewhere` while this instance's row is live, then read back there, the session
+  taken up.
 - **Columns.** An integer or boolean column of the journal that does not read is a refusal, never
   zero or false.
 - **Went back.** The went-back refusal is read again just before the claim: a finding between

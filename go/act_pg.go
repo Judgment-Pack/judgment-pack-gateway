@@ -387,7 +387,12 @@ func (g *gatewayService) actionWentBackRefusal() error {
 
 // refusalActionHeldElsewhere is the answer to a request whose key's dispatch
 // another live instance holds within its bound: nothing of the request was
-// sent, minted or kept, and the instance is not named.
+// sent and no receipt minted, and the instance is not named. Answered where
+// the claim was lost, after admission, the request's session stays held by
+// this instance, holding no receipt (with the label's record, where the
+// request minted one): the same request in that session is acted on here,
+// and at another instance is answered session_held_elsewhere naming this one
+// until this instance's row ends, then taken up there (sessionInStore).
 const refusalActionHeldElsewhere = "this action key is being acted on by another instance of this gateway; nothing was sent under this request, and the same request may be sent again later"
 
 // actionHeldElsewhere is that answer: 409 action_held_elsewhere, with
