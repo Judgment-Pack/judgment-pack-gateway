@@ -138,7 +138,9 @@ func TestAcquisitionTimesASlowSourceIsTheSources(t *testing.T) {
 // it -- a seal's registry append, or a new session's admission reading the
 // store, which still hold it across their own I/O; here the test -- shows
 // the wait under serviceLockWait and in the lock's gauges. (A receipt step
-// no longer holds it across its durable part, ADR-0087.)
+// no longer holds it across its durable part, ADR-0087.) Since that change
+// no receipt step contends for the service's lock long enough to be seen,
+// so the test holds the lock itself to exercise the gauge.
 func TestAcquisitionTimesAWaitForTheServicesLock(t *testing.T) {
 	g, _, _ := followsService(t)
 	const hold = 120 * time.Millisecond
