@@ -1910,8 +1910,9 @@ concurrency cap and a route timeout can hold the three to one another:
 - **Connections against requests in flight.** A request holds at most one pooled connection at a
   time, and the gateway's own work (the lease's renewal, the start's reads) takes one beside
   them. The requests the limits let be in flight at once are
-  `limits.beforeScope` (1024 where `limits` gives none) plus every served scope's `inFlight`; a
-  served scope with no `inFlight`, or no `limits`, bounds nothing. Where that ceiling is above
+  `limits.total` where it is set and lower, else `limits.beforeScope` (1024 where `limits` gives
+  none) plus every served scope's `inFlight`; a served scope with no `inFlight`, or no `limits`,
+  bounds nothing but `total`. From engine version 68, where that ceiling is above
   `storage.connections` (4 by default, at most 64), the start says so in one line, `start: store:
   ...` ([engine-config.md](design/engine-config.md), "A bounded wait for a pooled connection"), and
   refuses nothing: a request that finds no connection free waits for one up to
@@ -1929,7 +1930,10 @@ concurrency cap and a route timeout can hold the three to one another:
   `503` `store_unavailable`, `Retry-After: 1`, before its source runs and before anything of it is
   written; the receipt step's waits keep `operationSeconds`. `timings.acquisitions.connectionWaitRefusals`
   counts them. A platform in front that sends a call again on a `503` then meets a short refusal,
-  not a request held for `operationSeconds`.
+  not a request held for `operationSeconds`. A new session's admission reads or claims its series
+  under the service's lock, so while it waits for a connection other admissions, seals and
+  re-reads wait behind it: with the member, for at most `connectionWaitSeconds` (before, up to
+  `operationSeconds`). A call into a session this instance holds does not take that path.
 - **Deadlines.** A source runs for 30 seconds unless `--source-timeout` sets another; an HTTP
   binding's `timeoutSeconds` N, 1 to 45, gives its source max(30, N+15) seconds (`go/engine.go`),
   the margin for the adapter's start and its token step. Each store transaction is bounded by
@@ -1941,7 +1945,10 @@ concurrency cap and a route timeout can hold the three to one another:
 - **In-flight caps against a platform's concurrency cap.** A platform in front that admits P
   requests at once is not overrun where the served scopes' `inFlight` sum to P or less; with
   `default` alone, that is `default.inFlight` times the scopes it applies to, so each scope added
-  lowers the share. From engine version 68 a re-read changes `inFlight` values in place: add a
+  lowers the share. From engine version 68 `limits.total` caps every request at once, of every
+  scope and of none, whatever the number of scopes: set it to at most P, and to what the pool can
+  serve, and each scope's own cap only shares that out. Each instance holds its own total, under
+  `limits.shared` too, so N instances behind one platform hold N times it. From engine version 68 a re-read changes `inFlight` values in place: add a
   scope with its entry and lower the others in the same re-read (engine-config.md, "In-flight
   values changed at a re-read"). Under `limits.shared` the scopes' values are a stop-all change
   as before; the gateway-wide cap is each instance's own and may change.
@@ -1955,8 +1962,9 @@ file's SHA-256; ADR-0064) applies, each from the engine version named:
 - a staying platform's live descriptors and binding digest repinned, alone in its re-read (55);
 - a retained HTTP binding's `maxOutputBytes`, `timeoutSeconds` and `responseHeaders` (63);
 - the caller identity key file beside the configuration (53, ADR-0064's amendment);
-- `limits.beforeScope` and the `inFlight` of `default` and of each `scopes` entry that gives one,
-  raised or lowered, the last two outside `limits.shared` (68).
+- `limits.beforeScope` and `limits.total`, given, changed or taken away, and the `inFlight` of
+  `default` and of each `scopes` entry that gives one, raised or lowered, the last two outside
+  `limits.shared` (68).
 
 Everything else refuses the whole re-read, nothing changed, and needs every instance stopped and
 started with the new file: the signing key (a rotation while serving is not made on this kind:

@@ -1239,13 +1239,16 @@ func limitsWithout(v value, changing map[string]bool) value {
 
 // limitsInFlightBlind is a limits member with the in-flight values a
 // re-read may change taken out of its comparison (inFlightRereadVersion):
-// beforeScope whole, the gateway-wide cap, whose absence is its 1024, and,
+// beforeScope whole, the gateway-wide cap, whose absence is its 1024, total
+// whole, the total cap, which every request is counted in whether it is set
+// or not, and,
 // where the limits are not shared, the inFlight of default and of each
 // scopes entry, put at 0, so an entry that gains or loses the member still
 // differs: a scope's requests in flight are counted only where it has a
 // cap from the start (limits.go). Under limits.shared a scope's caps are
 // split by the live instances and changed with every instance stopped, as
-// before. Rates, bursts, perCaller and shared are compared as before.
+// before; the gateway-wide and total caps are each instance's own. Rates,
+// bursts, perCaller and shared are compared as before.
 func limitsInFlightBlind(v value, shared bool) value {
 	obj := asObject(v)
 	if obj == nil {
@@ -1270,7 +1273,7 @@ func limitsInFlightBlind(v value, shared bool) value {
 	for _, name := range obj.names {
 		m, _ := obj.get(name)
 		switch {
-		case name == "beforeScope":
+		case name == "beforeScope" || name == "total":
 			continue
 		case shared:
 		case name == "default":
@@ -1826,7 +1829,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 					staying[key] = true
 				}
 			}
-			g.limiter.setInFlight(cfg.limits.beforeScope, cfg.limits.entries(staying))
+			g.limiter.setInFlight(cfg.limits.beforeScope, cfg.limits.total, cfg.limits.entries(staying))
 		}
 	}
 	if g.refusals != nil {
