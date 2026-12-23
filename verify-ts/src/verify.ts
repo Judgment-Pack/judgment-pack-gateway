@@ -38,7 +38,7 @@ import { TooLarge, count, hasDuplicate, integerDigits, maxValues, member, parse 
 import type { NumberValue, ObjectValue, Value } from "./json.ts";
 import { p256KeySound, recordAlg, verifyByAlg } from "./alg.ts";
 import type { Alg, Pin } from "./alg.ts";
-import { handedOver, handoverLineOf, isHandoverKind, judgeHandovers } from "./handover.ts";
+import { handoverLineOf, isHandoverKind, judgeHandovers } from "./handover.ts";
 import type { HandoverLine } from "./handover.ts";
 import { RegistryWalk, rotationKind } from "./rotation.ts";
 import type { ReachedKey, RotationStatus } from "./rotation.ts";
@@ -1687,13 +1687,14 @@ export function verifyStore(
         ];
       }
     }
-    // §3h's: a session handed over whose lines hold, on the receipt at each
-    // record's count - 1.
-    for (const [sessionId, callIndex] of handoverJudgment.observations) {
+    // §3h's: a session handed over, or taken up after it was left open,
+    // whose lines hold, on the receipt at each record's or such take-up
+    // line's count - 1.
+    for (const [sessionId, callIndex, observation] of handoverJudgment.observations) {
       yield [
         ["sessionId", sessionId],
         ["callIndex", callIndex],
-        ["observation", handedOver],
+        ["observation", observation],
       ];
     }
     // §4 step 4's: a sealed session the store does not hold that a
