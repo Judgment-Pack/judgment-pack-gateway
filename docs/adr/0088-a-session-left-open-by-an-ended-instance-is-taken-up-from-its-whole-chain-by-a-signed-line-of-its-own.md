@@ -113,8 +113,8 @@ holder either: the holder table is written by the run-time login, so a name read
 signed without evidence.
 
 **Who signs it.** The taking instance, with the key that signs its seals and its take-up lines of
-ADR-0084. The brief named "the key it signs receipts with". Where receipts are signed by the key in
-force, that is the same key. Under key admission (ADR-0068, SPEC.md §3g) receipts are signed by
+ADR-0084, not with the key that signs its receipts where the two differ. Where receipts are signed
+by the key in force, that is the same key. Under key admission (ADR-0068, SPEC.md §3g) receipts are signed by
 short-lived admitted keys, and registry lines load only under the key in force at their place
 (SPEC.md §3b): a line signed by an admitted key would load nothing. So the line is signed as every
 registry line is, by the key that signs seals. Its own prefix keeps it from being read as a seal, a
