@@ -221,7 +221,11 @@ func TestAPostgresWriteRefusedAfterItsAdmissionActsOnceAtItsSessionsHolderOrAfte
 // leaves its session's series empty: the same request in the same session
 // is answered session_held_elsewhere at another instance while the holder's
 // row is live, and once it ended is read back there, in that session taken
-// up, and never sent again.
+// up, and never sent again. The session then holds what a request finding
+// a marker without its answer mints on either kind: the uncertain action
+// receipt, then the read-back's receipt citing it (ADR-0086, decision 2;
+// docs/design/action-reconciliation.md), both of the instance that took
+// the session up.
 func TestAKilledPostgresInstanceLeavesItsSessionToBeTakenUpAndItsKeyReadBack(t *testing.T) {
 	bed := newPgActBed(t, nil)
 	a, b := bed.instance(t), bed.instance(t)
@@ -233,16 +237,39 @@ func TestAKilledPostgresInstanceLeavesItsSessionToBeTakenUpAndItsKeyReadBack(t *
 	if _, err := actionKeysAct(b.g, c, "crashed", key); !pgActSessionHeld(err, "crashed", held) {
 		t.Fatalf("the other instance, the holder's row live: %v", err)
 	}
+	// the ended instance wrote nothing into the session, nor did the refusal
+	if holder, turns, receipts := pgActSeries(t, bed, "crashed"); holder != held || turns != 0 || receipts != 0 {
+		t.Fatalf("the series before it was taken up: holder %s, %d turns, %d receipts", holder, turns, receipts)
+	}
 	bed.end(t, a)
 	reads := bed.reads()
-	if _, err := actionKeysAct(b.g, c, "crashed", key); pgActHeld(err) || pgActSessionHeld(err, "crashed", held) {
+	out, err := actionKeysAct(b.g, c, "crashed", key)
+	if err != nil {
 		t.Fatalf("the other instance, the holder's row ended: %v", err)
 	}
 	if bed.reads() == reads {
 		t.Fatal("the key was not read back")
 	}
 	wantSent(t, bed.root, key, 1)
-	if holder, turns, receipts := pgActSeries(t, bed, "crashed"); holder != b.kind.fence || turns != 1 || receipts != 1 {
+	action, _ := out["action"].(map[string]any)
+	actionReceipt, _ := action["receipt"].(map[string]any)
+	actionResult, _ := action["result"].(map[string]any)
+	claims, _ := actionReceipt["action"].(map[string]any)
+	delivery, _ := claims["delivery"].(map[string]any)
+	if actionReceipt["sessionId"] != "crashed" || fmt.Sprint(actionReceipt["callIndex"]) != "0" || actionResult["outcome"] != "uncertain" ||
+		delivery["outcome"] != "uncertain" || delivery["key"] != key {
+		t.Fatalf("the action receipt is not the uncertain one at index 0: %v", action)
+	}
+	read, _ := out["reconciliation"].(map[string]any)
+	readBack, _ := read["receipt"].(map[string]any)
+	acquisition, _ := readBack["acquisition"].(map[string]any)
+	member, _ := acquisition["reconciliation"].(map[string]any)
+	cited, _ := member["action"].(map[string]any)
+	if readBack["sessionId"] != "crashed" || fmt.Sprint(readBack["callIndex"]) != "1" ||
+		member["key"] != key || cited["signature"] == nil || cited["signature"] != actionReceipt["signature"] {
+		t.Fatalf("the read-back's receipt is not at index 1 citing the action: %v", readBack)
+	}
+	if holder, turns, receipts := pgActSeries(t, bed, "crashed"); holder != b.kind.fence || turns != 1 || receipts != 2 {
 		t.Fatalf("the series: holder %s, %d turns, %d receipts", holder, turns, receipts)
 	}
 }
