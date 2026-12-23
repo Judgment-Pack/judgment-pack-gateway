@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-23
 deciders: maintainer
 ---
@@ -243,7 +243,7 @@ the findings under `--ordinary-seals-only`.
 - Good, because the ended instance is kept out by two fences, the second independent of its row.
 - Bad, because every chained receipt write at version 69 reads one row more and holds the writer's
   own row earlier in its transaction.
-- Bad, because a long chain is verified under the gateway's lock, as a record's take-up is.
+- Bad, because a long chain is verified under the gateway's lock, as a record's take-up is (#792).
 - Revisit when receipts are fenced by something other than the series' turn, when the sink's
   acknowledgment becomes a condition elsewhere, or when the open points are decided.
 
