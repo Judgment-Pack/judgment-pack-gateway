@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -858,16 +859,18 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 	}
 	// Under delivery "3" the action receipt is held for the sink in the hold
-	// that stamps it, at its index, and delivered once the lock is released
-	// (ADR-0059 section 9).
+	// that publishes it, at its index, and delivered once the lock is
+	// released (ADR-0059 section 9).
 	var forwarding *forwardQueue
 	var actionIndex int64
 	out, err := func() (map[string]any, error) {
+		// The acquisition's shape (ADR-0087): the session's receipt lock is
+		// held throughout, then g.mu to read the chain head and build, let go
+		// across the durable part and taken again to publish. Lock order: the
+		// session's lock, then g.mu; the ring's mutex and the store's pool
+		// only inside the durable part, never waiting for g.mu.
 		unlock := g.receiptLocks.lock(sessionID)
 		defer unlock()
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		state := g.sessions[sessionID]
 
 		adapterEnvelope, err := parseEnvelope(result)
 		if err != nil {
@@ -878,10 +881,23 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		if err := json.Unmarshal(canon(result), &resultOut); err != nil {
 			return nil, fmt.Errorf("source %s: the result cannot be returned: %v", source, err)
 		}
+		// retained before the chain head is read, under the session's lock
+		// alone: content-addressed, and held by the write (ADR-0072 §2)
 		resultDigest, err := actionStore.retain(canon(result))
 		if err != nil {
 			return nil, err
 		}
+
+		g.mu.Lock()
+		locked := true
+		defer func() {
+			if locked {
+				g.mu.Unlock()
+			}
+		}()
+		// the reservation keeps the session's entry, and refuses its seal,
+		// until the call ends (admitActionTarget, release)
+		state := g.sessions[sessionID]
 
 		servedAt := nowStamp()
 		argsSalt, err := newSalt()
@@ -952,10 +968,23 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 			}
 			return nil
 		}
+		// the durable part under the session's lock alone, as the
+		// acquisition's
+		locked = false
+		g.mu.Unlock()
+		if g.beforeActStamp != nil {
+			g.beforeActStamp()
+		}
 		// written as every receipt is (writeReceipt): a failure marks the
 		// session for no hand-over record, and one that does not follow the
-		// store stops the session at this instance
-		stored, signature, _, err := g.writeReceipt(actionStore, sessionID, state, core, nil, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited}, nil)
+		// store stops the session at this instance, under the lock taken
+		// again
+		stored, signature, _, err := g.writeReceipt(actionStore, sessionID, state, core, nil, receiptHolds{payload: resultDigest, retain: retainAgain, cites: cited}, func() {
+			if !locked {
+				g.mu.Lock()
+				locked = true
+			}
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -969,6 +998,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 		}
 		state.index++
 		state.prev = signature
+		g.mu.Unlock()
+		locked = false
 
 		var receiptOut any
 		if err := json.Unmarshal(canon(stored), &receiptOut); err != nil {
@@ -1085,8 +1116,10 @@ func (g *gatewayService) sessionMintedHere(sessionID, scope string) error {
 	if state, seen := g.sessions[sessionID]; seen && state.scope != scope {
 		return actRefusal{"session", fmt.Sprintf(refusalActionInScope, sessionID)}
 	}
+	// a session whose directory this process's own receipt step made, its
+	// receipt not yet published, is as one it created (madeMidStamp)
 	state, known := g.sessions[sessionID]
-	if known && state.created {
+	if known && (state.created || state.madeMidStamp()) {
 		return nil
 	}
 	// on the PostgreSQL kind the session's series, of any scope
@@ -1168,6 +1201,12 @@ func (g *gatewayService) admitActionTarget(sessionID, scope string, target *scop
 		err := os.Mkdir(filepath.Join(g.storeRoot, "receipts", sessionID), 0o755)
 		switch {
 		case err == nil:
+			state.created = true
+		case errors.Is(err, fs.ErrExist) && state.madeMidStamp():
+			// made by this process's receipt step in its durable part, its
+			// receipt not yet published: this process's own, as the
+			// session is once that step publishes it, and as it would be
+			// had this admission made it first and the stamp found it
 			state.created = true
 		case errors.Is(err, fs.ErrExist):
 			if state.index == 0 && state.inFlight == 0 {
@@ -1387,11 +1426,9 @@ func (g *gatewayService) resolveCitationWith(c citation, keys []reachedKey, remo
 // (SPEC.md §3b): its own last, each key it rotated from before it.
 func (g *gatewayService) reachedKeys() ([]reachedKey, error) {
 	if g.kind != nil {
-		w, err := g.kindRegistryWalk()
-		if err != nil {
-			return nil, err
-		}
-		return w.keys, nil
+		var keys []reachedKey
+		err := g.kindRegistryRead(func(w *registryWalk) { keys = slices.Clone(w.keys) })
+		return keys, err
 	}
 	data, err := readRegistryOf(g.regPath, true)
 	if err != nil {

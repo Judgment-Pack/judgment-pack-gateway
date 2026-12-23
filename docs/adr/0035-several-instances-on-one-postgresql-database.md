@@ -364,3 +364,26 @@ Each with this record's recommendation first. Question 1 is answered (D, then th
   version per trigger), D18 (a claim per occurrence), D19 (what each host keeps, refused on
   another) and D20 (a stated bound for decisions on wall clocks). No decision of C, or of D, reads
   another instance's wall clock, so D20's bound has no counterpart here.
+
+## Amended 2026-12-22: the registry's seals read past the last read for an acquisition (#771)
+
+The seal's walk kept (Decision outcome, "The already-sealed check in the append's transaction")
+covered the seal's own question alone. An acquisition into a session this process does not hold
+still read and walked the whole registry to ask whether it is sealed (decision (b) 2), once for each
+new session, on a pooled connection, and the registry is never trimmed, so a session's opening cost
+grew with every seal ever made. The start read it whole for its check of the walk and again for
+the seals it compares the store's sessions with.
+
+Each instance now keeps its own reading of the registry for those questions too, apart from the
+seal's (its own lock, never the service's): read and walked whole at the first question, then from
+the line that ended where the last read stopped, continued from the walk kept. It answers what the
+walk of the whole answers, for the reasons the seal's walk does, and two more. A walk is from the
+registry's first key, which the first key-continuation statement decides: where the lines walked
+hold none and those appended name another first key, the registry is read whole again. A continued
+walk that refuses is never taken in, so it refuses every question while the registry holds what it
+refused. Every question reads past the cursor at a snapshot taken after it was asked, or shares
+the read of a question asked with it that began after it was asked: a seal another instance
+appended a moment ago is seen. A keyed table of sealed sessions was set aside for the reasons given
+for the seal's check. A record before the last line read that the database's owner changes in place,
+its length kept, is read only at the next start, as for the seal's walk. The filesystem kind is
+unchanged (`docs/postgresql-store.md`, "Whether the registry seals it").

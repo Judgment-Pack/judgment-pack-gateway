@@ -183,6 +183,7 @@ func (f *rereadFixture) rig(t *testing.T, version, text string) *rereadRig {
 		if g.limiter, err = newRequestLimiter((&fakeLimitClock{}).clock(), cfg.limits.beforeScope, cfg.limits.entries(limitScopeKeys(g.sources))); err != nil {
 			t.Fatal(err)
 		}
+		g.limiter.totalMost.Store(int64(cfg.limits.total))
 	}
 	h := &rereadRig{t: t, path: path, users: users, g: g, issuer: issuer, said: &syncBuffer{}}
 	if r := newPlatformReread(cfg); r != nil {

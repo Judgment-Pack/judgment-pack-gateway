@@ -54,6 +54,14 @@ type sessionState struct {
 	// from there. Made atomic by Mkdir:
 	// two makers cannot both succeed.
 	created bool
+	// seriesMade is set by a receipt step whose stamp made the session's
+	// directory, from the moment it was made until the step takes the
+	// service's lock again to publish the receipt (writeReceipt), and
+	// cleared there, the write failed or not: in that window the step holds
+	// the session's lock and not the service's, created is not yet set, and
+	// the directory is this process's own (madeMidStamp). Atomic, since the
+	// step writes it without the service's lock.
+	seriesMade atomic.Bool
 	// scope is the scope identifier of the source that first admitted an
 	// acquisition into the session ("" for none). On every kind a session's
 	// receipts are of that one scope (ADR-0036): an acquisition of another,
@@ -97,6 +105,18 @@ type sessionState struct {
 	wentBack bool
 }
 
+// madeMidStamp is, under the gateway's lock, whether the session's
+// directory, there in the store although created is not set, was made by
+// this process's own receipt step still in its durable part: a call is in
+// flight, no receipt is published, and that step's stamp made the directory
+// (seriesMade). The session is then this process's own, as it is once the
+// step publishes its receipt and sets created; a directory this process
+// did not make -- one there before this start, or one another process put
+// there -- never sets seriesMade.
+func (state *sessionState) madeMidStamp() bool {
+	return state.inFlight > 0 && state.index == 0 && state.seriesMade.Load()
+}
+
 // wentBackRefusal is the refusal of a mint into, or a seal of, a session
 // this instance stopped at a receipt's write that did not follow the store
 // (sessionState.wentBack), under the gateway's lock; nil for any other.
@@ -127,6 +147,19 @@ func wentBackRefusal(sessionID string, state *sessionState) error {
 // not run and which the MCP front answers by sending the call again in a
 // new session.
 func (g *gatewayService) writeReceipt(st *store, sessionID string, state *sessionState, core *vObject, before func() error, holds receiptHolds, relock func()) (*vObject, string, bool, error) {
+	// the stamp that makes the session's directory says so at once, so an
+	// action admitted into the session before the receipt is published
+	// finds the directory this process's own (madeMidStamp); cleared as
+	// this returns, under the lock taken again (or on a panic): from there
+	// created says it, set by the caller where the stamp made the
+	// directory and the receipt was written
+	defer state.seriesMade.Store(false)
+	holds.seriesMade = func() {
+		state.seriesMade.Store(true)
+		if g.afterSeriesMade != nil {
+			g.afterSeriesMade()
+		}
+	}
 	stored, signature, made, err := st.stampOwningAfter(core, before, holds)
 	if relock != nil {
 		relock()
@@ -384,6 +417,8 @@ type gatewayService struct {
 	actionLocks actionKeyLocks
 	// A separate namespace for chain writers. Take before mu and only
 	// after admission. Neither admission nor sealing waits on this lock.
+	// A receipt step holds it throughout, and mu only to read the chain
+	// head and to publish the next (ADR-0087).
 	receiptLocks actionKeyLocks
 	httpWorkers  httpWorkerPool
 	// actionStep, when set, is told each named point of a keyed request (a test's
@@ -486,6 +521,13 @@ type gatewayService struct {
 	// have put the session on disk, which the stamp's own exclusive Mkdir
 	// must find rather than claim.
 	beforeStamp func()
+	// beforeActStamp, when a test sets it, runs where /act's receipt step
+	// has let go of the service's lock for its durable part (ADR-0087).
+	beforeActStamp func()
+	// afterSeriesMade, when a test sets it, runs where a receipt step's
+	// stamp has made the session's directory and not yet written the
+	// receipt, under the session's lock and not the service's (ADR-0087).
+	afterSeriesMade func()
 	// identity is who may call (serveOptions.identity); nil when no
 	// issuer is configured, and every receipt then carries caller null.
 	identity *identityConfig
@@ -504,6 +546,13 @@ type gatewayService struct {
 	// routes, after its answer (refusalLogVersion, ADR-0074); nil writes
 	// none, as before the version
 	refusalLog *refusalLogger
+	// acquisitionLog writes the line of each acquisition /acquire answers
+	// after its admission (acquisitionLogVersion; acquisition_log.go); nil,
+	// as without the member, writes none
+	acquisitionLog *refusalLogger
+	// admissionTimings answers the reads before the source in /posture's
+	// timings, from acquisitionLogVersion (#774)
+	admissionTimings bool
 	// frontReach is mcp.signer's reach, for /posture's front-reach line,
 	// and frontListener mcp.signer.listen as it is bound, which serveOn
 	// serves beside the main listener (frontUnitVersion, ADR-0075); both
@@ -546,6 +595,9 @@ type gatewayService struct {
 	// nonceNamed is what nonce labels' first uses have read of the registry
 	// and the removal records (session_labels_index.go).
 	nonceNamed nonceNamed
+	// registryReading is the engine's own reading of the registry the
+	// PostgreSQL kind keeps, as far as it was read (registry_reading.go).
+	registryReading registryReading
 	// mintID, when a test sets it, mints a label's session id in place of
 	// mintSessionID, so a test can hand it an id that is taken
 	mintID func() (string, error)
@@ -584,6 +636,9 @@ type gatewayService struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
+	// timings are the acquisitions' durations and the gauges of mu as they
+	// take it, since the start (acquisition_times.go, #769)
+	timings acquisitionTimings
 	// gate is the signer's admission gate (docs/design/mcp-server.md,
 	// "Rotation"): the one place every acquisition and every action is
 	// admitted, so once it is closed nothing more is admitted, however
@@ -612,6 +667,11 @@ type gatewayService struct {
 	// lease's renewal interval in whole seconds (runOnKind); 0 answers the
 	// interval of pgStartLeaseRenewal
 	handOverRetryAfter int
+	// admissionWait is storage.connectionWaitSeconds (engine version 68,
+	// gateway #772): the longest a request's store step before its source
+	// and before any write of its own waits for a pooled connection
+	// (admission_wait.go); zero waits until the operation's deadline
+	admissionWait time.Duration
 	// reports is where the gate's transitions are said, on the signer's
 	// stderr unless a test gives it another writer (reportsOut)
 	reports    *diagnosticStream
@@ -1006,25 +1066,74 @@ func (g *gatewayService) engineSeals() (map[string]seal, error) {
 	if g.kind == nil {
 		return loadEngineSeals(g.regPath, g.ownHeld())
 	}
-	w, err := g.kindRegistryWalk()
-	if err != nil {
-		return nil, err
-	}
-	return w.seals, nil
+	var seals map[string]seal
+	err := g.kindRegistryRead(func(w *registryWalk) { seals = maps.Clone(w.seals) })
+	return seals, err
 }
 
-// kindRegistryWalk is engineWalk over the registry the kind keeps, which
-// the engine made at its start: one that is not there is a refusal, never
-// an empty registry.
-func (g *gatewayService) kindRegistryWalk() (*registryWalk, error) {
-	data, err := g.registry.log.readLog(0)
-	if faultOf(err) == faultAbsent {
-		return nil, fmt.Errorf("the registry the engine made at its start is not there: %s", g.registry.path)
+// registrySeals is whether the engine's own reading of its registry seals
+// sessionID, as engineSeals reads it.
+func (g *gatewayService) registrySeals(sessionID string) (bool, error) {
+	return g.registrySealsIn(g.registry.log, sessionID)
+}
+
+// registrySealsIn is registrySeals reading the kind's registry through log:
+// the registry's own, or a view of it waitingAtMost (admission_wait.go).
+func (g *gatewayService) registrySealsIn(log appendLog, sessionID string) (bool, error) {
+	if g.kind == nil {
+		seals, err := loadEngineSeals(g.regPath, g.ownHeld())
+		_, sealed := seals[sessionID]
+		return sealed, err
 	}
+	var sealed bool
+	err := g.kindRegistryReadIn(log, func(w *registryWalk) { _, sealed = w.seals[sessionID] })
+	return sealed, err
+}
+
+// kindRegistryRead answers with engineWalk over the registry the kind
+// keeps, which the engine made at its start: one that is not there is a
+// refusal, never an empty registry. On the PostgreSQL kind the walk is the
+// reading kept from one question to the next (registryReading), read past
+// where the last question's read stopped; answer is then given it under the
+// reading's lock, and keeps nothing of it past its return. Through a view
+// waitingAtMost storage.connectionWaitSeconds (admissionLog), the question
+// is bounded: its wait for the reading's lock and its read's waits for a
+// connection end at one deadline, that many seconds from its asking.
+func (g *gatewayService) kindRegistryRead(answer func(*registryWalk)) error {
+	return g.kindRegistryReadIn(g.registry.log, answer)
+}
+
+// kindRegistryReadIn is kindRegistryRead through log.
+func (g *gatewayService) kindRegistryReadIn(log appendLog, answer func(*registryWalk)) error {
+	read := func(from int64) ([]byte, error) {
+		data, err := log.readLog(from)
+		if faultOf(err) == faultAbsent {
+			return nil, fmt.Errorf("the registry the engine made at its start is not there: %s", g.registry.path)
+		}
+		return data, err
+	}
+	if _, onKind := g.kind.(*pgKind); onKind {
+		var bound readingBound
+		if l, bounded := log.(pgLog); bounded && l.k.connectionWait > 0 {
+			// one deadline for the question: its wait for the reading and
+			// its read's waits for a connection (registryReading.ask)
+			bound.by = time.Now().Add(l.k.connectionWait)
+			bound.refused = func() { l.k.pool.times.waitRefusals.Add(1) }
+			l.k = l.k.waitingUntil(bound.by)
+			log = l
+		}
+		return g.registryReading.ask(read, g.ownHeld(), bound, answer)
+	}
+	data, err := read(0)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return engineWalk(data, g.ownHeld())
+	w, err := engineWalk(data, g.ownHeld())
+	if err != nil {
+		return err
+	}
+	answer(w)
+	return nil
 }
 
 // dropProvenanceKeys drops the reached keys kept, so the next use walks the
@@ -1706,8 +1815,11 @@ func (g *gatewayService) acquire(sessionID, source string, arguments value, who 
 // named is the session id the request's Gateway-Session header names, ""
 // for none (session_headers.go). sources is the set the request was admitted
 // under (admittedSources).
-func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
-	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved, serving)
+//
+// times is the acquisition's recorder where its line keeps it
+// (noteAcquisition), nil for one of its own.
+func (g *gatewayService) acquireScoped(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet, times *acquisitionTimes) (map[string]any, error) {
+	return g.acquireNamed(sources, sessionID, named, source, trail, scope, arguments, who, given, nil, snapshot, resolved, serving, times)
 }
 
 // acquireForTrail is an acquisition whose request named a trail, or ""
@@ -1742,13 +1854,20 @@ func (g *gatewayService) acquireWithScope(sessionID, source, trail string, scope
 	if set != nil {
 		sources = set.sources
 	}
-	return g.acquireNamed(sources, sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved, set)
+	return g.acquireNamed(sources, sessionID, "", source, trail, scope, arguments, who, nil, reconciliation, nil, resolved, set, nil)
 }
 
 // acquireNamed is acquireWithScope for a request whose Gateway-Session header
 // names named ("" for none), over the sources given: /acquire's are those of
-// the set its request was admitted under (admittedSources).
-func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet) (map[string]any, error) {
+// the set its request was admitted under (admittedSources). times is its
+// recorder, nil for a new one.
+func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, named, source, trail string, scope requestedScope, arguments value, who *caller, given map[string][]string, reconciliation *actionReconciliationRequest, snapshot *namedSnapshot, resolved func(tool string, versions map[string]string), serving *servedSet, times *acquisitionTimes) (map[string]any, error) {
+	// the acquisition's durations, added to the service's once it ends,
+	// after its reservation is released (#769)
+	if times == nil {
+		times = newAcquisitionTimes()
+	}
+	defer g.timings.observe(times)
 	if err := requireSession(sessionID); err != nil {
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
@@ -1938,7 +2057,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	label, labelMinted := "", false
 	if g.labels != nil && reconciliation == nil {
 		label = sessionID
-		if sessionID, labelMinted, err = g.labelledSession(label, spec.scope); err != nil {
+		if sessionID, labelMinted, err = g.labelledSessionTimed(label, spec.scope, times); err != nil {
 			return nil, err
 		}
 	}
@@ -1973,7 +2092,14 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// on this instance or another -- is answered as that read answers a
 	// value taken, whatever took it (nonceRaced).
 	nonceFirst := labelMinted && nonceEntry(label, sessionID)
-	if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+	// Its store steps here, before the source and before any write of the
+	// call's own, wait at most storage.connectionWaitSeconds for a pooled
+	// connection (admission_wait.go).
+	refusal, waited := g.sealedElsewhereWaiting(sessionID, times, true)
+	if waited != nil {
+		return nil, ofSession(waited)
+	}
+	if refusal != "" {
 		if nonceFirst && nonceRaced(refusal, sessionID) {
 			return nil, nonceRefusal(label)
 		}
@@ -1982,7 +2108,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if g.beforeReadAdmit != nil {
 		g.beforeReadAdmit()
 	}
-	admitted := g.admitTarget(sessionID, spec.scope, spec.target)
+	admitted := g.admitTargetWaiting(sessionID, spec.scope, spec.target, times, true)
 	if g.afterReadAdmit != nil {
 		g.afterReadAdmit(admitted)
 	}
@@ -1995,6 +2121,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// held is the session the reservation is of, released on every way out
 	held := sessionID
 	defer func() { g.release(held) }()
+	times.admitted = true
 
 	// What the session holds for the receipt sink goes first (ADR-0049): a
 	// receipt minted and not acknowledged is delivered again before the
@@ -2073,10 +2200,10 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		if recorded != sessionID {
 			g.release(held)
 			held, sessionID = "", recorded
-			if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+			if refusal := g.sealedElsewhere(sessionID, times); refusal != "" {
 				return nil, ofSession(badRequest{errors.New(refusal)})
 			}
-			if refused := g.admitTarget(sessionID, spec.scope, spec.target); refused != nil {
+			if refused := g.admitTarget(sessionID, spec.scope, spec.target, times); refused != nil {
 				return nil, ofSession(refused)
 			}
 			held = sessionID
@@ -2114,7 +2241,9 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if len(runSpec.httpResponseHeaders) > 0 {
 		runSpec.responseMetadata = &metadata
 	}
-	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin)
+	sourceStart := time.Now()
+	result, adapterDigest, observedAt, err := g.runAcquisitionSource(source, runSpec, stdin, times)
+	times.source, times.sourceRan = time.Since(sourceStart), true
 	if err != nil && (len(metadata) > 0 || runSpec.structuredHTTP) {
 		return nil, &httpMetadataError{error: err, headers: metadata, structured: runSpec.structuredHTTP}
 	}
@@ -2176,6 +2305,8 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	// receipt is written (stampOwningAfter): a receipt the signer does not
 	// sign leaves nothing in the store (ADR-0050).
 	resultDigest := "sha256:" + digestOfBytes(payload)
+	// the receipt step's signature and transactions are timed (#769)
+	st = st.timedBy(times)
 	retainPayload := func() error {
 		if spec.notRetained {
 			return nil
@@ -2190,14 +2321,17 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil
 	}
 
+	chainAsked := time.Now()
 	unlockChain := g.receiptLocks.lock(sessionID)
+	times.sessionLockWait, times.sessionLocked = time.Since(chainAsked), true
 	chainHeld := true
 	defer func() {
 		if chainHeld {
 			unlockChain()
 		}
 	}()
-	g.mu.Lock()
+	g.lockFor(times)
+	times.receiptBegan = time.Now()
 	// unlocked by the return, or before encoding the response,
 	// after the chain and forwarding queue are updated
 	locked := true
@@ -2262,15 +2396,37 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		scope: spec.scope, scopeSalt: scopeSalt, notRetained: spec.notRetained, callRef: callRef,
 	})
 
-	// The reservation keeps state live and prevents a seal. Both read
-	// and action writers serialize on the session until the new index
-	// and previous signature are visible. Only local filesystem stamps
-	// with a seed signer and no sink can release mu during durable I/O.
-	_, local := st.signing.key().signer.(seedSigner)
-	if local && g.kind == nil && g.forwarder == nil && st.receiptKeys == nil {
-		locked = false
-		g.mu.Unlock()
-	}
+	// The receipt step's two holds of the service's lock (ADR-0087). Lock
+	// order: the session's receipt lock, then g.mu; the receipt-key ring's
+	// own mutex and the store's pool are taken only inside the durable
+	// part, under the session's lock alone, and never wait for g.mu (a
+	// renewal's key service, store and sink take none of them).
+	//
+	// The first hold, ending here, read the chain head (state.index,
+	// state.prev) and drew servedAt, the salts and the scope salt in the
+	// order above; the core is built. The durable part -- signing,
+	// retaining the payload, making the series, writing the receipt --
+	// runs under the session's lock alone, on every kind, signer and sink,
+	// short-lived receipt keys among them: the ring chooses and renews
+	// under its own mutex (receiptKeyRing.keyFor). What a stamp between
+	// the holds relies on, and what holds it:
+	//   - the index and previous signature: written only by a receipt step
+	//     of the session, under its session lock, which is held throughout;
+	//   - the session's entry and its in-flight count: the call's
+	//     reservation, taken at admission and released after the step,
+	//     under which a seal is refused, a hand-over skips the session, a
+	//     release keeps it, an action's admission leaves it, and a stop's
+	//     drain waits (admitTarget, release, sealFor, handoverEligible,
+	//     closeForStop);
+	//   - the sink's queue, created, stampFailed and wentBack: written in
+	//     the second hold (writeReceipt's relock below), in index order by
+	//     the session's lock, and nothing is queued for a receipt not
+	//     written;
+	//   - the configuration the build read and the store view st: read in
+	//     the first hold, and a removed scope's view is torn down only after
+	//     the requests admitted under it end (ADR-0064 §6).
+	locked = false
+	g.mu.Unlock()
 	if g.beforeStamp != nil {
 		g.beforeStamp()
 	}
@@ -2282,15 +2438,16 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	}
 	stored, signature, made, err := g.writeReceipt(st, sessionID, state, core, retainPayload, holds, func() {
 		if !locked {
-			g.mu.Lock()
+			g.lockFor(times)
 			locked = true
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Held for the sink in the hold that stamped it, so the session's
-	// receipts are held, and delivered, in the order of their indexes.
+	// Held for the sink in the hold that publishes it, under the session's
+	// lock taken before the chain head was read, so the session's receipts
+	// are held, and delivered, in the order of their indexes.
 	var forwarding *forwardQueue
 	minted := state.index
 	if g.forwarder != nil {
@@ -2315,6 +2472,7 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	locked = false
 	unlockChain()
 	chainHeld = false
+	times.receiptStep = time.Since(times.receiptBegan)
 
 	// The receipt in the response is the stored receipt, whole: the same
 	// members written under receipts/<session>/<index>.json, so the caller
@@ -2944,21 +3102,45 @@ func executableDigest(path string) (string, error) {
 // session another process left receipts in is refused there too, so a
 // read, like an action (sessionOpen), never continues the chain of a
 // session from before this start.
-func (g *gatewayService) sealedElsewhere(sessionID string) string {
-	g.mu.Lock()
+//
+// times, where not nil, is told the wait for the gateway's lock (#769).
+func (g *gatewayService) sealedElsewhere(sessionID string, times *acquisitionTimes) string {
+	refusal, err := g.sealedElsewhereWaiting(sessionID, times, false)
+	if err != nil && refusal == "" {
+		// a read that failed is a refusal, never the absence of a seal,
+		// whatever the failure: this caller asks with no bounded wait, so
+		// none is expected here, and one that arrived is not dropped
+		return registryRefusal(err)
+	}
+	return refusal
+}
+
+// sealedElsewhereWaiting is sealedElsewhere; where bounded, for a request
+// that has run and written nothing yet, its registry read waits at most
+// storage.connectionWaitSeconds for a pooled connection, and a wait that
+// passes it is the error, a storeUnavailable (admission_wait.go).
+func (g *gatewayService) sealedElsewhereWaiting(sessionID string, times *acquisitionTimes, bounded bool) (string, error) {
+	g.lockFor(times)
 	_, held := g.sessions[sessionID]
 	g.mu.Unlock()
 	if held {
-		return ""
+		return "", nil
 	}
-	seals, err := g.engineSeals()
+	log := g.registry.log
+	if bounded {
+		log = g.admissionLog()
+	}
+	sealed, err := g.registrySealsIn(timedLog(log, times), sessionID)
+	if waited := connectionWaitRefusal(err); waited != nil {
+		return "", waited
+	}
 	if err != nil {
-		return registryRefusal(err)
+		return registryRefusal(err), nil
 	}
-	if _, sealed := seals[sessionID]; sealed {
-		return "session is sealed in the registry: " + sessionID
+	if sealed {
+		return "session is sealed in the registry: " + sessionID, nil
 	}
-	return ""
+	return "", nil
 }
 
 // admit reserves an acquisition of a source fixed to scope ("" for none)
@@ -2966,11 +3148,20 @@ func (g *gatewayService) sealedElsewhere(sessionID string) string {
 // constructed or started; and, on a kind that keeps each scope's rows
 // apart, one whose receipts are of another scope.
 func (g *gatewayService) admit(sessionID, scope string) error {
-	return g.admitTarget(sessionID, scope, nil)
+	return g.admitTarget(sessionID, scope, nil, nil)
 }
 
-func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarget) error {
-	g.mu.Lock()
+// admitTarget is admit for a session of target; times, where not nil, is
+// told the wait for the gateway's lock (#769).
+func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarget, times *acquisitionTimes) error {
+	return g.admitTargetWaiting(sessionID, scope, target, times, false)
+}
+
+// admitTargetWaiting is admitTarget; where bounded, for a request that has
+// run and written nothing yet, its store step waits at most
+// storage.connectionWaitSeconds for a pooled connection (admission_wait.go).
+func (g *gatewayService) admitTargetWaiting(sessionID, scope string, target *scopeTarget, times *acquisitionTimes, bounded bool) error {
+	g.lockFor(times)
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
 	// nothing, whatever the request carries; nor does a draining one admit
@@ -2991,7 +3182,7 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 		// Where instances serve the database beside one another, this
 		// instance records itself as the session's holder here, before the
 		// source runs, and one another live instance holds is refused 409.
-		if refused := g.leftInStore(sessionID, scope, true); refused != nil {
+		if refused := g.leftInStoreWaiting(sessionID, scope, true, bounded, times); refused != nil {
 			return refused
 		}
 		if taken, held := g.sessions[sessionID]; held {
@@ -3089,7 +3280,13 @@ func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string
 	// is said to be that, rather than "no such
 	// session" for either (open_sessions.go). The registry is read before
 	// the store, so a sealed session is never said to be left open.
-	if refusal := g.sealedElsewhere(sessionID); refusal != "" {
+	// the seal's first store step, before anything of it is written,
+	// waits at most storage.connectionWaitSeconds (admission_wait.go)
+	refusal, waited := g.sealedElsewhereWaiting(sessionID, nil, true)
+	if waited != nil {
+		return nil, waited
+	}
+	if refusal != "" {
 		return nil, badRequest{errors.New(refusal)}
 	}
 	// What the session holds for the receipt sink is delivered before the
@@ -3291,7 +3488,9 @@ func (g *gatewayService) handler() http.Handler {
 	// (platform_reread.go); below it, as before
 	// from refusalLogVersion the line of a refused request is written
 	// after its answer, outside everything that may answer it (ADR-0074)
-	return g.readyHandler(refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes()))))
+	// with acquisitionLog an acquisition's line is written outside that
+	// too, once its answer is (acquisition_log.go)
+	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes())))))
 }
 
 // readyRoute is GET /ready (drainVersion, ADR-0084, decision 6): the
@@ -3764,7 +3963,7 @@ func (g *gatewayService) routes() http.Handler {
 				return
 			}
 		}
-		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }, serving)
+		out, err := g.acquireScoped(sources, session, named, source, trail, scope, arguments, who, passthroughGiven(r.Header, passthroughNamesOf(sources)), snapshot, func(tool string, versions map[string]string) { noteResolved(w, tool, versions) }, serving, noteAcquisition(w))
 		if err != nil {
 			noteRefusal(w, acquireRefusalCode(err))
 			fail(w, err)
@@ -4239,7 +4438,9 @@ func (g *gatewayService) routes() http.Handler {
 
 	// /posture is gateway posture's report for this gateway as it runs
 	// (posture.go), in canonical JSON so a desk can compare two answers
-	// byte for byte, its reasons naming no path, no account and no address;
+	// byte for byte (but for the timings member a caller of every source
+	// is shown, which moves with traffic), its reasons naming no path, no
+	// account and no address;
 	// it is read as /verify is, with a token where an issuer is configured.
 	// The seed and the sources are judged at each request; the descendants'
 	// probe is kept for the process once it reaches a verdict. The listener
@@ -4295,6 +4496,18 @@ func (g *gatewayService) routes() http.Handler {
 		// from descriptorRepinVersion, the repinned sources' snapshots
 		// in force and retiring (descriptor_repin.go)
 		in.configuration = append(in.configuration, g.repinPostureLines(in.reach == nil)...)
+		// from sinkRetentionAcksVersion, whether the sink's seals are answered
+		// with a line it signs (sink_retention_ack.go)
+		if g.forwarder != nil {
+			in.configuration = append(in.configuration, retentionAckPostureLines(g.forwarder.retentionAcks)...)
+		}
+		// The durations and gauges (#769) are of every scope's
+		// acquisitions together, so only a caller that reaches every
+		// source reads them: a caller's report does not change with what
+		// another scope does (ADR-0041).
+		if in.reach == nil {
+			in.timings = g.timingsPosture()
+		}
 		report := hostPosture(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(report.canonical())

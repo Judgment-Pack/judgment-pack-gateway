@@ -300,7 +300,7 @@ func (s *scopeLimiter) inFlightCap() int64 {
 	if s.shared != nil {
 		return s.shared.most.Load()
 	}
-	return s.most
+	return s.most.Load()
 }
 
 // callerCap and callerBucket are a caller's cap and bucket within the

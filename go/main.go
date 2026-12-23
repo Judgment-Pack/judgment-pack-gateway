@@ -39,6 +39,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -512,6 +513,10 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	if opts.refusalLog {
 		service.refusalLog = newRefusalLogger(roleSigner, reportsWriter{service})
 	}
+	if opts.acquisitionLog {
+		service.acquisitionLog = newAcquisitionLogger(reportsWriter{service})
+	}
+	service.admissionTimings = opts.admissionTimings
 	service.answerCodes = opts.answerCodes
 	service.ready = opts.ready
 	service.scopeAnswers = opts.scopeAnswers
@@ -530,6 +535,9 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	}
 	if opts.receiptSink != nil {
 		service.forwarder = newReceiptForwarder(opts.receiptSink)
+		// a seal held for want of the sink's line is said, with its reason
+		// (receiptSink.retentionAcks; sink_retention_ack.go)
+		service.forwarder.say = func(line string) { service.reports.controlf("serve: %s", line) }
 	}
 	// the first key admission, before anything is served (ADR-0068)
 	if err := service.startReceiptKeys(opts.receiptKeyWindow); err != nil {
@@ -688,6 +696,9 @@ func cmdServeEngine(args []string) int {
 	if line := requestLimitsStartLine(cfg.limits, sources); line != "" {
 		fmt.Fprintln(os.Stderr, "start:", line)
 	}
+	if line := poolCeilingStartLine(cfg.version, cfg.storage, cfg.limits, sources); line != "" {
+		fmt.Fprintln(os.Stderr, "start:", line)
+	}
 	if cfg.refusalJournal != nil {
 		fmt.Fprintln(os.Stderr, "start:", refusalStartLine(len(limitScopeKeys(sources))))
 	}
@@ -780,6 +791,17 @@ func startOnStore(cfg engineConfig, seed []byte, seedNames []string, served serv
 	release = func() {
 		registryHold.Close()
 		storeHold.Close()
+	}
+	// under receiptSink.retentionAcks, no acknowledging key is one this
+	// gateway signs with, before a seal pending is delivered
+	if cfg.receiptSink != nil && cfg.receiptSink.retentionAcks {
+		history, err := service.reachedKeys()
+		if err == nil {
+			err = acknowledgingKeysAtStart(cfg, seed, service.ownHeld(), history)
+		}
+		if err != nil {
+			return refused(err)
+		}
 	}
 	if err := sealsAtStart(service, os.Stderr, nowStamp, cfg.sealOpenAtStart); err != nil {
 		return refused(err)
@@ -1102,8 +1124,14 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	if err == nil && versionAtLeast(cfg.version, labelsVersion) && service.labels == nil {
 		err = fmt.Errorf("%w: session labels (engineVersion %s, ADR-0051) are not kept by this store's kind", errStorageKindUnsupported, labelsVersion)
 	}
+	var history []reachedKey
 	if err == nil {
-		_, err = service.kindRegistryWalk()
+		err = service.kindRegistryRead(func(w *registryWalk) { history = slices.Clone(w.keys) })
+	}
+	if err == nil {
+		// under receiptSink.retentionAcks, no acknowledging key is one this
+		// gateway signs with, before a seal pending is delivered
+		err = acknowledgingKeysAtStart(cfg, seed, service.ownHeld(), history)
 	}
 	if err == nil {
 		// the lease held and the registry walked, before anything is
@@ -1259,6 +1287,11 @@ type serveOptions struct {
 	// refusalLog is whether a refused request writes its line on stderr
 	// (refusalLogVersion, ADR-0074); false from flags
 	refusalLog bool
+	// acquisitionLog is whether an acquisition writes its line on stderr,
+	// and admissionTimings whether /posture's timings name the reads
+	// before the source (acquisitionLogVersion; acquisition_log.go); false
+	// from flags
+	acquisitionLog, admissionTimings bool
 	// ready is whether GET /ready is served (drainVersion, ADR-0084); false
 	// from flags
 	ready bool

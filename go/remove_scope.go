@@ -335,7 +335,7 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	if err != nil {
 		return out, fmt.Errorf("the store's receipts could not be read, and nothing was removed: %v", err)
 	}
-	plan, refused := planScopeRemoval(storeRoot, all, sessions, walk, ret, func(string) (string, bool) { return o.scope, true })
+	plan, refused := planScopeRemoval(storeRoot, all, sessions, walk, ret, func(string) (string, bool) { return o.scope, true }, nil)
 	if len(refused) > 0 {
 		out.refused = append(refused, "nothing was removed")
 		return out, nil
@@ -506,6 +506,15 @@ func carryOutRemoval(storeRoot string, plan scopeRemovalPlan) error {
 		}
 	}
 	syncDir(filepath.Join(storeRoot, "receipts"))
+	// the lines the sink signed and the gateway kept go with their sessions
+	// (sink_retention_ack.go), after them: a run cut off between leaves a
+	// line naming a session recorded as removed, which the next retention
+	// run with --acknowledgments-kept removes
+	for _, session := range append(append([]string{}, plan.sessions...), plan.empty...) {
+		if err := removeKeptAck(storeRoot, session); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -609,12 +618,36 @@ func readsBackAsScopeRemoval(line []byte, keys []reachedKey) bool {
 	return ok
 }
 
+// citationGuard is what a retention run's closure left of the limit's cut
+// (closeOverCitations): deferred, the sessions the cut took and left again,
+// and due, every session the call would remove were there no limit. A
+// receipt of a session not due that cites a deferred session refuses the
+// call as one citing a session the call removes does: only a citer past
+// retention in the same call defers a session the cut took.
+type citationGuard struct {
+	deferred, due map[string]bool
+}
+
+// receiptCitations is each receipt a parsed receipt cites: its cites, and
+// the action a reconciliation reconciles. A receipt left in the store that
+// cites one a call would remove refuses the call (planScopeRemoval); retain
+// closes the limit's cut over the same citations (fsDueCitations).
+func receiptCitations(s *storedReceipt) []citation {
+	cites := append([]citation{}, s.r.cites...)
+	if s.r.reconciliation != nil {
+		cites = append(cites, s.r.reconciliation.action)
+	}
+	return cites
+}
+
 // planScopeRemoval is what the call would remove, or every reason it
 // refuses, each naming a session or a receipt and never the scope
 // identifier. scopeFor is the scope identifier a session is removed under,
 // and whether the call takes it at all: remove-scope takes every session
-// under its one, and retain only those the acknowledgments chose.
-func planScopeRemoval(storeRoot string, all []*storedReceipt, sessions []string, walk *registryWalk, ret *retention, scopeFor func(session string) (string, bool)) (plan scopeRemovalPlan, refused []string) {
+// under its one, and retain only those the acknowledgments chose. guard,
+// retain's where its limit's cut was closed under citation, nil otherwise,
+// refuses a receipt of a session not due citing a session deferred.
+func planScopeRemoval(storeRoot string, all []*storedReceipt, sessions []string, walk *registryWalk, ret *retention, scopeFor func(session string) (string, bool), guard *citationGuard) (plan scopeRemovalPlan, refused []string) {
 	// The removal goes through the store's root, which refuses a path that
 	// leads out of it: artifacts/ or receipts/ that is a symbolic link, or
 	// not a directory, refuses the call here, before anything is written,
@@ -697,16 +730,32 @@ func planScopeRemoval(storeRoot string, all []*storedReceipt, sessions []string,
 	for _, s := range plan.receipts {
 		signatures = append(signatures, s.r.signature)
 	}
+	// A session the limit's cut took and the closure deferred is judged
+	// so too, against every receipt of a session not due.
+	withDeferred := plan.receipts
+	if guard != nil {
+		withDeferred = append([]*storedReceipt{}, plan.receipts...)
+		for _, s := range all {
+			if guard.deferred[s.sessionID] && s.r != nil {
+				withDeferred = append(withDeferred, s)
+			}
+		}
+	}
 	var left []*storedReceipt
 	for _, s := range all {
 		if planned[s.sessionID] {
 			continue
 		}
 		left = append(left, s)
+		judged := plan.receipts
+		guarded := guard != nil && !guard.due[s.sessionID]
+		if guarded {
+			judged = withDeferred
+		}
 		if s.r == nil {
 			// bytes the parser refuses are judged by what they spell: one
 			// that spells a removed receipt's signature may cite it
-			for _, p := range plan.receipts {
+			for _, p := range judged {
 				if bytes.Contains(s.data, []byte(p.r.signature)) {
 					refused = append(refused, fmt.Sprintf("receipt %s does not parse, and its bytes spell the signature of receipt %s, which the call would remove; it is left as it is", s.name(), p.name()))
 					break
@@ -714,12 +763,8 @@ func planScopeRemoval(storeRoot string, all []*storedReceipt, sessions []string,
 			}
 			continue
 		}
-		cites := append([]citation{}, s.r.cites...)
-		if s.r.reconciliation != nil {
-			cites = append(cites, s.r.reconciliation.action)
-		}
-		for _, c := range cites {
-			if planned[c.sessionID] {
+		for _, c := range receiptCitations(s) {
+			if planned[c.sessionID] || (guarded && guard.deferred[c.sessionID]) {
 				refused = append(refused, fmt.Sprintf("receipt %s cites receipt %s/%d, of session %s, which the call would remove; its citation would no longer resolve", s.name(), c.sessionID, c.callIndex, c.sessionID))
 				break
 			}

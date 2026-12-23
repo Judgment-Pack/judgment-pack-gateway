@@ -110,7 +110,7 @@ func TestATokenStepSourceExpiredReferenceKeepsTheToken(t *testing.T) {
 	dir := t.TempDir()
 	spec := standInSpec(dir, `{"sealed":"c2VhbGVk","expiresIn":600}`, 0, "expired")
 	for i := 1; i <= 2; i++ {
-		_, _, _, err := service.runAcquisitionSource("expired/live", spec, tokenStandInRequest)
+		_, _, _, err := service.runAcquisitionSource("expired/live", spec, tokenStandInRequest, nil)
 		var expired *sourceReferenceExpired
 		if !errors.As(err, &expired) || strings.Contains(err.Error(), "stand-in-stderr") {
 			t.Fatalf("an expired reference: %v", err)

@@ -877,7 +877,8 @@ records itself as the session's holder when it admits the call, before the sourc
   (`beforeScope`) stays each instance's own. A refill is a write fenced on the instance's start
   lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change: the start
   lease does not compare them between instances, so stop every instance, change the
-  configuration, and start them.
+  configuration, and start them. A re-read refuses such a change, but for the gateway-wide cap
+  (`beforeScope`), each instance's own, which from engine version 68 a re-read may change.
 - **Platforms added and removed at a re-read** (engine version 53; ADR-0064). Each instance reads
   its own configuration file again, at `SIGHUP` and when the file's SHA-256 changes, with no
   coordination between instances. Roll every change to every instance: change each instance's
@@ -1239,18 +1240,65 @@ available with this kind yet").
   session before it makes an empty registry, and an acquisition's or a seal's question whether a
   session of its name is held in some scope, which asks its own scope first (below). No statement is
   admitted to the rows of two scopes at once, and no login, policy or function admits every scope.
-- **What a session this process does not hold costs.** An acquisition into such a session, and a
-  seal of one, ask the scope of the source first (of no scope for a seal), in one transaction of
-  four statements, its begin and commit among them: a session of that scope, with receipts or none,
-  is answered there, however many scope identifiers are recorded. A name that scope does not hold,
-  which is every new session's, is then looked for in no scope and in every other identifier
-  recorded, in the same transaction, two statements each (2N + 5 statements for an acquisition with
-  N identifiers recorded), so that a name another scope holds is refused. The question is asked
-  under the service's lock, so other acquisitions, releases and seals wait for it, and an
-  identifier leaves the record only by a removal, which no instance serves beside. Measured on the test container (PostgreSQL 16 on loopback, one
-  connection, 31 admissions each), a new session's admission took a median of about 100 ms with 100
-  identifiers recorded (205 statements) and about 1 s with 1,000 (2,005 statements); an admission
-  into a session of the source's own scope took about 2 ms at either.
+- **What a session this process does not hold costs.** An acquisition into such a session asks the
+  scope of the source first, in one transaction: a session of that scope, with receipts or none, is
+  answered there, in four statements, its begin and its end among them, however many scope
+  identifiers are recorded. A name that scope does not hold, which is every new session's, is then
+  offered to the key of `gateway.series` in the same transaction (`INSERT … ON CONFLICT (name) DO
+  NOTHING RETURNING name`, rolled back, never committed). The key is the name alone, one across
+  scopes, and a unique index is checked whatever row security admits: where it admits the row, no
+  scope holds the name, and the acquisition is answered in six statements, reading no other scope's
+  rows. In the several-instances mode the claim makes the new session's series in the source's scope
+  by the same key, and commits it. A label of the nonce form is offered to the keys of
+  `gateway.session_labels` the same way, in the namespace of no scope, before its first use. Only a
+  name a key refuses, one another scope or no scope holds, is looked for in no scope and in every
+  other identifier recorded, two statements each, so that its refusal is the one it was: that walk
+  is a refused acquisition's, never a new session's. A probe's insert waits on a row of the name
+  that another transaction has changed and not yet ended (`gateway store retain` deletes sessions'
+  series and labels beside the instances) for at most 100 ms, a `lock_timeout` local to the probe's
+  own transaction, not the operation's bound; past it (SQLSTATE 55P03) the key has answered nothing,
+  and the name is looked for in every scope in a new transaction, by plain reads that wait on no row
+  lock and answer from what is committed. A seal of a session this process does not hold, in the
+  several-instances mode, asks every scope who holds it, two statements per identifier; in the
+  one-instance mode it asks the acquisition's question of no scope, so a name no scope holds is
+  answered by the key there too. In either mode a seal by a caller held to scope identifiers first
+  asks every scope for the scope the session is of. These questions are asked under the service's
+  lock, so other acquisitions, releases and seals wait for them, and an identifier leaves the record
+  only by a removal, which no instance serves beside. `go/store_pg_new_session_test.go` counts a new
+  session's admission, up to its source's start, at one identifier and at fifty, and holds them
+  equal: in the one-instance mode 11 statements for a session id, 27 for a label minted an id and 39
+  for a label of the nonce form; in the several-instances mode 10, 27 and 39. Before #766 the
+  one-instance mode's grew to 110, 126 and 338 at fifty identifiers, and a nonce label's to 239 in
+  the several-instances mode. Measured then on the test container (PostgreSQL 16 on loopback, one
+  connection, 31 admissions each), a walk took a median of about 100 ms with 100 identifiers
+  recorded (205 statements) and about 1 s with 1,000 (2,005 statements), which is now the cost of a
+  refusal of another scope's name and of a seal that walks every scope; an admission into a session
+  of the source's own scope took about 2 ms at either.
+- **Whether the registry seals it.** An acquisition into a session this process does not hold also
+  asks whether the registry seals it, outside the service's lock. The instance keeps its own
+  reading of the registry from one question to the next (#771): the first question reads and walks
+  the registry whole, and each later one reads, in one statement after the log's head, only what was
+  appended past where the last read stopped, the line that ended there with it, and walks that on
+  from the walk kept, as a seal's append does ("Several instances on one database"). A new
+  session's admission so reads as much of `gateway.log_records` whatever the registry holds:
+  `go/registry_reading_pg_test.go` counts 6 rows and 506 bytes read, in 11 statements, with 3 seals
+  and with 3,003, where reading the registry whole read 3,008 rows and 865,082 bytes with 3,003 (8
+  rows and 1,082 bytes with 3). The start's check of the walk, the seals the start compares the
+  store's sessions with, and the keys an action's citations are held to are read the same way; the
+  start's first question so reads the registry whole once more, after the start's own read of its
+  key ("What a start reads"). A seal
+  another instance appended is read at the next question: no question is answered from a read that
+  began before it was asked, and questions asked at once share one that began after each. The answer
+  is the walk of the whole registry's, refusals included: a record appended that the walk refuses
+  (a forged rotation, a rotation with no continuation) refuses every question after it, in the
+  walk's words; a key-continuation appended that names another first key than the one walked from,
+  a registry cut shorter than where the last read stopped, and one whose last line read is not found
+  in its place are read and walked whole again, and answered as they now are; a registry that cannot
+  be read is refused, never taken for one that seals nothing. The registry is append-only to the
+  run-time login, so a record before the last line read that the database's owner changes in place,
+  its length kept, is read again only at the instance's next start, where a whole read at every
+  question, as before, read it at the next. The filesystem kind reads its registry file whole at
+  every question, as before.
 - **The registry** is one chain across scopes: its tables carry no scope column, and every view
   reads the whole registry. Its lines are seals (SPEC.md §3, §3c): a session's id, its count of
   receipts, its time, the key's identifier and a signature, and, for a session of a scope
@@ -1394,7 +1442,8 @@ It is refused, with exit status 1, by name:
   holds no lease, so the rotation takes that lock, at session level on a connection of its own,
   before it reads the old registry and journal, and holds it until its mark is committed on that
   connection: a removal then commits before the rotation reads, and the continuation and the
-  `store-continued` entry name it, or waits for the mark and is refused as rotated. Nothing is
+  `store-continued` entry name it, or, started while the rotation holds the lock, exits 3 at
+  once with nothing done, and a run after the mark is refused as rotated. Nothing is
   sealed, and the new database is not migrated.
 - when the new database cannot be migrated, or holds a store: a registry (`it holds a registry`),
   a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded among
@@ -1430,7 +1479,8 @@ operator and made again empty before a rotation into it.
 committed and before the mark leaves the old database unmarked: it still serves, and any command
 may write there. Rerun the rotation, into the same database, before anything else writes to the
 old one, and pause scheduled `gateway store retain` runs for the length of a rotation: a retain
-waits for a running rotation's lock, but nothing holds it between a run cut off and its rerun.
+started while a rotation runs exits 3 at once, but nothing holds the lock between a run cut off
+and its rerun.
 Where something wrote there in between, the rerun is refused, nothing is changed in the new
 database and the old one is left unmarked, and every rerun into that database is refused alike:
 
@@ -1562,10 +1612,11 @@ instances serve is #537.
 
 `gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role>
 --runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by
-<label> [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
+<label> [--limit <sessions>] [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
 "Retention by acknowledgment"). The connection is the migration login's; the configuration
 gives the `retention` member and the seed. It runs as the migration login acting as the owner,
-in one transaction that holds the migration's lock. From schema version 13 it runs beside the
+in one transaction that holds the migration's lock, tried without waiting: held by another
+command, the run exits 3 at once ("A scheduled run", below). From schema version 13 it runs beside the
 instances serving the database (ADR-0072): it takes neither the start lease's lock nor its rows,
 in either `instances` mode, and a start is not kept waiting by it. What an instance's write names
 is held by the schema's foreign keys, and retain takes the rows it removes in the order those
@@ -1601,8 +1652,156 @@ refused by name. A session of no scope identifier is refused: it goes only with 
 database. A database rotated away from is refused by the rotation's sentence, *the store was
 rotated away from (store-rotated:...)*, since a removal appended to its registry would break the
 link the new store names. A rotation holds the migration's lock on the old database for its
-run, so a removal commits before the rotation reads the old database, or waits and is refused so
-("Rotating the store"). The run-time role's privileges do not change.
+run, so a removal commits before the rotation reads the old database, or exits 3 while the
+rotation runs and is refused as rotated after it ("Rotating the store"). The run-time role's
+privileges do not change.
+
+### A scheduled run
+
+`gateway store retain` is made to be run by a scheduler
+([ADR-0048](adr/0048-retention-by-acknowledgment-and-store-rotation.md), amendment of
+2026-12-22, §3). The gateway runs nothing on a timer, and the run-time login gains nothing for
+it: no grant, policy or migration is added.
+
+**Exit status.** These are `retain`'s own meanings: another command may answer 3 or 4 for
+something else (`publishers` answers 3).
+
+| Status | When | For the scheduler |
+|---|---|---|
+| 0 | the run removed what it chose, or found nothing to remove; also a run `--limit` stopped | healthy |
+| 1 | refused, with nothing removed; or failed, the reason on stderr. A failure before the commit removed nothing; one whose commit answer was lost may have committed, and says so. A second run with the same acknowledgments finishes it: a session recorded as removed whose rows are left is removed with no record signed again, and one not recorded is judged anew | an alert |
+| 2 | a usage error | an alert: the job is wrong |
+| 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
+| 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary) | a warning. The first comes only with `--acknowledgments-kept`: a session whose kept line cannot be used is kept and named, and the run removes the rest; with a file, every fault of the file refuses the whole call (1). The second asks for a run with `--limit` at least `group`, or `--limit 0` |
+
+**Output.** Stdout is the records appended, one canonical line each, as before: keep it. Stderr
+names each refusal; each session kept, up to 20 for each reason, then one line counting the rest;
+and the SHA-256 of the acknowledgments with the acknowledging keys: of the file, or, with
+`--acknowledgments-kept`, of the file's bytes and then the kept lines', in session-id order. A run that exits 0 or 4
+says last, on stderr, one line of this fixed form, every field always there and no session
+named:
+
+```
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n>
+```
+
+`kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
+another scope identifier than `--scope` names or, under a kept line, of none (`scope`), and kept for
+a person (`operator`: a session whose kept line cannot be used). A session of no scope identifier
+goes only with its whole store, so its kept line, which the sink signs for every seal, is no
+fault: the session is kept, counted under `scope`, and a scheduled run still exits 0. `due` above 0 is a run `--limit` stopped: so many sessions past retention under an
+acknowledgment are left for the next run. `deferred` above 0 counts sessions the limit took and
+left again because a session past retention it left cites them (below); `group` above 0 is a run
+that removed nothing for that reason, and the least `--limit` that takes a whole group. A run that
+exits 1, 2 or 3 says no summary.
+
+**`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: the run as before the
+flag, the escape for a one-off run. A run removes at most so many sessions:
+first any session recorded as removed already whose rows a run cut off left, by session id; then
+the oldest by the later of the seal's time and the acknowledgment's, then by session id. The rest
+stay whole, and the next run takes up where this one stopped: runs together remove what one run
+without the bound removes. It bounds the rows a run holds and removes, and the records it signs.
+**It does not bound what a run reads**, which grows with the store (#762): the registry, the
+removal records and the operator journal, each read whole; the sessions of every scope; the
+receipts of every scope, a page at a time, for citations of the sessions it removes; and, for each
+payload a removed receipt named, a scan of its scope's receipts. A session a run removes must
+still not be cited by a receipt the run leaves, so the cut is closed under citation: a session it
+takes that a session past retention in the same call cites, where the cut leaves that citer --
+directly, or through another so left -- is left too (`deferred`), for the run that takes its
+citer, and the two go together, as in one run without the bound. The citations are the ones the
+check reads: the bytes of every entry and `gateway.entry_citations`. A receipt of a session not
+past retention in the call (open, unacknowledged, within the window, or outside `--scope`) that
+cites a session the cut takes refuses the run by name, as before. Where every session the cut
+takes is deferred, the run rolls back, removes nothing and exits 4 with `group`, the least
+`--limit` that takes a whole group; give it, or `--limit 0`.
+
+**The clock and the configuration.** The window is judged by the clock of the host the run is on:
+a host a day ahead, with a 1-day window, removes every acknowledged session at once, so keep its
+time with the instances'. The run reads the configuration it is given, which should be the
+serving instances': their `retention` member and store.
+
+**The job.** Daily, as the migration login, never as the run-time login, beside the instances:
+
+```
+# daily at 03:17, as the migration login, never the run-time login
+17 3 * * *  gateway store retain --connection-file <migration-login file> \
+  --owner gateway_owner --runtime gateway_runtime --config <engine.json> \
+  --acknowledgments <acknowledgment file> --by retention-job --limit 1000 --timeout 600 \
+  >>"<records log>" 2>>"<retain log>"
+```
+
+A container scheduler runs the same command as a job:
+
+```
+job: gateway-retain
+  schedule:    daily, 03:17
+  concurrency: one run at a time; none started while one runs (one that is exits 3)
+  restart:     never; the next scheduled run is the retry
+  secret:      the migration login's connection file, mounted for this job alone,
+               never by the serving instances
+  command:     gateway store retain --connection-file <mounted file> --owner gateway_owner
+               --runtime gateway_runtime --config <engine.json> --acknowledgments <file>
+               --by retention-job --limit 1000 --timeout 600
+  stdout:      kept, as the records
+  exit status: 0 and 3 healthy; 4 a warning; 1 and 2 an alert
+```
+
+**With the sink's signed lines.** Where the sink signs (`receiptSink.retentionAcks`, engine
+version 68; docs/design/engine-config.md, "The sink's signed line"), the job needs no file:
+
+```
+17 3 * * *  gateway store retain --connection-file <migration-login file> \
+  --owner gateway_owner --runtime gateway_runtime --config <engine.json> \
+  --acknowledgments-kept --by retention-job --limit 1000 --timeout 600 \
+  >>"<records log>" 2>>"<retain log>"
+```
+
+The run reads the kept lines in its transaction, before the registry, and checks each again under
+the keys `retention.acknowledgedBy` pins when it runs; what the serving instances checked is not
+taken on their word. A line that cannot be used (not one line, not verifying, a key no longer
+pinned, kept under another session's name, for another seal) keeps its session, named on stderr
+as `the acknowledgment kept for session <id> ...; the session is kept`, and the run removes the
+rest and exits 4. A kept line goes with its session, in the same transaction, and with `store
+remove-scope`. `--acknowledgments <file>` may be given beside it: a session the file names is
+taken from the file.
+
+**What the sink must do.** Hold the signing key apart from the gateway's hosts (a key
+`retention.acknowledgedBy` lists that the gateway signs with -- its seed's, its key service's, or
+one of its signing-key history -- refuses the start under the member, and refuses `store retain
+--acknowledgments-kept` whole), list its public
+key in `retention.acknowledgedBy`, and answer each seal's delivery that carries
+`"retentionAck":"requested"` with a `200` whose body is exactly, in canonical JSON (members
+sorted, no whitespace), optionally followed by one line feed, at most 4096 bytes:
+
+```
+{"acknowledged":"<the delivery's digest>","retentionAck":{"acknowledgedAt":"2026-11-20T10:00:00Z","finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-ack","sealSignature":"<the seal's signature>","sessionId":"<the seal's sessionId>","signature":"<128 lowercase hexadecimal characters>"}}
+```
+
+`finalCount`, `sealSignature` and `sessionId` are copied from the seal the delivery carries;
+`acknowledgedAt` is when the sink stored it, UTC to the second, no earlier than the seal's
+`sealedAt` and no more than 300 seconds past the gateway's clock. `store retain
+--acknowledgments-kept` reads a kept line stamped up to 300 seconds past its own clock as not yet
+due, its session kept within the window and not counted for a person; one stamped later keeps
+its session for a person and exits 4. `signature` is Ed25519 over these
+bytes, the prefix and then the canonical JSON of the line without `signature`:
+
+```
+judgment-pack-gateway/retention-ack/1:{"acknowledgedAt":"2026-11-20T10:00:00Z","finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-ack","sealSignature":"<the seal's signature>","sessionId":"<the seal's sessionId>"}
+```
+
+Under a P-256 key, the line carries `"alg":"ES256"` inside what it signs (docs/design/engine-config.md,
+"An acknowledgment line"; vectors in `corpus/retention-ack/`). Any other answer holds the seal,
+named on the control stream with its reason, and `/seal` answers `503` as for a sink that does not
+answer; a sink that never signs leaves every seal held and nothing removed.
+
+**What grows.** Each removed session leaves, for as long as its store is kept: its seal in the
+registry, about 390 bytes, and its `session-removal` record, about 590 bytes with a short label and
+scope identifier (canonical lines, a 32-character session id, Ed25519): about 1 KB a session,
+about 1 GB a million sessions. Beside them, one operator journal entry for each run that removes
+something, and one `gateway.scope_identifiers` row for each identifier ever used. Nothing bounds
+these short of a store rotation ("Rotating the store"): rotate by size, or yearly. Every run of
+`retain` reads them whole; a start reads the registry whole, and the removal records too with
+`sealOpenAtStart` ("What a start reads").
 
 ## Session labels
 
@@ -1678,6 +1877,184 @@ a self-naming label of that form.
 - **Upgrading.** Stop every instance, back the database up, run `gateway store migrate` (schema
   version 14), raise `engineVersion` to `"58"`, and start. A v0.47.0 gateway refuses the migrated
   database.
+
+## What a start reads
+
+A start on this kind checks the store before it serves, in both modes, and it checks it at every
+start: no result of an earlier start is recorded and trusted. A recorded "verified" would be a row
+of the database the check is about, carried along by a restore, a failover that lost commits, or an
+owner's change in place, which are what the check is there to find; the start judges the store as
+it is now. Each of its store operations is bounded by `storage.operationSeconds` (1 to 600, 30
+without it), as every operation is: an operation past it fails the start.
+
+What the start reads and writes, and what each grows with (#762):
+
+| What | Grows with | Bounded by retention |
+|---|---|---|
+| The server, the roles, the migrations, the privileges and the catalog ("What the run-time login may do"); again where the start waited for the lease | nothing | -- |
+| The key history a rotation carried | nothing (one row) | -- |
+| The start lease, taken; where `limits.shared` is set, the live instances counted | the instances that ever held a lease | no (a row each) |
+| The registry, read and walked whole by the start's own check of its key | the registry: seals, rotations, hand-overs | **no** |
+| The registry again, whole, by the first question to the instance's kept reading ("Whether the registry seals it"); later questions at the start read only what was appended since | the registry | **no** |
+| The scope identifiers: one row recorded for each scope a source names; the whole list read by each read over every scope | the identifiers ever used | no (`gateway store remove-scope` alone) |
+| The first entry of each series, of no scope and of each scope a source names (the check that no session is under another key) | the sessions held | yes |
+| The admissions of no scope, only where a session's first receipt is under a key the registry's walk did not reach | the keys admitted | no |
+| Each scope's refusal journal: its key and one row | the scopes | -- |
+| From `engineVersion` 39 (labels): the series that hold an entry, in each scope, and every label of every scope | the sessions held, and those labelled | yes |
+| With `sealOpenAtStart`: the registry a third time, whole; the removal records, whole; every series and its holder; and, for each session left open, its receipts and their payloads' digests | the registry and the removed sessions; the sessions held; the open sessions and their receipts | **no** for the registry and the removal records; yes for the series; the open sessions are sealed by the start |
+| Without it, with seals forwarded: the registry a third time, whole, and the names of every record of no scope (the seals pending forwarding among them) | the registry; the admissions and the acknowledgment lines kept | **no** for the registry; partly for the names |
+
+The operator journal and the acknowledgment lines kept are not read at a start; `retain` reads
+them. No read of the start is of a session's receipts past its first, but `sealOpenAtStart`'s of a
+session left open, which it seals.
+
+The two reads over every series ask of each, by `gateway.entries`' primary key, for one entry:
+its first, or whether one is there. Each runs in a transaction that turns bitmap scans and sorts
+off for itself alone, so each series is one probe of the key that stops at its first row whether
+the table was never analysed, was analysed before a scope's sessions grew, or was analysed since:
+the planner's choice no longer follows the statistics. `go/start_size_pg_test.go` reads a start
+through a relay and the server's own counts of what it read, on a table never analysed: the
+statements (89 in its one-instance configuration, 88 in its several-instances one) and the rows
+sent back are the same at 10 and at 100 receipts a session, and the server reads two entries a series
+whatever the receipts.
+
+On one development machine (PostgreSQL 16.15, row security in force, the run-time role's view;
+synthetic data: 14,000 sessions holding 644,000 receipts of 1.9 KB, 161,000 pages, then a new
+scope of 1,800 sessions; each statement from empty database buffers), the reads over every series
+of the released forms read the whole table, 162,000 to 170,000 pages, with or without
+`ANALYZE gateway.entries`; one probe a series read about 7,800 pages a statement for the
+14,000-session scope and 609 for the new one.
+
+**When a start nears `operationSeconds`.** What grows with the sessions is bounded by retention:
+`gateway store retain` ("Retention by acknowledgment") removes the sessions acknowledged, and with
+them their series, entries and labels. The registry, the removal records and the scope identifiers
+are bounded by no retention; they go with the store, by a rotation ("Rotating the store"): rotate
+by size, or yearly. A longer `storage.operationSeconds` is a bridge to either, not a remedy: it
+lengthens every operation's bound, a request's among them.
+
+## Sizing the pool
+
+`/posture`'s `timings` member (`docs/design/engine-config.md`, "Durations and gauges:
+`timings`"), answered to a caller that reaches every source, carries the pool's lines on this
+kind alone, since the start:
+
+- `pool.size` is `storage.connections`, and `pool.inUse` the connections handed out now. A pool
+  whose `inUse` stays at its `size` under load is the limit.
+- `pool.waiting` is how many transactions wait for a connection now, and
+  `pool.longestWaitMicros` the longest wait since the start. A wait includes opening a fresh
+  connection where none was idle, so a few milliseconds is a connection's opening, not a full pool.
+- `pool.transactions.connectionWait` and `pool.transactions.statements` are every transaction's
+  wait and time in statements and commit, the gateway's own (the lease's renewal, the start's
+  reads) among them.
+- `acquisitions.receiptConnectionWait` and `acquisitions.receiptStatements` are those of each
+  acquisition's receipt step. The step holds its session's lock throughout and the gateway's lock
+  only to read the session's last receipt before and to record the new one after its
+  transactions (ADR-0087), so receipt steps of different sessions run at once, up to the pool:
+  under load a full pool shows here, not in `acquisitions.serviceLockWait`. The reads before the
+  source are not in them: from engine version 68 they are in
+  `acquisitions.admissionConnectionWait` and `acquisitions.admissionStatements`.
+
+The histograms say where time goes in aggregate; they cannot show one slow request. To find one,
+set `"acquisitionLog": true` (engine version 68; `docs/design/engine-config.md`, "Acquisition
+lines on stderr") and read the `acquisition` lines on stderr: each names its route, status,
+configured source and scope, and its durations by the same names. A line whose `total` is mostly
+`source` is the source's; one whose `admissionConnectionWait` or `receiptConnectionWait` is most
+of it waited for the pool, and one whose `admissionStatements` or `receiptStatements` is, for the
+database. Past 300 lines a minute the rest are counted in the minute's `acquisition-summary`
+line.
+
+What that changed, on one development machine (a local PostgreSQL 16 server on the same host, a
+seed signer, no sink, a small subprocess as the source, 25 acquisitions per session; synthetic
+numbers, one run each; `BenchmarkReceiptStepAcrossSessions` repeats it):
+
+| Pool | Sessions at once | Calls/s before / after | Lock wait mean before / after (ms) | Receipt step mean before / after (ms) |
+|---|---|---|---|---|
+| 4 | 4 | 76.8 / 69.0 | 1.2 / 0.09 | 7.2 / 9.5 |
+| 4 | 16 | 93.4 / 112.9 | 85.9 / 2.1 | 9.9 / 31.1 |
+| 16 | 4 | 62.5 / 69.1 | 2.9 / 0.07 | 9.1 / 9.3 |
+| 16 | 16 | 74.7 / 104.3 | 103.8 / 0.75 | 11.4 / 32.0 |
+
+Before, one receipt step ran at a time per instance, about 1 / (receipt step) receipts a second;
+after, the steps overlap and each takes longer as they share the pool and the database. The waits
+left for the gateway's lock are a new session's admission and a seal, which still hold it across
+their own reads and writes.
+
+A transaction that waits past the operation's bound (`storage.operationSeconds`) fails as before;
+its wait is counted. Nothing here reads the database's clock (below).
+
+### The pool, the limits and a platform in front
+
+An operator who sizes the pool, sets the request limits and puts a platform in front with a
+concurrency cap and a route timeout can hold the three to one another:
+
+- **Connections against requests in flight.** A request holds at most one pooled connection at a
+  time, and the gateway's own work (the lease's renewal, the start's reads) takes one beside
+  them. The requests the limits let be in flight at once are
+  `limits.total` where it is set and lower, else `limits.beforeScope` (1024 where `limits` gives
+  none) plus every served scope's `inFlight`; a served scope with no `inFlight`, or no `limits`,
+  bounds nothing but `total`. From engine version 68, where that ceiling is above
+  `storage.connections` (4 by default, at most 64), the start says so in one line, `start: store:
+  ...` ([engine-config.md](design/engine-config.md), "A bounded wait for a pooled connection"), and
+  refuses nothing: a request that finds no connection free waits for one up to
+  `storage.operationSeconds`, under the service's lock where it is a new session's admission.
+- **What a request costs.** A new session's admission, up to its source's start, is 10 statements
+  for a session id in the several-instances mode (11 in the one-instance mode), 27 for a label
+  minted an id and 39 for a label of the nonce form, whatever the number of scopes recorded
+  (`go/store_pg_new_session_test.go`, "A new session's admission" above). A call into a session
+  this instance holds skips the admission's reads. The receipt step is three transactions. The
+  table above, one development machine's, gives what that is in time: about 9 to 32 ms a receipt
+  step and 69 to 113 calls a second per instance at 4 and 16 connections. Measure your own with
+  `/posture`'s `timings`.
+- **A bound on the wait.** From engine version 68 `storage.connectionWaitSeconds`, 1 to one
+  less than `operationSeconds`, answers a request whose first store steps find no connection free within it
+  `503` `store_unavailable`, `Retry-After: 1`, before its source runs and before anything of it is
+  written; the receipt step's waits keep `operationSeconds`. A registry read it bounds that finds
+  the instance's reading of the registry in use by other questions waits for it within the same
+  seconds, one deadline for the wait for the reading and the wait for a connection, so a request
+  queued behind others is refused at its bound, not after theirs. `timings.acquisitions.connectionWaitRefusals`
+  counts them. A platform in front that sends a call again on a `503` then meets a short refusal,
+  not a request held for `operationSeconds`. A new session's admission reads or claims its series
+  under the service's lock, so while it waits for a connection other admissions, seals and
+  re-reads wait behind it: with the member, for at most `connectionWaitSeconds` (before, up to
+  `operationSeconds`). A call into a session this instance holds does not take that path.
+- **Deadlines.** A source runs for 30 seconds unless `--source-timeout` sets another; an HTTP
+  binding's `timeoutSeconds` N, 1 to 45, gives its source max(30, N+15) seconds (`go/engine.go`),
+  the margin for the adapter's start and its token step. Each store transaction is bounded by
+  `operationSeconds` (30 by default), its wait for a connection among it. A call's answer can
+  therefore come up to the source's deadline plus a few `operationSeconds` (its admission, the
+  receipt step's three transactions) after it was sent, and more under a full pool. Give a
+  platform in front a route timeout above that: one shorter cuts calls the gateway still runs,
+  receipts and records, and the client sees a failure for a call that was made.
+- **In-flight caps against a platform's concurrency cap.** A platform in front that admits P
+  requests at once is not overrun where the served scopes' `inFlight` sum to P or less; with
+  `default` alone, that is `default.inFlight` times the scopes it applies to, so each scope added
+  lowers the share. From engine version 68 `limits.total` caps every request at once, of every
+  scope and of none, whatever the number of scopes: set it to at most P, and to what the pool can
+  serve, and each scope's own cap only shares that out. Each instance holds its own total, under
+  `limits.shared` too, so N instances behind one platform hold N times it. From engine version 68 a re-read changes `inFlight` values in place: add a
+  scope with its entry and lower the others in the same re-read (engine-config.md, "In-flight
+  values changed at a re-read"). Under `limits.shared` the scopes' values are a stop-all change
+  as before; the gateway-wide cap is each instance's own and may change.
+
+**What a re-read accepts, and what needs a restart.** A re-read (SIGHUP, or the watcher of the
+file's SHA-256; ADR-0064) applies, each from the engine version named:
+
+- platforms added and removed, with the `limits.scopes` entry, `identity.callerScopes` grants and
+  delegation `scopeIds` of a scope they add or remove (53);
+- a scope added to or removed from a platform entry that stays (59, ADR-0077);
+- a staying platform's live descriptors and binding digest repinned, alone in its re-read (55);
+- a retained HTTP binding's `maxOutputBytes`, `timeoutSeconds` and `responseHeaders` (63);
+- the caller identity key file beside the configuration (53, ADR-0064's amendment);
+- `limits.beforeScope` and `limits.total`, given, changed or taken away, and the `inFlight` of
+  `default` and of each `scopes` entry that gives one, raised or lowered, the last two outside
+  `limits.shared` (68).
+
+Everything else refuses the whole re-read, nothing changed, and needs every instance stopped and
+started with the new file: the signing key (a rotation while serving is not made on this kind:
+`gateway store rotate-key`), `storage` whole (`connections`, `operationSeconds`,
+`connectionWaitSeconds` among it), a limit's rate, burst or `perCaller`, `limits.shared`, an
+entry or an `inFlight` added to or taken from `limits` but as above, `engineVersion`, `listen`,
+and every other member outside `platforms`.
 
 ## Time
 

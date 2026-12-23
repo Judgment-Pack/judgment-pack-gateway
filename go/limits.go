@@ -47,8 +47,10 @@ const (
 	// table is swept for idle entries. A newcomer refused in between is
 	// told Retry-After 1, the interval.
 	limitSweepInterval = time.Second
-	// maxBeforeScope is the largest gateway-wide cap.
-	maxBeforeScope = 65536
+	// maxBeforeScope is the largest gateway-wide cap, and maxTotalInFlight
+	// the largest total cap.
+	maxBeforeScope   = 65536
+	maxTotalInFlight = 65536
 	// maxRequestsPerMinute and maxLimitBurst bound a bucket.
 	maxRequestsPerMinute = 600000
 	maxLimitBurst        = 10000
@@ -62,6 +64,9 @@ const (
 	limitCallerInFlight  = "caller-in-flight"
 	limitCallers         = "callers"
 	limitGatewayInFlight = "gateway-in-flight"
+	// limitTotalInFlight is the total cap's (limits.total, engine version
+	// 68, gateway #772)
+	limitTotalInFlight = "total-in-flight"
 )
 
 // limitSentence is a refusal's fixed sentence: a constant chosen by the
@@ -81,6 +86,8 @@ func limitSentence(limit string) string {
 		return "limit: this request's scope holds as many callers as it can count, each with a request in flight or a spent bucket; send it again after Retry-After"
 	case limitGatewayInFlight:
 		return "limit: the gateway has as many requests in flight that are not yet tied to a scope as it is allowed; send it again after Retry-After"
+	case limitTotalInFlight:
+		return "limit: the gateway has as many requests in flight in all as it is allowed; send it again after Retry-After"
 	}
 	return "limit: a request limit is reached; send it again after Retry-After"
 }
@@ -257,8 +264,12 @@ type scopeLimiter struct {
 	journal *refusalScope
 	rate    *gcra
 	tat     atomic.Int64
-	most    int64
-	held    atomic.Int64
+	// most is the scope's cap on its requests in flight, 0 for none. From
+	// engine version 68 a platform re-read may change a set cap to another
+	// (setInFlight), never set or clear one, so held is counted exactly
+	// where most is above 0, from the limiter's making on
+	most atomic.Int64
+	held atomic.Int64
 
 	// callers is nil where the entry has no perCaller
 	callerRate *gcra
@@ -322,9 +333,19 @@ func (s *scopeLimiter) sweep(now int64) {
 type requestLimiter struct {
 	clock limitClock
 
-	beforeMost      int64
+	// beforeMost is the gateway-wide cap, which a platform re-read may
+	// change from engine version 68 (setInFlight)
+	beforeMost      atomic.Int64
 	beforeHeld      atomic.Int64
 	unauthenticated atomic.Int64
+
+	// totalMost is the total cap (limits.total, engine version 68), 0
+	// where none is set; a platform re-read may set, change or clear it
+	// (setInFlight). totalHeld counts every request from enter to
+	// release whether a cap is set or not, so a cap set at a re-read
+	// counts the requests already in flight
+	totalMost atomic.Int64
+	totalHeld atomic.Int64
 
 	// made with the limiter; a platform re-read adds and removes scopes
 	// under mu (platform_reread.go), and a charge reads them under it
@@ -343,7 +364,8 @@ func newRequestLimiter(clock limitClock, beforeScope int, entries map[string]lim
 	if beforeScope < 1 || beforeScope > maxBeforeScope {
 		return nil, errLimitBefore
 	}
-	l := &requestLimiter{clock: clock, beforeMost: int64(beforeScope), scopes: make(map[string]*scopeLimiter, len(entries))}
+	l := &requestLimiter{clock: clock, scopes: make(map[string]*scopeLimiter, len(entries))}
+	l.beforeMost.Store(int64(beforeScope))
 	for key, e := range entries {
 		s, err := newScopeLimiter(e)
 		if err != nil {
@@ -363,7 +385,8 @@ func newScopeLimiter(e limitEntry) (*scopeLimiter, error) {
 	if err := e.scope.check(nil); err != nil {
 		return nil, err
 	}
-	s := &scopeLimiter{rate: gcraOf(e.scope), most: int64(e.scope.inFlight)}
+	s := &scopeLimiter{rate: gcraOf(e.scope)}
+	s.most.Store(int64(e.scope.inFlight))
 	if e.perCaller != nil {
 		if *e.perCaller == (limitValues{}) {
 			return nil, errLimitEmpty
@@ -399,6 +422,30 @@ func (l *requestLimiter) swapScopes(added map[string]*scopeLimiter, removed []st
 	}
 }
 
+// setInFlight is a platform re-read's change of the in-flight caps (engine
+// version 68, inFlightRereadVersion; platform_reread.go): the gateway-wide
+// cap, and the cap of each scope of entries that this limiter limits and
+// that has one. It runs under mu, the lock swapScopes takes, within the
+// re-read's swap under the service's lock, so a charge reads the scopes and
+// their caps as before or after it. A cap lowered below the requests a
+// scope holds ends none of them: the scope refuses the next ones until
+// enough are answered. A scope counted by limits.shared, and a scope with
+// no cap or an entry with none, keep theirs: the re-read refuses a change
+// of either before it is applied.
+func (l *requestLimiter) setInFlight(beforeScope, total int, entries map[string]limitEntry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.beforeMost.Store(int64(beforeScope))
+	l.totalMost.Store(int64(total))
+	for key, e := range entries {
+		s := l.scopes[key]
+		if s == nil || s.shared != nil || s.most.Load() == 0 || e.scope.inFlight == 0 {
+			continue
+		}
+		s.most.Store(int64(e.scope.inFlight))
+	}
+}
+
 // noteUnauthenticated counts a request answered 401, beside
 // the gateway-wide cap's own refusals.
 func (l *requestLimiter) noteUnauthenticated() {
@@ -425,6 +472,9 @@ type limitPass struct {
 	refused *limitRefusal
 	before  bool
 	charged bool
+	// total is whether the pass holds its place in the total count, from
+	// enter to release
+	total bool
 
 	holds     []scopeHold
 	workHolds []scopeHold
@@ -451,19 +501,38 @@ type scopeHold struct {
 // answered as a refusal and never served uncounted.
 var errLimitCharged = errors.New("limits: a request is charged once")
 
-// enter takes a gateway-wide slot for a request that has just arrived,
-// before its token is read. Over the cap, the request is refused, and the
-// refusal is counted as unauthenticated. The pass is never nil.
+// enter takes the request's place in the total count and a gateway-wide
+// slot for a request that has just arrived, before its token is read: the
+// total cap first, where one is set, then the gateway-wide cap. Over
+// either, the request is refused, holding nothing, charged to no scope, and
+// the refusal is counted as unauthenticated. The pass is never nil.
 func (l *requestLimiter) enter() (*limitPass, *limitRefusal) {
 	if l == nil {
 		return &limitPass{}, nil
 	}
-	if !takeSlot(&l.beforeHeld, l.beforeMost) {
+	if !l.takeTotal() {
+		l.unauthenticated.Add(1)
+		r := limitFull(limitTotalInFlight)
+		return &limitPass{l: l, refused: r}, r
+	}
+	if !takeSlot(&l.beforeHeld, l.beforeMost.Load()) {
+		l.totalHeld.Add(-1)
 		l.unauthenticated.Add(1)
 		r := limitFull(limitGatewayInFlight)
 		return &limitPass{l: l, refused: r}, r
 	}
-	return &limitPass{l: l, before: true}, nil
+	return &limitPass{l: l, before: true, total: true}, nil
+}
+
+// takeTotal counts a request in the total: under the cap where one is set,
+// at once where none is.
+func (l *requestLimiter) takeTotal() bool {
+	most := l.totalMost.Load()
+	if most == 0 {
+		l.totalHeld.Add(1)
+		return true
+	}
+	return takeSlot(&l.totalHeld, most)
 }
 
 // charge ties the request to every scope given (one, for a request of one
@@ -529,7 +598,7 @@ func (s *scopeLimiter) take(caller *limitCallerKey, now int64) (scopeHold, *limi
 			return h, refused
 		}
 	}
-	if s.most > 0 && !takeSlot(&s.held, s.inFlightCap()) {
+	if s.most.Load() > 0 && !takeSlot(&s.held, s.inFlightCap()) {
 		dropCaller(h.caller)
 		return h, limitFull(limitScopeInFlight)
 	}
@@ -592,7 +661,7 @@ func (h scopeHold) release() {
 }
 
 func dropScope(s *scopeLimiter) {
-	if s.most > 0 {
+	if s.most.Load() > 0 {
 		s.held.Add(-1)
 	}
 }
@@ -628,7 +697,7 @@ func (p *limitPass) holdBefore() *limitRefusal {
 	if p.l == nil || p.charged || p.before {
 		return nil
 	}
-	if !takeSlot(&p.l.beforeHeld, p.l.beforeMost) {
+	if !takeSlot(&p.l.beforeHeld, p.l.beforeMost.Load()) {
 		return limitFull(limitGatewayInFlight)
 	}
 	p.before = true
@@ -636,10 +705,15 @@ func (p *limitPass) holdBefore() *limitRefusal {
 }
 
 // release gives back every slot the pass still holds: the gateway-wide
-// slot of a request that never left it, or its scopes' and its callers'.
-// It may be called more than once.
+// slot of a request that never left it, or its scopes' and its callers',
+// and its place in the total, whatever its answer. It may be called more
+// than once.
 func (p *limitPass) release() {
 	p.leaveBefore()
+	if p.total {
+		p.total = false
+		p.l.totalHeld.Add(-1)
+	}
 	for _, h := range p.holds {
 		h.release()
 	}

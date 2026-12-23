@@ -358,6 +358,12 @@ type refusalLogger struct {
 	// handedOff, where a test sets it, is called at each hand-off
 	handedOff func()
 
+	// summaryEvent and summaryOrder are the summary line's event and the
+	// order of its counts: the refusal line's, or the acquisition line's
+	// (acquisition_log.go), each logger with its own budget
+	summaryEvent string
+	summaryOrder []string
+
 	mu          sync.Mutex
 	opened      time.Time
 	written     int
@@ -366,7 +372,8 @@ type refusalLogger struct {
 }
 
 func newRefusalLogger(role string, out io.Writer) *refusalLogger {
-	return &refusalLogger{role: role, out: out, window: refusalLogWindow, limit: refusalLogLines, now: time.Now, queue: make(chan []byte, refusalLogQueue)}
+	return &refusalLogger{role: role, out: out, window: refusalLogWindow, limit: refusalLogLines, now: time.Now, queue: make(chan []byte, refusalLogQueue),
+		summaryEvent: "refusal-summary", summaryOrder: refusalCodeTable}
 }
 
 // log hands the line off: queued where the window and the queue have room,
@@ -375,6 +382,12 @@ func (l *refusalLogger) log(line refusalLine) {
 	if l == nil {
 		return
 	}
+	l.handOff(func() []byte { return line.encode(l.role) }, line.lineCode())
+}
+
+// handOff queues the line encode makes where the window and the queue have
+// room, and counts it under key otherwise; it never waits on the writer.
+func (l *refusalLogger) handOff(encode func() []byte, key string) {
 	if l.handedOff != nil {
 		l.handedOff()
 	}
@@ -387,13 +400,13 @@ func (l *refusalLogger) log(line refusalLine) {
 	}
 	if l.written < l.limit {
 		select {
-		case l.queue <- line.encode(l.role):
+		case l.queue <- encode():
 			l.written++
 			return
 		default:
 		}
 	}
-	l.countLocked(line.lineCode(), 1)
+	l.countLocked(key, 1)
 }
 
 // countLocked counts a line not written, and sets the summary for the
@@ -424,7 +437,7 @@ func (l *refusalLogger) summarise() {
 		return
 	}
 	select {
-	case l.queue <- encodeRefusalSummary(l.role, l.window, l.notWritten):
+	case l.queue <- encodeLogSummary(l.summaryEvent, l.role, l.window, l.notWritten, l.summaryOrder):
 		l.notWritten = nil
 	default:
 		l.summarising = true
@@ -434,12 +447,20 @@ func (l *refusalLogger) summarise() {
 
 // encodeRefusalSummary is the summary line, its codes in the table's order.
 func encodeRefusalSummary(role string, window time.Duration, counts map[string]int) []byte {
+	return encodeLogSummary("refusal-summary", role, window, counts, refusalCodeTable)
+}
+
+// encodeLogSummary is a logger's summary line of event, its counts in
+// order.
+func encodeLogSummary(event, role string, window time.Duration, counts map[string]int, order []string) []byte {
 	var b bytes.Buffer
-	b.WriteString(`{"event":"refusal-summary","role":`)
+	b.WriteString(`{"event":`)
+	appendJSONString(&b, event)
+	b.WriteString(`,"role":`)
 	appendJSONString(&b, role)
 	b.WriteString(`,"seconds":` + strconv.Itoa(int(window/time.Second)) + `,"notWritten":{`)
 	first := true
-	for _, code := range refusalCodeTable {
+	for _, code := range order {
 		n, ok := counts[code]
 		if !ok {
 			continue
@@ -614,21 +635,32 @@ func noteRefusalCode(w http.ResponseWriter, code string) {
 	if a := refusalLogOf(w); a != nil {
 		a.line.code, a.noted = code, true
 	}
+	if a := acquisitionLogOf(w); a != nil {
+		a.code = code
+	}
 }
 
 // noteRefusalTarget is the source and the scope the request named, as the
 // configuration holds them: sources are the set the request was admitted
 // under; a scope is held where some source of it is fixed to that scope.
+//
+// The acquisition line (acquisition_log.go) is noted the same configured
+// values, and nothing else.
 func noteRefusalTarget(w http.ResponseWriter, sources map[string]sourceSpec, source, scope string) {
-	a := refusalLogOf(w)
-	if a == nil {
+	a, acq := refusalLogOf(w), acquisitionLogOf(w)
+	if a == nil && acq == nil {
 		return
 	}
 	if source != "" {
-		if sourceNamed(sources, source) {
+		known := sourceNamed(sources, source)
+		switch {
+		case a != nil && known:
 			a.line.source = source
-		} else {
+		case a != nil:
 			a.line.sourceUnknown = true
+		}
+		if acq != nil && known {
+			acq.source = source
 		}
 	}
 	if scope != "" {
@@ -639,10 +671,14 @@ func noteRefusalTarget(w http.ResponseWriter, sources map[string]sourceSpec, sou
 				break
 			}
 		}
-		if held {
+		switch {
+		case a != nil && held:
 			a.line.scope = scope
-		} else {
+		case a != nil:
 			a.line.scopeUnknown = true
+		}
+		if acq != nil && held {
+			acq.scope = scope
 		}
 	}
 }

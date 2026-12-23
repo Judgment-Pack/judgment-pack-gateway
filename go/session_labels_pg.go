@@ -128,9 +128,47 @@ func (l pgLabels) idLabelled(scope, id string) (bool, error) {
 	return named, nil
 }
 
-// nonceLabelled reads each namespace's rows, one scope at a time in one
-// snapshot, for a label naming id, a session id of the nonce form.
+// nonceLabelled is whether a label of any namespace names id, a session id
+// of the nonce form. The key of gateway.session_labels' series is one
+// across namespaces (migration 0014), so id is first offered to it as the
+// series of a label of the same value in the namespace of no scope, ON
+// CONFLICT DO NOTHING, and never committed (errProbeUndone): where the keys
+// admit the row, no label of any namespace names id, nor is one of that
+// value in that namespace, and that is the answer, whatever the number of
+// scope identifiers recorded. Only a value a key refuses is looked for in
+// each namespace's rows, one scope at a time in one snapshot, as before, so
+// its answer is what it was. So is a value whose row another transaction
+// holds -- gateway store retain's deletion of a session's labels -- past
+// pgProbeLockWait (pgProbeLockBound, pgProbeWaited): the probe's
+// transaction, aborted, is rolled back, and the namespaces are read in a
+// new one, so nothing is read on an aborted transaction.
 func (l pgLabels) nonceLabelled(id string) (bool, error) {
+	if nonceLabelPattern.MatchString(id) {
+		view := l.k.ofNoScope()
+		free := false
+		err := view.transact(pgWriteCommitted, func(tx pgTx) error {
+			if err := pgProbeLockBound(tx); err != nil {
+				return err
+			}
+			rows, err := tx.exec(`INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, $2, $2)
+				ON CONFLICT DO NOTHING RETURNING series`, view.row, id)
+			if pgProbeWaited(err) {
+				// the keys answered nothing: the namespaces below answer
+				return errProbeUndone
+			}
+			if err != nil {
+				return err
+			}
+			free = len(rows.rows) == 1
+			return errProbeUndone
+		})
+		if !errors.Is(err, errProbeUndone) {
+			return false, pgFailure("label", false, err)
+		}
+		if free {
+			return false, nil
+		}
+	}
 	var named bool
 	err := l.k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
 		if named {
@@ -202,11 +240,22 @@ func (l pgLabels) labelsOf(scope string) ([]labelEntry, error) {
 // identifier recorded that holds an entry, read one scope at a time in one
 // snapshot: the sessions the start at labelsVersion asks whether a label
 // names (unlabelledOpen).
+//
+// The statement asks of each series, by the entries' primary key, whether
+// one entry is there (pgSeriesHoldingEntries), in a transaction that probes
+// by the key alone (pgProbeByKey): its cost follows the scope's series, and
+// neither the size of gateway.entries nor that table's statistics (#762).
 func (k *pgKind) seriesHoldingEntries() ([]string, error) {
 	var names []string
 	err := k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
-		rows, err := tx.exec(`SELECT s.name FROM gateway.series s WHERE s.scope = $1
-			AND EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name) ORDER BY s.name`, row)
+		// everyScope calls fn first for the rows of no scope, in every
+		// transaction it makes: the setting is made once, for all scopes
+		if row == pgNoScope {
+			if err := pgProbeByKey(tx); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.exec(pgSeriesHoldingEntries, row)
 		names = append(names, pgNames(rows)...)
 		return err
 	})
@@ -215,6 +264,43 @@ func (k *pgKind) seriesHoldingEntries() ([]string, error) {
 	}
 	return names, nil
 }
+
+// pgProbeByKey makes the rest of tx's transaction read gateway.entries by
+// its primary key, one entry at a time, as SET LOCAL does: no bitmap scan
+// and no sort. The two statements a start asks of every series
+// (pgSeriesHoldingEntries, pgFirstEntries) are each one probe of the key
+// for a series in their form, but which plan answers a probe is the
+// planner's choice, made from gateway.entries' statistics: where the table
+// was never analysed, or was analysed when its series held few entries,
+// the planner read every entry of each series through a bitmap of the key
+// and sorted them for the first, at every start, so that a start grew with
+// the receipts the store holds (#762). With these two off, the probe is an
+// index scan of the key that stops at its first row, whatever the
+// statistics. The settings end with the transaction, so neither a later
+// transaction nor the connection keeps them, and they change no answer:
+// only the plan that gives it.
+func pgProbeByKey(tx pgTx) error {
+	_, err := tx.exec(`SELECT pg_catalog.set_config('enable_bitmapscan', 'off', true), pg_catalog.set_config('enable_sort', 'off', true)`)
+	return err
+}
+
+// pgSeriesHoldingEntries lists the series of the scope $1 that hold an entry.
+// The LATERAL subquery with its LIMIT is the form on purpose: the planner
+// cannot turn it into a join over all of gateway.entries, as it turned an
+// EXISTS into one where the table's statistics were older than the scope,
+// and so each series costs one probe of the primary key (series, name).
+const pgSeriesHoldingEntries = `SELECT s.name FROM gateway.series s
+	CROSS JOIN LATERAL (SELECT 1 FROM gateway.entries e WHERE e.series = s.name AND e.scope = s.scope LIMIT 1) held
+	WHERE s.scope = $1 ORDER BY s.name`
+
+// pgFirstEntries lists, of the scope $1, each series that holds an entry
+// and its entry lowest in byte order, in the series' order: one probe of the
+// entries' primary key for each series, in the form pgSeriesHoldingEntries
+// has and for its reason.
+const pgFirstEntries = `SELECT s.name, first.data FROM gateway.series s
+	CROSS JOIN LATERAL (SELECT e.data FROM gateway.entries e WHERE e.series = s.name AND e.scope = s.scope
+		ORDER BY e.name COLLATE "C" LIMIT 1) first
+	WHERE s.scope = $1 ORDER BY s.name`
 
 // pgLabelsFor is the labels of the database a configuration names, read
 // through the run-time login with no start lease, and what closes the kind:

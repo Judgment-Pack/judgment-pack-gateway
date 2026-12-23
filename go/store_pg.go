@@ -85,6 +85,9 @@ type pgPool struct {
 	// recorded in gateway.scope_identifiers, shared by its every view
 	// (pgKind.recordScopeRows)
 	recorded pgRecorded
+	// times are the pool's gauges and its transactions' durations
+	// (acquisition_times.go, #769)
+	times pgPoolTimes
 }
 
 // pgRecorded is the scope identifiers, as the scoped tables' rows hold them
@@ -140,11 +143,22 @@ func (p *pgPool) clock() time.Time {
 // past the bound is closed here, and so is every one idle longer than it,
 // since the idle list is in the order of release.
 func (p *pgPool) acquire(deadline time.Time) (*pgConn, error) {
-	wait := time.NewTimer(time.Until(deadline))
+	return p.acquireWithin(deadline, deadline, nil)
+}
+
+// acquireWithin is acquire whose wait for a free slot ends at slotBy, at or
+// before deadline, with passed, where it is not nil, in place of the
+// deadline's failure; a fresh connection is still opened by deadline.
+func (p *pgPool) acquireWithin(slotBy, deadline time.Time, passed error) (*pgConn, error) {
+	wait := time.NewTimer(time.Until(slotBy))
 	defer wait.Stop()
 	select {
 	case p.slots <- struct{}{}:
 	case <-wait.C:
+		if passed != nil {
+			p.times.waitRefusals.Add(1)
+			return nil, passed
+		}
 		return nil, &pgTransportError{"no connection to the database came free before the operation's deadline"}
 	}
 	p.mu.Lock()
@@ -280,7 +294,42 @@ type pgKind struct {
 	// and the questions across scopes would not read (#447); a view ofRow
 	// makes (a shared limit's rates, which no export reads) is not held
 	heldToRecord bool
+	// times, on a view timedBy or admissionTimedBy makes, is the part of an
+	// acquisition each of the view's transactions adds its durations to
+	// (#769, #774); nil adds none
+	times *txTimes
+	// connectionWait, on a view waitingAtMost makes, is the longest each
+	// of the view's transactions waits for a pooled connection before it
+	// fails with errConnectionWaitPassed (admission_wait.go); zero waits
+	// until the operation's deadline
+	connectionWait time.Duration
+	// connectionBy, on a view waitingUntil makes, is when each of the
+	// view's transactions' wait for a pooled connection ends, failing with
+	// errConnectionWaitPassed, where it ends before the other bounds; zero
+	// sets none
+	connectionBy time.Time
 }
+
+// timedBy is the view that adds each of its transactions' wait for a
+// connection and time in statements to t: an acquisition's receipt step
+// writes through it (store.timedBy). It is the view in every other way.
+func (k *pgKind) timedBy(t *acquisitionTimes) *pgKind {
+	view := *k
+	view.times = t.receiptTxs()
+	return &view
+}
+
+// admissionTimedBy is the view that adds them to t's reads before the
+// source instead: the label's lookup, the registry read, the session's
+// first claim (#774).
+func (k *pgKind) admissionTimedBy(t *acquisitionTimes) *pgKind {
+	view := *k
+	view.times = t.admissionTxs()
+	return &view
+}
+
+func (b pgBlobs) timedBy(t *acquisitionTimes) blobSpace      { return pgBlobs{b.k.timedBy(t)} }
+func (x pgIndexed) timedBy(t *acquisitionTimes) indexedSpace { return pgIndexed{x.k.timedBy(t)} }
 
 // pgRowScope is a scope as the rows of the scoped tables hold it, and as a
 // transaction sets gateway.scope: 'none' for no scope, and 'scope:' and the
@@ -401,13 +450,38 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // connection opened for it, within the same deadline. Nothing else is tried
 // again: not a failure of any later statement, not a commit, not a
 // connection the pool opened for this operation.
+//
+// The wait for the connection and the time from holding it to the end of
+// the commit are added to the pool's durations and, on a view timedBy
+// made, to its acquisition's (#769), each by the process's monotonic clock.
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
-	deadline := time.Now().Add(k.operation)
-	c, err := k.pool.acquire(deadline)
+	asked := time.Now()
+	deadline := asked.Add(k.operation)
+	slotBy, passed := deadline, error(nil)
+	if k.connectionWait > 0 && asked.Add(k.connectionWait).Before(deadline) {
+		slotBy, passed = asked.Add(k.connectionWait), errConnectionWaitPassed
+	}
+	if !k.connectionBy.IsZero() && k.connectionBy.Before(slotBy) {
+		slotBy, passed = k.connectionBy, errConnectionWaitPassed
+	}
+	c, err := func() (*pgConn, error) {
+		// deferred, so no way out of the wait leaves the gauge above zero
+		k.pool.times.waiting.Add(1)
+		defer k.pool.times.waiting.Add(-1)
+		return k.pool.acquireWithin(slotBy, deadline, passed)
+	}()
+	held := time.Now()
+	waited := held.Sub(asked)
+	k.pool.times.connectionWait.observe(waited)
+	k.pool.times.longest.raise(waited.Microseconds())
 	if err != nil {
+		k.times.add(waited, 0)
 		return err
 	}
 	defer func() {
+		ran := time.Since(held)
+		k.pool.times.statements.observe(ran)
+		k.times.add(waited, ran)
 		if c != nil {
 			k.pool.release(c)
 		}
@@ -988,12 +1062,15 @@ func (x pgIndexed) listSeries() ([]string, error) {
 // firstEntries is the first entry of each series of the scope that holds
 // one, in one statement: the series in listSeries' order, and of each the
 // entry whose name is lowest in byte order, as listEntries sorts them; a
-// series of no entry is not among them.
+// series of no entry is not among them. The transaction probes by the
+// entries' key alone (pgProbeByKey), whatever the table's statistics.
 func (x pgIndexed) firstEntries() ([]seriesFirst, error) {
 	var firsts []seriesFirst
 	err := x.k.transact(pgRead, func(tx pgTx) error {
-		rows, err := tx.exec(`SELECT DISTINCT ON (e.series) e.series, e.data FROM gateway.entries e
-			WHERE e.scope = $1 ORDER BY e.series, e.name COLLATE "C"`, x.k.row)
+		if err := pgProbeByKey(tx); err != nil {
+			return err
+		}
+		rows, err := tx.exec(pgFirstEntries, x.k.row)
 		if err != nil {
 			return err
 		}

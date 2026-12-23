@@ -290,6 +290,49 @@ opt-in that a version-35 sink never sees.
 - Neutral: on the PostgreSQL kind a start delivers every pending seal the registry holds,
   one another live instance holds among them; the sink deduplicates it.
 
+## Amendment (2026-12-22): a seal's answer may carry the sink's signed line (#764)
+
+[ADR-0048](0048-retention-by-acknowledgment-and-store-rotation.md)'s amendment of 2026-12-22
+records the maintainer's decisions: the sink signs a `retention-ack` line under a key
+`retention.acknowledgedBy` pins, the gateway checks and keeps it, and retention removes under it
+with no second signature. The form below is proposed there, and built as proposed.
+
+Under `receiptSink.retentionAcks` `true` (engine version 68; a sink sent seals, beside a
+`retention` member), and for a seal alone:
+
+1. **The delivery.** One more member, `"retentionAck":"requested"`, in either form. The seal,
+   its digest and every receipt's delivery are as before; without the member every byte is.
+2. **The acknowledgment.** Exactly the canonical JSON
+   `{"acknowledged":"<digest>","retentionAck":<line>}`, optionally followed by one line feed, at
+   most 4096 bytes: the line names this session, this seal's `signature` and `finalCount`, is
+   signed under a key `retention.acknowledgedBy` lists, and is stamped no earlier than the seal
+   and no more than 300 seconds past the gateway's clock. Decision 3's one-member answer is then
+   not an acknowledgment.
+3. **What the gateway keeps.** Where this record keeps no record of an acknowledgment, under the
+   member it keeps the line, before it clears the seal's marker, until the session is removed:
+   one a session, never replaced (ADR-0048, amendment, §5).
+4. **An answer without a usable line.** Not an acknowledgment: the seal is held and the reason
+   logged, as for a sink that does not answer, but it holds that seal alone. A sink that never
+   signs leaves every seal held, `/seal` answering `503` as for a sink that does not answer,
+   nothing kept,
+   so nothing is removed under the member.
+
+What the run-time login can do with it, at most: write, or remove, a kept line. `retain` checks
+each again under the keys pinned then, so a line it writes removes nothing: a session whose line
+it forged, or removed, is kept. A line it writes first for a seal not yet acknowledged holds that
+seal's delivery until a person removes it.
+
+## Amendment (2026-12-22): the hold that publishes the receipt (ADR-0087)
+
+ADR-0087 lets the gateway's lock go across a receipt step's durable part on every kind, signer
+and sink. Point 4's "in the same hold of the gateway's lock that stamped it" now reads: the
+receipt is held for the sink in the hold of the gateway's lock taken again after the receipt is
+written, the hold that publishes the session's next index and previous signature. The session's
+receipt lock is held from before the chain head is read until the receipt is held for the sink, so
+a session's receipts are still held, and delivered, in the order of their indexes. A receipt not
+written is not held. Point 5 is unchanged: no order holds across sessions, and two sessions'
+receipts may now be written in either order.
+
 ## More information
 
 - SPEC.md §6a, "Receipt forwarding"; `docs/design/engine-config.md`, "A receipt sink (engine

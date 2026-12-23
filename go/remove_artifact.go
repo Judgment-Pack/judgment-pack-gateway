@@ -278,6 +278,11 @@ type removalOutcome struct {
 	// removed is how many sessions a retention call removed, those
 	// recorded already among them
 	removed int
+	// counts are a retention call's, for its summary line
+	counts retainCounts
+	// ackSum is, where a retention call read kept lines in its transaction
+	// (the PostgreSQL kind), the SHA-256 of the acknowledgments it acted on
+	ackSum string
 }
 
 // storedReceipt is one file of the store's receipts: where it is, its bytes,

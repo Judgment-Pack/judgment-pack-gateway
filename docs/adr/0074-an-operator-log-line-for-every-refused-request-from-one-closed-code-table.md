@@ -264,3 +264,38 @@ for byte as before; an answer body gaining a member is an upgrade note of the re
   200.
 - Below 56 the member is refused and nothing new is written or answered; `false` writes nothing.
 - From 56 the four answers named in #704 carry their code; below 56 they carry none.
+
+## Amendment (2026-12-22): an opt-in line for each acquisition (gateway #774)
+
+`/posture`'s `timings` (#769) say where time goes in aggregate and cannot show one slow request.
+Engine configuration version 68 (`acquisitionLogVersion`) adds the top-level member
+`acquisitionLog`, `true` or `false`, `false` where absent, read by `gateway serve`; below 68 it
+is refused by name. With it, each acquisition `/acquire` answers after its admission, answered or
+refused, writes one line on the signer's stderr, `"event":"acquisition"`, in this record's style:
+
+- members in a fixed order: `event`, `role` (`signer`), `route`, `status`, `code` (only where the
+  status is 400 or more, from section 3's table, `request_refused` where none was noted),
+  `source`, `scope`, `micros` (the acquisition's durations by the names of `timings`, only the
+  stages it reached), `admissionTransactions`, `receiptTransactions`;
+- `source` and `scope` under section 4's rule, the same noting, so nothing the configuration does
+  not hold is written; everything section 4 never logs is never in this line either, the
+  session's id and label among them;
+- handed off as section 5 says, after the answer is written and outside every lock, by a send
+  that never waits;
+- bounded as section 6 says, by a logger of its own: its own queue of 256, its own 300 lines in
+  each 60-second window and its own summary, `"event":"acquisition-summary"`, counting the
+  answered first and then each code in the table's order. Neither line takes the other's room.
+
+The reads before the source (the label's lookup, the registry read for a session the process
+does not hold, the series' first claim) are attributed to their acquisition on the PostgreSQL
+kind, through a view of the store that adds their connection waits and statements to it, and
+`/posture`'s `timings` give them from 68 (`admissionConnectionWait`, `admissionStatements`,
+`admissionTransactions`). Section 6's note holds: the line is the operator's alone and creates no
+cross-scope oracle, since no answer, header or timing a caller sees depends on it.
+
+Tests: the member at 67, at 68 absent, true, false and of another type; one line per admitted
+acquisition with its members on an answer and on a refusal, none for a refusal before
+admission, and no caller's value in any; no line, and the refusal lines byte for byte as before,
+without the member; a hostile configured name escaped to one line; the bound counted in its own
+summary with the refusal logger's budget untouched; a blocked stderr delays no answer; the reads
+before the source on the PostgreSQL kind for a new labelled session.

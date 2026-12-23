@@ -3042,7 +3042,11 @@ HTTP: the gateway terminates no TLS on either form.
 `limits` (`docs/design/engine-config.md`), any route but `/publickey`, `/publickey/history` and `/ready`
 may answer **`429`** with `Retry-After: 1` and
 `{"error":"limit: the gateway has as many requests in flight that are not yet tied to a scope as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"gateway-in-flight"}`
-while the gateway-wide cap is full, before its token is read. `/acquire`, `/act` (a dry-run among
+while the gateway-wide cap is full, before its token is read. From version 68, where `limits` sets
+`total`, any such route may likewise answer **`429`** with `Retry-After: 1` and
+`{"error":"limit: the gateway has as many requests in flight in all as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"total-in-flight"}`
+while the instance holds that many requests from their arrival to their answer, of every scope and
+of none, before its token is read. `/acquire`, `/act` (a dry-run among
 them), `/seal` and `/verify` may answer **`429`** with `Retry-After` in whole seconds and
 `{"error", "code": "limit_reached", "limit"}`, `limit` one of `scope-rate`, `scope-in-flight`,
 `caller-rate`, `caller-in-flight` and `callers`, each with its fixed sentence (ADR-0057, decision 3),
@@ -3278,7 +3282,9 @@ not granted is still refused `401`, and the start and `/posture` say so.
   so of the sources it reaches. The lines that are not of the sources (the seed, custody, the
   listener, the descendants' probe, the delegation's narrowing and sender constraint) are the
   same for every caller. The installation's caller, `"unchecked"` and a gateway without
-  `identity` are given the report of every source.
+  `identity` are given the report of every source, and they alone its `timings` member, the
+  serving instance's durations and gauges over every scope's acquisitions together
+  (`docs/design/engine-config.md`, "Durations and gauges: `timings`").
 
 The receipt's `caller` is the caller as before; the claim is not recorded, the receipt's
 `scope` being the identifier the request was held to. A scoped caller's subject and issuer are
@@ -4260,10 +4266,13 @@ Generic failures use fixed text in place of earlier adapter diagnostics.
 | `source_throttled` | — | Classified 429 or 503, retain Retry-After when available |
 | `source_access_refused` | — | Classified access refusal, retain endpointCode |
 | `source_reference_expired` | — | Classified expired reference |
-| `limit_reached` | `gateway-in-flight`, `scope-rate`, `scope-in-flight`, `caller-rate`, `caller-in-flight`, `callers` | Local admission refused before dispatch |
+| `limit_reached` | `gateway-in-flight`, `scope-rate`, `scope-in-flight`, `caller-rate`, `caller-in-flight`, `callers`; from version 68 `total-in-flight` | Local admission refused before dispatch |
 
 Use `code` and `reason` together for generic adapter failures and `code`
-and `limit` together for the six local refusals. Existing specialized
+and `limit` together for the six local refusals, seven from version 68. These pairs are what
+a caller branches on. The table grows only with an engine configuration version, as it did at
+68: a caller that meets a `reason` or `limit` it does not know under a `code` it knows
+treats the answer as that `code`. Existing specialized
 challenges retain their own codes. Only approved response metadata can
 appear in `providerHeaders`. These observations are unsigned and grant
 no authority to retry or widen access.
@@ -4358,7 +4367,13 @@ under engine version 35, no seal is delivered.
   A sink tells a seal's delivery from a receipt's by `deliveryVersion` alone.
 - **The acknowledgment.** A `200` whose body is exactly `{"acknowledged":"<sealDigest>"}`,
   optionally followed by one line feed, under the bounds of a receipt's acknowledgment.
-  Anything else is not an acknowledgment.
+  Anything else is not an acknowledgment. Under `receiptSink.retentionAcks` (engine version 68;
+  docs/design/engine-config.md, "The sink's signed line") a seal's delivery, in either form, also
+  carries the member `retentionAck`, `"requested"`, and its acknowledgment is instead exactly the
+  canonical JSON of `acknowledged`, the digest, and `retentionAck`, a `retention-ack` line naming
+  this session, seal and `finalCount` under a key `retention.acknowledgedBy` lists, its
+  `acknowledgedAt` not earlier than the seal's `sealedAt` and at most 300 seconds ahead of the
+  gateway's clock, at most 4096 bytes with its optional line feed.
 - **Order and at least once.** A seal is appended only once every receipt of its session has
   been acknowledged, and is delivered after them. It is sent, in the same bytes, until it is
   acknowledged, under the retries and deadlines above. A sink keeps each `sealDigest` once.

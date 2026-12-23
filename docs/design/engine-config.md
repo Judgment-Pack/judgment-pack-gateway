@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"67"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"68"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -758,6 +758,64 @@ measure changed policy or backend availability. A failed helper launch is retrie
 on a later report. As `/verify` does, `/posture` takes a bearer token where `identity` is
 configured, and is open where it is not, as on a desk's local gateway. Nothing the engine does
 depends on the report.
+
+### Durations and gauges: `timings`
+
+A serving gateway adds a `timings` member to the report it answers a caller that reaches every
+source (the installation's caller, `"unchecked"`, or a gateway without `identity`); a caller held
+to scope identifiers is answered no such member, since its numbers are of every scope's
+acquisitions together (ADR-0041). `gateway posture` has none. Every other member and line is as
+before, but the numbers in `timings` move with the traffic, so two answers that carry it differ
+byte for byte; compare the other members. The numbers are kept by this process since its start,
+read from its monotonic clock, and name no session, label, source, scope or argument:
+
+```json
+"timings":{"acquisitions":{"receiptConnectionWait":{"buckets":[0,0,1,0,0,0],"count":1,"maxMicros":160386,"sumMicros":160386},"receiptStatements":{…},"receiptStep":{…},"receiptTransactions":3,"serviceLockWait":{…},"sessionLockWait":{…},"signing":{…},"source":{…},"tokenStep":{…},"total":{…}},"bucketBoundsMs":[10,50,250,1000,5000],"pool":{"inUse":0,"longestWaitMicros":160309,"size":1,"transactions":{"connectionWait":{…},"statements":{…}},"waiting":0},"serviceLock":{"longestWaitMicros":13,"waiting":0}}
+```
+
+- Each histogram is `count`, `sumMicros`, `maxMicros` and six `buckets`, each holding only its
+  own interval: up to 10 ms, 50 ms, 250 ms, 1 s, 5 s (`bucketBoundsMs`, a bound in the bucket it
+  bounds), and above 5 s. Each number is read on its own, without a lock, so an answer read while
+  acquisitions end can be torn: `count` may differ from the sum of `buckets`, and `sumMicros`
+  from either, by the observations in progress. The next answer holds them.
+- `acquisitions` counts every acquisition admitted, answered or failed after its admission (a
+  read-back included); one refused before it adds nothing. `total` is the whole call.
+  `serviceLockWait` is its wait for the gateway's lock, summed over the registry check, the
+  admission and the receipt step's two holds of it (ADR-0087). `sessionLockWait` is its wait for its session's lock before the
+  receipt step. `source` is the source's run, a token step's included; `tokenStep` is that step's
+  part alone, summed over its attempts, and counts only a source with one (a `gcp-asset`
+  source's adapter obtains its own token, inside `source`). `signing` is the receipt's signature
+  (the key service's round trip, where one signs). `receiptStep` is from the moment the call holds
+  both locks to the moment it lets them go: the receipt's build, signature and write. On every
+  kind, signer and sink (ADR-0087) the gateway's lock is held only to build the receipt and to
+  publish it, and let go across the signature and the write, which hold the session's lock alone;
+  the wait to take it again to publish is in this and in `serviceLockWait`. `receiptConnectionWait` and
+  `receiptStatements` are the receipt step's transactions on the PostgreSQL kind (its payload,
+  its series, its receipt), the wait for a pooled connection and the time in statements and
+  commit, each summed over the step, observed only for a step that ran a transaction, so the
+  filesystem kind adds none; `receiptTransactions` is how many there were in all. The parts are
+  disjoint except as named: a wait for a lock is in no other part.
+- From engine version 68 (`acquisitionLogVersion`), `admissionConnectionWait` and
+  `admissionStatements` are the reads before the source on the PostgreSQL kind -- the label's
+  lookup, the registry read for a session this process does not hold, the series' first claim --
+  observed only for an acquisition that ran one, and `admissionTransactions` how many there were
+  in all. Below version 68 these reads are counted in `pool.transactions` alone and the three
+  members are not given. The acquisition line (below, "Acquisition lines on stderr") writes the
+  same parts for one acquisition.
+- `connectionWaitRefusals`, given only with `storage.connectionWaitSeconds` (engine version 68,
+  below), is how many requests were answered `503` `store_unavailable` because no pooled connection
+  came free within it.
+- There is no wait for a request limit (`limits`): a limit admits or refuses at once, and
+  waits for nothing.
+- `serviceLock`: `waiting` is the acquisitions waiting for the gateway's lock at those three
+  points now, `longestWaitMicros` the longest such wait. Other holders of the lock (a seal, an
+  action) are not counted, though an acquisition's wait behind them is.
+- `pool`, on the PostgreSQL kind alone ([postgresql-store.md](../postgresql-store.md), "Sizing the
+  pool"): `size` is `storage.connections`; `inUse` the connections handed out now, a transaction's
+  or one being opened for it; `waiting` the transactions waiting for one now; `longestWaitMicros`
+  the longest wait since the start; and `transactions` every transaction's `connectionWait` and
+  `statements`, every caller's and the gateway's own. A connection wait includes opening a fresh
+  connection where none is idle. The filesystem kind has no `pool`.
 
 ## Credentials
 
@@ -2373,6 +2431,7 @@ kind keeps both, and `store` and `registry` are not given:
 | `instances` | `"one"` or `"several"`, from version 26; `"one"` without it (below) | any other value, not a string, at version 25 or earlier |
 | `drainSeconds` | integer, 0 to 600, from version 65, with `instances` `"several"` alone; 0, the stop as it was, without it ("A drain at the stop and GET /ready", below) | outside the range, not an integer, at version 64 or earlier, without `"several"` |
 | `handOver` | `true` or `false`, from version 66, with `instances` `"several"` alone; `false` without it ("A hand-over record at the stop", below) | not a boolean, at version 65 or earlier, without `"several"`, beside a `receiptSink` with `seals` and no `deliveryVersion` `"3"` |
+| `connectionWaitSeconds` | integer, 1 to one less than `operationSeconds`, from version 68: the longest a request's store steps before its source wait for a pooled connection; without it they wait up to `operationSeconds` ("A bounded wait for a pooled connection", below) | outside the range, not an integer, at version 67 or earlier |
 
 The connection string itself is never written in the file. A file is read, at most 4096 bytes, at
 the start and by `gateway export --config`; a variable is read at the start and removed from the
@@ -2967,7 +3026,7 @@ Version 38 adds the optional `retention` member
 ```
 
 - `window` is a whole number of days, from 7 to 36500; a shorter window is refused at load.
-  30 is recommended.
+  30 is recommended. **From version 68** it may be as short as 1 day (below).
 - `acknowledgedBy` is a list of 1 to 4 distinct Ed25519 public keys, each 64 lowercase
   hexadecimal characters: the keys of the external audit log, or of the operator's shipper on
   its behalf, that acknowledges a session it holds. A single string is not read. A key listed
@@ -2995,6 +3054,19 @@ length, and a compressed point of another curve is 33 bytes too.
 With no `retention` member nothing is removed by age, as before; nothing runs on a timer, and
 a schedule is the operator's scheduler running the command. A file of version 37 or earlier
 with the member is refused by name: `retention is a version-38 member`.
+
+**A window of 1 day (engine version 68).** From version 68 `window` is a whole number of days
+from 1 to 36500 (docs/adr/0048-retention-by-acknowledgment-and-store-rotation.md, amendment of
+2026-12-22, §2). Below 68 the least stays 7 days, and a shorter window is refused with the
+sentence `engine configuration: retention.window is a whole number of days from 7 to 36500; a
+shorter window is refused`; at 68 and later the same sentence names 1. A window of 0, or less,
+is refused at every version: with none, a clock ahead removes at once what was acknowledged a
+moment before. A day absorbs a clock fault of hours and leaves one daily read-back of the
+acknowledging log between a seal and its removal. What it costs: past the window the store's
+copy of the receipts is gone, and they are where the acknowledging log keeps them, or nowhere.
+Recommended: 7 days or more where the acknowledgments come from a file a person assembles; 1 to
+3 days where the log signs its acknowledgments and is read back daily. Version 68 changes
+nothing else, and a file of version 67 or earlier loads as before.
 
 **An acknowledgment line.** The acknowledgment file holds one canonical JSON object per line
 (SPEC.md §1.1: members sorted, no whitespace), each ending in a line feed and under 4096
@@ -3056,7 +3128,7 @@ call:
 3. remove the old key only once the file the command is given carries no line under it:
    re-sign those lines under the new key, or leave out the sessions already removed.
 
-**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label>`**,
+**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]`**,
 the gateway stopped, on the filesystem kind; `gateway store retain` on the PostgreSQL kind
 (docs/postgresql-store.md, "Retention by acknowledgment"). It removes each sealed session of a
 scope identifier, the one `--scope` names if given, when a line names its seal exactly and
@@ -3071,9 +3143,56 @@ is needed. It refuses the whole call, by name, before anything is written:
 - a session of no scope identifier, or of more than one (it goes only with its whole store);
 - a receipt left in the store that cites a session the call would remove.
 
-A session no line names, and one still inside the window, stays, and is named in a note. Its
-last line on stderr names the SHA-256 of the acknowledgment file and the acknowledging key's
-id, so the call can be traced to the acknowledgments it acted on.
+A session no line names, and one still inside the window, stays, and is named in a note, up to
+20 for each reason, after which one note counts the rest. A line on stderr names the SHA-256 of
+the acknowledgment file and the acknowledging key's id, so the call can be traced to the
+acknowledgments it acted on.
+
+**For a scheduler** (ADR-0048, amendment of 2026-12-22, §3), both commands, with `[--limit
+<sessions>]`:
+- **Exit status.** 0: removed what it chose, or nothing to remove, or stopped by `--limit`. 1:
+  refused, nothing removed; or failed. A failure before the removal began removed nothing; one
+  after it began may have made part of it: on this kind, records appended and some files
+  removed, or records that may be in the file (the run's sentence says which); on the PostgreSQL
+  kind, a commit whose answer was lost, which may have committed. A second run with the same
+  acknowledgments finishes it: a session recorded as removed whose files or rows are left is
+  removed with no record signed again, and one not recorded is judged anew. 2: usage. 3: another holds the lock the call takes, tried
+  without waiting, nothing done; on the filesystem kind that is the registry's lock, which a
+  serving gateway, a rotation, another `retain` and the other commands that take the registry
+  hold, its sentence unchanged (`the registry is held by a running gateway, or by a rotation
+  under way: <path>; stop the gateway, then retain`); on a platform that locks no registry
+  (Windows) a serving gateway cannot be seen, the run says so, and the job must stop the gateway
+  itself. On the PostgreSQL kind it is the migration's lock (docs/postgresql-store.md, "A
+  scheduled run"). 4: removed, and kept a session for a person, which no run reaches while the
+  acknowledgments come from a file, every fault of which refuses the whole call; or removed
+  nothing because `--limit` is smaller than every citation group (below). These are `retain`'s
+  own meanings: another command may answer 3 or 4 for something else (`publishers` answers 3).
+- **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
+  receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
+  limit=<n> due=<n> deferred=<n> group=<n>`, every field always there, no session named; `due` or
+  `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that removed nothing
+  because of it. Stdout stays the records appended.
+- **`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: at most so many
+  sessions a run, any recorded as removed already whose files are left first, then the oldest by
+  the later of the seal's time and the acknowledgment's, then by session id; the rest are left
+  whole for the next run (`due`), and runs together remove what one unbounded run removes. It
+  does not bound what a run reads: on this kind the registry, the removal records, and every
+  receipt of the store, which the citation check reads. The cut is closed under citation: a
+  session it takes that a session past retention in the same call, which it leaves, cites --
+  directly, or through another so left -- is left too (`deferred`), for the run that takes its
+  citer, so the two go together, as in one unbounded run; a receipt of any session not past
+  retention in the call that cites one the cut takes refuses the run by name, as it always has.
+  Where every session the cut takes is so deferred, the run removes nothing and exits 4, and
+  `group` is the least `--limit` that takes a whole citation group; give it, or `--limit 0`, for
+  one run. `--limit 0` is the run with no limit, as before the flag: the escape for a one-off
+  run.
+- **The job** on the filesystem kind is stop the gateway, `retain`, start it, daily; 3 says the
+  gateway, or another command, still held the registry. The PostgreSQL kind's runs beside the
+  instances (docs/postgresql-store.md, "A scheduled run").
+- **The clock and the configuration.** The window is judged by the clock of the host `retain`
+  runs on: a host a day ahead, with a 1-day window, removes every acknowledged session at once,
+  so that host keeps the time the gateway's does. `retain` reads the configuration it is given,
+  which should be the serving gateway's: its store, its registry, its `retention` member.
 
 **Retiring one scope identifier.** `gateway export --scope <id>`, kept where exports are kept,
 and verified with `gateway verify --scope <id>` on the restored copy; then
@@ -3086,6 +3205,56 @@ refusal journal, and a full export carries them without their keys.
 **Upgrading.** A file of version 37 or earlier loads as before. To retain, raise
 `engineVersion` to `"38"` and add the member. A gateway older than this one refuses a
 version-38 file by its version.
+
+**The sink's signed line (engine version 68).** Version 68 adds `receiptSink`'s optional
+`retentionAcks` member (docs/adr/0048-retention-by-acknowledgment-and-store-rotation.md, amendment
+of 2026-12-22, §1 and §5): a seal is answered only once the sink acknowledges it with a
+`retention-ack` line, of the form above, which the gateway checks and keeps, and `retain
+--acknowledgments-kept` removes by.
+
+```json
+"receiptSink": {"url": "https://audit-log.example/receipts", "deliveryVersion": "3", "retentionAcks": true},
+"retention": { "window": 1, "acknowledgedBy": ["<64 lowercase hexadecimal characters>"] }
+```
+
+- Below version 68 it is refused as `receiptSink: retentionAcks is a version-68 member;
+  engineVersion <n> has no retentionAcks`; a value not `true` or `false` as `receiptSink:
+  retentionAcks, when present, is true or false`; `true` on a sink sent no seals (no `seals`
+  `true` and no `deliveryVersion` `"3"`) as `receiptSink: retentionAcks is of a sink sent seals;
+  a receiptSink without seals true or deliveryVersion "3" has no retentionAcks`; and `true`
+  without `retention` as `engine configuration: receiptSink.retentionAcks checks the sink's line
+  under retention.acknowledgedBy; a configuration without retention has no retentionAcks`.
+- With the member on, the start refuses a key `acknowledgedBy` lists that this gateway signs
+  with -- the seed's, the key service's (an ES256 key compared as its compressed point), or one
+  the registry's signing-key history reached -- as `engine configuration:
+  retention.acknowledgedBy[<i>] is a key this gateway signs with; the sink's lines, on which
+  sessions are removed unattended, are signed by a key no host of the gateway holds`; `retain
+  --acknowledgments-kept` and `store retain --acknowledgments-kept` refuse the whole call with the
+  same sentence, nothing removed, where a listed key is any of those same keys.
+- **The request.** Each seal's delivery, in either form, carries one more member,
+  `"retentionAck":"requested"`. Receipts' deliveries, and every byte without the member, are
+  unchanged.
+- **The answer.** Exactly the canonical JSON `{"acknowledged":"<digest>","retentionAck":<line>}`,
+  optionally followed by one line feed, at most 4096 bytes, where `<digest>` is the delivery's
+  and `<line>` is the line as an object: this session's id, the seal's `signature` and
+  `finalCount`, signed under a key `acknowledgedBy` lists, with `acknowledgedAt` no earlier than
+  the seal's `sealedAt` and no more than 300 seconds past the gateway's clock. Any other answer
+  is not an acknowledgment: the seal is held, as when the sink does not answer, and the control
+  stream says `serve: the seal of session <id> is held: <reason>`. It holds that seal alone; the
+  start and `seal-open` still deliver the seals after it.
+- **What is kept.** The line, canonical, with one line feed, before the seal's marker is
+  cleared: `retention-acks/<session id>` in the store's directory, or, on PostgreSQL, a document
+  of no scope named `retention-ack.` and the SHA-256 of the session id. One a session: a second
+  line for the same seal acknowledges it and is said, the first kept. It goes with its session.
+- **`/posture`** names the member under `receipt-sink-retention-acks` with the count of keys,
+  never a key.
+- **`retain --acknowledgments-kept`** (and `store retain`) reads the kept lines, in place of or
+  beside `--acknowledgments <file>`, and checks each again under the keys pinned when it runs: a
+  line that cannot be used keeps its session, named on stderr, and the run removes the rest and
+  exits 4. A key dropped from `acknowledgedBy` leaves its lines unusable.
+
+Upgrade the sink to sign first, then the configuration. To roll back, remove the member: seals
+are acknowledged as before, and the kept lines stay until their sessions are removed by a file.
 
 ## Session labels (engine version 39)
 
@@ -3289,7 +3458,8 @@ re-read runs at a time.
   below). Outside `platforms` only these may differ, and only for a scope that is added
   (an added platform names it and none in force does) or removed (only removed platforms name it):
   its `limits.scopes` entry, a subject's grant of it in `identity.callerScopes` (no subject added or
-  removed), and its place in a delegation host's `scopeIds`. A removed scope's may be kept or taken away, never added (host by host):
+  removed), and its place in a delegation host's `scopeIds`. From version 68 the limits' in-flight
+  values may change too ("In-flight values changed at a re-read (engine version 68)", below). A removed scope's may be kept or taken away, never added (host by host):
   its `limits.scopes` entry cannot stay, as every key there names a scope some platform of the file
   names, and a grant of it or a host's `scopeIds` place of it added refuses. Any other difference
   refuses the whole re-read, naming the first changed entry and member and repeating no value. A
@@ -3532,6 +3702,21 @@ configuration may carry a top-level `limits` member. Below that version it is re
   and `/publickey/history`, and from version 65 `/ready`; `/registry` is under it. A request takes a slot when its headers have
   arrived and gives it back once its token is read, so a slow client holds none: the listener cuts
   headers after 10 seconds and the whole request, body included, after 30.
+- **`total`** (engine version 68, `totalInFlightVersion`; gateway #772, ADR-0057's amendment) is
+  `{"inFlight": n}`, 1 to 65536, optional: the most requests this instance holds at once from their
+  arrival to their answer, of every scope and of none, on every route `beforeScope` holds. A request
+  takes its place before `beforeScope`'s slot and gives it back with its answer, whatever it is.
+  Over it the answer is `429`, `Retry-After: 1`, `{"error":"limit: the gateway has as many requests
+  in flight in all as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"total-in-flight"}`,
+  before the token is read: counted in `unauthenticatedRefusals`, charged to no scope, journaled
+  for none, and with no `refusedAt` on `/act`, as `gateway-in-flight`. Taken before the token is
+  read, like the gateway-wide cap, it counts a request without a valid token while it is answered,
+  so a flood of them can fill it and refuse `/posture` and authenticated callers alike; `/ready` and
+  the public-key routes are outside it. Each instance holds its own, under `shared` too. The `request-limits` posture line adds `; the total cap holds <n> requests in
+  flight in all, of every scope and of none, on this instance alone` after the gateway-wide cap's
+  clause. Below version 68: `engine configuration: limits.total is a version-68 member;
+  engineVersion <m> has no limits.total`; out of form: `engine configuration: limits.total is
+  {"inFlight": n}, an integer from 1 to 65536`.
 - **What is counted.** `/acquire`, `/act` (a dry-run among them), `/seal` and `/verify`, at the first
   step that knows the request's scope: before the body for a caller whose token reaches one scope
   alone; after the route's scope step for one that reaches several (`/act` step 8a, before the session
@@ -3590,6 +3775,52 @@ configuration may carry a top-level `limits` member. Below that version it is re
   before, byte for byte. The limits are read at start; below engine version 53 a `SIGHUP` does not
   change them, and from 53 a re-read changes only the `scopes` entries of a scope it adds or
   removes ("Platform entries added and removed at a re-read", below).
+
+### In-flight values changed at a re-read (engine version 68)
+
+From engine version 68 (`inFlightRereadVersion` in `go/engine.go`; gateway #772) a re-read also
+accepts a change of the in-flight values, raised or lowered, with no restart:
+
+- `beforeScope.inFlight`, given, changed or taken away (back to its 1024);
+- `total.inFlight`, given, changed or taken away: every request is counted in the total whether a
+  cap is set or not, so a total given at a re-read counts the requests already in flight, and one
+  taken away bounds nothing after the swap;
+- the `inFlight` of `default` and of each `scopes` entry that already gives one, outside
+  `shared`.
+
+Nothing else of `limits` may change: a rate, a burst, `perCaller` (its `inFlight` among them),
+`shared`, an entry added to or taken from `scopes` but for a scope the re-read adds or removes,
+`default` added or taken away, and an `inFlight` given to an entry that had none or taken from
+one that had it each refuse the whole re-read, naming `limits.<member>` and no value, as before.
+A scope's requests in flight are counted only where its entry has a cap from the start, so a cap
+can be moved and never set or cleared in place.
+
+- **Applied in the swap.** The new caps take effect in the re-read's swap, under the service's
+  lock and the limiter's own, with the platforms it adds and removes: a request is charged against
+  the caps before it or after it, never a mix of one scope's. A scope the re-read adds is made with
+  its own entry; a scope it removes keeps its cap until its teardown.
+- **A lowered cap interrupts nothing.** A request already admitted runs to its answer. A scope
+  holding more requests than its new cap refuses each new one `429` `scope-in-flight` until enough
+  have been answered; a gateway-wide cap lowered so refuses `gateway-in-flight` the same way, and
+  a total lowered so `total-in-flight`.
+- **Beside other changes.** An in-flight change may come in the same re-read as platforms added or
+  removed, so an operator can add a scope with its entry and lower the others' caps at once. It is
+  refused beside a repin, which changes nothing outside `platforms`, and beside a signing key
+  rotation, which needs an otherwise unchanged file.
+- **The record.** The re-read is journaled as every re-read is: a `platform-reread` entry,
+  `outcome` `applied`, its `added` and `removed`, and `config`, the SHA-256 of the file whose
+  values are in force; the entry holds no value and is bounded at 4096 bytes as before. stderr's
+  `reread: applied: ...` line adds `; the request limits' in-flight values changed`, and
+  `/posture`'s `limits` member gives the new values.
+- **Under `shared`.** A scope's caps are split by the live instances, ceil(limit/N), and the
+  instances are not compared, so a change of `default` or `scopes` in-flight values stays a
+  stop-all change and is refused at a re-read. The gateway-wide cap and the total, each instance's
+  own, may change.
+- **`gateway mcp`** compares its own file under the same rule, so the front accepts the re-read
+  that serve accepts; it holds no limiter, and the change is serve's alone.
+
+Below version 68 a re-read refuses every change of `limits` but the `scopes` entries of a scope it
+adds or removes, byte for byte as before.
 
 ## The refusal journal (ADR-0059; engine version 48)
 
@@ -3990,6 +4221,53 @@ event = "refusal" AND role = "signer" AND code = "source_throttled"
 
 Add the summary's counts where they exist (`notWritten.source_throttled`), since past 300 lines a
 minute a refusal is counted there and not written.
+
+## Acquisition lines on stderr (ADR-0074, amendment of 2026-12-22; engine version 68)
+
+From engine version 68 (`acquisitionLogVersion`), the top-level member `"acquisitionLog": true`
+makes `gateway serve` write one line on stderr for each acquisition `/acquire` answers after its
+admission, answered or refused, on the main listener and on `mcp.signer.listen` alike. It is off
+where absent, and `false` writes nothing: a configuration without it writes on stderr what it
+wrote before. Below version 68 the member is refused by name ("acquisitionLog is a version-68
+member; engineVersion N has no acquisitionLog"). `gateway mcp` writes no such line, and a
+request refused before its admission (a token, a body, a source or scope refused, a session held
+elsewhere, a limit) writes none either: its refusal line says why. A read-back of `/act` is
+counted in `timings` but writes no line.
+
+```json
+{"event":"acquisition","role":"signer","route":"/acquire","status":200,"source":"records/live","scope":"team-a","micros":{"total":48211,"serviceLockWait":9,"sessionLockWait":3,"admissionConnectionWait":61,"admissionStatements":2950,"source":40102,"signing":310,"receiptStep":4870,"receiptConnectionWait":12,"receiptStatements":4410},"admissionTransactions":3,"receiptTransactions":3}
+{"event":"acquisition","role":"signer","route":"/acquire","status":429,"code":"source_throttled","source":"records/live","micros":{"total":1532,"serviceLockWait":4,"source":1490}}
+```
+
+- `route` is `/acquire`; `status` the answer's; `code`, only where the status is 400 or more,
+  the refusal's code from the refusal line's table (above), `request_refused` where none was noted.
+- `source` and `scope` follow the refusal line's rule: written only where the configuration holds
+  a source of that name, or fixes a platform to that scope identifier. Nothing else that names
+  the request is written: no session id or label, no caller, subject, token, header, argument,
+  digest, trail or byte of the source's answer.
+- `micros` are the acquisition's durations in microseconds, by the names of `/posture`'s
+  `timings.acquisitions` histograms (above), in the order shown, and only the stages it reached:
+  a refusal at the source has no `signing` or receipt step, a source with no token step no
+  `tokenStep`, the filesystem kind no connection waits or statements. `total` is the same number
+  the histogram observes.
+- `admissionTransactions` and `receiptTransactions`, on the PostgreSQL kind, count the
+  transactions of the reads before the source and of the receipt step; `receiptTransactions` is
+  present wherever the receipt step began.
+
+The lines are handed off once the answer is written and every lock is let go, through a queue of
+256 that never waits and one writer: a slow, blocked or failing stderr delays and changes no
+answer. They are bounded apart from the refusal lines, with the same mechanism and a budget of
+their own: at most 300 lines in each 60-second window per process, the rest counted and written
+as one summary when the window ends, the answered first and then each refusal code in the table's
+order. One line cannot take the other's room.
+
+```json
+{"event":"acquisition-summary","role":"signer","seconds":60,"notWritten":{"answered":5120,"source_failed":3}}
+```
+
+At the longest line (about 450 bytes), at most about 135 KB a minute per process. Under steady
+traffic above 300 acquisitions a minute the lines are the first of each minute; the histograms in
+`/posture` remain the count of all of them.
 
 ## The MCP front in a unit of its own (ADR-0075; engine version 57)
 
@@ -4524,6 +4802,76 @@ while it is not ready, serves a roll-out without a caller meeting a refusal for 
 instance holds. Give the old instance a termination grace above its stop's longest run:
 `drainSeconds`, `operationSeconds`, 15 seconds for the requests still open, and 5 for the release;
 with `handOver` (version 66, below), `operationSeconds` more for the hand-over records.
+
+## A bounded wait for a pooled connection (engine version 68)
+
+Version 68 (`connectionWaitVersion` in `go/engine.go`; gateway #772) adds `storage`'s optional
+`connectionWaitSeconds`, an integer from 1 to one less than `operationSeconds`, on the PostgreSQL
+kind. Without it a request's transaction waits for a free connection of the pool until the
+operation's deadline, `operationSeconds`, as before. With it, the store steps of a request that come before its source
+runs and before anything of its own is written wait at most that many seconds, and a request
+whose wait passes it is answered the existing `503` `store_unavailable`, `Retry-After: 1`, with
+its own sentence: `store: no connection to the database came free within
+storage.connectionWaitSeconds; nothing was run or written for this request; send it again after
+Retry-After`. Nothing was run, written or held for it, and its session, a new one, is as before.
+
+The steps it bounds, and only these:
+
+- `/acquire`: the registry read for a session this instance does not hold, and the admission's
+  read of the session's series or, with `instances` `"several"`, its claim, a write transaction
+  whose wait comes before anything is written;
+- `/seal`: the registry read for a session this instance does not hold.
+
+A registry read it bounds waits for the instance's reading of the registry (which questions asked
+together share) and then for a connection within one deadline, that many seconds from the
+request's asking: a request that finds the reading in use by other questions is refused at its
+bound, counted among `connectionWaitRefusals`, not after the questions ahead of it.
+
+Every other wait keeps `operationSeconds`: the receipt step's three transactions (payload,
+series, receipt), so a receipt is never abandoned between its payload and its entry; the take-up
+of a handed-over session, which writes; a label's lookup and record; a delegation's count; the
+seal's own reads after the receipt sink's delivery and its write; and every step after the
+source. A call into a session this instance already holds reads nothing before its source, so it
+meets no bounded wait. `/posture`'s `timings` counts the refusals (`connectionWaitRefusals`).
+
+```json
+"storage": {
+  "kind": "postgresql",
+  "connection": { "file": "/run/secrets/gateway-store-url" },
+  "connections": 16,
+  "operationSeconds": 30,
+  "connectionWaitSeconds": 2
+}
+```
+
+**The start's line on the pool.** On the PostgreSQL kind, from engine version 68, a start whose
+limits let more requests be in flight at once than the pool has connections writes one line to
+stderr, and refuses nothing (gateway #772). The ceiling is `limits.total` where it is set and no
+more than the rest, else `limits.beforeScope` plus the `inFlight` of every served scope, each
+scope's whole value under `shared` too; a served scope with no `inFlight`, or no `limits`, bounds
+nothing but `total`. A start of an earlier version writes no such line, so its stderr is as before. Each request holds at most one connection at a time,
+beside the gateway's own work. The line is one of:
+
+- `start: store: no request limit bounds the requests in flight (limits), and the pool has <n>
+  connections (storage.connections): a request that finds none free waits for one up to <wait>`;
+- `start: store: a served scope with no inFlight leaves the requests in flight unbounded (limits),
+  and the pool has <n> connections (storage.connections): ...`, the same end;
+- `start: store: the request limits let up to <c> requests be in flight at once
+  (limits.beforeScope <b> and the served scopes' inFlight <s>), more than the pool's <n>
+  connections (storage.connections): ...`, the same end;
+- `start: store: the request limits let up to <t> requests be in flight at once (limits.total),
+  more than the pool's <n> connections (storage.connections): ...`, the same end;
+
+where `<wait>` is `storage.operationSeconds`, or, with `connectionWaitSeconds`,
+`storage.connectionWaitSeconds before it has run anything, and storage.operationSeconds after`.
+There is no line where the ceiling is at or under `connections`, nor on the filesystem kind. A
+re-read that lowers or raises a cap writes no new line.
+
+Refused by name, `engine configuration: …`: `storage.connectionWaitSeconds` in a file of version
+67 or earlier (`is a version-68 member`), not an integer, or outside 1 to one less than
+`operationSeconds`, since a wait as long as the operation would bound nothing (beside an
+`operationSeconds` of 1, `is for a storage.operationSeconds of 2 or more`). The member is read at
+start; a re-read that changes it is refused as any change of `storage` is.
 
 ## A hand-over record at the stop (ADR-0084; engine version 66)
 
