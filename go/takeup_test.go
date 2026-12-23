@@ -72,8 +72,10 @@ func (f *fakeTaker) claimSeries(string, string) (seriesClaim, string, error) {
 func (f *fakeTaker) seriesHolding(string) (seriesClaim, string, error) {
 	return seriesLeftOpen, "", nil
 }
-func (f *fakeTaker) takesUp() bool             { return true }
-func (f *fakeTaker) takeupGuard() *takeupGuard { return &f.guard }
+func (f *fakeTaker) takesUp() bool                 { return true }
+func (f *fakeTaker) takesUpLeftOpen() bool         { return false }
+func (f *fakeTaker) operationBound() time.Duration { return 0 }
+func (f *fakeTaker) takeupGuard() *takeupGuard     { return &f.guard }
 
 func (f *fakeTaker) settleTakeUp(string, string) (*takeUpHolding, seriesClaim, string, error) {
 	f.steps = append(f.steps, "settle")

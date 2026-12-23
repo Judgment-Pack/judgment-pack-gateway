@@ -136,11 +136,13 @@ const takeupRefusalsHeld = 128
 const takeupNotWholeFor = time.Minute
 
 // takeupRefusalKey is a record as step 3 found it, by its digest and its
-// line in the registry, and the call's scope.
+// line in the registry, and the call's scope; or, for a session left open
+// that no line names (ADR-0088), the session by its name, line -1.
 type takeupRefusalKey struct {
-	digest string
-	line   int
-	scope  string
+	digest  string
+	line    int
+	scope   string
+	session string
 }
 
 // takeupRefusal is a remembered refusal: why, and until when, zero for as
@@ -212,6 +214,13 @@ type seriesTaker interface {
 	// takesUp is whether the kind takes sessions up: storage.handOver, in
 	// the several-instances mode, once it holds the lease.
 	takesUp() bool
+	// takesUpLeftOpen is whether it also takes up a session left open by
+	// an ended instance that no line names (ADR-0088): takesUp, at engine
+	// version 69 or later.
+	takesUpLeftOpen() bool
+	// operationBound is storage.operationSeconds, within which a session
+	// left open's chain is read and verified, or not taken up.
+	operationBound() time.Duration
 	// takeupGuard is what stops the take-ups.
 	takeupGuard() *takeupGuard
 	// settleTakeUp is step 1: the holding of a series of scope whose
@@ -421,9 +430,10 @@ var takeupBeforeAppend func()
 // appended since step 2 and holds steps 2 and 3 again in its own
 // transaction: the walk found again, the same key, and the session's latest
 // line still the record step 3 found, with no line naming the session since
-// it. A take-up line found meanwhile refuses with errTakeupTakenUp, a seal
-// with errTakeupSealed, anything else with errTakeupChanged, and nothing is
-// appended. An append whose outcome is not known is takeupMayBeWritten.
+// it. A take-up of a session left open (ADR-0088), which step 3 found no
+// line naming, is held to find none still. A take-up line found meanwhile
+// refuses with errTakeupTakenUp, a seal with errTakeupSealed, anything else
+// with errTakeupChanged, and nothing is appended. An append whose outcome is not known is takeupMayBeWritten.
 func (w *registryWriter) appendTakeup(sessionID string, at takeupReading, line func(*signingKey) (*vObject, error)) (*vObject, error) {
 	log, judged := w.log.(judgedAppendLog)
 	if !judged || w.read == nil {
@@ -459,7 +469,8 @@ func (w *registryWriter) appendTakeup(sessionID string, at takeupReading, line f
 			return nil, errTakeupSealed
 		case found == takeupTakenUp:
 			return nil, errTakeupTakenUp
-		case found != takeupFromRecord || count != len(at.lines) || record.digest != at.record.digest || record.line != at.record.line:
+		case found != at.found || found != takeupFromRecord && found != takeupNoRecord ||
+			count != len(at.lines) || record.digest != at.record.digest || record.line != at.record.line:
 			return nil, errTakeupChanged
 		}
 		taken, err := line(key)
@@ -572,6 +583,11 @@ func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) 
 	case takeupSealed:
 		return nil, badRequest{errors.New("session is sealed in the registry: " + sessionID)}
 	case takeupNoRecord:
+		if t.takesUpLeftOpen() {
+			// from engine version 69: the session's whole chain, verified
+			// from the store, in place of a record (ADR-0088)
+			return g.takeUpLeftOpen(sessionID, scope, h, at, refuse, unread, elsewhere)
+		}
 		return nil, refuse(3, "no hand-over record names the session")
 	case takeupTakenUp:
 		return nil, refuse(3, "the session's latest line is a take-up line")

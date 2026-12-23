@@ -12,13 +12,21 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 )
 
 // takesUp is whether this kind takes handed-over sessions up: with
 // storage.handOver on, in the several-instances mode, once it holds the lease.
 func (k *pgKind) takesUp() bool { return k.handOver && k.claimsSeries() }
 
+// takesUpLeftOpen is whether this kind also takes up a session left open by
+// an ended instance that no hand-over record names (ADR-0088): takesUp, at
+// engine version 69 or later.
+func (k *pgKind) takesUpLeftOpen() bool { return k.takeUpLeftOpen && k.takesUp() }
+
 func (k *pgKind) takeupGuard() *takeupGuard { return k.takeups }
+
+func (k *pgKind) operationBound() time.Duration { return k.operation }
 
 // takeUpView is the view of the call's scope ("" for none), as claimSeries
 // takes it.
@@ -142,6 +150,16 @@ func (k *pgKind) claimTakeUp(name, scope string, h *takeUpHolding, count int64, 
 	claim, holder := seriesLeftOpen, ""
 	err = own.transact(pgWriteCommitted, func(tx pgTx) error {
 		claim, holder = seriesLeftOpen, ""
+		if k.takeUpLeftOpen {
+			// from engine version 69 (ADR-0088) the ended holder's row is
+			// held FOR UPDATE again first, in a statement of its own: a
+			// chained write of that instance holds its row before it reads
+			// the series' turn (pgSeriesTurnHeld), so it has committed, and
+			// is counted below, or reads this turn once it commits
+			if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
+				return err
+			}
+		}
 		again, err := pgReadSeriesHolding(tx, own.row, name)
 		switch {
 		case err != nil:
