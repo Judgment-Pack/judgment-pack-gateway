@@ -301,22 +301,7 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 			b.bindLife(ctx)
 		}
 	}
-	leave := func(sessionID string, why error) {
-		fmt.Fprintf(said, "stop: session %s is left open, to be sealed after the interruption: %v\n", sessionID, why)
-	}
-	var deliver func(*vObject) bool
-	if g.forwarder != nil && g.forwarder.seals {
-		forwarder := g.forwarder
-		deliver = func(record *vObject) bool {
-			body, digest := sinkDeliveryV3Envelope(sinkKindHandover, canon(record), func(o *vObject) {
-				o.set("handover", record)
-			})
-			return forwarder.deliverOne(ctx, heldReceipt{index: sealIndex, body: body, digest: digest})
-		}
-	}
-	sign := func(key *signingKey, out handoverOut) (*vObject, error) {
-		return handoverRecord(key, out, holder, stamp())
-	}
+	sign, deliver, leave := g.handOverWriting(ctx, holder, stamp, said)
 	if wentBack {
 		fmt.Fprintln(said, "stop: no hand-over record is written: the database was found gone back, and the store may not hold the receipts this instance counts; the sessions held open are left open, to be sealed after the interruption with gateway seal-open")
 	}
@@ -334,6 +319,30 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 	}
 	fmt.Fprintf(said, "stop: %d sessions handed over by a hand-over record; %d left open, to be sealed after the interruption\n", handed, open-handed)
 	return handed, open
+}
+
+// handOverWriting is how a stop's hand-over records are made: sign signs a
+// session's record as holder, stamped by stamp; deliver, where
+// receiptSink.seals is on, delivers it to the sink within ctx and says
+// whether the sink acknowledged it (nil otherwise); leave says on said that
+// a session is left open, and why.
+func (g *gatewayService) handOverWriting(ctx context.Context, holder string, stamp func() string, said io.Writer) (sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error)) {
+	leave = func(sessionID string, why error) {
+		fmt.Fprintf(said, "stop: session %s is left open, to be sealed after the interruption: %v\n", sessionID, why)
+	}
+	if g.forwarder != nil && g.forwarder.seals {
+		forwarder := g.forwarder
+		deliver = func(record *vObject) bool {
+			body, digest := sinkDeliveryV3Envelope(sinkKindHandover, canon(record), func(o *vObject) {
+				o.set("handover", record)
+			})
+			return forwarder.deliverOne(ctx, heldReceipt{index: sealIndex, body: body, digest: digest})
+		}
+	}
+	sign = func(key *signingKey, out handoverOut) (*vObject, error) {
+		return handoverRecord(key, out, holder, stamp())
+	}
+	return sign, deliver, leave
 }
 
 // markAtStop writes this instance's stopping mark at its first stop signal,
@@ -357,8 +366,14 @@ func (s *kindStart) markAtStop(seconds int64, said io.Writer) {
 // signal (stopped ended), and while the lease's renewal still runs -- one
 // that ended reported a loss of the lease -- it writes the hand-over records
 // within operation. Otherwise it writes nothing, and every session held open
-// is left open, as before.
+// is left open, as before. From engine version 69 (s.handing, ADR-0089) the
+// stop has handed over what it could from the signal on, and this is its
+// last pass (stopHandOver.finish).
 func (s *kindStart) afterServing(on bool, code int, stopped context.Context, operation time.Duration, said io.Writer) {
+	if h := s.handing; h != nil && on && s.service != nil {
+		h.finish(s.service, code == 0 && stopped.Err() != nil)
+		return
+	}
 	if !on || code != 0 || stopped.Err() == nil || s.service == nil {
 		return
 	}

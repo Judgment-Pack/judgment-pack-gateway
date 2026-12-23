@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"68"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"69"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -4988,3 +4988,41 @@ Refused by name, `engine configuration: …`: `storage.handOver` in a file of ve
 gateway older than this one refuses a version-66 file by its version. Set the member on every
 instance of a database: an instance without it answers a marked holder's sessions `409`, as
 before.
+
+## The idle sessions handed over first at the stop (ADR-0089; engine version 69)
+
+Version 69 adds no member. It changes when a stop with `storage.handOver` on writes its hand-over
+records, in the several-instances mode of the PostgreSQL kind. A file of version 68 or earlier, or
+one without `handOver`, stops exactly as before.
+
+From version 69, after the stopping mark:
+
+- **At once.** The gate closes for the stop, or the drain begins. Then the instance writes the
+  record of each session that is idle: nothing in flight, no receipt step running, every receipt
+  acknowledged by the receipt sink where one is named. The other conditions of version 66 still
+  hold: open, at least one receipt, no failed write, no seal held. This comes before the drain and
+  before the wait for the calls in flight.
+- **As each becomes idle.** During the drain and the wait, every 50 ms, and once nothing is in
+  flight, the instance writes the record of each session that has become idle since: its calls
+  have ended, or the sink has acknowledged its receipts.
+- **Once serving has ended**, the last pass, as in version 66, before the lease is released.
+
+A session is chosen for its record under the lock that admission takes. From then on this instance
+makes no receipt in it and appends no seal of it. A call into it and its seal are answered as the
+stop answers, `503` `instance_stopping` with `Retry-After`, nothing admitted, during a drain too.
+In version 66 a drain still served such a call. A drain ends once no session it holds is left
+open, so it ends once every session is handed over. Another instance answers as in version 66:
+`503` `session_handing_over` while the holder's row lives and its mark counts, then the take-up.
+
+The bounds are those of version 66. Each pass ends by its start plus `operationSeconds`, by the
+end of the drain or wait it runs in, and by `drainSeconds` plus twice `operationSeconds` plus 15
+seconds from the signal. The stop writes no record more once an append fails, once the lease's
+renewal has ended, once the database was found gone back, or where the stop did not end cleanly.
+The records written before stay. stderr says how many sessions the first pass handed over, how
+many each later pass did, and, at the end, how many were handed over and how many were left open.
+What a short grace completes: [postgresql-store.md](../postgresql-store.md), "A stop inside a
+short grace".
+
+**Upgrading.** Raise `engineVersion` to `"69"`. A version 68 file loads unchanged and stops as
+before. A gateway older than this one refuses a version-69 file by its version. Instances of one
+database may run either version: the records and the take-up are the same.
