@@ -387,6 +387,16 @@ Schema version 16 (migration 0016, [ADR-0086](adr/0086-the-action-journal-on-the
 platform and `/act` are still refused on this kind ("Not available with this kind yet"), and the
 tables are there for the release that lifts the refusal.
 
+The `/act` path on this kind is built and tested but not served (ADR-0086, slice 4): it is reached
+only where a test turns it on, and slice 6 serves it from engine version `69`. There, a session an
+action opens is its series, made for the instance at admission; citations are read through the
+store's rows; and a key whose dispatch marker another instance holds, while that instance's row of
+the start lease is live and the marker is younger than the write's timeout, the kind's operation
+bound, the wait for the write's process and a margin of five minutes for the instances' clocks
+(read on the answering instance's clock), is answered `409` `action_held_elsewhere` with
+`Retry-After` (SPEC.md §1.2b). Instances whose clocks differ by more than the margin may read a key
+back while its write is still running; keep their clocks synchronized.
+
 | Table | Holds | Key | Bounds |
 |---|---|---|---|
 | `gateway.action_entries` | an action key's reservation, its intent and the delegated scope it was reserved in, or a delegated subject's first scope | `(scope, name)` | intent 1 to 1024 bytes, delegated scope 1 to 16384; at least one of them |

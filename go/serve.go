@@ -4026,8 +4026,10 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		// An action reads its session, its journal and its evidence on
 		// disk (act.go): with another kind keeping the store, it is refused
-		// before the body is read, never answered from an empty directory.
-		if g.kind != nil {
+		// before the body is read, never answered from an empty directory --
+		// but on the PostgreSQL kind where a test turned /act on there
+		// (actionKind; ADR-0086, slice 4).
+		if g.kind != nil && g.actionKind() == nil {
 			refuseAs(w, http.StatusNotImplemented, codeRouteUnsupported, map[string]any{"error": storageUnsupported("/act, whose session, journal and evidence are on disk,").Error(), "refusedAt": "storage"})
 			return
 		}
@@ -4157,6 +4159,14 @@ func (g *gatewayService) routes() http.Handler {
 			var uncertain *actionUncertain
 			if errors.As(err, &uncertain) {
 				refuseAs(w, http.StatusConflict, codeActionUncertain, map[string]any{"error": uncertain.reason, "action": uncertain.action})
+				return
+			}
+			// another live instance is acting on the key (ADR-0086, decision
+			// 2): the instance is not named, and the request may come back
+			var heldElsewhere actionHeldElsewhere
+			if errors.As(err, &heldElsewhere) {
+				w.Header().Set("Retry-After", strconv.Itoa(heldElsewhere.retryAfter))
+				refuseAs(w, http.StatusConflict, codeActionHeldElsewhere, map[string]any{"error": heldElsewhere.Error(), "refusedAt": "action-key"})
 				return
 			}
 			var delegationRefused *delegationRefusal

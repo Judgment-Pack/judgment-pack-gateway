@@ -23,9 +23,11 @@ package main
 // durable once its commit is answered: every transaction of the kind sets
 // synchronous_commit on, so settle has nothing left to do.
 //
-// The kind's start does not reach this space yet: g.actions() answers the
-// refusing space for this kind, the load refuses write: true, and /act
-// answers 501 (ADR-0086, slices 4 and 6). Only tests construct it.
+// The kind's start reaches this space only where actOnPostgreSQLForTests
+// is on (act_pg.go), which tests alone set: with it off, g.actions()
+// answers the refusing space for this kind, the load refuses write: true,
+// and /act answers 501, until the engine version that lifts the refusal
+// (ADR-0086, slice 6).
 
 import (
 	"encoding/json"
@@ -41,9 +43,10 @@ import (
 type pgActionSpace struct{ k *pgKind }
 
 var (
-	_ actionSpace = pgActionSpace{}
-	_ keyJournal  = pgKeyJournal{}
-	_ actionEntry = (*pgActionEntry)(nil)
+	_ actionSpace   = pgActionSpace{}
+	_ keyJournal    = pgKeyJournal{}
+	_ actionEntry   = (*pgActionEntry)(nil)
+	_ actionHolding = (*pgActionEntry)(nil)
 )
 
 // pgActionFailure is the database's failure under an operation of the
@@ -178,7 +181,10 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string
 			return err
 		}
 		for _, row := range rows.rows {
-			answered, _ := pgBool(row[1])
+			answered, ok := pgBool(row[1])
+			if !ok {
+				return errPgActionColumn
+			}
 			entries = append(entries, entryOf{string(row[0]), answered})
 		}
 		markers, err := tx.exec(`SELECT namespace, attempt::int8, closed FROM gateway.action_attempts WHERE scope = $1`, view.row)
@@ -186,9 +192,11 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string
 			return err
 		}
 		for _, row := range markers.rows {
-			n, _ := pgInt8(row[1])
-			closed, _ := pgBool(row[2])
-			attemptsOf(attempts, string(row[0])).marked(int(n), closed)
+			n, closed, err := pgMarkerColumns(row[1], row[2])
+			if err != nil {
+				return err
+			}
+			attemptsOf(attempts, string(row[0])).marked(n, closed)
 		}
 		released, err := tx.exec(`SELECT entry, name, data FROM gateway.action_records WHERE scope = $1 AND name <> 'answer' AND name <> 'record-use'`, view.row)
 		if err != nil {
@@ -246,6 +254,23 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string
 		}
 	}
 	return refused, nil
+}
+
+// errPgActionColumn refuses rows of the journal whose integer or boolean
+// column does not read as one: the journal did not read, and a column is
+// never taken for zero or false -- an attempt 0, a marker for no close, an
+// entry for one with no answer.
+var errPgActionColumn = errors.New("store: a column of the action journal's rows did not read")
+
+// pgMarkerColumns is a dispatch claim's attempt and whether it is a close,
+// as their columns hold them, or errPgActionColumn.
+func pgMarkerColumns(attempt, closed []byte) (int, bool, error) {
+	n, read := pgInt8(attempt)
+	c, readClosed := pgBool(closed)
+	if !read || !readClosed {
+		return 0, false, errPgActionColumn
+	}
+	return int(n), c, nil
 }
 
 // pgAttempts is an entry's dispatch claims and not-dispatched answers, as
@@ -604,9 +629,11 @@ func (e *pgActionEntry) attempts() (*pgAttempts, error) {
 			return err
 		}
 		for _, row := range markers.rows {
-			n, _ := pgInt8(row[0])
-			closed, _ := pgBool(row[1])
-			a.marked(int(n), closed)
+			n, closed, err := pgMarkerColumns(row[0], row[1])
+			if err != nil {
+				return err
+			}
+			a.marked(n, closed)
 		}
 		released, err := tx.exec(`SELECT name, data FROM gateway.action_records WHERE scope = $1 AND entry = $2 AND name <> 'answer' AND name <> 'record-use'`, e.k.row, e.namespace)
 		if err != nil {
@@ -713,22 +740,40 @@ func (e *pgActionEntry) closeDispatch(n int) error {
 // refused: nothing of the claim is kept, the key's mark either.
 var errPgTakeRefused = errors.New("store: the record's take is refused")
 
-// pgActionClaimStep is a test's way of acting between the statements of a
-// claim's transaction: "take-read" once the take was read and is not
-// there, "marker-next" just before the dispatch marker's insert. A test
-// sets it, and sets it back after.
+// pgActionClaimStep is a test seam, and nothing else: a test's way of
+// acting between the statements of a claim's transaction -- "take-read"
+// once the take was read and is not there, "marker-next" just before the
+// dispatch marker's insert. It does nothing unless a test sets it, and the
+// test sets it back after; no code of the gateway sets it.
 var pgActionClaimStep = func(point string) {}
+
+// pgActionClaimUnknown answers a dispatch claim whose commit was sent and
+// never answered: the claim may be recorded or not, and nothing was sent.
+// It is never answered as not dispatched -- a not-dispatched answer written
+// for a claim that was not recorded would stand beside the next request's
+// claim of the same attempt, and free the attempt after it while that one
+// may have been sent -- so a claim that was recorded keeps the key
+// uncertain, and the request sent again reads back.
+const pgActionClaimUnknown = "action-journal-unavailable: the dispatch claim's commit went unanswered, so whether the claim was recorded is not known; nothing was sent under this request, and the same request sent again under the same key is sent where the claim was not recorded, and read back as uncertain where it was"
 
 // claimDispatchTaking writes the key's mark, the record's take and attempt
 // n's dispatch marker in one transaction, so a claim is all three or none.
-// The mark is the key's own where its entry holds one (a key's later
-// attempt, or another request of the key), and is inserted otherwise. A
+// The mark is inserted where the entry holds none and held to the one there
+// otherwise (take): from attempt 2 on, and for another request of the key,
+// the entry's mark is the one an earlier claim committed with its take. A
 // take there already is the key's own where it names this entry and the
 // mark's nonce, and the refusal otherwise; one inserted by another key
 // while this transaction ran is the take's primary key's violation, and the
 // refusal too. Either refusal rolls the whole transaction back, the mark
-// with it. A marker there already is the attempts' primary key's
-// violation: the claim another request took, or a close.
+// with it, where the filesystem kind keeps a mark it made before a take it
+// was refused: neither is read but beside a take naming its nonce, and the
+// other key's take names another, so the key's next request is refused the
+// same on both kinds, and makes its mark again here. A marker there
+// already is the attempts' primary key's violation: the claim another
+// request took, or a close. The take's violation and the marker's are told
+// by the constraint the server names, never by the order the statements
+// ran in alone (pgConflictOn). A commit that goes unanswered is
+// pgActionClaimUnknown.
 func (e *pgActionEntry) claimDispatchTaking(n int, delegation *vObject, tokenDigest string, use *recordUse) error {
 	if err := validAttempt(n); err != nil {
 		return err
@@ -780,11 +825,14 @@ func (e *pgActionEntry) claimDispatchTaking(n int, delegation *vObject, tokenDig
 			e.k.row, e.namespace, n, e.k.fence, written, admission, tokenDigest)
 		return err
 	})
+	var unknown pgCommitUnknown
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, errPgTakeRefused) && refused != nil:
 		return recordTakeRefused{refused}
+	case errors.As(err, &unknown):
+		return &pgActionFailure{pgActionClaimUnknown, err}
 	case pgConflictOn(err, "action_attempts_pkey"):
 		return e.claimTaken(n)
 	case taking && !marking && pgConflictOn(err, "record_takes_pkey"):
@@ -864,6 +912,45 @@ func (e *pgActionEntry) takeRaced(use *recordUse) error {
 		return errActionDispatchClaimed
 	}
 	return recordTakeRefused{actRefusal{"policy-record-used", recordUsed}}
+}
+
+// heldElsewhere reads attempt n's dispatch marker, where it is one and not a
+// close, and the start lease's rows, in one transaction: held where the
+// marker names another instance than this one, that instance's row is live
+// by the database's clock (pgHolderLive: a row taken over since is not),
+// and the marker's time, its writer's clock's reading, is less than bound
+// before this instance's clock now. A time ahead of this clock is a marker
+// written just now. A marker this instance wrote is never held elsewhere:
+// its request ended here, and the key is read back.
+func (e *pgActionEntry) heldElsewhere(n int, bound time.Duration) (bool, error) {
+	var holder string
+	var written int64
+	found, live := false, false
+	err := e.k.transact(pgRead, func(tx pgTx) error {
+		rows, err := tx.exec(`SELECT holder, (EXTRACT(EPOCH FROM written) * 1000000)::int8 FROM gateway.action_attempts
+			WHERE scope = $1 AND namespace = $2 AND attempt = $3 AND NOT closed`, e.k.row, e.namespace, n)
+		if err != nil || len(rows.rows) != 1 {
+			return err
+		}
+		var read bool
+		holder = string(rows.rows[0][0])
+		if written, read = pgInt8(rows.rows[0][1]); !read {
+			return errPgActionColumn
+		}
+		found = true
+		if holder == e.k.fence {
+			return nil
+		}
+		live, err = pgHolderLive(tx, holder)
+		return err
+	})
+	if err != nil {
+		return false, pgActionReadFailed(err)
+	}
+	if !found || holder == e.k.fence || !live {
+		return false, nil
+	}
+	return e.k.clock().Sub(time.UnixMicro(written)) < bound, nil
 }
 
 func (e *pgActionEntry) dispatchDelegation(n int) (*vObject, string, error) {

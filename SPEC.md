@@ -870,6 +870,28 @@ A closed key never dispatches: a later request in its scope is refused as
 `action-key-scope-conflict`. `action-key-not-dispatched` speaks for this store's journal
 and the scope that asked: a reservation another subject made before any first scope is
 not one it can see, and it is not told so.
+
+Where gateway instances serve one store beside one another (the reference gateway's
+PostgreSQL storage kind), a dispatch marker names the instance that holds it. A request,
+reconciling or not, that finds the marker of the key's attempt with no answer, held by
+another instance that still serves, written less than that dispatch's bound ago (the
+write's timeout and the gateway's own bounds, with a margin for the instances' clocks), is
+answered `409` with `code` `action_held_elsewhere`, `refusedAt` `action-key` and
+`Retry-After` the lease's renewal interval in whole seconds, at least 1, and the fixed
+sentence "this action key is being acted on by another instance of this gateway; nothing
+was sent under this request, and the same request may be sent again later". It names no
+instance; nothing is sent and no receipt is minted. A request that read no marker and then
+loses the key's attempt to such an instance is answered the same. Once that instance has
+stopped, or the marker is older than the bound, the marker is answered as item 8 says. A
+marker the answering instance holds is answered as item 8 says at once. Such a request,
+and any request refused after its session was admitted, leaves that session held, holding
+no receipt, by the instance that answered it: the same request in the same session sent to
+another instance is answered as an acquisition into a session another live instance holds
+is (`409` `session_held_elsewhere`, §6), until it reaches the instance that holds the
+session or that instance has stopped, after which any instance takes the session up and
+answers it. A session holding a receipt is never taken up by an action. The reference
+gateway answers `action_held_elsewhere` only from the engine configuration version that
+admits a write platform on that kind; until then `/act` is not served there.
 Because the close and a dispatch create the same name exclusively, exactly one
 succeeds across processes: a close never follows a marker that may have begun, and
 no dispatch follows a close. `action-key-not-dispatched` is thereby a stable fact, in

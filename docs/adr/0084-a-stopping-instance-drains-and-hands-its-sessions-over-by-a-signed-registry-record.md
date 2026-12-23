@@ -390,7 +390,9 @@ It then holds the session in memory: the next index is `count`, the previous sig
 `opened` is now. It signs the receipt at index `count` only once steps 6 and 7 have committed. A
 `/seal` takes the session up by the same steps and seals it at once, from the carried count. A
 caller told `session_handing_over` on a seal can therefore send the seal again. An `/act` never
-takes a session up (decision 5, `created`).
+takes up a session holding receipts (decision 5, `created`). One holding none, whose holder's
+row has ended, it takes up as an acquisition does, by `claimSeries`' rule, and holds as one it
+made (ADR-0086, "Slice 4, as built").
 
 **Why the take-up line is written first.** It is the write that every later take-up trusts, so it
 is durable before anything the taker signs. Once it has committed, no instance passes step 3 for
