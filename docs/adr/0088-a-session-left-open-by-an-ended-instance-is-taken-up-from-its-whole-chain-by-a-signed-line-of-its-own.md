@@ -38,8 +38,9 @@ it signs, how the ended instance is kept out, and what stays outside the design.
 - The ended instance writes no receipt after the take-up, even where its row of the start lease is
   live again (a database that went back, or a row the database's owner wrote).
 - A later verifier, offline, tells a session taken up after it was left open from one handed over.
-- A refusal stays a refusal: any step that does not hold answers what is answered today, and
-  nothing is written.
+- A refusal stays a refusal: any step that does not hold answers what is answered today. Nothing is
+  written, with one exception stated below: a refusal at the claim, after the line is appended,
+  leaves the line.
 - Engine version 68 behaves exactly as before.
 
 ## Considered options
@@ -138,7 +139,13 @@ Exactly:
   transaction that inserts the turn, after holding the ended holder's row: a head that went back,
   a receipt removed, or one added since the read, refuses.
 
-Any failure of any of these is today's refusal, unchanged: nothing is written. The verifier's
+Any failure of any of these is today's refusal, unchanged: nothing is written. One refusal comes
+later and leaves a line behind: where the claim that follows the appended line fails (the store
+cannot be reached, the count or the head changed since the read, or the ended holder's row is live
+again), the line stays in the registry and its signer holds no turn. The session is then refused as
+one a take-up line names, a verifier reports the take-up, and `gateway seal-open` is the way out;
+where the holder's row is live again, that holder goes on past the line's count. A hand-over
+record's take-up has the same order. The verifier's
 refusal of the rows is remembered for the session (`takeupRefusals`), as ADR-0084 remembers a
 record's, so a call into it is refused again without the rows being read.
 

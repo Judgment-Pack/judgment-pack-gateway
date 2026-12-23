@@ -816,7 +816,10 @@ records itself as the session's holder when it admits the call, before the sourc
   session is of no scope (only a hand-over record takes one up), where a receipt is altered or
   missing, where the count or head changed between the read and the turn, where a take-up line of
   either kind already names the session, and where the read and the verification together take
-  longer than `operationSeconds`; a chain refused so is not read again for a minute. `409` while the
+  longer than `operationSeconds`; a chain refused so is not read again for a minute. One of these refusals leaves a line behind:
+  where the count or head changed, or the store could not be reached, after the line was appended,
+  the line stays, the session is refused from then on as one a take-up line names, and
+  `gateway seal-open` closes it. `409` while the
   holder's row is live, and to the second of two instances that take up one session at once. The
   receipt sink's acknowledgment is not a condition: receipts the ended instance signed that the
   sink never acknowledged are not sent again. From version 69 every receipt write in a session
