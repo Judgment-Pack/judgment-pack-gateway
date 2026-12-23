@@ -388,7 +388,7 @@ platform and `/act` are still refused on this kind ("Not available with this kin
 tables are there for the release that lifts the refusal.
 
 The `/act` path on this kind is built and tested but not served (ADR-0086, slice 4): it is reached
-only where a test turns it on, and slice 6 serves it from engine version `68`. There, a session an
+only where a test turns it on, and slice 6 serves it from engine version `69`. There, a session an
 action opens is its series, made for the instance at admission; citations are read through the
 store's rows; and a key whose dispatch marker another instance holds, while that instance's row of
 the start lease is live and the marker is younger than the write's timeout, the kind's operation

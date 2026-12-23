@@ -18,7 +18,7 @@ import (
 // and is set only by tests: with it off, as every build runs, the load
 // refuses write: true on that kind (storageRefusals), g.actions() answers
 // the refusing action space, and /act answers 501 before the body is read.
-// Slice 6 of ADR-0086 replaces it with engine version 68 (decision 6), from
+// Slice 6 of ADR-0086 replaces it with engine version 69 (decision 6), from
 // which the kind's configuration admits writes; until then no deployment
 // reaches the code it guards.
 var actOnPostgreSQLForTests = false

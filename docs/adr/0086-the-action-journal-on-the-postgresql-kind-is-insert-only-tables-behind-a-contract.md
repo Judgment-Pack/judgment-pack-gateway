@@ -17,7 +17,7 @@ deciders: maintainer
 >   instance's action is recovered only by the next request under its key. A single-use record's
 >   mark, take and dispatch marker are one transaction, and one take per record and tool holds by a
 >   unique key. Decision and approval records stay operator-filled directories on each instance's
->   disk. Engine version `68`, with `write: true` the per-platform opt-in. A write platform needs a
+>   disk. Engine version `69`, with `write: true` the per-platform opt-in. A write platform needs a
 >   database that loses no acknowledged commit at a failover. An export leaves the journal out; a
 >   rotation carries the takes, the first-scope index and the unsettled entries; compaction is
 >   deferred; no foreign key ties an action row to its receipt. A session with an action in flight
@@ -127,7 +127,7 @@ A key is held to one request at a time in a process by an in-process lock (`acti
      refuses the action as it does today (`decision`, `approvals`), and nothing is sent.
    - (b) records in the store: approval records there are gateway #756, a later design.
 
-6. **The opt-in.** (a) **chosen (decided)**: engine version `68`; below it a write platform on this
+6. **The opt-in.** (a) **chosen (decided)**: engine version `69`; below it a write platform on this
    kind stays refused at the load and `/act` answers 501 as today. From it, `write: true` remains
    the opt-in, per platform.
 
@@ -251,7 +251,7 @@ kind does. The contract's index methods are a journal's, and slice 3 writes the 
 | 3 | Migration 0016, the tables and grants; the PostgreSQL implementation of the contract, in the conformance suite; SECURITY.md and `docs/postgresql-store.md` on the action rows; the refusal stays | yes: grants, row security, claims |
 | 4 | The `/act` path on the kind: the marker's instance and `action_held_elsewhere`, the one transaction of option 4, the dry run, the session claims and the citations' lookup through the store contract; crash and race tests across two instances | yes: claims, dispatch |
 | 5 | `gateway store remove-scope`, `gateway store rotate` and retention over the action rows; the growth documented | yes: scope removal |
-| 6 | Engine version `68` lifts the load's refusal and `/act`'s 501 for a write platform; `docs/postgresql-store.md` with the database's duty of option 7 | yes |
+| 6 | Engine version `69` lifts the load's refusal and `/act`'s 501 for a write platform; `docs/postgresql-store.md` with the database's duty of option 7 | yes |
 
 Slice 3, as built: migration 0016 makes the five tables of "The tables" with their grants, row
 security and bounds (`go/store_pg/migrations/0016_action_journal.sql`), and `go/action_space_pg.go`
@@ -264,7 +264,7 @@ claim's row records the instance's row of the start lease and a time of the inst
 for slice 4.
 
 Slice 4, as built, behind a switch only tests set (`actOnPostgreSQLForTests`, `go/act_pg.go`;
-slice 6 replaces it with engine version `68`). With it off, as every build runs, the load still
+slice 6 replaces it with engine version `69`). With it off, as every build runs, the load still
 refuses a write platform on this kind and `/act` still answers `501`. With it on:
 
 - **Every step of `/act` that touched the disk reads the kind.** The session's claim is its series:
@@ -323,7 +323,7 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
   admission and claim claims nothing.
 
 What remains: slice 5 (scope removal, rotation, retention over the action rows), slice 6 (engine
-version `68`, the switch removed), signing of the action rows (#759), and approval records in the
+version `69`, the switch removed), signing of the action rows (#759), and approval records in the
 store (#756).
 
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
