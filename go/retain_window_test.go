@@ -17,7 +17,7 @@ import (
 )
 
 func TestEngineConfigRetentionWindowFromOneDayAtVersion68(t *testing.T) {
-	if shortWindowVersion != "68" || engineVersion != shortWindowVersion || !engineVersions["68"] {
+	if shortWindowVersion != "68" || !versionAtLeast(engineVersion, shortWindowVersion) || !engineVersions["68"] {
 		t.Fatalf("the engine's version: %q", engineVersion)
 	}
 	key := hex.EncodeToString(retentionAckKey.Public().(ed25519.PublicKey))

@@ -260,6 +260,12 @@ type pgKind struct {
 	// holder's row is live and marked as stopping is answered
 	// seriesHandingOver rather than seriesHeldElsewhere
 	handOver bool
+	// takeUpLeftOpen is storage.handOver at engine version 69 or later
+	// (ADR-0088): a session left open by an ended instance is taken up from
+	// its verified chain (takeup_left_open.go), every chained write holds
+	// the series' latest turn to this instance (pgSeriesTurnHeld), and a
+	// take-up's claim holds the ended holder's row again (claimTakeUp)
+	takeUpLeftOpen bool
 	// takeups is what stops this instance's take-ups until it stops
 	// (takeup.go): one for the kind and every view of it, which the
 	// lease's renewal and the registry's reading stop alike
@@ -935,6 +941,55 @@ var errPgSeriesNotOfScope = errors.New("store: no series of this name in this sc
 // back: nothing of the write is kept.
 var errPgNotFollowing = errors.New("store: the entry does not follow the last one its series holds")
 
+// errPgNotTurn ends a chained create's transaction, from engine version 69,
+// when the series' latest turn is not this instance's: another instance
+// took the series up (ADR-0088), or a sealer took its turn. Nothing of the
+// write is kept, and it is answered faultNotFollowing, so the writer stops
+// the session (gatewayService.writeReceipt).
+var errPgNotTurn = errors.New("store: the series' latest turn is not this instance's")
+
+// pgOwnRowHeld holds this instance's own row of the start lease FOR KEY
+// SHARE, as its fence does, before a chained create reads the series'
+// latest turn (pgSeriesLatestHolder), in a statement of its own: a take-up's
+// claim that holds the row FOR UPDATE (claimTakeUp) either waits for this
+// write's commit, and then counts its entry, or commits first, and this
+// write's next statement, which reads anew, finds its turn.
+const pgOwnRowHeld = `SELECT holder FROM gateway.start_lease WHERE holder = $1 FOR KEY SHARE`
+
+// pgSeriesLatestHolder reads, in a transaction of the series' scope ($1),
+// the instance that holds the series $2 at its latest turn, as
+// pgSeriesHolder reads it.
+const pgSeriesLatestHolder = `SELECT h.holder
+		FROM gateway.series s CROSS JOIN LATERAL (
+			SELECT t.holder, t.turn FROM gateway.series_holders t WHERE t.scope = s.scope AND t.series = s.name
+			UNION ALL SELECT s.holder, 0::int8
+			ORDER BY 2 DESC LIMIT 1) h
+		WHERE s.scope = $1 AND s.name = $2`
+
+// turnFenced is whether a chained write holds the series' latest turn to
+// this instance: engine version 69 with storage.handOver, in the
+// several-instances mode, once the lease is held.
+func (k *pgKind) turnFenced() bool { return k.takeUpLeftOpen && k.claimsSeries() && k.fence != "" }
+
+// pgSeriesTurnHeld is the turn fence of a chained create (ADR-0088): this
+// instance's row held, then the series' latest turn read, which must be
+// this instance's (a series of no holder is no one's). A row not there is
+// left to the fence, which refuses the write, and a series not of the
+// view's scope to the insert, which finds it absent.
+func (k *pgKind) pgSeriesTurnHeld(tx pgTx, series string) error {
+	if _, err := tx.exec(pgOwnRowHeld, k.fence); err != nil {
+		return err
+	}
+	turn, err := tx.exec(pgSeriesLatestHolder, k.row, series)
+	if err != nil {
+		return err
+	}
+	if len(turn.rows) == 1 && string(turn.rows[0][0]) != k.fence {
+		return errPgNotTurn
+	}
+	return nil
+}
+
 // pgEntryFollowing reads, in a chained create's transaction and after its
 // insert, the entry at $3, the index before ("-1" at index 0, which no
 // entry is named), and whether an entry is at $4, the index after: two
@@ -988,6 +1043,14 @@ func (x pgIndexed) createIndexed(series string, index int64, data []byte, held h
 	name := strconv.FormatInt(index, 10)
 	citing := ""
 	err := x.k.transact(pgWriteCommitted, func(tx pgTx) error {
+		if held.chained && x.k.turnFenced() {
+			// from engine version 69 (ADR-0088), first: a series another
+			// instance took up, or a sealer took the turn of, is written
+			// into by no other, whatever entry the index holds
+			if err := x.k.pgSeriesTurnHeld(tx, series); err != nil {
+				return err
+			}
+		}
 		for _, cited := range cites {
 			citing = cited
 			if _, err := tx.exec(`INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, $2, $3, $4)`,
@@ -1033,6 +1096,8 @@ func (x pgIndexed) createIndexed(series string, index int64, data []byte, held h
 		return pgAbsent("create")
 	case errors.Is(err, errPgNotFollowing):
 		return storeFailure(faultNotFollowing, "create", fmt.Errorf("store: %s/%s does not follow the last entry the series holds, or the database went back; nothing was written", series, name))
+	case errors.Is(err, errPgNotTurn):
+		return storeFailure(faultNotFollowing, "create", fmt.Errorf("store: %s/%s is not written: another instance took the series up, or a sealer took its turn; nothing was written", series, name))
 	case pgCode(err) == pgUniqueViolation:
 		return storeFailure(faultTaken, "create", fmt.Errorf("store: %s/%s is taken", series, name))
 	case pgCode(err) == pgForeignKeyViolation && pgConstraint(err) == "entry_citations_cited_fkey" && citing != "":

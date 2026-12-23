@@ -689,7 +689,9 @@ records itself as the session's holder when it admits the call, before the sourc
   Once it has expired, a session that holds no receipt is taken up by the next instance a call
   reaches -- after every write of the old instance has ended, or failed at its fence -- and one
   that holds receipts is refused as one another process left open, `400`, until it is sealed
-  after the interruption ("Sealing the sessions an instance left open", below). Two instances that
+  after the interruption ("Sealing the sessions an instance left open", below), or, from engine
+  version 69 with `handOver`, taken up from its verified chain ("A session left open by an ended
+  instance", below). Two instances that
   take up one session at once are not both admitted: the second is answered `409`. A stopping
   instance's `503` says so: another instance serves the call sent again once this one has
   stopped, unless the call's session holds receipts already, which no other instance continues,
@@ -793,6 +795,42 @@ records itself as the session's holder when it admits the call, before the sourc
   open and named, `session <id> is named by a hand-over record or a take-up line appended to the
   registry since it was judged; it is not sealed, and the next gateway seal-open judges it
   again`, and the next run judges it with those lines.
+
+  **A session left open by an ended instance** (engine version 69,
+  [ADR-0088](adr/0088-a-session-left-open-by-an-ended-instance-is-taken-up-from-its-whole-chain-by-a-signed-line-of-its-own.md);
+  docs/design/engine-config.md, "Taking up a session left open"). An instance that crashed, was
+  killed or lost its lease wrote no hand-over record. At version 69 with `handOver`, another
+  instance takes such a session up at a call into it or a seal of it, once the holder's row has
+  ended, from what the store holds; nothing the ended instance signed says where it stopped, so
+  the taking instance checks the whole chain itself:
+  - it reads every receipt of the session in one snapshot and verifies them all: each signature,
+    the indexes from 0 to the last with none missing, each receipt chained to the one before, one
+    scope and one salt, and that scope the call's;
+  - it appends its own signed take-up line (SPEC.md §3h, "The take-up line of a session left
+    open"), which names the count and the head it verified and no hand-over record, under the
+    registry's lock, in an append that finds no line naming the session still;
+  - holding the ended holder's row, it reads the count and the head again, and records itself at
+    the series' next turn. Its first receipt is at that count, chained from that head.
+
+  It is answered `400` `session_left_open`, as at version 68, and nothing more is written, where the
+  session is of no scope (only a hand-over record takes one up), where a receipt is altered or
+  missing, where the count or head changed between the read and the turn, where a take-up line of
+  either kind already names the session, and where the read and the verification together take
+  longer than `operationSeconds`; a chain refused so is not read again for a minute. One of these refusals leaves a line behind:
+  where the count or head changed, or the store could not be reached, after the line was appended,
+  the line stays, the session is refused from then on as one a take-up line names, and
+  `gateway seal-open` closes it. `409` while the
+  holder's row is live, and to the second of two instances that take up one session at once. The
+  receipt sink's acknowledgment is not a condition: receipts the ended instance signed that the
+  sink never acknowledged are not sent again. From version 69 every receipt write in a session
+  reads the series' latest turn first, so an ended instance whose row is live again (a database
+  that lost commits, or a row its owner wrote) writes nothing in a session another instance took
+  up: its call is answered `request_refused`, the session stops there, and its next call is refused
+  `session_left_open`. The export verifies `ok`, with the observation `taken-up-left-open` on the
+  receipt at the line's count less one. Run every instance of a database at version 69 before
+  relying on this: an instance of version 68 does not take such a session up and does not read the
+  turn. Not covered: the filesystem kind, `/act`, and receipts lost before the take-up, which leave
+  a shorter chain that verifies whole and is taken up from there, so the duty below stands.
 
   **What `handOver` asks of the database.** Set it only where both of these hold; without them a
   failover alone can fork a session once records are taken up:

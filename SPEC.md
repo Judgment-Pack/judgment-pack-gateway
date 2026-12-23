@@ -2309,6 +2309,14 @@ version, without the member, or with it `false`, a gateway writes neither line, 
 holder left open is sealed after the interruption (§3c), as before. A verifier reads both lines in
 any registry.
 
+From engine configuration version 69, with `storage.handOver` `true`, an instance also takes up a
+session that a holder whose row of the start lease has ended left open with no line naming it, by a
+third line, **the take-up line of a session left open**, below
+(`docs/adr/0088-a-session-left-open-by-an-ended-instance-is-taken-up-from-its-whole-chain-by-a-signed-line-of-its-own.md`).
+No record names such a session: the taking instance reads the session's every receipt from the store
+and continues it only where the verifier's ladder finds the whole chain `ok`. A verifier reads that
+line in any registry too.
+
 **The hand-over record.** One canonical line (§1.1) of exactly these members:
 
 | Member | Form and meaning |
@@ -2343,11 +2351,35 @@ a verifier checks the digest's form and compares digests, never a name.
 | `keyId`, `alg` | as for the record |
 | `signature` | 128 lowercase hexadecimal characters: Ed25519, or ES256 where `alg` is present, over `"judgment-pack-gateway/session-takeup/1:"` followed by `canon` of the line without `signature`, every other member kept |
 
-Each prefix is the line's own, so no line of either kind verifies as the other, as a seal of any form,
-a rotation statement or a receipt, and none of those verifies as either. Both are signed by the key
+**The take-up line of a session left open.** One canonical line of exactly these members:
+
+| Member | Form and meaning |
+|---|---|
+| `kind` | the string `"session-takeup-left-open"` |
+| `takeupVersion` | the string `"1"` |
+| `sessionId` | the session |
+| `count` | an integer from 1 to 2⁵³−1: the receipts the store held in the session when the taking instance read them, every one of them verified |
+| `headSignature` | 128 lowercase hexadecimal characters: the `signature` member of the receipt at `count − 1`, where the taking instance's chain goes on from |
+| `holderDigest` | the taking instance's name, digested as for the take-up line |
+| `takenUpAt` | `YYYY-MM-DDThh:mm:ssZ` in UTC: the taking instance's clock |
+| `keyId`, `alg` | as for the record |
+| `scopeDigest` | optional: present exactly when the session is of a scope identifier, as for the record. The reference gateway writes this line only for such a session |
+| `signature` | 128 lowercase hexadecimal characters: Ed25519, or ES256 where `alg` is present, over `"judgment-pack-gateway/session-takeup-left-open/1:"` followed by `canon` of the line without `signature`, every other member kept |
+
+It names no record, and no holder before the taking instance: its kind states that no hand-over
+record of the session was there to take up. Before it appends the line, the taking instance has read
+the session's every receipt in one snapshot of the store and found each one `ok` by the ladder of §4
+step 3, its names running from `0` to `count − 1`, each chained to the one before, all of one scope
+and salt; it reads the count and head again once the line is appended, before it holds the session.
+Where any of these does not hold, the session is refused as left open, and the line is not written.
+
+Each prefix is the line's own, so no line of any of the three kinds verifies as another, as a seal of
+any form, a rotation statement or a receipt, and none of those verifies as any of them. All are
+signed by the key
 that signs seals: the key in force at the registry's end in §3b's walk, never a key a key admission
 admits (§3g). A taken-up session's receipts are one chain: the first receipt the taking instance
-signs holds the record's `headSignature` as its `prevSignature`. Under a key admission they may carry
+signs holds the record's, or the take-up line of a session left open's, `headSignature` as its
+`prevSignature`. Under a key admission they may carry
 the releasing instance's admitted key and then the taking instance's; each is verified alone, by its
 `keyId` and `servedAt` (§3g).
 
@@ -2357,11 +2389,12 @@ it, any number of times; then at most one record no take-up line names; then the
 take-up line names the record just before it and carries its `count` and `headSignature`. A record
 after a take-up line carries that line's `holderDigest`, since the taking instance is the next to
 release. No record's `count` is below an earlier line's. A seal after a record no take-up line names
-is a seal made after an interruption (§3c). No line of either kind follows the session's first loaded
-seal.
+is a seal made after an interruption (§3c). A take-up line of a session left open is the session's
+first line, if it has one, and no other line of that kind follows it; a record after it carries its
+`holderDigest`. No line of any of the kinds follows the session's first loaded seal.
 
-**Loading.** A registry line that is one JSON object whose `kind` is `"session-handover"` or
-`"session-takeup"` is read as that line and as nothing else: never as a seal of any form, a rotation
+**Loading.** A registry line that is one JSON object whose `kind` is `"session-handover"`,
+`"session-takeup"` or `"session-takeup-left-open"` is read as that line and as nothing else: never as a seal of any form, a rotation
 statement or a store continuation. It loads (§4 step 2) when it holds exactly its members above, the
 optional ones only as the tables say, no name twice, each of the form given, its `keyId` is the key
 current at its line in §3b's walk, its `alg` names that key's algorithm (none for an Ed25519 key),
@@ -2370,13 +2403,15 @@ one `0x0D` just before it, is exactly `canon` of its object, the signature among
 spelling of the same members loads, so every copy of a record that loads has the digest its take-up
 line names: the take-up relies on it (§6, `/acquire`). A line that is not so loads nothing and is no
 finding, as a seal that does not load is none: a forged line, one with a member more or less, one of
-the other kind's members, one signed under the other kind's prefix, and one spelled otherwise among
+another kind's members, one signed under another kind's prefix, and one spelled otherwise among
 them. So a record or take-up line that is damaged, or does not verify, is no finding: under
 `--ordinary-seals-only` a store whose record and take-up line the database's owner both damaged
 verifies as a session never handed over, as one whose owner deleted both lines does (ADR-0084, §9).
 
-**What a verifier finds.** For each session, its **lines** are the records and take-up lines that load
-and name it, in registry order. Its lines **before the seal** are those before its first loaded seal,
+**What a verifier finds.** For each session, its **lines** are the records and take-up lines of both
+kinds that load and name it, in registry order. A take-up line of a session left open is no take-up
+line that has a record: of the findings below that name a take-up line, only `handover-order` reads
+it, and the others read only the take-up line. Its lines **before the seal** are those before its first loaded seal,
 all of them where no seal loads for it. A record's **digest** is `"sha256:"` and the lowercase
 hexadecimal SHA-256 of its registry line, its bytes before its `0x0A` less one `0x0D` just before it:
 `canon` of the record (Loading). Of a take-up line before the
@@ -2390,20 +2425,23 @@ session, `{sessionId, status}`, at most once each, and any of them may stand bes
 | `handover-session-missing` | the store does not hold the session, and step 4 of §4 does not find it removed by a `session-removal` record that loads (§1.3a). Nothing below that reads the store is then found of it |
 | `handover-rollback` | the store's count of the session (§4 step 3) is below a line's `count` |
 | `handover-head-mismatch` | for a line whose `count` is not above the store's count, the `signature` member, as written, of the file whose stem is `count − 1` (as §4 step 3 reads it for a seal) is not its `headSignature` |
-| `handover-scope-mismatch` | a record holds `scopeDigest`, and a receipt of the session whose ladder status is `ok` carries no top-level `scope`, or no `scopeSalt` of its form, or a pair that does not digest to it (§3, "A seal of version 3"); or a record holds none, and such a receipt carries a top-level `scope` |
+| `handover-scope-mismatch` | a record, or a take-up line of a session left open, holds `scopeDigest`, and a receipt of the session whose ladder status is `ok` carries no top-level `scope`, or no `scopeSalt` of its form, or a pair that does not digest to it (§3, "A seal of version 3"); or such a line holds none, and such a receipt carries a top-level `scope` |
 | `takeup-without-handover` | a take-up line before the seal has no record |
 | `handover-taken-twice` | a take-up line before the seal has the record an earlier take-up line before the seal has |
 | `takeup-mismatch` | a take-up line before the seal, the first of them to have its record, carries a `count` or a `headSignature` that is not its record's |
 | `handover-not-taken-up` | the line after a record before the seal is neither a take-up line whose `handoverDigest` is the record's digest nor a seal made after an interruption; or the store's count is above the `count` of a record before the seal whose digest no take-up line before the seal carries |
-| `handover-order` | a line of either kind follows the session's first loaded seal; a take-up line before the seal, the first of them to have its record, follows a line that is not a record of that digest; a record before the seal follows a take-up line whose `holderDigest` is not its own; a record before the seal carries a `count` below that of a line before it |
+| `handover-order` | a line of any of the kinds follows the session's first loaded seal; a take-up line before the seal, the first of them to have its record, follows a line that is not a record of that digest; a take-up line of a session left open before the seal is not the first of the lines before the seal; a record before the seal follows a take-up line of either kind whose `holderDigest` is not its own; a record before the seal carries a `count` below that of a line before it |
 
 A take-up line's `count` is held to its record's (`takeup-mismatch`) and each record's to every line
 before it, so no line before the seal carries a `count` below an earlier one's where none of these
 holds. Where the store holds the session and none holds, the report carries the **observation**
 `handed-over`, `{sessionId, callIndex, observation}`, on the receipt at each record's `count − 1`,
-once for each record. Under `--ordinary-seals-only` (§4) the session is instead the finding
-`handed-over`, `{sessionId, status}`, once, and the observation is not carried: a relying party that acts
-only on counts one minting process kept from first receipt to last refuses a handed-over session.
+once for each record, and the observation `taken-up-left-open` on the receipt at each take-up line
+of a session left open's `count − 1`. Under `--ordinary-seals-only` (§4) the session is instead the
+finding `handed-over`, `{sessionId, status}`, once, where a record loads for it, and the finding
+`taken-up-left-open`, once, where a take-up line of a session left open does, and neither observation
+is carried: a relying party that acts only on counts one minting process kept from first receipt to
+last refuses a handed-over session, and one taken up after it was left open.
 These findings stand beside the session's own (§4 step 3): a session handed over, taken up and sealed
 is anchored by its seal, and one taken up and not yet sealed is `unregistered-session`.
 
@@ -2420,9 +2458,18 @@ entry per index: two receipts of one session at one index, both signed under the
 held by callers or by the receipt sink (§6a), prove it. This is why `storage.handOver` is off by
 default, and why every handed-over session is marked to a verifier.
 
+A take-up line of a session left open establishes less: that the key's holder found the store's
+receipts of the session whole, to `count` and its head, when it took the session up. Receipts the
+database lost, or its owner removed, from the end of the chain before the take-up are not in the
+count, and the chain the line continues forks from them; only receipts held outside the database
+prove that. Every chained receipt write of an instance at version 69 reads the series' latest turn
+first, so the instance that left the session open writes no receipt in it after another took the
+turn, even where its row of the start lease is live again; it stops the session instead.
+
 **Older verifiers.** A verifier written before this section reads either line as a line that is not a
-rotation statement, and so as a seal (§4 step 2). A record or a take-up line holds no `finalCount` and
-no `sealedAt`, so as a seal it loads nothing: such a verifier reports nothing of either, and verifies
+rotation statement, and so as a seal (§4 step 2); one written before engine configuration version 69
+reads a take-up line of a session left open so. A record or a take-up line of either kind holds no
+`finalCount` and no `sealedAt`, so as a seal it loads nothing: such a verifier reports nothing of either, and verifies
 the session as before, so a session handed over, taken up and sealed is `ok` to it
 where it is `ok` here, and a hand-over that does not hold goes unreported. That is the path the store
 continuation took (§3d, "Older verifiers"). A line of either kind that also holds a seal's members is
@@ -2448,8 +2495,9 @@ cover `kind`, where a verifier of this section loads nothing of it.
 
    A seal made after an interruption (§3c), and a seal of version 2 or 3 (§3),
    each loads by its own rule, under the same key condition. So do a hand-over
-   record and a take-up line (§3h), each read as its own kind and never as a
-   seal: one that does not load is dropped, and is no finding.
+   record, a take-up line and a take-up line of a session left open (§3h), each
+   read as its own kind and never as a seal: one that does not load is dropped,
+   and is no finding.
 
    Where a registry contains more than one loadable seal for one session — which
    §3's append-only rule forbids a conforming gateway from writing, but says
@@ -2494,17 +2542,20 @@ cover `kind`, where a verifier of this section loads nothing of it.
      names no scope asks nothing of its receipts' scopes, so a session an earlier
      release sealed over receipts of several scope identifiers is verified as it was.
    - beside any of the above, for a session a hand-over record or a take-up line
-     that loads names (§3h): its lines are held to the store and to their order,
-     and each of §3h's findings that holds is found, `{sessionId, status}`, once;
-     where none holds, the report carries the **observation** `handed-over` on the
-     receipt at each record's `count − 1`, or, under `--ordinary-seals-only`, the
-     finding `handed-over`, `{sessionId, status}`.
+     of either kind that loads names (§3h): its lines are held to the store and to
+     their order, and each of §3h's findings that holds is found,
+     `{sessionId, status}`, once; where none holds, the report carries the
+     **observation** `handed-over` on the receipt at each record's `count − 1` and
+     `taken-up-left-open` on the receipt at each take-up line of a session left
+     open's `count − 1`, or, under `--ordinary-seals-only`, the finding
+     `handed-over`, and the finding `taken-up-left-open`, `{sessionId, status}`, as
+     §3h states.
 4. For each sealed session **absent** from the store → **`sealed-session-missing`**
    (a whole sealed session deleted), unless a `session-removal` record that loads names it
    (§1.3a, "A removed session"): then nothing is found of it, and the report carries the
    **observation** `session-removed`, `{sessionId, observation}`. A session such a record
    names that the store holds is verified by step 3 as any other. For each session a
-   hand-over record or a take-up line that loads names (§3h) that the store does not hold,
+   hand-over record or a take-up line of either kind that loads names (§3h) that the store does not hold,
    and that is not so removed → **`handover-session-missing`**, `{sessionId, status}`. Then, for each session for which more than one
    seal loads, either of them a seal made after an interruption →
    **`seal-conflict`**, `{sessionId, status}`, once, whether or not the store holds
@@ -2619,7 +2670,8 @@ session, without failing it: an array of `{sessionId, callIndex, observation}`,
 with the receipt's own session and index, or, for step 4's `session-removed`,
 which is of a session the store no longer holds, `{sessionId, observation}`. The
 observations this document names are step 3's `session-open`,
-`sealed-after-interruption` and `handed-over` (§3h), step 4's `session-removed`, step 8's
+`sealed-after-interruption`, `handed-over` and, from engine configuration version 69,
+`taken-up-left-open` (§3h), step 4's `session-removed`, step 8's
 `decision-record-not-compared` and `approval-cited-again` (below), §1.2b's
 `action-uncertain`, `action-committed` and `action-mismatch`, and §1.3a's
 `artifact-not-retained` and `artifact-removed`, each but step 4's on a receipt whose
@@ -2654,7 +2706,8 @@ verifier reports the rotations it followed before a rotation finding too.
 `--ordinary-seals-only`, given to `gateway verify` and to verify-ts's `verify` as the
 first argument. Under it a session a seal made after an interruption anchors is the
 finding `sealed-after-interruption` of step 3, not the observation, and a session handed
-over (§3h) is the finding `handed-over`, not the observation, and `ok` is then false;
+over (§3h) is the finding `handed-over`, and one taken up after it was left open the finding
+`taken-up-left-open`, not the observation, and `ok` is then false;
 nothing else changes. The option in any later place is a usage error (exit 2 from
 `gateway verify`, 64 from verify-ts's `verify`), never read as an argument with the plain
 verdict reached in its stead; a store root or decision-record directory spelled so is given
@@ -3035,7 +3088,7 @@ HTTP: the gateway terminates no TLS on either form.
 
 | Method | Path        | Body / result |
 |--------|-------------|---------------|
-| POST   | `/acquire`  | `{session, source, arguments, trail, scope}`, `trail` and `scope` optional → runs the configured source, attests, chains, retains; returns `{result, receipt}` — `{result, receipt, salts}` for a version 3 receipt, below — where `receipt` is the complete receipt object of §1.2 — every member, `keyId` and `signature` included, the same object written under `receipts/<session>/<index>.json`. The response body is ordinary JSON, not the receipt's canonical form: a caller checking the signature canonicalizes the receipt per §1.1 first — a caller holding the binary has `gateway canon` for exactly that — and then applies the coverage rule of §1.2 or §1.2a according to the receipt's `receiptVersion`. No receipt is accepted from the caller. `session` must be a flat token (§3a) or the call is refused `400` before the source runs, and a sealed session is refused `400` before the source runs too — sealed by this gateway process, or, for a session this process does not hold in memory, sealed in the registry (§3) as §4 loads it: a seal whose `keyId` is the gateway's own and whose signature verifies under its public key, an empty registry and any discarded line establishing no seal — so a seal stays final across a restart; a seal made after an interruption (§3c) is such a seal. For such a session, a registry that cannot be read (§4.1) is a refusal too, never taken for the absence of a seal — and so is a registry that is not there, since the gateway made it when it started (§3); a session this process holds is judged by its own record of the seals it wrote, and a seal whose writing failed after the record may have reached the registry leaves that session sealed. A session this process does not hold and the registry does not seal is then looked up in the store, and is refused `400` before the source runs where the store holds a receipt in it — any entry of its directory whose name ends in `.json`, whatever it holds — where the store holds it as anything but a directory, a link included, and where the store cannot show it, which is never taken for empty: a gateway keeps a session's chain in memory, so one another process left open is not continued from the store, whose last receipts may have been taken away (§2), and stays `unregistered-session` (§4 step 3). A session directory that holds no receipt is taken up. Where gateway instances serve one store beside one another (the reference gateway's PostgreSQL storage kind, by its configuration), a session is held by the instance that admitted its first call, which keeps its chain: a session another instance holds while that instance still serves is refused `409` before the source runs, with a fixed sentence that names no instance and the holding instance in its `Gateway-Instance` header ("Session headers", below), and the caller sends the session's calls to the instance that holds it; once that instance has stopped, the session is judged as one another process left open, and one that holds no receipt is taken up. From the engine configuration version that admits `storage.handOver`, an instance with that member `true` answers a call into a session whose holder still serves and has marked its row of the start lease as stopping, within the mark's bound, `503` with `code` `session_handing_over` and `Retry-After` the lease's renewal interval in whole seconds, at least 1, before the source runs and before anything is written, and the caller sends the call again in the same session; an instance with the member `false` answers it `409` as above. Once the holder has stopped, such an instance takes up a session the holder handed over (§3h) where the record is the session's latest line in the registry, no take-up line names it, the registry is the one the instance walked, its own row of the start lease has not gone back, and the store holds exactly the record's `count` receipts, the one at `count − 1` carrying its `headSignature`, each with ladder status `ok`, in sequence and chained, of the call's scope: it appends its take-up line under the registry's lock before anything else is written, and continues the session from the record's count and head. Otherwise the session is refused `400` as one another process left open, nothing written. No `/act` takes a session up. |
+| POST   | `/acquire`  | `{session, source, arguments, trail, scope}`, `trail` and `scope` optional → runs the configured source, attests, chains, retains; returns `{result, receipt}` — `{result, receipt, salts}` for a version 3 receipt, below — where `receipt` is the complete receipt object of §1.2 — every member, `keyId` and `signature` included, the same object written under `receipts/<session>/<index>.json`. The response body is ordinary JSON, not the receipt's canonical form: a caller checking the signature canonicalizes the receipt per §1.1 first — a caller holding the binary has `gateway canon` for exactly that — and then applies the coverage rule of §1.2 or §1.2a according to the receipt's `receiptVersion`. No receipt is accepted from the caller. `session` must be a flat token (§3a) or the call is refused `400` before the source runs, and a sealed session is refused `400` before the source runs too — sealed by this gateway process, or, for a session this process does not hold in memory, sealed in the registry (§3) as §4 loads it: a seal whose `keyId` is the gateway's own and whose signature verifies under its public key, an empty registry and any discarded line establishing no seal — so a seal stays final across a restart; a seal made after an interruption (§3c) is such a seal. For such a session, a registry that cannot be read (§4.1) is a refusal too, never taken for the absence of a seal — and so is a registry that is not there, since the gateway made it when it started (§3); a session this process holds is judged by its own record of the seals it wrote, and a seal whose writing failed after the record may have reached the registry leaves that session sealed. A session this process does not hold and the registry does not seal is then looked up in the store, and is refused `400` before the source runs where the store holds a receipt in it — any entry of its directory whose name ends in `.json`, whatever it holds — where the store holds it as anything but a directory, a link included, and where the store cannot show it, which is never taken for empty: a gateway keeps a session's chain in memory, so one another process left open is not continued from the store, whose last receipts may have been taken away (§2), and stays `unregistered-session` (§4 step 3). A session directory that holds no receipt is taken up. Where gateway instances serve one store beside one another (the reference gateway's PostgreSQL storage kind, by its configuration), a session is held by the instance that admitted its first call, which keeps its chain: a session another instance holds while that instance still serves is refused `409` before the source runs, with a fixed sentence that names no instance and the holding instance in its `Gateway-Instance` header ("Session headers", below), and the caller sends the session's calls to the instance that holds it; once that instance has stopped, the session is judged as one another process left open, and one that holds no receipt is taken up. From the engine configuration version that admits `storage.handOver`, an instance with that member `true` answers a call into a session whose holder still serves and has marked its row of the start lease as stopping, within the mark's bound, `503` with `code` `session_handing_over` and `Retry-After` the lease's renewal interval in whole seconds, at least 1, before the source runs and before anything is written, and the caller sends the call again in the same session; an instance with the member `false` answers it `409` as above. Once the holder has stopped, such an instance takes up a session the holder handed over (§3h) where the record is the session's latest line in the registry, no take-up line names it, the registry is the one the instance walked, its own row of the start lease has not gone back, and the store holds exactly the record's `count` receipts, the one at `count − 1` carrying its `headSignature`, each with ladder status `ok`, in sequence and chained, of the call's scope: it appends its take-up line under the registry's lock before anything else is written, and continues the session from the record's count and head. From engine configuration version 69, such an instance also takes up a session of a scope identifier whose holder has stopped and that no loadable line of §3h and no seal names, where the same conditions of the registry and the instance's row hold, the session is of the call's scope, and the store's every receipt in it, read in one snapshot, has ladder status `ok`, in sequence from index 0 and chained, of one salt: it appends its take-up line of a session left open (§3h) under the registry's lock before anything else is written, reads the count and head again, and continues the session from them; and every receipt it writes in a session it holds is refused at the store, and the session stopped at that instance, where another instance has since taken the session's next turn. A session of no scope identifier, and one whose latest line is a take-up line of either kind, are not taken up so. Otherwise the session is refused `400` as one another process left open, nothing written. No `/act` takes a session up. |
 | POST   | `/seal`     | `{session, scope}`, `scope` optional and read only where some source is fixed to a scope identifier, as `/acquire` reads it ("Caller scope identifiers", below) → seals the session's final count; returns the seal record. A session this process does not hold is refused `400`: one sealed in the registry as sealed, the registry read as for `/acquire` (one that cannot be read refuses), one the store holds receipts in, or holds as anything but a directory, or cannot show, as `/acquire` refuses it — its count is not sealed from the store, for the reason `/acquire` does not continue it; `gateway seal-open`, with the gateway stopped — or, where gateway instances serve one store beside one another, once the instance that held it no longer serves — seals it as a seal made after an interruption (§3c) — and any other as no such session. Where gateway instances serve one store beside one another, a session another instance holds while that instance still serves is refused `409` with the fixed sentence `/acquire` gives, and is not sealed. From the version and with the member `/acquire` names, such a session whose holder has marked its row as stopping is refused `503` `session_handing_over` as `/acquire` refuses it, and a session its stopped holder handed over (§3h) is taken up by `/acquire`'s steps and sealed at once from the record's count. |
 
 **Request limits (engine configuration version 44, ADR-0057).** Where the configuration carries

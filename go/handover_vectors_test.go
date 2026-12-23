@@ -141,6 +141,28 @@ func (c *handoverCorpus) takeup(of string, count int64, head, holder string) str
 	return c.takeupBy(c.signer, takeupContext, of, count, head, holder, nil)
 }
 
+// leftOpenBy is a take-up line of a session left open (ADR-0088) at count
+// and head, taken by holder, signed by s under prefix; more adds members
+// before it is signed.
+func (c *handoverCorpus) leftOpenBy(s handoverSigner, prefix string, count int64, head, holder string, more func(*vObject)) string {
+	b := newObject()
+	b.set("kind", vString(takeupLeftOpenKind))
+	b.set("takeupVersion", vString("1"))
+	b.set("sessionId", vString(c.session))
+	b.set("count", vInt(count))
+	b.set("headSignature", vString(head))
+	b.set("holderDigest", vString(handoverHolderDigest(handoverHolders[holder], c.session)))
+	b.set("takenUpAt", vString("2026-07-31T00:00:00Z"))
+	if more != nil {
+		more(b)
+	}
+	return c.line(s, prefix, b)
+}
+
+func (c *handoverCorpus) leftOpen(count int64, head, holder string) string {
+	return c.leftOpenBy(c.signer, takeupLeftOpenContext, count, head, holder, nil)
+}
+
 // interrupted is a seal made after an interruption of valid-sealed's s1
 // over its three receipts (SPEC.md §3c).
 func (c *handoverCorpus) interrupted() string {
@@ -150,7 +172,7 @@ func (c *handoverCorpus) interrupted() string {
 // reordered is a line of either kind with its kind first: the same members,
 // so signed alike, in an order that is not canonical.
 func reordered(line string) string {
-	for _, kind := range []string{handoverKind, takeupKind} {
+	for _, kind := range []string{handoverKind, takeupKind, takeupLeftOpenKind} {
 		if member := `,"kind":"` + kind + `"`; strings.Contains(line, member) {
 			return `{"kind":"` + kind + `",` + strings.Replace(line, member, "", 1)[1:]
 		}
@@ -306,9 +328,52 @@ func handoverVectors(t *testing.T) []handoverVector {
 		{"handover-record-carriage-return", "A's record at 1 with a carriage return before its line feed, B's take-up line naming the record's digest, and a seal of §3's form: one carriage return before a line feed is taken off before the line is held to its canonical form, and the digest is over the bytes without it (SPEC.md §3h), so the store verifies, observed handed-over on receipt 0.",
 			[]string{r1 + "\r", t1, c.seal}, false, nil, []map[string]any{observed(0, statusHandedOver)}},
 	}
+	specs = append(specs, leftOpenSpecs(c, r1)...)
 	vectors := c.vectors(specs)
 	vectors = append(vectors, handoverKeyVectors(t)...)
 	return vectors
+}
+
+// leftOpenSpecs are the corpus's vectors of the take-up line of a session
+// left open (SPEC.md §3h; ADR-0088), over valid-sealed's store, whose s1
+// holds three receipts of no scope; r1 is A's record at count 1.
+func leftOpenSpecs(c *handoverCorpus, r1 string) []handoverSpec {
+	h := c.heads
+	found := c.found
+	l1 := c.leftOpen(1, h[0], "B")
+	return []handoverSpec{
+		{"takeup-left-open", "A session left open at count 1 by an instance that ended, taken up by instance B's take-up line of a session left open at count 1 and head receipt 0's signature, continued to three receipts and sealed by a seal of §3's form (SPEC.md §3h): ok, observed taken-up-left-open on receipt 0, the receipt at the line's count - 1.",
+			[]string{l1, c.seal}, false, nil, []map[string]any{c.observed(0, statusTakenUpLeftOpen)}},
+		{"ordinary-seals-only-takeup-left-open", "takeup-left-open under --ordinary-seals-only (SPEC.md §3h, §4): the session is the finding taken-up-left-open, once, and carries no observation.",
+			[]string{l1, c.seal}, true, []map[string]any{found(statusTakenUpLeftOpen)}, nil},
+		{"takeup-left-open-handed-over-after", "B's take-up line of a session left open at 1, then B's record at 2 carrying B's holder digest, C's take-up line naming it, and a seal of §3's form (SPEC.md §3h): ok, observed taken-up-left-open on receipt 0 and handed-over on receipt 1.",
+			func() []string {
+				r := c.record("s1", 2, h[1], "B", nil)
+				return []string{l1, r, c.takeup(r, 2, h[1], "C"), c.seal}
+			}(), false, nil, []map[string]any{c.observed(0, statusTakenUpLeftOpen), c.observed(1, statusHandedOver)}},
+		{"takeup-left-open-sealed-after-interruption", "B's take-up line of a session left open at 3, then a seal made after an interruption at 3: the taking instance signed nothing before it stopped (SPEC.md §3h): ok, observed taken-up-left-open and sealed-after-interruption on receipt 2.",
+			[]string{c.leftOpen(3, h[2], "B"), c.interrupted()}, false, nil, []map[string]any{c.observed(2, statusTakenUpLeftOpen), c.observed(2, "sealed-after-interruption")}},
+		{"takeup-left-open-after-a-record", "A's record at 1, then B's take-up line of a session left open at 1, and a seal of §3's form: a take-up line of a session left open stands only first, handover-order, and the record is followed by no take-up line naming it, handover-not-taken-up (SPEC.md §3h).",
+			[]string{r1, l1, c.seal}, false, []map[string]any{found(statusHandoverNotTakenUp), found(statusHandoverOrder)}, nil},
+		{"takeup-left-open-twice", "B's take-up line of a session left open at 1, then C's at 2, and a seal of §3's form: the second does not stand first, handover-order (SPEC.md §3h).",
+			[]string{l1, c.leftOpen(2, h[1], "C"), c.seal}, false, []map[string]any{found(statusHandoverOrder)}, nil},
+		{"takeup-left-open-after-the-seal", "valid-sealed's seal, then B's take-up line of a session left open at 3: a line of any of the kinds after the session's first loaded seal, handover-order (SPEC.md §3h). The seal still anchors the session.",
+			[]string{c.seal, c.leftOpen(3, h[2], "B")}, false, []map[string]any{found(statusHandoverOrder)}, nil},
+		{"takeup-left-open-rollback", "B's take-up line of a session left open at count 4, over a store of three receipts sealed at 3: handover-rollback (SPEC.md §3h).",
+			[]string{c.leftOpen(4, h[2], "B"), c.seal}, false, []map[string]any{found(statusHandoverRollback)}, nil},
+		{"takeup-left-open-head-mismatch", "B's take-up line of a session left open at count 2 naming receipt 0's signature as the head, where receipt 1 carries another: handover-head-mismatch (SPEC.md §3h).",
+			[]string{c.leftOpen(2, h[0], "B"), c.seal}, false, []map[string]any{found(statusHandoverHeadMismatch)}, nil},
+		{"takeup-left-open-scope-mismatch", "B's take-up line of a session left open naming a scopeDigest, over a session whose receipts carry no scope, then a seal of §3's form: handover-scope-mismatch (SPEC.md §3h).",
+			[]string{c.leftOpenBy(c.signer, takeupLeftOpenContext, 1, h[0], "B", func(b *vObject) {
+				b.set("scopeDigest", vString(saltedScopeDigest("s1", "corpus-a", strings.Repeat("0", 64))))
+			}), c.seal}, false, []map[string]any{found(statusHandoverScopeMismatch)}, nil},
+		{"takeup-left-open-under-the-takeup-prefix", "B's take-up line of a session left open signed under the take-up line's prefix, then a seal of §3's form: the line loads nothing and is no finding (SPEC.md §3h, Loading), so the store verifies with no observation.",
+			[]string{c.leftOpenBy(c.signer, takeupContext, 1, h[0], "B", nil), c.seal}, false, nil, nil},
+		{"takeup-left-open-names-a-record", "B's take-up line of a session left open holding a handoverDigest, a member its form does not, signed with it, then a seal of §3's form: the line loads nothing (SPEC.md §3h, Loading), so the store verifies with no observation.",
+			[]string{c.leftOpenBy(c.signer, takeupLeftOpenContext, 1, h[0], "B", func(b *vObject) { b.set("handoverDigest", vString(handoverLineDigest(r1))) }), c.seal}, false, nil, nil},
+		{"takeup-left-open-forged", "B's take-up line of a session left open naming the test key's keyId whose signature another key made, then a seal of §3's form: the line loads nothing (SPEC.md §3h, Loading), so the store verifies with no observation.",
+			[]string{c.leftOpenBy(edSigner(ed25519.NewKeyFromSeed(corpusRotationKey1()), c.signer.keyID), takeupLeftOpenContext, 1, h[0], "B", nil), c.seal}, false, nil, nil},
+	}
 }
 
 // handoverKeyVectors are the hand-over vectors of ADR-0084 §2 under another
@@ -363,6 +428,10 @@ func handoverKeyVectors(t *testing.T) []handoverVector {
 			[]string{pr, pc.takeup(pr, 1, pc.heads[0], "B"), pc.seal}, false, nil, []map[string]any{pc.observed(0, statusHandedOver)}},
 		{"p256-handover-scope-unnamed", "p256-handover-taken-up, its record without scopeDigest, over a session whose receipts carry the scope identifier scope-a: a record that names no scope is held to a session of no scope, handover-scope-mismatch (SPEC.md §3h).",
 			[]string{unnamed, pc.takeup(unnamed, 1, pc.heads[0], "B"), pc.seal}, false, []map[string]any{pc.found(statusHandoverScopeMismatch)}, nil},
+		{"p256-takeup-left-open", "p256-scoped-seal's store, then B's take-up line of a session left open at 1 naming the session's scope by the digest its seal of version 3 names it by, carrying alg ES256 and signed by the P-256 key, and the seal (SPEC.md §3h; ADR-0088): ok, observed taken-up-left-open on receipt 0.",
+			[]string{pc.leftOpenBy(pc.signer, takeupLeftOpenContext, 1, pc.heads[0], "B", func(b *vObject) { b.set("scopeDigest", vString(scopeDigest)) }), pc.seal}, false, nil, []map[string]any{pc.observed(0, statusTakenUpLeftOpen)}},
+		{"p256-takeup-left-open-scope-unnamed", "p256-takeup-left-open, its line without scopeDigest, over a session whose receipts carry the scope identifier scope-a: a line that names no scope is held to a session of no scope, handover-scope-mismatch (SPEC.md §3h).",
+			[]string{pc.leftOpenBy(pc.signer, takeupLeftOpenContext, 1, pc.heads[0], "B", nil), pc.seal}, false, []map[string]any{pc.found(statusHandoverScopeMismatch)}, nil},
 		{"p256-handover-takeup-alg-stripped", "p256-handover-taken-up, its take-up line without alg, signed by the P-256 key over its members: a line's alg names its key's algorithm, ES256 for a P-256 key, or it loads nothing (SPEC.md §3h, Loading), handover-not-taken-up.",
 			[]string{pr, pc.takeupBy(handoverSigner{keyID: p256.keyID, sign: p256Sign}, takeupContext, pr, 1, pc.heads[0], "B", nil), pc.seal}, false, []map[string]any{pc.found(statusHandoverNotTakenUp)}, nil},
 	})...)
@@ -440,7 +509,7 @@ func TestHandoverLinesAreNeverSeals(t *testing.T) {
 		t.Fatalf("the continued walk holds %+v and %+v", part.handovers, part.seals)
 	}
 	// a line of the kind that also carries a seal's members is no seal
-	for _, kind := range []string{handoverKind, takeupKind} {
+	for _, kind := range []string{handoverKind, takeupKind, takeupLeftOpenKind} {
 		line := ordinarySealLineBy(c.key, "s9", 1, "2026-07-31T00:00:01Z")
 		line = strings.Replace(line, `{"finalCount"`, `{"kind":"`+kind+`","finalCount"`, 1)
 		if w := walkRegistryFrom([]byte(line+"\n"), pin); len(w.seals) != 0 || len(w.handovers) != 0 {

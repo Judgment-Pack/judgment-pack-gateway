@@ -4,7 +4,10 @@
 // up names that line by digest in a signed line of its own. Each is read as
 // its own kind and never as a seal; each loads under the key current at its
 // line, over a prefix of its own. A verdict holds each session's lines to
-// the store and to their order.
+// the store and to their order. From engine version 69 (ADR-0088) a third
+// kind, the take-up line of a session left open, states the count and head
+// of a chain an instance verified whole from the store where no record was
+// written: a take-up line that names no record.
 
 import * as crypto from "node:crypto";
 
@@ -17,17 +20,23 @@ import type { ReachedKey } from "./rotation.ts";
 
 const handoverKind = "session-handover";
 const takeupKind = "session-takeup";
+const takeupLeftOpenKind = "session-takeup-left-open";
 const handoverPrefix = "judgment-pack-gateway/session-handover/1:";
 const takeupPrefix = "judgment-pack-gateway/session-takeup/1:";
+const takeupLeftOpenPrefix = "judgment-pack-gateway/session-takeup-left-open/1:";
 const handoverMembers = ["count", "handoverVersion", "headSignature", "holderDigest", "keyId", "kind", "releasedAt", "sessionId", "signature"];
 const takeupMembers = ["count", "handoverDigest", "headSignature", "holderDigest", "keyId", "kind", "sessionId", "signature", "takenUpAt", "takeupVersion"];
+const takeupLeftOpenMembers = ["count", "headSignature", "holderDigest", "keyId", "kind", "sessionId", "signature", "takenUpAt", "takeupVersion"];
 const digestForm = /^sha256:[0-9a-f]{64}$/;
 
-// A line of either kind that loaded, at its place in the registry. digest
-// is a record's own; names is the record a take-up line names.
+// A line of any of the kinds that loaded, at its place in the registry.
+// digest is a record's own; names is the record a take-up line names;
+// leftOpen marks a take-up line of a session left open, a take-up line
+// that names no record and names the session's scope as a record does.
 export type HandoverLine = {
   readonly sessionId: string;
   readonly takeup: boolean;
+  readonly leftOpen: boolean;
   readonly at: number;
   readonly count: bigint;
   readonly head: string;
@@ -39,13 +48,13 @@ export type HandoverLine = {
 
 // isHandoverKind is whether a registry line is to be read as a hand-over
 // record or a take-up line, and as nothing else: one JSON object whose kind
-// is one of the two.
+// is one of the three.
 export function isHandoverKind(v: Value | null): v is ObjectValue {
   if (v === null || v.type !== "object") {
     return false;
   }
   const kind = member(v, "kind");
-  return kind?.type === "string" && (kind.value === handoverKind || kind.value === takeupKind);
+  return kind?.type === "string" && (kind.value === handoverKind || kind.value === takeupKind || kind.value === takeupLeftOpenKind);
 }
 
 // handoverLineOf is such a line, read, as a line that loads: exactly its
@@ -58,9 +67,16 @@ export function isHandoverKind(v: Value | null): v is ObjectValue {
 // finding.
 export function handoverLineOf(v: ObjectValue, line: Uint8Array, current: ReachedKey, at: number): HandoverLine | null {
   const kind = member(v, "kind");
-  const takeup = kind?.type === "string" && kind.value === takeupKind;
+  const leftOpen = kind?.type === "string" && kind.value === takeupLeftOpenKind;
+  const takeup = leftOpen || (kind?.type === "string" && kind.value === takeupKind);
+  // a record and a take-up line of a session left open name the scope
+  const scoping = !takeup || leftOpen;
   const alg: Alg | null = recordAlg(v, "alg");
-  const allowed = [...(takeup ? takeupMembers : handoverMembers), ...(member(v, "alg") !== undefined ? ["alg"] : []), ...(!takeup && member(v, "scopeDigest") !== undefined ? ["scopeDigest"] : [])];
+  const allowed = [
+    ...(leftOpen ? takeupLeftOpenMembers : takeup ? takeupMembers : handoverMembers),
+    ...(member(v, "alg") !== undefined ? ["alg"] : []),
+    ...(scoping && member(v, "scopeDigest") !== undefined ? ["scopeDigest"] : []),
+  ];
   if (alg === null || hasDuplicate(v) || v.members.length !== allowed.length || !v.members.every((m) => allowed.includes(m.name))) {
     return null;
   }
@@ -76,8 +92,8 @@ export function handoverLineOf(v: ObjectValue, line: Uint8Array, current: Reache
   const time = of(takeup ? "takenUpAt" : "releasedAt", /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/);
   const keyId = of("keyId", /^[0-9a-f]{32}$/);
   const signature = of("signature", /^[0-9a-f]{128}$/);
-  const names = takeup ? of("handoverDigest", digestForm) : undefined;
-  const scopeDigest = takeup ? undefined : of("scopeDigest", digestForm);
+  const names = takeup && !leftOpen ? of("handoverDigest", digestForm) : undefined;
+  const scopeDigest = scoping ? of("scopeDigest", digestForm) : undefined;
   if (
     version === undefined ||
     sessionId === undefined ||
@@ -91,8 +107,8 @@ export function handoverLineOf(v: ObjectValue, line: Uint8Array, current: Reache
     time === undefined ||
     keyId === undefined ||
     signature === undefined ||
-    (takeup && names === undefined) ||
-    (!takeup && member(v, "scopeDigest") !== undefined && scopeDigest === undefined)
+    (takeup && !leftOpen && names === undefined) ||
+    (scoping && member(v, "scopeDigest") !== undefined && scopeDigest === undefined)
   ) {
     return null;
   }
@@ -108,18 +124,20 @@ export function handoverLineOf(v: ObjectValue, line: Uint8Array, current: Reache
     return null;
   }
   const body = canonical({ type: "object", members: v.members.filter((m) => m.name !== "signature") });
-  if (body === null || !verifyByAlg(alg, current, Buffer.concat([Buffer.from(takeup ? takeupPrefix : handoverPrefix, "utf8"), body]), signature)) {
+  const prefix = leftOpen ? takeupLeftOpenPrefix : takeup ? takeupPrefix : handoverPrefix;
+  if (body === null || !verifyByAlg(alg, current, Buffer.concat([Buffer.from(prefix, "utf8"), body]), signature)) {
     return null;
   }
   return {
     sessionId,
     takeup,
+    leftOpen,
     at,
     count: count.integer,
     head,
     holderDigest,
     ...(scopeDigest !== undefined && { scopeDigest }),
-    ...(takeup ? { names } : { digest: "sha256:" + crypto.createHash("sha256").update(whole).digest("hex") }),
+    ...(leftOpen ? {} : takeup ? { names } : { digest: "sha256:" + crypto.createHash("sha256").update(whole).digest("hex") }),
   };
 }
 
@@ -139,13 +157,17 @@ export type HandoverStore = {
 };
 
 export const handedOver = "handed-over";
+export const takenUpLeftOpen = "taken-up-left-open";
 
 // judgeHandovers holds each session's lines to the store and to their order
 // (SPEC.md §3h, "What a verifier finds"): each finding at most once a
 // session, as {sessionId, status}; where none holds and the store holds the
 // session, the observation handed-over on the receipt at each record's
-// count - 1, or, under --ordinary-seals-only, the finding handed-over.
-export function judgeHandovers(lines: readonly HandoverLine[], store: HandoverStore, ordinarySealsOnly: boolean): { findings: [string, string][]; observations: [string, bigint][] } {
+// count - 1 and taken-up-left-open on the receipt at each take-up line of a
+// session left open's count - 1, or, under --ordinary-seals-only, the
+// finding handed-over where a record loads and taken-up-left-open where
+// such a take-up line does.
+export function judgeHandovers(lines: readonly HandoverLine[], store: HandoverStore, ordinarySealsOnly: boolean): { findings: [string, string][]; observations: [string, bigint, string][] } {
   const bySession = new Map<string, HandoverLine[]>();
   for (const h of lines) {
     const of = bySession.get(h.sessionId);
@@ -156,7 +178,7 @@ export function judgeHandovers(lines: readonly HandoverLine[], store: HandoverSt
     }
   }
   const findings: [string, string][] = [];
-  const observations: [string, bigint][] = [];
+  const observations: [string, bigint, string][] = [];
   for (const [sessionId, of] of bySession) {
     const statuses = new Set<string>();
     const seal = store.firstSeal(sessionId);
@@ -176,7 +198,7 @@ export function judgeHandovers(lines: readonly HandoverLine[], store: HandoverSt
         } else if (store.signature(sessionId, String(h.count - 1n)) !== h.head) {
           statuses.add("handover-head-mismatch");
         }
-        if (!h.takeup && (h.scopeDigest !== undefined ? store.offScope(sessionId, h.scopeDigest) : store.scoped(sessionId))) {
+        if ((!h.takeup || h.leftOpen) && (h.scopeDigest !== undefined ? store.offScope(sessionId, h.scopeDigest) : store.scoped(sessionId))) {
           statuses.add("handover-scope-mismatch");
         }
       }
@@ -187,7 +209,12 @@ export function judgeHandovers(lines: readonly HandoverLine[], store: HandoverSt
     let highest = 0n;
     before.forEach((h, i) => {
       const previous = i > 0 ? before[i - 1] : undefined;
-      if (h.takeup) {
+      if (h.leftOpen) {
+        // no line stood before the take-up of a session left open
+        if (previous !== undefined) {
+          statuses.add("handover-order");
+        }
+      } else if (h.takeup) {
         named.add(h.names!);
         const record = records.get(h.names!);
         if (record === undefined) {
@@ -239,12 +266,19 @@ export function judgeHandovers(lines: readonly HandoverLine[], store: HandoverSt
       continue;
     }
     if (ordinarySealsOnly) {
-      findings.push([sessionId, handedOver]);
+      if (of.some((h) => !h.takeup)) {
+        findings.push([sessionId, handedOver]);
+      }
+      if (of.some((h) => h.leftOpen)) {
+        findings.push([sessionId, takenUpLeftOpen]);
+      }
       continue;
     }
     for (const h of of) {
-      if (!h.takeup) {
-        observations.push([sessionId, h.count - 1n]);
+      if (h.leftOpen) {
+        observations.push([sessionId, h.count - 1n, takenUpLeftOpen]);
+      } else if (!h.takeup) {
+        observations.push([sessionId, h.count - 1n, handedOver]);
       }
     }
   }
