@@ -17,7 +17,7 @@ deciders: maintainer
 >   instance's action is recovered only by the next request under its key. A single-use record's
 >   mark, take and dispatch marker are one transaction, and one take per record and tool holds by a
 >   unique key. Decision and approval records stay operator-filled directories on each instance's
->   disk. Engine version `68`, with `write: true` the per-platform opt-in. A write platform needs a
+>   disk. Engine version `69`, with `write: true` the per-platform opt-in. A write platform needs a
 >   database that loses no acknowledged commit at a failover. An export leaves the journal out; a
 >   rotation carries the takes, the first-scope index and the unsettled entries; compaction is
 >   deferred; no foreign key ties an action row to its receipt. A session with an action in flight
@@ -127,7 +127,7 @@ A key is held to one request at a time in a process by an in-process lock (`acti
      refuses the action as it does today (`decision`, `approvals`), and nothing is sent.
    - (b) records in the store: approval records there are gateway #756, a later design.
 
-6. **The opt-in.** (a) **chosen (decided)**: engine version `68`; below it a write platform on this
+6. **The opt-in.** (a) **chosen (decided)**: engine version `69`; below it a write platform on this
    kind stays refused at the load and `/act` answers 501 as today. From it, `write: true` remains
    the opt-in, per platform.
 
@@ -251,7 +251,7 @@ kind does. The contract's index methods are a journal's, and slice 3 writes the 
 | 3 | Migration 0016, the tables and grants; the PostgreSQL implementation of the contract, in the conformance suite; SECURITY.md and `docs/postgresql-store.md` on the action rows; the refusal stays | yes: grants, row security, claims |
 | 4 | The `/act` path on the kind: the marker's instance and `action_held_elsewhere`, the one transaction of option 4, the dry run, the session claims and the citations' lookup through the store contract; crash and race tests across two instances | yes: claims, dispatch |
 | 5 | `gateway store remove-scope`, `gateway store rotate` and retention over the action rows; the growth documented | yes: scope removal |
-| 6 | Engine version `68` lifts the load's refusal and `/act`'s 501 for a write platform; `docs/postgresql-store.md` with the database's duty of option 7 | yes |
+| 6 | Engine version `69` lifts the load's refusal and `/act`'s 501 for a write platform; `docs/postgresql-store.md` with the database's duty of option 7 | yes |
 
 Slice 3, as built: migration 0016 makes the five tables of "The tables" with their grants, row
 security and bounds (`go/store_pg/migrations/0016_action_journal.sql`), and `go/action_space_pg.go`
@@ -262,6 +262,69 @@ write platform and `/act` still answers `501`: only tests construct the new spac
 `removeScope` is refused, the rows being the migration login's to remove (slice 5). A dispatch
 claim's row records the instance's row of the start lease and a time of the instance's own clock,
 for slice 4.
+
+Slice 4, as built, behind a switch only tests set (`actOnPostgreSQLForTests`, `go/act_pg.go`;
+slice 6 replaces it with engine version `69`). With it off, as every build runs, the load still
+refuses a write platform on this kind and `/act` still answers `501`. With it on:
+
+- **Every step of `/act` that touched the disk reads the kind.** The session's claim is its series:
+  admission inserts it for this instance, or finds it this instance's own (turn 0 held by this
+  instance's row of the start lease, holding no receipt this process does not hold), where the
+  filesystem kind makes the directory. A series of the request's scope holding no receipt is
+  judged as an acquisition's claim judges it (`claimSeries`, ADR-0084): another live instance's
+  is answered `409` `session_held_elsewhere` naming that instance in `Gateway-Instance` (`503`
+  `session_handing_over` where it hands its sessions over), in the form `/acquire` answers it,
+  before the source runs and before the key is read; one whose holder's row has ended is taken
+  up at admission by that rule (the old holder's row held, the series read again, this instance
+  at the next turn, whose key a second taker meets and is answered `409`), and is this run's own
+  once taken, since nothing in it was minted by another. ADR-0084's "an `/act` never takes a
+  session up" is of a session holding receipts. Any other series of the name -- one holding a
+  receipt this process does not hold, or of another scope -- is refused in the filesystem kind's
+  sentence. Each request refused after its admission leaves one empty series row, held by the
+  instance that admitted it, where the filesystem kind removes the directory: the same request
+  is acted on at that instance, or at any once its row has ended. No instance removes a series;
+  slice 5's removal and retention take these rows. Seals come through the kind's
+  registry. Citations, and the receipt a key's answer carries, are read through the store contract
+  in the cited session's scope, under the removal records of no scope, each step in the filesystem
+  kind's sentence.
+- **The bound.** A marker is answered `409` while its `written`, the holder's clock at the claim,
+  is less than the bound before this instance's clock: the kind's operation bound (the claim's
+  transaction commits within it or is not made), plus the write's timeout (the default where it
+  states none; its context is made after the commit), plus the wait for its process, plus a margin
+  of five minutes. The margin takes the time between the clock reading and the commit beyond the
+  operation bound, and the difference between the two instances' clocks. A reader's clock behind the
+  holder's only lengthens the `409`; one ahead shortens it by its lead, which the margin covers up to
+  five minutes. Instances whose clocks differ by more are outside this guarantee, as they are for
+  the start lease. The bound is read from the reader's configuration: instances serving one database
+  are configured alike (decision 5). Liveness is read by the statement every other look at the
+  instances' rows makes: no further statement reads the database's clock.
+- **Where the `409` is answered.** At the key's first read, before anything is admitted, counted,
+  minted or sent; and where a request that read no marker loses the claim to another instance's.
+  There admission and the delegation's count have happened, and the session the request was
+  admitted into is given up, holding no receipt; nothing is sent and no receipt is minted. What
+  stays is the session's empty series row and, where the request's session was a label it
+  minted, the label's record naming that session: the same request under the label resolves to
+  it at every instance. A marker this instance
+  holds is read back as before.
+- **The claim.** The mark is inserted where the entry holds none and held to the one there from
+  attempt 2 on. A refused take rolls the whole claim back, the mark with it, where the filesystem
+  kind keeps a mark it made: neither is read except beside a take naming its nonce, so the next
+  request is refused the same on both kinds. The take's conflict and the marker's are told by the
+  constraint the server names. A claim whose commit goes unanswered is refused as
+  `action-journal-unavailable`, and never answered as not dispatched: where it was recorded, the
+  same request sent again is read back as uncertain at this instance; at another, in a session
+  of its own it is answered `409` `action_held_elsewhere` until the bound passes or this
+  instance's row ends, then read back; in the same session it is answered `409`
+  `session_held_elsewhere` while this instance's row is live, then read back there, the session
+  taken up.
+- **Columns.** An integer or boolean column of the journal that does not read is a refusal, never
+  zero or false.
+- **Went back.** The went-back refusal is read again just before the claim: a finding between
+  admission and claim claims nothing.
+
+What remains: slice 5 (scope removal, rotation, retention over the action rows), slice 6 (engine
+version `69`, the switch removed), signing of the action rows (#759), and approval records in the
+store (#756).
 
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,

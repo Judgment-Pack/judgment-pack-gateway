@@ -263,8 +263,8 @@ func (g *gatewayService) previewAdmission(sessionID, scope string) error {
 	if state, seen := g.sessions[sessionID]; seen && state.sealed {
 		return actRefusal{"session", "session is sealed: " + sessionID}
 	}
-	if reason := g.sessionMintedHere(sessionID, scope); reason != "" {
-		return actRefusal{"session", reason}
+	if refused := g.sessionMintedHere(sessionID, scope); refused != nil {
+		return refused
 	}
 	// What the session holds for the receipt sink, read and never sent: the
 	// write delivers it again before its executor runs and is refused while

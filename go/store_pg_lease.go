@@ -317,6 +317,29 @@ type pgStartLease struct {
 // bound in which its commit is sent, and a second.
 func (k *pgKind) fenceMargin() time.Duration { return k.idle + time.Second }
 
+// pgHolderLive is whether holder's row of the start lease is live by the
+// database's clock, read by pgStartLeaseRows in tx: the statement every
+// other look at the instances' rows makes, so no further statement reads
+// that clock. A row taken over since -- renamed to the instance that took
+// it -- is not found, and its holder has ended.
+func pgHolderLive(tx pgTx, holder string) (bool, error) {
+	rows, err := tx.exec(pgStartLeaseRows)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows.rows {
+		if string(r[0]) != holder {
+			continue
+		}
+		live, ok := pgBool(r[5])
+		if !ok {
+			return false, errors.New("store: a row of the start lease did not read")
+		}
+		return live, nil
+	}
+	return false, nil
+}
+
 // pgLeaseRow is a row of the lease as pgStartLeaseRows reads it.
 type pgLeaseRow struct {
 	holder, keyID, authority, keyHistory string

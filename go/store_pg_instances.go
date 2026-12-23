@@ -179,35 +179,12 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 			claim = seriesLeftOpen
 			return true, nil
 		}
-		// The holder's row has expired: every write of that instance is
-		// waited for, and fails at its fence from here, before the series is
-		// read again and taken up.
-		if h.holder != "" {
-			if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
-				return false, err
-			}
-			again, err := pgReadSeriesHolding(tx, row, name)
-			if err != nil {
-				return false, err
-			}
-			if again == nil || again.receipts {
-				claim = seriesLeftOpen
-				return true, nil
-			}
-			if again.turn != h.turn || again.live {
-				// taken up meanwhile, by an instance that holds it now; or
-				// its holder's row is live again (a renewal that committed
-				// between the read and the settle): never taken up from a
-				// live holder
-				claim, holder = k.heldElsewhere(again), again.holder
-				return true, nil
-			}
-		}
-		if _, err := tx.exec(`INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ($1, $2, $3, $4)`,
-			row, name, h.turn+1, me); err != nil {
+		// the holder's row has expired: the series is taken up
+		took, by, err := k.takeUpUnheld(tx, row, name, h)
+		if err != nil {
 			return false, err
 		}
-		claim = seriesHeldHere
+		claim, holder = took, by
 		return true, nil
 	})
 	if pgCode(err) == pgUniqueViolation {
@@ -225,6 +202,42 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 		return 0, "", storeFailure(faultUnreadable, "claim-series", errors.New("store: the session's name is taken and no scope recorded holds its series"))
 	}
 	return claim, holder, nil
+}
+
+// takeUpUnheld takes up, in claimSeries' transaction tx, the series name of
+// the scope row that h read as holding no receipt and held by no live
+// instance: every write of its holder is waited for, and fails at its fence
+// from here (pgStartLeaseSettle), before the series is read again and this
+// instance recorded at its next turn, whose key a second taker meets
+// (pgUniqueViolation, answered by the caller). It answers seriesHeldHere once
+// taken; seriesLeftOpen where the series holds a receipt by then; and, with
+// its holder, the claim of an instance that took it up meanwhile or of a
+// holder whose row is live again: never taken up from a live holder. An
+// action's admission takes a series up by it too (act_pg.go).
+func (k *pgKind) takeUpUnheld(tx pgTx, row, name string, h *pgSeriesHolding) (seriesClaim, string, error) {
+	if h.holder != "" {
+		if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
+			return 0, "", err
+		}
+		again, err := pgReadSeriesHolding(tx, row, name)
+		if err != nil {
+			return 0, "", err
+		}
+		if again == nil || again.receipts {
+			return seriesLeftOpen, "", nil
+		}
+		if again.turn != h.turn || again.live {
+			// taken up meanwhile, by an instance that holds it now; or its
+			// holder's row is live again (a renewal that committed between
+			// the read and the settle)
+			return k.heldElsewhere(again), again.holder, nil
+		}
+	}
+	if _, err := tx.exec(`INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ($1, $2, $3, $4)`,
+		row, name, h.turn+1, k.fence); err != nil {
+		return 0, "", err
+	}
+	return seriesHeldHere, "", nil
 }
 
 // takenUpBy is the live instance other than this one that holds the series

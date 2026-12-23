@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -451,7 +450,7 @@ func (g *gatewayService) readActionResponse(raw []byte, who *caller, key, contra
 	if err != nil || g.resolveCitation(citation{r.sessionID, r.callIndex, r.signature}, keys) != "" {
 		return fail()
 	}
-	if _, status := checkReceiptUnder(canon(ro), g.storeRoot, r.sessionID, strconv.FormatInt(r.callIndex, 10)+".json", g.authority, keys); status != "ok" {
+	if !g.citedReceiptHolds(canon(ro), r.sessionID, r.callIndex, keys) {
 		return fail()
 	}
 	result, present := obj.get("result")

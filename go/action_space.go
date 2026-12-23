@@ -20,6 +20,8 @@ package main
 // says so and never replaces it, and a record that does not read is
 // refused, never read as absent.
 
+import "time"
+
 // actionSpace is a store's action journals: the journal of no scope and
 // each scope identifier's, and the takes of single-use records.
 type actionSpace interface {
@@ -139,11 +141,27 @@ type recordTakeRefused struct{ err error }
 func (r recordTakeRefused) Error() string { return r.err.Error() }
 func (r recordTakeRefused) Unwrap() error { return r.err }
 
+// actionHolding is an entry whose dispatch markers name the instance that
+// wrote them and the time its clock read (the PostgreSQL kind's,
+// ADR-0086): one that says whether attempt n's marker, standing without its
+// not-dispatched answer, is held by another instance whose row of the start
+// lease is live, and was written less than bound ago by this instance's
+// clock (decision 2). A read that fails is an error, never a holder that
+// ended. The filesystem kind's entries name no instance, and a marker found
+// there is read back at once, as before.
+type actionHolding interface {
+	heldElsewhere(n int, bound time.Duration) (bool, error)
+}
+
 // actions is the action space of the service's store: the filesystem
-// kind's journal under its store directory. No other kind keeps one yet
-// (ADR-0086, slice 3), and each of its operations is refused as
+// kind's journal under its store directory, and the PostgreSQL kind's
+// tables where /act runs on that kind (actionKind; ADR-0086, slice 4). Any
+// other kind keeps none, and each of its operations is refused as
 // unsupported; /act is refused before it reaches one (serve.go).
 func (g *gatewayService) actions() actionSpace {
+	if k := g.actionKind(); k != nil {
+		return pgActionSpace{k: k}
+	}
 	if g.kind != nil {
 		return actionsUnsupported{}
 	}

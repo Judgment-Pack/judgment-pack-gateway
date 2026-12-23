@@ -101,6 +101,7 @@ hyphenated `descriptor-snapshot-not-served`.
 | `evidence_refused` | signer | `/act` steps `decision`, `cites`, `approvals`, `record`, `consistency` |
 | `policy_refused` | signer | `/act` steps `policy-bind`, `policy-signed`, `policy-packs`, `policy-reviewed`, `policy-outcome`, `policy-handoff`; from engine version 67 also `policy-approvals`, `policy-record-age` and `policy-record-used` ([ADR-0085](0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)) |
 | `action_uncertain` | signer | `/act`: an earlier action's outcome is not known (409) |
+| `action_held_elsewhere` | signer | `/act` step `action-key`: another instance whose row of the start lease is live holds the key's dispatch, within its bound (409 with `Retry-After`; [ADR-0086](0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md), decision 2). Answered only on the PostgreSQL kind, from the engine version that admits `write: true` there |
 | `request_malformed` | signer | the body or a member of it refused for its form: members, session, source, arguments, trail, scope, snapshot; `/act` steps `arguments` and `dry-run` |
 | `request_refused` | signer | any other 400 of `fail` that no class above names, and a refusal answer written with no code noted |
 | `route_unsupported` | signer | `/act` steps `storage` (501) and `receipt-version` |
