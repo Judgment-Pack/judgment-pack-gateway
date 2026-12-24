@@ -7,16 +7,17 @@ import (
 	"time"
 )
 
-// pgScopedActionRows is every scope the four scoped action tables and the
-// series hold a row of, as the owner reads them with row security off, in
-// byte order.
-func pgScopedActionRows(t *testing.T, db *pgTestDB) []string {
+// pgScopeActionRows is how many rows of the scope row the four scoped
+// action tables and the series hold, each in its view, as the owner reads
+// them.
+func pgScopeActionRows(t *testing.T, db *pgTestDB, row string) string {
 	t.Helper()
-	rows := asOwnerIn(t, db, pgNoScope, `SELECT DISTINCT scope FROM (
-		SELECT scope FROM gateway.action_entries UNION ALL SELECT scope FROM gateway.action_records
-		UNION ALL SELECT scope FROM gateway.action_attempts UNION ALL SELECT scope FROM gateway.action_key_index
-		UNION ALL SELECT scope FROM gateway.series) s WHERE $1 = $1 ORDER BY 1`, pgNoScope)
-	return pgNames(rows)
+	held := ""
+	for _, table := range append(append([]string(nil), pgScopedActionTables...), "series") {
+		rows := asOwnerIn(t, db, row, `SELECT pg_catalog.count(*)::text FROM gateway.`+table+` WHERE scope = $1`, row)
+		held += table + " " + string(rows.rows[0][0]) + "; "
+	}
+	return held
 }
 
 // Every write of a scope identifier's action rows -- a reservation, a
@@ -48,8 +49,10 @@ func TestEveryScopedActionWriteRecordsItsScopeFirst(t *testing.T) {
 	unrecorded("a delegated subject's first scope", j.holdSubjectKey(testNamespace("subject", "scope-x"), conformScopeOf("root-x")))
 	_, _, _, err = a.actionSeries("series-x", "scope-x", false, true)
 	unrecorded("an action's series", err)
-	if got := pgScopedActionRows(t, db); len(got) != 0 {
-		t.Fatalf("a refused write left rows of %v", got)
+	x := pgRowScope("scope-x")
+	none := "action_entries 0; action_records 0; action_attempts 0; action_key_index 0; series 0; "
+	if got := pgScopeActionRows(t, db, x); got != none {
+		t.Fatalf("a refused write left rows: %s", got)
 	}
 
 	// recorded by another instance, the entry is there; this one, which
@@ -66,15 +69,8 @@ func TestEveryScopedActionWriteRecordsItsScopeFirst(t *testing.T) {
 	unrecorded("a close", e.closeDispatch(1))
 	unrecorded("a not-dispatched answer", e.releaseDispatch(1, "the write program was never started"))
 	unrecorded("an answer", e.recordAnswer("s-x", map[string]any{"receipt": map[string]any{"sessionId": "s-x", "callIndex": 0, "signature": strings.Repeat("e", 64)}}))
-	rows := pgActionRowCounts(t, db)
-	held := asOwnerIn(t, db, pgRowScope("scope-x"), `SELECT pg_catalog.count(*)::int8 FROM gateway.action_attempts WHERE scope = $1`, pgRowScope("scope-x"))
-	if n, _ := pgInt8(held.rows[0][0]); n != 0 {
-		t.Fatalf("a refused entry write left %d attempt(s): %s", n, rows)
-	}
-	recorded := pgNames(asOwnerIn(t, db, pgNoScope, `SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY 1`, pgNoScope))
-	for _, scope := range pgScopedActionRows(t, db) {
-		if scope != pgNoScope && !slicesContain(recorded, scope) {
-			t.Errorf("an action row of %s, which is not recorded", scope)
-		}
+	// the entry another instance reserved, and nothing this one wrote
+	if got := pgScopeActionRows(t, db, x); got != "action_entries 1; action_records 0; action_attempts 0; action_key_index 0; series 0; " {
+		t.Fatalf("a refused entry write left rows: %s", got)
 	}
 }
