@@ -12,35 +12,65 @@ import (
 	"time"
 )
 
-// /act on the PostgreSQL kind is off unless a test turns it on (ADR-0086,
-// slice 4): off, the load refuses write: true on that kind, as before; on,
-// the same configuration loads. No build turns it on.
-func TestActOnPostgreSQLIsOffUnlessATestTurnsItOn(t *testing.T) {
-	if actOnPostgreSQLForTests {
-		t.Fatal("/act is on for the PostgreSQL kind by default")
+// The load's refusal of a write platform on the PostgreSQL kind, byte for
+// byte as a version-68 file met it before version 69 lifted it.
+const writeOnKindRefusal = `engine configuration: storage-kind-unsupported: platform crm's write: true, whose actions keep their journal and evidence on disk, is not available with the PostgreSQL storage kind yet (docs/postgresql-store.md, "Not available with this kind yet")`
+
+// /act's 501 on the PostgreSQL kind below version 69, its body byte for
+// byte as before.
+const actOnKind501Body = `{"code":"route_unsupported","error":"storage-kind-unsupported: /act, whose session, journal and evidence are on disk, is not available with the PostgreSQL storage kind yet (docs/postgresql-store.md, \"Not available with this kind yet\")","refusedAt":"storage"}`
+
+// A write platform on the PostgreSQL kind loads from engine version 69
+// (actOnPostgreSQLVersion; ADR-0086, decision 6), and a file of an earlier
+// version is refused at the load in the sentence it was refused in before.
+// The filesystem kind loads the platform at either version. The service
+// serves /act on the kind from version 69 alone, whatever the platforms.
+func TestAWritePlatformLoadsOnThePostgresKindFromVersion69(t *testing.T) {
+	if actOnPostgreSQLVersion != "69" || !versionAtLeast(engineVersion, actOnPostgreSQLVersion) {
+		t.Fatalf("actOnPostgreSQLVersion %q, engineVersion %q", actOnPostgreSQLVersion, engineVersion)
 	}
 	platforms := platformJSON(t, "crm", "postgres@sha256:"+strings.Repeat("b", 64), "gw-crm", `,"write":true`)
-	text := []byte(storageConfig(t, storageByFile(t), ``, platforms))
-	want := `engine configuration: storage-kind-unsupported: platform crm's write: true, whose actions keep their journal and evidence on disk, is not available with the PostgreSQL storage kind yet (docs/postgresql-store.md, "Not available with this kind yet")`
-	if _, err := parseEngineConfig(text); !errors.Is(err, errStorageKindUnsupported) || err.Error() != want {
-		t.Fatalf("off: %v", err)
+	at := func(version, storage string) []byte {
+		return []byte(strings.Replace(storageConfig(t, storage, ``, platforms), `{"engineVersion":"24"`, `{"engineVersion":"`+version+`"`, 1))
 	}
-	actOnPostgreSQLForTests = true
-	defer func() { actOnPostgreSQLForTests = false }()
-	if _, err := parseEngineConfig(text); err != nil {
-		t.Fatalf("on: %v", err)
+	for _, version := range []string{"24", "67", "68"} {
+		if _, err := parseEngineConfig(at(version, storageByFile(t))); !errors.Is(err, errStorageKindUnsupported) || err.Error() != writeOnKindRefusal {
+			t.Fatalf("version %s on the PostgreSQL kind: %v", version, err)
+		}
+		if _, err := parseEngineConfig(at(version, "")); err != nil {
+			t.Fatalf("version %s on the filesystem kind: %v", version, err)
+		}
+	}
+	cfg, err := parseEngineConfig(at("69", storageByFile(t)))
+	if err != nil || len(cfg.platforms) != 1 || !cfg.platforms[0].write {
+		t.Fatalf("version 69 on the PostgreSQL kind: %v", err)
+	}
+	if !engineServeOptions(cfg, nil, nil).actOnKind {
+		t.Fatal("a version-69 file does not serve /act on the kind")
+	}
+	if _, err := parseEngineConfig(at("69", "")); err != nil {
+		t.Fatalf("version 69 on the filesystem kind: %v", err)
+	}
+	for _, version := range []string{"24", "68"} {
+		cfg, err := parseEngineConfig(at(version, ""))
+		if err != nil || engineServeOptions(cfg, nil, nil).actOnKind {
+			t.Fatalf("a version-%s file serves /act on the kind: %v", version, err)
+		}
+	}
+	if (serveOptions{}).actOnKind {
+		t.Fatal("serve from flags serves /act on the kind")
 	}
 }
 
-// With the switch on, a kind other than PostgreSQL still answers /act 501:
-// the switch turns on that kind's action tables and nothing else.
+// A service serving /act on the PostgreSQL kind (actOnKind) on another kind
+// that is not the filesystem's still answers /act 501: what version 69
+// serves is that kind's action tables, and nothing else.
 func TestActOnPostgreSQLLeavesAnotherKindRefusingAct(t *testing.T) {
-	actOnPostgreSQLForTests = true
-	defer func() { actOnPostgreSQLForTests = false }()
 	g, err := newGatewayServiceOn(newMemoryKind(nil), testSeed, "gateway:test", map[string]sourceSpec{"screening": {argv: []string{os.Args[0]}, env: helperEnv}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	actingOnKind(g)
 	if _, refusing := g.actions().(actionsUnsupported); !refusing || g.actionKind() != nil {
 		t.Fatalf("the action space: %T", g.actions())
 	}

@@ -259,7 +259,14 @@ func TestPostgresRemoveScopeRefusesAPendingKeyAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.settledActions(t, "scope-d", "", "d")
+	// and one holding a journal whose record is not there: removed alone,
+	// said so
+	if err := b.kind.recordScopes([]string{"scope-e"}); err != nil {
+		t.Fatal(err)
+	}
+	b.settledActions(t, "scope-e", "", "e")
 	b.release(t, b.kind)
+	asOwnerIn(t, b.db, pgNoScope, `DELETE FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2 RETURNING identifier`, pgNoScope, pgRowScope("scope-e"))
 
 	a := pgRowScope("scope-a")
 	before := pgScopeContent(t, b.db, a)
@@ -331,5 +338,17 @@ func TestPostgresRemoveScopeRefusesAPendingKeyAndResumes(t *testing.T) {
 	}
 	if rows := asOwnerIn(t, b.db, pgNoScope, `SELECT count(*)::text FROM gateway.scope_identifiers WHERE identifier = $1`, d); string(rows.rows[0][0]) != "0" {
 		t.Fatal("the scope identifier's record stayed")
+	}
+
+	e := pgRowScope("scope-e")
+	code, stdout, stderr = b.remove("scope-e")
+	if code != 0 || stdout != "" || stderr != "store remove-scope: removed the scope identifier's action journal\n"+
+		"store remove-scope: no session of the scope identifier is in the store, and no record of it; its action journal is removed, and nothing else was\n" {
+		t.Fatalf("a journal alone, with no record of its scope identifier: %d %q %q", code, stdout, stderr)
+	}
+	for table, held := range pgScopeContent(t, b.db, e) {
+		if !strings.HasPrefix(held, "0 ") {
+			t.Errorf("%s holds rows of the removed scope: %s", table, held)
+		}
 	}
 }

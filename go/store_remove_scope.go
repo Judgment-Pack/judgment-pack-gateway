@@ -609,8 +609,10 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	case held.none() && held.labels > 0:
 	case held.none() && held.actions() && gone.tag == "DELETE 1":
 		notes = append(notes, "no session of the scope identifier is in the store; its record is removed beside its action journal")
+	case held.none() && held.actions() && len(removed) > 0:
+		notes = append(notes, "no session of the scope identifier is in the store, and no record of it; its action journal and its refusal journal are removed, and nothing else was")
 	case held.none() && held.actions():
-		notes = append(notes, "no session of the scope identifier is in the store; nothing else was removed")
+		notes = append(notes, "no session of the scope identifier is in the store, and no record of it; its action journal is removed, and nothing else was")
 	case held.none() && gone.tag == "DELETE 1" && len(removed) > 0:
 		notes = append(notes, "the scope identifier was recorded and held no row; its record is removed, beside its refusal journal")
 	case held.none() && gone.tag == "DELETE 1":

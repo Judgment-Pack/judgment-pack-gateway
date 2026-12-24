@@ -35,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -346,7 +347,66 @@ func pgCarriedHeld(tx pgTx, c *pgCarriedActions) error {
 			}
 		}
 	}
+	// a row of a scope the database records no identifier of is read in
+	// none of the views above: the scopes the four tables hold a row of are
+	// read across every scope, and each is none or one carried
+	table, row, err := pgActionScopeBeyond(tx, want)
+	if err != nil {
+		return err
+	}
+	if table != "" {
+		return differ(table, row)
+	}
 	return nil
+}
+
+// pgScopedActionTables are the action journal's tables with a scope column,
+// under row security forced on the owner (schema version 16).
+var pgScopedActionTables = []string{"action_entries", "action_records", "action_attempts", "action_key_index"}
+
+// pgActionScopeBeyond is the first table of pgScopedActionTables, in that
+// order, holding a row of a scope that is neither none nor one of carried,
+// and that scope; "" where there is none. It reads in tx, the migration's
+// transaction of the database rotated to, as the owner with row security
+// off, so a row of every scope is read. Row security is forced on the
+// owner, under which such a read is refused, so the forcing is lifted on
+// the four tables for the read and restored before it returns, in tx: the
+// transaction commits with the forcing restored or not at all, and no other
+// transaction reads the tables between the two, which the lift locks until
+// the commit.
+func pgActionScopeBeyond(tx pgTx, carried []string) (table, row string, err error) {
+	force := func(how string) error {
+		for _, t := range pgScopedActionTables {
+			if _, err := tx.exec(`ALTER TABLE gateway.` + t + ` ` + how + ` ROW LEVEL SECURITY`); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := force("NO FORCE"); err != nil {
+		return "", "", err
+	}
+	if _, err := tx.exec(`SELECT pg_catalog.set_config('row_security', 'off', true)`); err != nil {
+		return "", "", err
+	}
+	for _, t := range pgScopedActionTables {
+		rows, err := tx.exec(`SELECT DISTINCT scope FROM gateway.` + t)
+		if err != nil {
+			return "", "", err
+		}
+		for _, scope := range pgNames(rows) {
+			if table == "" && scope != pgNoScope && !slices.Contains(carried, scope) {
+				table, row = t, scope
+			}
+		}
+	}
+	if err := force("FORCE"); err != nil {
+		return "", "", err
+	}
+	if err := pgCarryScope(tx, pgNoScope); err != nil {
+		return "", "", err
+	}
+	return table, row, nil
 }
 
 func pgCarriedEqual(a, b []pgActionRow) bool {

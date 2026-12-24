@@ -683,6 +683,11 @@ type gatewayService struct {
 	// ADR-0090); a gateway that does not serve it answers the path as any
 	// other it does not serve
 	headRead bool
+	// actOnKind is whether /act is served on the PostgreSQL kind, through
+	// its action rows (actOnPostgreSQLVersion; act_pg.go, ADR-0086): set
+	// from the configuration's version alone; below it, and on any other
+	// kind that is not the filesystem's, /act answers 501
+	actOnKind bool
 	// handOverRetryAfter is the Retry-After of session_handing_over, the
 	// lease's renewal interval in whole seconds (runOnKind); 0 answers the
 	// interval of pgStartLeaseRenewal
@@ -4077,8 +4082,9 @@ func (g *gatewayService) routes() http.Handler {
 		// An action reads its session, its journal and its evidence on
 		// disk (act.go): with another kind keeping the store, it is refused
 		// before the body is read, never answered from an empty directory --
-		// but on the PostgreSQL kind where a test turned /act on there
-		// (actionKind; ADR-0086, slice 4).
+		// but on the PostgreSQL kind from the engine version that serves
+		// /act there, through its rows (actionKind; actOnPostgreSQLVersion,
+		// ADR-0086, decision 6).
 		if g.kind != nil && g.actionKind() == nil {
 			refuseAs(w, http.StatusNotImplemented, codeRouteUnsupported, map[string]any{"error": storageUnsupported("/act, whose session, journal and evidence are on disk,").Error(), "refusedAt": "storage"})
 			return

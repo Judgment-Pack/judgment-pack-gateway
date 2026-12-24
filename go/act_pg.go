@@ -1,11 +1,11 @@
 package main
 
-// /act on the PostgreSQL storage kind (ADR-0086, slice 4): the session an
-// action is minted into, the receipts it cites and the removal records they
-// are read under, each through the kind's rows rather than a directory; and
-// the retry-later answer of a key whose dispatch another live instance holds
-// (ADR-0086, decision 2). Behind actOnPostgreSQLForTests until the engine
-// version that lifts the refusal (slice 6).
+// /act on the PostgreSQL storage kind (ADR-0086, slices 4 and 6): the
+// session an action is minted into, the receipts it cites and the removal
+// records they are read under, each through the kind's rows rather than a
+// directory; and the retry-later answer of a key whose dispatch another
+// live instance holds (ADR-0086, decision 2). Served from engine version
+// 69 (actOnPostgreSQLVersion, decision 6).
 
 import (
 	"bytes"
@@ -14,19 +14,15 @@ import (
 	"time"
 )
 
-// actOnPostgreSQLForTests turns /act on for the PostgreSQL storage kind,
-// and is set only by tests: with it off, as every build runs, the load
-// refuses write: true on that kind (storageRefusals), g.actions() answers
-// the refusing action space, and /act answers 501 before the body is read.
-// Slice 6 of ADR-0086 replaces it with engine version 69 (decision 6), from
-// which the kind's configuration admits writes; until then no deployment
-// reaches the code it guards.
-var actOnPostgreSQLForTests = false
-
-// actionKind is the PostgreSQL kind /act runs on, nil on any other kind,
-// on the filesystem kind, and while actOnPostgreSQLForTests is off.
+// actionKind is the PostgreSQL kind /act runs on: the service's kind where
+// its configuration's version serves /act there (actOnKind, set from
+// actOnPostgreSQLVersion alone), nil on the filesystem kind, on any other
+// kind, and below that version. Where it is nil on a kind that is not the
+// filesystem's, the load refuses write: true (storageRefusals), g.actions()
+// answers the refusing action space, and /act answers 501 before the body
+// is read.
 func (g *gatewayService) actionKind() *pgKind {
-	if !actOnPostgreSQLForTests {
+	if !g.actOnKind {
 		return nil
 	}
 	k, _ := g.kind.(*pgKind)

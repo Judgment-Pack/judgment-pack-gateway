@@ -520,6 +520,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	service.answerCodes = opts.answerCodes
 	service.ready = opts.ready
 	service.headRead = opts.headRead
+	service.actOnKind = opts.actOnKind
 	service.scopeAnswers = opts.scopeAnswers
 	service.sealGrace = time.Duration(opts.removedScopeSealGrace) * time.Second
 	service.frontReach = opts.frontReach
@@ -1313,6 +1314,10 @@ type serveOptions struct {
 	// headRead is whether POST /head is served (headReadVersion,
 	// ADR-0090); false from flags
 	headRead bool
+	// actOnKind is whether /act is served on the PostgreSQL kind
+	// (actOnPostgreSQLVersion, ADR-0086); false from flags, and of no
+	// effect on the filesystem kind
+	actOnKind bool
 	// answerCodes is whether a refusal answer that carries no code gains
 	// its code of the closed table (refusalLogVersion, ADR-0074 §7);
 	// false from flags

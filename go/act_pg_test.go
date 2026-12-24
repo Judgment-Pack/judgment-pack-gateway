@@ -15,11 +15,12 @@ import (
 	"time"
 )
 
-// /act on the PostgreSQL kind (ADR-0086, slice 4), with
-// actOnPostgreSQLForTests on: instances on one database, each a kind of its
-// own in the several-instances mode holding its row of the start lease (as
-// severalKind takes one), acting through one write target that counts what
-// it was sent and one read-back that counts its runs (TestActionKeysTarget).
+// /act on the PostgreSQL kind (ADR-0086, slice 4), served as engine
+// version 69 serves it (actOnKind): instances on one database, each a kind
+// of its own in the several-instances mode holding its row of the start
+// lease (as severalKind takes one), acting through one write target that
+// counts what it was sent and one read-back that counts its runs
+// (TestActionKeysTarget).
 
 // pgActBed is one database, migrated, and the targets every instance on it
 // acts through.
@@ -35,15 +36,11 @@ type pgActInstance struct {
 	g    *gatewayService
 }
 
-// newPgActBed turns /act on for the PostgreSQL kind until the test ends and
-// makes the bed; policy, where not nil, holds the write's tool.
+// newPgActBed makes the bed; policy, where not nil, holds the write's tool.
 func newPgActBed(t *testing.T, policy *decisionPolicy) *pgActBed {
 	t.Helper()
 	db := newPgTestDB(t)
 	db.migrate(t)
-	was := actOnPostgreSQLForTests
-	actOnPostgreSQLForTests = true
-	t.Cleanup(func() { actOnPostgreSQLForTests = was })
 	t.Setenv(envSourceHelper, "1")
 	root := t.TempDir()
 	actionKeysMode(t, root, "write", "respond")
@@ -68,7 +65,15 @@ func (b *pgActBed) instance(t *testing.T) *pgActInstance {
 	}
 	g.decisionRecords = filepath.Join(b.root, "decisions")
 	g.requireActionKey = true
-	return &pgActInstance{kind: kind, g: g}
+	return &pgActInstance{kind: kind, g: actingOnKind(g)}
+}
+
+// actingOnKind is g serving /act on its kind as a configuration of
+// actOnPostgreSQLVersion has it served (engineServeOptions): a service a
+// test builds over a kind with no configuration is given it so.
+func actingOnKind(g *gatewayService) *gatewayService {
+	g.actOnKind = true
+	return g
 }
 
 // end ends the instance's row of the start lease by the database's clock, as
@@ -365,15 +370,12 @@ func TestAPostgresInstanceFoundGoneBackSendsNoAction(t *testing.T) {
 	wantSent(t, bed.root, other, 1)
 }
 
-// With actOnPostgreSQLForTests off, as every build runs, a gateway on the
-// PostgreSQL kind keeps the refusing action space and answers /act 501
-// before the body is read.
+// A service on the PostgreSQL kind that does not serve /act there -- one
+// of a configuration below actOnPostgreSQLVersion, or of flags -- keeps the
+// refusing action space and answers /act 501 before the body is read.
 func TestAPostgresGatewayWithActOffAnswers501(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
-	if actOnPostgreSQLForTests {
-		t.Fatal("/act is on for the PostgreSQL kind")
-	}
 	kind, _ := severalKind(t, db, testSeed, 5*time.Minute)
 	g, err := newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{})
 	if err != nil {
