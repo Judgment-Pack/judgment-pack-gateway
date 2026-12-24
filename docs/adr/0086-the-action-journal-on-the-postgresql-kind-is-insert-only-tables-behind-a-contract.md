@@ -356,8 +356,18 @@ Slice 5, as built: what each store command does with the action rows.
   carries a signature of its own (#759 would add one), and the receipts the answers cite verify
   under the key history: after a rotation a key answered before it is answered as before, and a
   key an ended instance dispatched is read back, its receipts under the key rotated to.
-- **`gateway store rotate`** carries no action row: decision 8's carry is not built (see "What
-  remains").
+- **`gateway store rotate`** carries every take and every scope's first scopes: its rows of
+  `gateway.action_key_index`, and each delegated subject's first scope in `gateway.action_entries`
+  (`go/store_rotate_actions_pg.go`). They are read from the old database under the start lease and
+  the migration's lock, each scope in its own view, and written in the migration's transaction that
+  makes the new registry, each under its own scope, with the identifier of each scope that holds
+  one recorded first in `gateway.scope_identifiers`, so they commit with the continuation or not at
+  all. Every action row the new database then holds is held to them byte for byte: a row of other
+  bytes, one more or one missing refuses the rotation. The rerun of a rotation cut off before its
+  mark writes a row missing and holds the rest. The old database is read alone. A record taken
+  there is refused as taken in the new database, and a key's first scope and a delegated subject's
+  refuse another there as they did. The command says on stderr how many it carried. A key's entry,
+  its attempts and its named records are not carried (see "What remains").
 - **The take-up of an empty series** by a kind that holds no row of the start lease is refused
   before the ended holder's writes are settled or a row is written (`errPgTakeUpUnheld`,
   `go/store_pg_instances.go`); before, the row was sent with an empty holder and the table's check
@@ -365,11 +375,17 @@ Slice 5, as built: what each store command does with the action rows.
 - **The session step** reads the seals from the database's registry (`engineSeals`, `go/serve.go`),
   not a registry file: an action into a session sealed there is refused as sealed.
 
-What remains: `gateway store rotate`'s carry (decision 8: the takes, the first-scope index and the
-unsettled entries, where "unsettled" is not yet defined), slice 6 (engine version `69`, the switch
-removed), signing of the action rows (#759), and approval records in the store (#756). Until the
-carry is built, a store rotated from a database that holds takes leaves them behind, and a single-use
-record taken there is open again in the new database.
+What remains: decision 8's carry of the unsettled entries, slice 6 (engine version `69`, the switch
+removed), signing of the action rows (#759), and approval records in the store (#756). The
+unsettled entries wait on what their carry is to do. After a rotation no request reaches a key's
+entry under the content it was reserved for: `/act` resolves every citation in the store it serves
+before it reads the key, an action cites at least one receipt, and the new database holds none of
+the old one's. A retry of a key, answered or dispatched without an answer, is refused there at its
+citations, and nothing is sent. A carried unsettled entry would so never be read back, and would
+hold its scope's `gateway store remove-scope` refused with no read-back that could resolve it; a
+request under the same key citing the new database's receipts is other content, refused
+`action-key-conflict` against a carried entry and a first reservation, which dispatches, where none
+was carried, as for a settled key and on the filesystem kind.
 
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,

@@ -1204,10 +1204,15 @@ scopes with its sessions, refused while a key of the scope is pending, and
 leaves every take and every row of another scope, a claim inserted there with
 one of the removed scope's namespaces among them; `gateway store retain` and
 `gateway store rotate-key` read and change no action row; `gateway store
-rotate` carries none into the new database yet, so a single-use record taken
-in the database rotated from is open again in the new one (ADR-0086, slice 5,
-"What remains"). While a write platform is refused on this kind, no take is
-written.
+rotate` carries every take and every scope's first scopes into the new
+database, held there to the old database's bytes, so a record taken before the
+rotation stays taken and a key's first scope stays its own. It carries no key's
+entry, dispatch claim or answer: a retry of a key after the rotation cites
+receipts the new database does not hold and is refused at its citations, but a
+request under the same key citing the new database's receipts is a first
+reservation there and may dispatch, as on the filesystem kind, whose rotation
+carries the takes alone (ADR-0086, "What remains"). While a write platform is
+refused on this kind, no take is written.
 
 Recovery uses only the binding's declared live read tool, source identity,
 credentials, sandbox and descriptor approval. The receipt records what that

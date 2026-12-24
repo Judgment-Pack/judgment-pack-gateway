@@ -431,8 +431,8 @@ What removes them: `gateway store remove-scope` removes a scope's action rows, e
 labels with its other rows, and leaves the takes. `gateway store retain` removes no action row and
 no empty series, since it takes only sealed sessions and an empty series is never sealed. The action
 rows of no scope, and the takes, stay as long as the database does. `gateway store rotate-key`
-re-signs no action row; `gateway store rotate` does not yet carry them into the new database
-(ADR-0086, "What remains").
+re-signs no action row; `gateway store rotate` carries the takes and every scope's first scopes
+into the new database, and leaves the rest in the old one ("Rotating the store").
 
 No row changes. Migration 0016 is one-way as 0010 is: a gateway whose migrations end at version 15
 (v0.53.0 and earlier) refuses a database at schema version 16, by its start and by its
@@ -1581,9 +1581,22 @@ name the migration login on the new database, as `gateway store migrate` takes t
   schema change: a row of version `"2"` is answered as version `"2"` by every instance, whatever
   its configuration says, and the rotation writes version `"2"` where its `--config` holds
   `keyHistoryVersion: "2"` or the old row is of version `"2"`. `gateway export --config` does not write it beside the exported registry.
-- **The action journal.** Not carried: the new database holds no action row and no take of a
-  single-use record (ADR-0086, decision 8, is not built yet). While a write platform is refused
-  on this kind, the old database holds none either.
+- **The action journal.** Every take of a single-use record (`gateway.record_takes`) and every
+  scope's first scopes -- each key's first-scope record (`gateway.action_key_index`) and each
+  delegated subject's (an entry of `gateway.action_entries` that records no reservation) -- are
+  carried (ADR-0086, decision 8). They are read from the old database under the lease and the
+  migration's lock, each scope in its own transaction, and written in the transaction that makes
+  the registry, each under its own scope, with the identifier of each scope holding one in
+  `gateway.scope_identifiers`. Every action row the new database then holds is held to them, byte
+  for byte: a row of other bytes, one more or one missing refuses the rotation, nothing committed.
+  A record taken in the old database is refused as taken in the new one, and a key's first scope
+  refuses another there as it did. The command says on stderr how many it carried (*store rotate:
+  the new database holds the old one's N take(s) of single-use records and M first scope(s) of
+  action keys and delegated subjects, of J journal(s); no key's entry, attempt or answer is
+  carried*). A key's entry, its dispatch claims and its records stay in the old database
+  (ADR-0086, "What remains"). A retry of a key in the new database cites receipts of the old one,
+  which the new one does not hold, and is refused at its citations before its key is read, nothing
+  sent; a request under the key citing receipts of the new database is a first reservation there.
 - **The grants.** The run-time role holds on the new database what `grants.sql` gives it on every
   migration, and nothing more (a test compares them with the old database's).
 - **The line.** SPEC.md §3d's `store-continuation`, signed by the seed's key, naming the old
@@ -1608,8 +1621,8 @@ It is refused, with exit status 1, by name:
   once with nothing done, and a run after the mark is refused as rotated. Nothing is
   sealed, and the new database is not migrated.
 - when the new database cannot be migrated, or holds a store: a registry (`it holds a registry`),
-  a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded among
-  them (`it holds rows of a store`). The old database itself, or a database a rotation already
+  a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded and
+  the action rows among them (`it holds rows of a store`). The old database itself, or a database a rotation already
   made, is refused so. Nothing is changed. The check reads the scoped tables as rows of no scope
   only, and every store a gateway made holds a registry and rows of the start lease, which are of no
   scope: only a database built by hand, holding scoped rows alone, gets past it.
@@ -1625,7 +1638,11 @@ It is refused, with exit status 1, by name:
   The run into one holding the continuation alone holds its key history first: a row there that
   is not the bytes the continuation names is refused, and nothing is changed or marked; a row
   missing is written, in a transaction of the migration login, only where the history made is the
-  one named.
+  one named. It carries the action rows again in that transaction: a row missing is written, and
+  a row there that is not the old database's carried one, or one the old database does not hold,
+  refuses the run, nothing changed or marked (*the new database: it holds action rows that are
+  not the old database's carried ones: gateway.record_takes of none; nothing was changed in it,
+  and the old one is not marked rotated*).
 
 The mark (SPEC.md §3d) is the one row of `gateway.rotated` (schema version 7): the hexadecimal
 SHA-256 of the continuation line and the time it was written. The command writes it last, as the
