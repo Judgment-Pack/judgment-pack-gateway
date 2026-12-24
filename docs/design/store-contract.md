@@ -198,7 +198,12 @@ every session of the cut, and every sealed session the cut does not hold, by the
 §4. It reads the receipts' bytes through the ladder's first six orders, the registry by the walk
 the gateway reads its own by, and the removal records as they are then. It refuses, naming the
 sessions, a walk that finds anything, a session it cannot attribute, and a session of the scope
-holding a signed receipt of another scope or none; `--out` is then left as it was. What it writes:
+holding a signed receipt of another scope or none; `--out` is then left as it was. A session that
+holds nothing -- listed in the cut with no receipt file, and named by no registry line and no
+removal record of the same cut -- is of no scope's export: it passes it over, writes nothing of
+it, and names it in the `passedOver` member of the summary it prints (ADR-0042, decision 10). A
+call refused after its admission leaves one on the PostgreSQL kind with several instances, and
+`gateway verify --scope` of the store names it unattributed. What it writes:
 
 - `registry`: the rotation statements, and the lines naming a session of the scope, in order and
   byte for byte;

@@ -142,6 +142,19 @@ var errJournalChanged = errors.New("the operator journal changed while the call 
 // one the call began at is refused, as the seals the call names were read
 // against that end.
 func (j *pgOperatorJournalCall) insert(tx pgTx, body *vObject) error {
+	if err := j.atEnd(tx); err != nil {
+		return err
+	}
+	line, err := j.entryLine(body)
+	if err != nil {
+		return err
+	}
+	return pgInsertJournalRow(tx, j.ordinal, line)
+}
+
+// atEnd reads the journal's last row in tx and refuses a journal whose end
+// is not the one the call began at (errJournalChanged).
+func (j *pgOperatorJournalCall) atEnd(tx pgTx) error {
 	rows, err := tx.exec(`SELECT ordinal, line FROM gateway.journal_records WHERE journal = $1 ORDER BY ordinal DESC LIMIT 1`, operatorJournal)
 	if err != nil {
 		return err
@@ -157,13 +170,15 @@ func (j *pgOperatorJournalCall) insert(tx pgTx, body *vObject) error {
 	if ordinal != j.ordinal || previous != j.previous {
 		return errJournalChanged
 	}
+	return nil
+}
+
+// entryLine is the entry of body signed at the journal's end the call
+// began at, naming the lengths it began from, stamped now.
+func (j *pgOperatorJournalCall) entryLine(body *vObject) ([]byte, error) {
 	body.set("registryFrom", vInt(j.registryFrom))
 	body.set("removalFrom", vInt(j.removalFrom))
-	line, err := signedJournalEntry(j.key, operatorJournal, ordinal, previous, j.stamp(), body)
-	if err != nil {
-		return err
-	}
-	return pgInsertJournalRow(tx, ordinal, line)
+	return signedJournalEntry(j.key, operatorJournal, j.ordinal, j.previous, j.stamp(), body)
 }
 
 // pgInsertJournalRow inserts the operator journal's row at ordinal holding
@@ -180,13 +195,50 @@ func (j *pgOperatorJournalCall) removalEntry(tx pgTx, lines [][]byte, body *vObj
 	if j == nil {
 		return nil
 	}
+	if err := j.atEnd(tx); err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	line, err := j.removalLine(lines, body)
+	if err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	if err := pgInsertJournalRow(tx, j.ordinal, line); err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	return nil
+}
+
+// removalLine is the entry removalEntry inserts, signed with no
+// transaction: a removal kind's entry naming lines, at the journal's end
+// the call began at. gateway store retain signs it before its transaction
+// and inserts it there (insertLine). A nil call signs none.
+func (j *pgOperatorJournalCall) removalLine(lines [][]byte, body *vObject) ([]byte, error) {
+	if j == nil {
+		return nil, nil
+	}
 	var appended []byte
 	for _, line := range lines {
 		appended = append(appended, line...)
 	}
 	body.set("removalBytes", vInt(len(appended)))
 	body.set("removalDigest", vString(journalDigest(appended)))
-	if err := j.insert(tx, body); err != nil {
+	return j.entryLine(body)
+}
+
+// insertLine inserts line, an entry signed at the journal's end the call
+// began at (removalLine), at that end in tx: a journal whose end is not
+// that one is refused, as insert refuses it. A nil call inserts none.
+func (j *pgOperatorJournalCall) insertLine(tx pgTx, line []byte) error {
+	if j == nil {
+		return nil
+	}
+	if len(line) == 0 {
+		return errors.New("journal: the entry was not signed")
+	}
+	if err := j.atEnd(tx); err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	if err := pgInsertJournalRow(tx, j.ordinal, line); err != nil {
 		return fmt.Errorf("journal: %w", err)
 	}
 	return nil

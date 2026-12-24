@@ -214,6 +214,10 @@ type scopeCut struct {
 	// key that does not hold under the store's operator journal begins in
 	// the removal file given (SPEC.md §3i): records the export leaves out.
 	leftOut func(removal []byte) map[int64]bool
+	// passedOver is, for an export by scope, the sessions it holds for no
+	// scope since they hold nothing (holdingNothing), sorted; a verdict
+	// by scope passes none over.
+	passedOver []string
 }
 
 // cutOf attributes every session the store holds (holdings, by id) and

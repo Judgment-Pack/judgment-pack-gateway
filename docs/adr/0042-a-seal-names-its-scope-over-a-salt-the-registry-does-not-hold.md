@@ -197,3 +197,40 @@ Consequences:
 - `/verify` over HTTP is unchanged and stays a verdict of the whole store (ADR-0037).
 - Corpus vectors `v3-cut-*`; SPEC.md §4 ("A verdict by scope"), §5a ("An export by scope"), §7;
   `docs/design/store-contract.md` ("The audit export").
+
+## Amendment (2026-12-24): a session that holds nothing (#813)
+
+On the PostgreSQL kind with several instances, a session's series is made, with its scope, before
+its first call runs its source, so that the instance is recorded as its holder before anything is
+sent; an `/act` admitted into a new session makes its series so too. A call refused after that
+leaves the series empty, held by the instance, which never removes a series: its run-time login
+may not, and take-up (ADR-0088), session labels and the holders' turns read the row. A crash
+between a session's directory and its first receipt leaves the filesystem kind's equivalent.
+Decision 8 refused every export by scope of such a store, since decision 6 attributes a session no
+seal closes and no signed receipt shows to none. Nothing cleared it short of removing the scope.
+
+10. **A session that holds nothing is of no scope's export.** A session holds nothing where the
+    export's cut lists it with no entry and no line of the registry and no removal record in the
+    same cut names it. `gateway export --scope S` passes it over for every S: it writes nothing of
+    it and names it in the command's summary, `passedOver`, in no file a verifier reads. The cut
+    is the one everything else is read in (on the PostgreSQL kind, one snapshot holding the
+    series, their entries, the registry and the removal records), so the session is shown empty
+    by the store's own rows, never assumed. Such a session is evidence of nothing a session the
+    store does not hold is not: an export already holds nothing of a session of S that neither
+    the store nor the registry holds (SPEC.md §4, "A verdict by scope"). A session holding any
+    entry, whatever its bytes, and one a seal, a hand-over record, a take-up line or a removal
+    record names, is attributed by decision 6 as before, and refuses the export where that finds
+    it unattributed.
+
+    Decision 7 is unchanged: `gateway verify --scope` and verify-ts read no export rule, and name
+    such a session unattributed (item 3), so the store's verdict by S is not `ok` while the
+    export's, which does not hold it, may be. The sentence of decision 8 that the export verifies
+    by S as the store does holds but for the sessions passed over. No verifier, corpus vector,
+    receipt, seal, registry line, manifest member or schema changes; the summary gains an
+    optional member.
+
+    Options not taken: removing the empty series when the first call fails (the run-time login
+    holds no DELETE on `gateway.series` or `gateway.series_holders`; take-up and labels read the
+    row; rows left by earlier releases would stay); and a verdict by scope that passes such a
+    session over (a change of what both verifiers report, and of the corpus, for a later
+    specification version).

@@ -1,22 +1,25 @@
 package main
 
 // `gateway export --scope S` (SPEC.md §5a, "An export by scope"; ADR-0042,
-// decision 8): the export's cut attributed by scope_cut.go's rule, from the
-// cut's own bytes on either kind, and the files written of the sessions of S
-// alone: their receipts, the artifacts those receipts name, the registry's
-// rotation statements and the seal lines of S's sessions, and the removal
-// records of S. A session the rule attributes to none refuses the export,
-// by name, before a file is written: an export that left it out could not
-// say so in any file a verifier reads. So does a session of S holding a
-// receipt the gateway signed of another scope, or of none, which only an
-// earlier release mints; and so does a session of S holding a receipt file
-// that fails the signed orders, whose scope nothing shows: the export
-// carries nothing of another scope.
+// decisions 8 and 10): the export's cut attributed by scope_cut.go's rule,
+// from the cut's own bytes on either kind, and the files written of the
+// sessions of S alone: their receipts, the artifacts those receipts name,
+// the registry's rotation statements and the seal lines of S's sessions,
+// and the removal records of S. A session the rule attributes to none
+// refuses the export, by name, before a file is written: an export that
+// left it out could not say so in any file a verifier reads. So does a
+// session of S holding a receipt the gateway signed of another scope, or
+// of none, which only an earlier release mints; and so does a session of S
+// holding a receipt file that fails the signed orders, whose scope nothing
+// shows: the export carries nothing of another scope. A session holding
+// nothing -- no entry, and nothing signed naming it -- is of no scope's
+// export, and is passed over, named in the summary (holdingNothing).
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -77,7 +80,12 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// keyIDs are the key ids each session's receipts name, which pick the
 	// admissions an export by scope carries
 	keyIDs := map[string]map[string]bool{}
+	nothing := holdingNothing(cut, removals, walk)
 	for _, series := range cut.series {
+		if nothing[series] {
+			// of no scope's export: attributed to none, and written by none
+			continue
+		}
 		h, signatures := newScopeHolding(), map[string]string{}
 		named := map[string]bool{}
 		keyIDs[series] = named
@@ -142,6 +150,12 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	sel.leftOut = func(removal []byte) map[int64]bool {
 		return keyedRecordsLeftOut(keyedReadingOf(walk, log, removal, journal, walk.continuation != nil), walk.seals)
 	}
+	for _, series := range cut.series {
+		if nothing[series] {
+			sel.passedOver = append(sel.passedOver, series)
+		}
+	}
+	sort.Strings(sel.passedOver)
 	sel.admitted = map[string]bool{}
 	for _, sessionID := range sel.Sessions {
 		for keyID := range keyIDs[sessionID] {
@@ -149,6 +163,45 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		}
 	}
 	return sel, nil
+}
+
+// holdingNothing are the sessions of the cut that hold nothing of any scope
+// (SPEC.md §5a, "An export by scope"; ADR-0042, decision 10): each a series
+// the cut lists with no entry, that no seal the walk loaded closes and no
+// line of the cut's registry or of the removal records the export read
+// names. The store's own listing shows it empty, in the cut that every
+// other session is judged in (on the PostgreSQL kind, one snapshot with the
+// registry and the removal records); nothing signed names it, so nothing an
+// export could carry is of it, and the export holds it for no scope, as it
+// would a session the store does not hold. The gateway leaves one where a
+// call is refused after its admission made the session's series (a
+// PostgreSQL row in the several-instances mode, which an instance never
+// removes) or a crash ends the call between the directory and its first
+// receipt. A series listing an entry, whatever its bytes, is attributed as
+// before: a receipt file nothing shows the scope of refuses the export.
+// gateway verify --scope, which reads no export rule, names such a session
+// unattributed (SPEC.md §4, "A verdict by scope", item 3).
+func holdingNothing(cut *storeCut, removals []byte, walk *registryWalk) map[string]bool {
+	named := map[string]bool{}
+	var log []byte
+	if cut.logPresent {
+		log = cut.log
+	}
+	for _, data := range [][]byte{log, removals} {
+		for _, line := range strings.Split(string(data), "\n") {
+			if id := sessionIDOfLine(line); id != "" {
+				named[id] = true
+			}
+		}
+	}
+	nothing := map[string]bool{}
+	for _, series := range cut.series {
+		if _, sealed := walk.seals[series]; sealed || named[series] || len(cut.entries[series]) > 0 {
+			continue
+		}
+		nothing[series] = true
+	}
+	return nothing
 }
 
 // admissionsOfCut is the admission lines an export by scope keeps, in
