@@ -274,7 +274,11 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
   judged as an acquisition's claim judges it (`claimSeries`, ADR-0084): another live instance's
   is answered `409` `session_held_elsewhere` naming that instance in `Gateway-Instance` (`503`
   `session_handing_over` where it hands its sessions over), in the form `/acquire` answers it,
-  before the source runs and before the key is read; one whose holder's row has ended is taken
+  before the source runs and, on every path but one, before the key is read. The one: a request
+  under a label whose minted-id record another request recorded first is admitted into the
+  session the label names, which is judged there again (`go/act.go`, after `recordMinted`), after
+  its key was opened and its delegation counted; the answer is the same `409`, and nothing is
+  sent or minted. One whose holder's row has ended is taken
   up at admission by that rule (the old holder's row held, the series read again, this instance
   at the next turn, whose key a second taker meets and is answered `409`), and is this run's own
   once taken, since nothing in it was minted by another. ADR-0084's "an `/act` never takes a
@@ -283,7 +287,8 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
   sentence. Each request refused after its admission leaves one empty series row, held by the
   instance that admitted it, where the filesystem kind removes the directory: the same request
   is acted on at that instance, or at any once its row has ended. No instance removes a series;
-  slice 5's removal and retention take these rows. Seals come through the kind's
+  the scope's removal takes these rows (slice 5), and the sealer and retention pass them over.
+  Seals come through the kind's
   registry. Citations, and the receipt a key's answer carries, are read through the store contract
   in the cited session's scope, under the removal records of no scope, each step in the filesystem
   kind's sentence.
@@ -322,9 +327,49 @@ refuses a write platform on this kind and `/act` still answers `501`. With it on
 - **Went back.** The went-back refusal is read again just before the claim: a finding between
   admission and claim claims nothing.
 
-What remains: slice 5 (scope removal, rotation, retention over the action rows), slice 6 (engine
-version `69`, the switch removed), signing of the action rows (#759), and approval records in the
-store (#756).
+Slice 5, as built: what each store command does with the action rows.
+
+- **`gateway store remove-scope`** counts the scope's rows of the four scoped action tables with
+  its other rows, in one statement, and reads the scope's journal in the removal's transaction
+  after the count, by the read the instance's `pendingKeys` makes (`pgReadJournal`). It is
+  refused, naming each key, while one is pending (ADR-0054, "Removal"): dispatched without an
+  answer, or answered uncertain with no read-back of the scope resolving it, as the filesystem
+  kind's `gateway remove-scope` refuses it, and nothing is removed. An uncertain answer's action
+  receipt and each receipt of the scope carrying a reconciliation are judged by the verifier's
+  ladder in that transaction, under the registry walk's keys, the removal records, and the
+  payloads, captures and key admissions the transaction reads, each under the authority it names
+  (`reconciliationMatches` holds the read-back's to the action's). Otherwise the rows go after
+  the scope's sessions, each `DELETE` held to its count, in the one transaction; the takes,
+  which carry no scope, stay. No signed record names the journal, as on the filesystem kind, whose
+  command notes its removal alone. A scope holding a journal and no session loses the journal
+  and its row of `gateway.scope_identifiers`. The empty series a refused request leaves, and its
+  label's record, go with the scope's sessions and labels; the scope-removal record counts the
+  series as an open session (`go/store_remove_scope.go`, `go/store_remove_scope_actions.go`).
+- **`gateway store retain`** reads and removes no action row (decision 8), so a key's journal
+  entry stays as long as its scope does, and a key answered before a session of its scope was
+  retained is answered after it as before. Retention takes a sealed session alone, and an empty
+  series is never sealed: `gateway seal-open --all` passes it over and `--session` refuses it as
+  holding no receipt. A key whose answer cites a receipt of a session retained is refused on its
+  retry, nothing sent (`action-journal-invalid`, the evidence not verifying), as on the
+  filesystem kind.
+- **`gateway store rotate-key`** appends to the registry and re-signs no row. No action row
+  carries a signature of its own (#759 would add one), and the receipts the answers cite verify
+  under the key history: after a rotation a key answered before it is answered as before, and a
+  key an ended instance dispatched is read back, its receipts under the key rotated to.
+- **`gateway store rotate`** carries no action row: decision 8's carry is not built (see "What
+  remains").
+- **The take-up of an empty series** by a kind that holds no row of the start lease is refused
+  before the ended holder's writes are settled or a row is written (`errPgTakeUpUnheld`,
+  `go/store_pg_instances.go`); before, the row was sent with an empty holder and the table's check
+  refused it.
+- **The session step** reads the seals from the database's registry (`engineSeals`, `go/serve.go`),
+  not a registry file: an action into a session sealed there is refused as sealed.
+
+What remains: `gateway store rotate`'s carry (decision 8: the takes, the first-scope index and the
+unsettled entries, where "unsettled" is not yet defined), slice 6 (engine version `69`, the switch
+removed), signing of the action rows (#759), and approval records in the store (#756). Until the
+carry is built, a store rotated from a database that holds takes leaves them behind, and a single-use
+record taken there is open again in the new database.
 
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,
