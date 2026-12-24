@@ -436,7 +436,8 @@ func TestASessionWhoseHolderIsStoppingIsAnsweredHandingOver(t *testing.T) {
 		on, marked bool
 		want       seriesClaim
 	}{{true, true, seriesHandingOver}, {true, false, seriesHeldElsewhere}, {false, true, seriesHeldElsewhere}, {false, false, seriesHeldElsewhere}} {
-		if got := (&pgKind{handOver: tc.on}).heldElsewhere(&pgSeriesHolding{marked: tc.marked}); got != tc.want {
+		held := &pgSeriesHolding{elsewhere: "instance-" + strings.Repeat("a", 32), elsewhereMarked: tc.marked}
+		if got := (&pgKind{handOver: tc.on}).heldElsewhere(held); got != tc.want {
 			t.Fatalf("the member %v, marked %v: %v", tc.on, tc.marked, got)
 		}
 	}

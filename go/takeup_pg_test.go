@@ -369,10 +369,12 @@ func TestAPostgresSealOpenOfAHandedOverSessionTakesItsTurnFirst(t *testing.T) {
 // gateway seal-open holds its turn to the session's latest registry line
 // (#749). An instance took the session up and goes on in it; a row of the
 // holder table after its turn, naming an instance whose row has ended, as
-// the run-time login can insert, lets the sealer take a turn, and does not
-// make the session the sealer's: while the instance the take-up line names
-// holds its turn and its start lease is live, the session is refused and
-// not sealed, and the instance goes on in it. Once that instance's row has
+// the run-time login can insert, does not make the session the sealer's:
+// while the instance the take-up line names holds its turn and its start
+// lease is live, the sealer takes no turn (#761), the session is refused
+// and not sealed, and the instance goes on in it. A renewal that makes that
+// instance's ended row live again after the sealer took its turn is
+// refused by the take-up line's instance. Once that instance's row has
 // ended, the session is sealed after the interruption at the rows' count.
 func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 	db := newPgTestDB(t)
@@ -398,8 +400,11 @@ func TestAPostgresSealOpenHoldsItsTurnToTheSessionsTakeUpLine(t *testing.T) {
 		o1, "instance-"+strings.Repeat("e", 32))
 	var stdout, stderr bytes.Buffer
 	if code := cmdSealOpenAt([]string{"--config", config, "--session", o1}, &stdout, &stderr, nowStamp); code != 1 ||
-		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealTakenUpElsewhere, o1)) || stdout.Len() != 0 {
+		!strings.Contains(stderr.String(), fmt.Sprintf(refusalSealHeldElsewhere, o1)) || stdout.Len() != 0 {
 		t.Fatalf("seal-open of a session another live instance took up: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	if got := pgTurnsOf(t, db, pgNoScope, o1); got != "1:"+b.kind.fence+" 2:instance-"+strings.Repeat("e", 32) {
+		t.Fatalf("the turns of the session the sealer refused: %q", got)
 	}
 	if registry := pgRegistryText(t, db); strings.Contains(registry, `"finalCount"`) {
 		t.Fatalf("a seal in the registry:\n%s", registry)

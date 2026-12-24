@@ -71,6 +71,8 @@ All of these must hold. Steps 1 and 2 are ADR-0084's, unchanged; the others are 
 2. Step 1: the series' latest holder is another instance whose row of the start lease is not live,
    the session holds a receipt, and that row is held `FOR UPDATE` and the holding read again
    (`settleTakeUp`). From there every write of the ended instance has ended or fails at its fence.
+   The settle holds the row of every instance named at a turn of the series, not the ended
+   holder's alone (ADR-0084, amendment of 2026-12-23).
 3. Step 2: the registry is the one this instance walked, and its own row has not gone back.
 4. Step 3: **no loadable line names the session**: no hand-over record, no take-up line of either
    kind, no seal. A record that exists but cannot be used never falls back to this path: it is
@@ -84,7 +86,8 @@ All of these must hold. Steps 1 and 2 are ADR-0084's, unchanged; the others are 
 8. Step 7, the turn: in one transaction, the ended holder's row held `FOR UPDATE` again, the holding,
    the count and the head read again and found unchanged, and this instance inserted at the series'
    next turn (`claimTakeUp`). Two instances racing meet at that turn's key, or at the append; one
-   wins.
+   wins. The settle again holds the row of every instance named at a turn of the series, not the
+   ended holder's alone (ADR-0084, amendment of 2026-12-23).
 
 A failure at any step answers what a failure answers today: `400` `session_left_open` with the
 sentence that no hand-over record could be used, `409` `session_held_elsewhere` where another
