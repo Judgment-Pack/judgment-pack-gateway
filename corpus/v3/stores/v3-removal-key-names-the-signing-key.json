@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-names-the-signing-key",
+  "note": "Statement 1 naming the test key, the signing key in force, as its removal key: removal-key-refused (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"4d8a6e76ff35796a5ea2aeaaacc0028a384b398010be8c586e463da02569fcd2\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"20c835c40021c77ff941fa302b1bd000490b1cc909dfaf7eddda62cf759f6f01d33085666c437c8cf4a166c58e2644c996697416633b70bbbe20e5a230d46b06\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"fc9fa9b25640778d85953a5e1b4618cb8223565b6f566f739c73035079d7681b\",\"removalKeyVersion\":\"1\",\"signature\":\"5fd031600cdfcd7e8921c65f4eeb921ab56eb236a6c300cf3ad91e45caf300b45db4c115708bc9780303f9eae546ae264686445328096eb7c8790fa34495a20d\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-refused"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

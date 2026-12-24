@@ -1,0 +1,32 @@
+{
+  "name": "v3-removal-key-signs-a-statement",
+  "note": "Statement 1 naming removal key 1, then statement 2 naming removal key 2, signed by removal key 1: not signed by the key in force, removal-key-forged (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"4c3e8e536638cf8782939beab139e973f612222c0653d35bdaa67faa87056714\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"c1808d1fd92e76a7b9d23bd52fbc9880aef4dd7a5a64ee416b4f8335e7c5b2dc39afdcee1535f6edce2cb9ce11a123d29064b88811d3f55f5f9ae4655e203205\"}\n{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":459,\"removalFrom\":0,\"statement\":2,\"statementDigest\":\"f06dabe0030ce7eb8bff59d990f6dc8c06ece50c2048d6794da61f2172c20919\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":1,\"previous\":\"373779c0450c39ddbfca3c8656065eae48e093bc926f95c1e5f139de54288e7d\",\"signature\":\"5d1d1c9c9be2332af73680231ca8611402850b9f4d52bff4819fe4d85f7a37b3f02a8fdd030815748e1a5ce01406cfe1d9a0c4bd18151bda52da5f801bb96702\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"caf84e81a7f8d27cb8b6d9da3ff09f1404deba55b89e46db5fcaeaa30504de7c0908b87a933ba312a97a2b21c55d1383c28f5d1b3f4535568f124b8a7158230a\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"04341528e99bcde8927f124f18b059c5\",\"kind\":\"removal-key\",\"removalKey\":\"e386983207a0872da86a2e685fb6bc9501a22b8ee02d6800923e3c2924df3482\",\"removalKeyVersion\":\"1\",\"signature\":\"da5984eb01bed5a1241f41255cba5876c9420fd05e204905baa72be9e52761502146cfee9c25353fb5ac8e9de30a3524ac6ce5240d5e69b3da1d13179420680e\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":2,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 2,
+        "status": "removal-key-forged"
+      }
+    ],
+    "observations": [
+      {
+        "keyId": "04341528e99bcde8927f124f18b059c5",
+        "observation": "removal-key",
+        "statement": 1,
+        "window": 30
+      },
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

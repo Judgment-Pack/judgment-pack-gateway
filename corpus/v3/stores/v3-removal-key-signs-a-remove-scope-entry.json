@@ -1,0 +1,27 @@
+{
+  "name": "v3-removal-key-signs-a-remove-scope-entry",
+  "note": "Statement 1 naming removal key 1 and its entry, then a remove-scope entry signed by removal key 1: an entry under a removal key is a retain entry or nothing, journal-entry-forged (SPEC.md §3f, §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"4c3e8e536638cf8782939beab139e973f612222c0653d35bdaa67faa87056714\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"c1808d1fd92e76a7b9d23bd52fbc9880aef4dd7a5a64ee416b4f8335e7c5b2dc39afdcee1535f6edce2cb9ce11a123d29064b88811d3f55f5f9ae4655e203205\"}\n{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"remove-scope\",\"registryFrom\":459,\"removalBytes\":0,\"removalDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"removalFrom\":0,\"scope\":\"scope-a\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"04341528e99bcde8927f124f18b059c5\",\"ordinal\":1,\"previous\":\"373779c0450c39ddbfca3c8656065eae48e093bc926f95c1e5f139de54288e7d\",\"signature\":\"83ff3e0f97bc3517a984ded645b2fc245caa1cfe31ddc60c3a57094fc6d87ff149a8b30d400b5a6af3c186bfc115fccedcfdf86bbdcd760b6200e53a49e3de0f\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"caf84e81a7f8d27cb8b6d9da3ff09f1404deba55b89e46db5fcaeaa30504de7c0908b87a933ba312a97a2b21c55d1383c28f5d1b3f4535568f124b8a7158230a\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "journal": "operator",
+        "ordinal": 1,
+        "status": "journal-entry-forged"
+      }
+    ],
+    "observations": [
+      {
+        "keyId": "04341528e99bcde8927f124f18b059c5",
+        "observation": "removal-key",
+        "statement": 1,
+        "window": 30
+      }
+    ]
+  }
+}

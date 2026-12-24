@@ -1,0 +1,25 @@
+{
+  "name": "acknowledgment-before-the-seal",
+  "note": "TEST-SEED's key and the P-256 test key listed, a window of 30 days, s1's seal at 2026-09-12T00:00:01Z counting 2, the acknowledgment stamped 2026-09-12T00:00:00Z, a second before the seal: it holds nothing.",
+  "acknowledgedBy": [
+    "fc9fa9b25640778d85953a5e1b4618cb8223565b6f566f739c73035079d7681b",
+    {
+      "alg": "ES256",
+      "key": "026ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594ca16"
+    }
+  ],
+  "window": 30,
+  "seal": {
+    "finalCount": 2,
+    "sealedAt": "2026-09-12T00:00:01Z",
+    "sessionId": "s1",
+    "signature": "d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09"
+  },
+  "acknowledgment": "{\"acknowledgedAt\":\"2026-09-12T00:00:00Z\",\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"retention-ack\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"1b81b24947002f400b8905ba597a45279e7ce6eaf9a0cb5c33c84f8700ef5cd13434c7a96544353ab4a3b33469b8a4baa79e6c279f4ba124fe9431bb8a162b05\"}",
+  "line": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"retention-permit\",\"permittedAt\":\"2026-10-12T06:00:00Z\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"fa8cbdaba49ec80851dc1cdd67f66f7df7907908867af8f19543d058aa45fb164a240a255073183acfe75278749b19cf5467756a1a22d92865d56722248d6607\"}",
+  "now": "2026-10-12T06:00:01Z",
+  "expected": {
+    "finding": "sealed-session-missing",
+    "refused": "acknowledgment is stamped before the seal"
+  }
+}

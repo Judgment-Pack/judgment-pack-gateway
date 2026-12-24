@@ -1,0 +1,53 @@
+{
+  "name": "v3-removal-key-signs-a-takeup-line",
+  "note": "valid-sealed's store, statement 1 naming removal key 1, then A's hand-over record of s1 at 1 and a take-up line signed by removal key 1, then the seal: the take-up line loads nothing, handover-not-taken-up (SPEC.md §3h, §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "artifacts/4c84ce4d98be9a5ec720bc85ed113f28bd4314a2f4678ab6606b61cda07b52aa": "{\"n\":1,\"session\":\"s1\"}",
+    "artifacts/9dd7b8b169dccbb3345667c1bd0a45ca0309510165682a7e8b3bf9001d7dc563": "{\"n\":2,\"session\":\"s1\"}",
+    "artifacts/ff99396f6a112c3f0a51488f2780b5e215102cf420704aea2df3e2c0db207c18": "{\"n\":0,\"session\":\"s1\"}",
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"4c3e8e536638cf8782939beab139e973f612222c0653d35bdaa67faa87056714\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"c1808d1fd92e76a7b9d23bd52fbc9880aef4dd7a5a64ee416b4f8335e7c5b2dc39afdcee1535f6edce2cb9ce11a123d29064b88811d3f55f5f9ae4655e203205\"}\n",
+    "receipts/s1/0.json": "{\"argumentsDigest\":\"hmac-sha256:fab115d81199f3eb681db3e8c6162d350fad4bb9fd4546b7bd39b8c2e803ac66\",\"authority\":\"gateway:corpus\",\"callIndex\":0,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"prevSignature\":null,\"receiptVersion\":\"2\",\"resultDigest\":\"sha256:ff99396f6a112c3f0a51488f2780b5e215102cf420704aea2df3e2c0db207c18\",\"servedAt\":\"2026-07-31T00:00:00Z\",\"sessionId\":\"s1\",\"signature\":\"a8a6b7901c6a116adba1475806576d5bf31a8d9b6543ed0cd338e2f729876ffe041e8df6c5cbbaacf6d7ef491ce1a9cccc0a736bbc09903252487ff87c330f06\",\"source\":\"corpus\"}\n",
+    "receipts/s1/1.json": "{\"argumentsDigest\":\"hmac-sha256:b32b6d1ee01cc569ecd54595c323ed19687683caf3c64c769c2ab49ee7c5a1c4\",\"authority\":\"gateway:corpus\",\"callIndex\":1,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"prevSignature\":\"a8a6b7901c6a116adba1475806576d5bf31a8d9b6543ed0cd338e2f729876ffe041e8df6c5cbbaacf6d7ef491ce1a9cccc0a736bbc09903252487ff87c330f06\",\"receiptVersion\":\"2\",\"resultDigest\":\"sha256:4c84ce4d98be9a5ec720bc85ed113f28bd4314a2f4678ab6606b61cda07b52aa\",\"servedAt\":\"2026-07-31T00:00:00Z\",\"sessionId\":\"s1\",\"signature\":\"9ee172fb79a771bff36e430a545c2fbdab24a763942f98d99fce1ee1cd6a8669df203971653a4565c5352ad1908ba7c8ed72c943f5baa0149e3e06f6bbf3ff09\",\"source\":\"corpus\"}\n",
+    "receipts/s1/2.json": "{\"argumentsDigest\":\"hmac-sha256:e80d0d68217f6696cffcb43ea45137144061a394e0c0bf4bb93cea9eadb9ead0\",\"authority\":\"gateway:corpus\",\"callIndex\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"prevSignature\":\"9ee172fb79a771bff36e430a545c2fbdab24a763942f98d99fce1ee1cd6a8669df203971653a4565c5352ad1908ba7c8ed72c943f5baa0149e3e06f6bbf3ff09\",\"receiptVersion\":\"2\",\"resultDigest\":\"sha256:9dd7b8b169dccbb3345667c1bd0a45ca0309510165682a7e8b3bf9001d7dc563\",\"servedAt\":\"2026-07-31T00:00:00Z\",\"sessionId\":\"s1\",\"signature\":\"9485538c3ead0ffc59e83275a6f61693336f2638bf2af7f5728fa24289cbd89ec97e9535e89d01fb99ed074001500cd49e425368b5c150ef886806bbeabe380e\",\"source\":\"corpus\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"caf84e81a7f8d27cb8b6d9da3ff09f1404deba55b89e46db5fcaeaa30504de7c0908b87a933ba312a97a2b21c55d1383c28f5d1b3f4535568f124b8a7158230a\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n{\"count\":1,\"handoverVersion\":\"1\",\"headSignature\":\"a8a6b7901c6a116adba1475806576d5bf31a8d9b6543ed0cd338e2f729876ffe041e8df6c5cbbaacf6d7ef491ce1a9cccc0a736bbc09903252487ff87c330f06\",\"holderDigest\":\"sha256:bcf1d340391a638c259900f41ceaef7c2727f9ea7b913a309344c1b9d872eed2\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-handover\",\"releasedAt\":\"2026-07-31T00:00:00Z\",\"sessionId\":\"s1\",\"signature\":\"16d34126bddcb38d7ead0ca5c8862ddfe0ae9356c39015a086f4a8f803043329a803008395e674ae8a3b62f4842f10e495c8b47355dfb9cb7b4a1e10b4fd4209\"}\n{\"count\":1,\"handoverDigest\":\"sha256:b505a4d03c17c2ff0e1dc31c6c6c05f0e76605a66886518e2988895555bebaf3\",\"headSignature\":\"a8a6b7901c6a116adba1475806576d5bf31a8d9b6543ed0cd338e2f729876ffe041e8df6c5cbbaacf6d7ef491ce1a9cccc0a736bbc09903252487ff87c330f06\",\"holderDigest\":\"sha256:55349200b2d014ce32f87750d019d3096811cf05cd94f2ceba03370074fb285a\",\"keyId\":\"04341528e99bcde8927f124f18b059c5\",\"kind\":\"session-takeup\",\"sessionId\":\"s1\",\"signature\":\"5bc9d38cf786276565a382947ef568112166deddc8b078518e8aa63097098a0d199e44896627749df0117ec0131bd6f76b95525e678524fc279a73234535ec0e\",\"takenUpAt\":\"2026-07-31T00:00:00Z\",\"takeupVersion\":\"1\"}\n{\"finalCount\":3,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"sealedAt\":\"2026-07-31T00:00:01Z\",\"sessionId\":\"s1\",\"signature\":\"508ff9bbce887289c2b21e0d6bed6ac4ffb0807aedbd7d7237a792a14d6abb22e99bd71951a8c1ddf5df95fce27db5ea2642f2ecf23ba431f1cf11005f85d605\"}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "callIndex": 0,
+        "sessionId": "s1",
+        "status": "ok"
+      },
+      {
+        "callIndex": 1,
+        "sessionId": "s1",
+        "status": "ok"
+      },
+      {
+        "callIndex": 2,
+        "sessionId": "s1",
+        "status": "ok"
+      },
+      {
+        "sessionId": "s1",
+        "status": "handover-not-taken-up"
+      }
+    ],
+    "observations": [
+      {
+        "keyId": "04341528e99bcde8927f124f18b059c5",
+        "observation": "removal-key",
+        "statement": 1,
+        "window": 30
+      },
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

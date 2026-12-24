@@ -1,0 +1,30 @@
+{
+  "name": "v3-removal-key-names-an-earlier-signing-key",
+  "note": "A rotation from the test key to rotation key 1, then statement 1, signed by rotation key 1, naming the test key as its removal key: a key the walk reached, removal-key-refused (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":814,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"9d6116071721d1895b00d5aff4d3804864f2b9abe92a2367233516cc5290541c\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"33719bd9925ba0b0ef0ddb302e5a3ef4\",\"ordinal\":0,\"signature\":\"c7f3234d3f86b77f53ec9fa4d314b86736ebc1f1c1fe8f57f8302008a9b35bb53309d2d22ba604c6f67f090fa275fc313bde46c31b05dc5429010b66525f340e\"}\n"
+  },
+  "registry": "{\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-rotation\",\"next\":\"5adc7f0b58c7fd53d226650e7db2e618f9ed937844e441d44fe91f9dd283f5bf\",\"nextKeyId\":\"33719bd9925ba0b0ef0ddb302e5a3ef4\",\"rotatedAt\":\"2026-09-05T00:00:00Z\",\"rotation\":1,\"rotationVersion\":\"1\",\"signature\":\"685cfa439c8365c128cf49f16a85e79e22b3984cf4ab53ef2e58b8fa7906c14e4fe30d812583071c872ab14fb5a2111303dbd321edce2d0affc77d4279dc1401\"}\n{\"keyId\":\"33719bd9925ba0b0ef0ddb302e5a3ef4\",\"kind\":\"key-continuation\",\"previous\":\"fc9fa9b25640778d85953a5e1b4618cb8223565b6f566f739c73035079d7681b\",\"previousKeyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"rotatedAt\":\"2026-09-05T00:00:00Z\",\"rotation\":1,\"rotationVersion\":\"1\",\"signature\":\"6552b038c068af233671c85914ca15ed56817916714e34de06d9c99c68c9a080fd1012be3f219dad2859fb174e62d8691eda364fd09c546b7186831e22b00802\"}\n{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"33719bd9925ba0b0ef0ddb302e5a3ef4\",\"kind\":\"removal-key\",\"removalKey\":\"fc9fa9b25640778d85953a5e1b4618cb8223565b6f566f739c73035079d7681b\",\"removalKeyVersion\":\"1\",\"signature\":\"8ebf55e298100718d47bf1161f6014ab03c2c909e205361ee9ec51a072e3e9eaf4ba3ccb26db6fc62965c74d326ec06ba07050823ecec781ced67f7a88f4c50c\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-refused"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 814,
+        "removalFrom": 0
+      }
+    ],
+    "rotations": {
+      "count": 1,
+      "keyId": "33719bd9925ba0b0ef0ddb302e5a3ef4"
+    }
+  }
+}

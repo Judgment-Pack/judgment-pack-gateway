@@ -1,0 +1,27 @@
+{
+  "name": "v3-removal-key-lists-an-admitted-key",
+  "note": "The admission of v3-admission-admits-the-receipt, the test key admitting a short-lived key for one hour, and statement 1 naming the admitted key as an acknowledging key: a key an admission admits is no removal key and no acknowledging key, removal-key-refused (SPEC.md §3g, §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"79976fc26aea84fadc86ca90c4f0f32c74a0ff8107383b97cd8e2be5190b4b5b\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"7c9ee9d604506b122f21eb6069ab4c5c78502c23fa50707210f0c0b42aec41c828f09599f5685d2f848392b61aa7ff98b11cacfd4f5fa9132e2b259a55521d0d\"}\n",
+    "key-admissions.jsonl": "{\"admissionVersion\":\"1\",\"admittedKey\":\"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c\",\"admittedKeyId\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"instance\":\"0123456789abcdef0123456789abcdef\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"key-admission\",\"notAfter\":\"2026-09-12T01:00:00Z\",\"notBefore\":\"2026-09-12T00:00:00Z\",\"signature\":\"7913bd755ad2daf8d00a7a1962d24cc1b08457d76c61912a36cd82d018beb8b02dc562828b974f5112297c8034ba55dd93009873ddd2a15deac8c7ad8e6fc007\",\"windowBound\":3600}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"79ad29ca9584e82dad5826c17c1d6b228d37c93ed7710468d2d311250eb487c442cf14f2807779d8b60ffa46175cdd6640c42cf70633e4987d3e0928022d0e01\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-refused"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}
