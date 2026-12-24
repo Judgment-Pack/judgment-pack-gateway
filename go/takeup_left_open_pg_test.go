@@ -248,9 +248,12 @@ func TestAnEndedPostgresInstanceWritesNothingInASessionTakenUpFromIt(t *testing.
 	holderA := a.kind.fence
 	leftOpenExpire(t, db, holderA)
 	// b takes the session up, and signs nothing in it yet
-	b.service.mu.Lock()
-	_, err := b.service.takeUp(id, "scope-a")
-	b.service.mu.Unlock()
+	err := b.service.takingUp(func() error {
+		b.service.mu.Lock()
+		defer b.service.mu.Unlock()
+		_, err := b.service.takeUp(id, "scope-a")
+		return err
+	})
 	if err != nil {
 		t.Fatalf("the take-up: %v\n%s", err, said.String())
 	}
