@@ -188,6 +188,12 @@ func sealOpenJudge(st sealOpenStore, authority string, walk *registryWalk, ret *
 		return nil, "", nil
 	}
 	reading, refusal, err := st.reading(sessionID)
+	var unread removalsUnread
+	if errors.As(err, &unread) {
+		// the removal records, read once a session needed them
+		// (pgSealOpenStore.needRemovals), in their own words
+		return nil, "", unread
+	}
 	if err != nil {
 		return nil, "", sealOpenRead{sessionID, err}
 	}
