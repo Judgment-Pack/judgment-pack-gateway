@@ -61,7 +61,7 @@ func TestAPostgresStoreRetainSignsUnderTheRemovalKeyBesideAnInstance(t *testing.
 	if err := os.WriteFile(seed, []byte(hex.EncodeToString(rkSeedOf(rkRemovalKeyText1))+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rewriteConfig(t, config, `"window":30`, `"removalKey":{"seed":"`+seed+`","signingPublicKey":"`+hex.EncodeToString(f.pub)+`"},"window":30`)
+	rewriteConfig(t, config, `"window":30`, `"removalKey":{"seed":`+jsonText(t, seed)+`,"signingPublicKey":"`+hex.EncodeToString(f.pub)+`"},"window":30`)
 	run := pgKeyedRetain(t, f, config, "s-a")
 
 	restated := false

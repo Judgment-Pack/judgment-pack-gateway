@@ -621,6 +621,21 @@ func pieceLoads(piece []byte, keys []reachedKey) bool {
 	return ok
 }
 
+// pieceLoadsUnderStatedKey is whether a torn piece, ended by the next
+// append's 0x0A, would be a record under a removal key the walk's
+// statements state, as keyedRecordsOf reads one (keyedRecordLine): a
+// record a run under that key wrote whole but for its line feed, which no
+// entry names once the run's staged entry is settled, and which a call
+// under the signing key may not take into its own range (ADR-0056,
+// Amendment B; SPEC.md §3f).
+func pieceLoadsUnderStatedKey(piece []byte, walk *registryWalk) bool {
+	if walk == nil || len(piece) == 0 {
+		return false
+	}
+	_, ok := keyedRecordLine(piece, statedRemovalKeys(walk.statements()))
+	return ok
+}
+
 func journalFinding(status, journal string, ordinal int) finding {
 	return finding{"status": status, "journal": journal, "ordinal": int64(ordinal)}
 }
@@ -1009,7 +1024,7 @@ func beginOperatorJournal(storeRoot, registryPath, version string, key *signingK
 	}
 	j.registryFrom, j.removalFrom = int64(len(registry)), int64(len(removal))
 	if start, piece := tornRemovalPiece(removal); len(piece) > 0 {
-		if pieceLoads(piece, keys) {
+		if pieceLoads(piece, keys) || pieceLoadsUnderStatedKey(piece, walk) {
 			j.pieceLoads = true
 		} else {
 			j.removalFrom, j.tornPiece = start, piece

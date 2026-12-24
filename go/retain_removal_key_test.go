@@ -8,8 +8,9 @@ package main
 // load, at a start and at the run; the permits file read whole; each
 // permit judged as a verifier judges it, within the clock's tolerance and
 // the permit grace; sessions of a seal naming no scope and sealed empty
-// kept; a torn removal file refused; and the read-back. Synthetic stores
-// and fixture keys only.
+// kept; a torn removal file refused; a record under the removal key torn
+// but for its line feed refused by a command under the signing key; and
+// the read-back. Synthetic stores and fixture keys only.
 
 import (
 	"bytes"
@@ -63,7 +64,7 @@ func withRemovalSeed(t *testing.T, g *gatewayService, config string, seed []byte
 	if err := os.WriteFile(path, []byte(hex.EncodeToString(seed)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rewriteConfig(t, config, `"window":30`, `"removalKey":{"seed":"`+path+`","signingPublicKey":"`+hex.EncodeToString(g.publicKey)+`"},"window":30`)
+	rewriteConfig(t, config, `"window":30`, `"removalKey":{"seed":`+jsonText(t, path)+`,"signingPublicKey":"`+hex.EncodeToString(g.publicKey)+`"},"window":30`)
 	return path
 }
 
@@ -118,7 +119,7 @@ func TestRetainUnderTheRemovalKeySignsWithItAndTheStoreVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewriteConfig(t, config, `"seed":"`+cfg.seed+`"`, `"seed":"`+filepath.Join(t.TempDir(), "absent.seed")+`"`)
+	rewriteConfig(t, config, `"seed":`+jsonText(t, cfg.seed), `"seed":`+jsonText(t, filepath.Join(t.TempDir(), "absent.seed")))
 	registry, removal, journal := readFile(t, g.regPath), readOptional(filepath.Join(g.storeRoot, removalsFile)), readFile(t, journalFile(g))
 
 	code, stdout, stderr := runKeyed(config, acks, permits, due.Add(time.Minute))
@@ -259,7 +260,7 @@ func TestARemovalKeyIsAKeyOfItsOwnAtLoadAndAtAStart(t *testing.T) {
 	other := statementKey().hex
 	ks := strings.Replace(raw, `"platforms":{}`, `"signingKeyVersion":"`+ksVersion1+`","signingPublicKey":"`+other+`","platforms":{}`, 1)
 	for _, c := range []struct{ text, member, said string }{
-		{raw, `{"seed":"` + cfg.seed + `","signingPublicKey":"` + signing + `"}`, "retention.removalKey.seed is the top-level seed's path"},
+		{raw, `{"seed":` + jsonText(t, cfg.seed) + `,"signingPublicKey":"` + signing + `"}`, "retention.removalKey.seed is the top-level seed's path"},
 		{ks, `{"keyVersion":"` + ksVersion1 + `","publicKey":"` + signing + `","signingPublicKey":"` + other + `"}`, "retention.removalKey.keyVersion is signingKeyVersion"},
 		{ks, `{"keyVersion":"` + ksVersion2 + `","publicKey":"` + other + `","signingPublicKey":"` + other + `"}`, "is the signing key in force it pins"},
 		{ks, `{"keyVersion":"` + ksVersion2 + `","publicKey":"` + ackHex() + `","signingPublicKey":"` + other + `"}`, "is retention.acknowledgedBy[0]"},
@@ -422,6 +423,78 @@ func TestRetainUnderARemovalKeyRefusesATornRemovalFile(t *testing.T) {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 	unchanged(t, g, "the refused run", before)
+}
+
+// A run under the removal key cut off with its one record written whole
+// but for its line feed leaves a piece that loads as a record under the
+// removal key: a remove-scope under the signing key, which would end it
+// and take it into its own range (ADR-0056, Amendment B), refuses and
+// appends nothing; a second run under the removal key refuses on the torn
+// piece, naming the cut; and with the file cut back as both say, the store
+// verifies and the run completes, the store verifying again.
+func TestATornRecordUnderTheRemovalKeyIsRefusedByASigningKeyCommand(t *testing.T) {
+	g, config, _ := keyedRetainStore(t)
+	server := httptest.NewServer(g.handler())
+	if code, out := post(t, server, "/seal", `{"session":"a2"}`); code != http.StatusOK {
+		t.Fatalf("seal a2: %d %v", code, out)
+	}
+	server.Close()
+	a1, ack, due := a1Due(t, g)
+	acks := writeAcks(t, ack)
+	permits := writeAcks(t, retentionPermitLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(due)))
+	removal := filepath.Join(g.storeRoot, removalsFile)
+	whole := readOptional(removal)
+	setHook(t, &journalStepCut, func(step string) error {
+		if step != "records" {
+			return nil
+		}
+		data, err := os.ReadFile(removal)
+		if err != nil || !bytes.HasSuffix(data, []byte("\n")) || bytes.Count(data[len(whole):], []byte("\n")) != 1 {
+			return fmt.Errorf("the run's one record: %v %q", err, data)
+		}
+		if err := os.Truncate(removal, int64(len(data)-1)); err != nil {
+			return err
+		}
+		return errors.New("cut off")
+	})
+	if code, _, stderr := runKeyed(config, acks, permits, due.Add(time.Minute)); code == 0 || !strings.Contains(stderr, "cut off") {
+		t.Fatalf("the cut run: %d %q", code, stderr)
+	}
+	journalStepCut = nil
+	torn := readFile(t, removal)
+	if strings.HasSuffix(torn, "\n") || len(torn) <= len(whole) {
+		t.Fatalf("the fixture: %q", torn)
+	}
+	cut := "cut the file back to the end of its last complete line and run the command again"
+
+	// the run again: its staged entry settled, the torn piece refused
+	before := keyedFiles(g)
+	if code, stdout, stderr := runKeyed(config, acks, permits, due.Add(time.Minute)); code != 1 || stdout != "" || !strings.Contains(stderr, cut) {
+		t.Fatalf("the run again: %d %q %q", code, stdout, stderr)
+	}
+	unchanged(t, g, "the run again", before)
+
+	// remove-scope under the signing key: refused, nothing appended
+	var stdout, stderr bytes.Buffer
+	if code := cmdRemoveScopeAt([]string{"--config", config, "--scope", otherScope, "--by", "operator-2"}, &stdout, &stderr, fixedStamp(removalStamp)); code != 1 ||
+		!strings.Contains(stderr.String(), "loads as a removal record") || !strings.Contains(stderr.String(), cut) {
+		t.Fatalf("remove-scope: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	unchanged(t, g, "remove-scope", before)
+
+	// the cut both name: the store verifies, and the run completes
+	if err := os.WriteFile(removal, []byte(whole), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rep, said := journalVerdict(t, g, operatorJournal); !rep.OK {
+		t.Fatalf("the store cut back: %v %v", rep.Findings, said)
+	}
+	if code, stdout, stderr := runKeyed(config, acks, permits, due.Add(time.Minute)); code != 0 || strings.Join(removedSessions(stdout), " ") != "a1" {
+		t.Fatalf("the run after the cut: %d %q %q", code, stdout, stderr)
+	}
+	if rep, said := journalVerdict(t, g, operatorJournal); !rep.OK {
+		t.Fatalf("the store after the run: %v %v", rep.Findings, said)
+	}
 }
 
 // The permit line docs/design/engine-config.md works through, under the

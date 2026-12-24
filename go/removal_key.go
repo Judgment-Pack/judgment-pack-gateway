@@ -640,28 +640,39 @@ func keyedRecordsOf(removal []byte, statements []removalStatement) map[string][]
 		line := removal[at : at+int64(i)]
 		from := at
 		at += int64(i) + 1
-		if len(line) > removalLineBound {
-			continue
+		if rec, ok := keyedRecordLine(line, stated); ok {
+			rec.from, rec.end = from, at
+			out[rec.sessionID] = append(out[rec.sessionID], rec)
 		}
-		v, err := parseJSON(line)
-		if err != nil {
-			continue
-		}
-		obj, ok := v.(*vObject)
-		if !ok {
-			continue
-		}
-		kind, _ := memberString(obj, "kind")
-		sessionID, okS := memberString(obj, "sessionId")
-		if kind != sessionRemovalKind || !okS {
-			continue
-		}
-		keyID, ok := signedByStatedKey(obj, sessionRemovalContext, stated)
-		if !ok {
-			continue
-		}
-		out[sessionID] = append(out[sessionID], keyedRecord{obj: obj, sessionID: sessionID, keyID: keyID, from: from, end: at})
 	}
+}
+
+// keyedRecordLine is a removal line, without its 0x0A, read as a record
+// under a removal key: within the line bound, of kind session-removal, its
+// signature verifying under a stated key; the record, its place unset, or
+// false.
+func keyedRecordLine(line []byte, stated map[string]heldKey) (keyedRecord, bool) {
+	if len(line) > removalLineBound {
+		return keyedRecord{}, false
+	}
+	v, err := parseJSON(line)
+	if err != nil {
+		return keyedRecord{}, false
+	}
+	obj, ok := v.(*vObject)
+	if !ok {
+		return keyedRecord{}, false
+	}
+	kind, _ := memberString(obj, "kind")
+	sessionID, okS := memberString(obj, "sessionId")
+	if kind != sessionRemovalKind || !okS {
+		return keyedRecord{}, false
+	}
+	keyID, ok := signedByStatedKey(obj, sessionRemovalContext, stated)
+	if !ok {
+		return keyedRecord{}, false
+	}
+	return keyedRecord{obj: obj, sessionID: sessionID, keyID: keyID}, true
 }
 
 // keyedRecordForm is the record's session-removal members, each of its form
