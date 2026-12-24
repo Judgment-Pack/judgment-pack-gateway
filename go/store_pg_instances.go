@@ -213,8 +213,13 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 // taken; seriesLeftOpen where the series holds a receipt by then; and, with
 // its holder, the claim of an instance that took it up meanwhile or of a
 // holder whose row is live again: never taken up from a live holder. An
-// action's admission takes a series up by it too (act_pg.go).
+// action's admission takes a series up by it too (act_pg.go). A kind that
+// holds no row of the start lease takes nothing up (errPgTakeUpUnheld):
+// the holder's row it would write names that row.
 func (k *pgKind) takeUpUnheld(tx pgTx, row, name string, h *pgSeriesHolding) (seriesClaim, string, error) {
+	if k.fence == "" {
+		return 0, "", errPgTakeUpUnheld
+	}
 	if h.holder != "" {
 		if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
 			return 0, "", err
@@ -239,6 +244,10 @@ func (k *pgKind) takeUpUnheld(tx pgTx, row, name string, h *pgSeriesHolding) (se
 	}
 	return seriesHeldHere, "", nil
 }
+
+// errPgTakeUpUnheld refuses a take-up by a kind that holds no row of the
+// start lease, before the holder's writes are settled or a row is written.
+var errPgTakeUpUnheld = errors.New("store: this instance holds no row of the start lease, and a take-up names the instance that holds it; nothing is written")
 
 // takenUpBy is the live instance other than this one that holds the series
 // name of the scope own, after a take-up that met another instance's at the
