@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 16 (below) is the last of this release.
+0010. Schema version 17 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -439,6 +439,36 @@ No row changes. Migration 0016 is one-way as 0010 is: a gateway whose migrations
 `gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
 back the database up, then run `gateway store migrate` once before the instances of this release
 start.
+
+Schema version 17 (migration 0017, [ADR-0091](adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)) adds the
+engine configuration version to `gateway.start_lease`, one column with no default:
+
+- `engine_version text`, the `engineVersion` of the configuration its instance started from, as the
+  configuration spells it: a decimal number with no leading zero, of at most nine digits (a CHECK).
+
+Every take writes it, the takeover of an expired row and a new row's take alike, in either mode
+(`storage.instances` `"one"` too), and `gateway seal-open` and `gateway store rotate` write their
+configuration's. A renewal, a release and the stopping mark leave it as it is. A start in the
+several-instances mode is refused, `instance-mismatch`, beside a live row of another version, and
+beside a live row that records none ("Several instances on one database"). A row from before reads
+NULL: its version is not known. The rule is of this binary and this schema, at every engine
+version, not of an engine version: an instance at 68 is refused beside one at 69, and the other
+way round. The grants are unchanged: the run-time login holds UPDATE on the table already ("What
+the run-time login may do"). Migration 0017 is one-way as 0010 is: a gateway whose migrations end
+at version 16 (v0.55.0 and earlier) refuses a database at schema version 17, by its start and by
+its `gateway store migrate` alike, and going back means restoring a backup. In this order:
+
+1. Stop every instance and wait for each to exit. The migration holds every row of the lease and
+   is refused while any is live, so no row from before is live after it.
+2. Back the database up.
+3. Run `gateway store migrate` of this release once, as the migration login
+   (`"schemaVersion":17`).
+4. Start every instance of this release at one `engineVersion`, the one they ran before. An
+   instance at another version is refused beside the first live one, naming it and both versions.
+   To change the version afterwards, stop every instance, change `engineVersion` in each
+   configuration, and start them all at the one version: there is no rolling upgrade across
+   engine versions. Replacing the binary one instance at a time at one `engineVersion` is admitted
+   as before.
 
 ## One instance per database
 
@@ -684,16 +714,22 @@ records itself as the session's holder when it admits the call, before the sourc
   `session <id> is held by another gateway instance serving this database: a session is served by
   the instance that admitted its first call, so send its calls and its seal to that instance, or
   acquire into a new session`. It is not forwarded.
-- **One seed, one authority, one engine version's reading of sessions, one set of sources** on
-  every instance. A start in this mode is refused, `instance-mismatch`, where an instance whose
-  lease is live signs under another key id, names another authority, or reads the session a
-  request names otherwise: by label from engine version 39, by id before it ("Session labels"),
-  or answers another version of the key history (`"2"` where its configuration sets
-  `keyHistoryVersion: "2"` or the carried history is of version `"2"`, `"1"` otherwise; schema
-  version 12, [ADR-0062](adr/0062-postgresql-instances-of-one-database-answer-one-key-history-version.md)); it is refused, `start-lease-held`, beside a live instance of the
+- **One seed, one authority, one engine version, one set of sources** on every instance. A start in
+  this mode is refused, `instance-mismatch`, where an instance whose lease is live signs under
+  another key id, names another authority, or reads the session a request names otherwise: by
+  label from engine version 39, by id before it ("Session labels"), or answers another version of
+  the key history (`"2"` where its configuration sets `keyHistoryVersion: "2"` or the carried
+  history is of version `"2"`, `"1"` otherwise; schema version 12,
+  [ADR-0062](adr/0062-postgresql-instances-of-one-database-answer-one-key-history-version.md)),
+  or runs another `engineVersion`, compared as the configurations spell it, or one its row does not
+  record (schema version 17, [ADR-0091](adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)); it is refused, `start-lease-held`, beside a live instance of the
   one-instance mode, and an instance of the one-instance mode is refused beside one of this mode.
-  The comparison is with live instances alone: once every instance has stopped and its lease has
-  run out, a start is compared with none, as in the one-instance mode. A key changed then is still
+  The comparison is made under the lease's lock, so of two starts at once the second is compared
+  with the first. It is with live instances alone: once every instance has stopped and its lease
+  has run out, a start is compared with none, as in the one-instance mode. So instances at two
+  engine versions never serve one database together: to change `engineVersion`, stop every
+  instance, change it in each configuration, and start them all at the one version. Replacing the
+  binary one instance at a time at one engine version is admitted. A key changed then is still
   refused, by the start's walk of the registry, unless the registry's rotations end at it
   (`gateway store rotate-key`, "Rotating the signing key"); an authority changed then is not, so keep one authority for the
   database's life. The sources are not compared: give every instance the same ones, or a session's
@@ -951,8 +987,8 @@ records itself as the session's holder when it admits the call, before the sourc
   which a gateway of v0.30.0 or earlier does not read: to it the session is still open, and its
   `gateway seal-open`, or its start with `sealOpenAtStart`, seals the session again in the earlier
   form, after which a v0.31.0 verifier reports the session `seal-conflict`, and keeps reporting
-  it. Nothing refuses the older instance: the schema is the same, and no start compares
-  versions. So stop every instance of v0.30.0 or earlier, and wait for each to
+  it. Nothing refuses the older instance: the schema is the same, and no start of those
+  releases compares versions. So stop every instance of v0.30.0 or earlier, and wait for each to
   exit, before the first v0.31.0 instance serves; once a seal of version 2 is in the registry,
   never start an older instance on the database, nor run an older `gateway seal-open` against it.
   The upgrade is one-way. The same holds again for the seal of version 3 (SPEC.md §3, "A seal of
@@ -1065,19 +1101,21 @@ finding is not held by it. After a failover that may have lost commits, stop eve
 seal the open sessions before any serves again, as above.
 
 **Several instances, and the upgrade from version 68.** A start compares, beside live instances,
-the mode, the key id, the authority, the reading of sessions and the key history's version
-("Several instances on one database"). It does not compare the engine version or the platforms,
-so instances at 68 and at 69 serve one database together. The one at 68 refuses a write platform
-at its load and answers `/act` `501`; the one at 69 serves it. A request routed to an instance at
-68 is answered `501`, and a caller that takes that answer as final leaves an uncertain key unread
-back, which keeps `gateway store rotate`, and `gateway store remove-scope` of its scope, refused
-until a retry under the key reaches an instance at 69 and reads it back. To move a database's
-instances to a write platform:
+the mode, the key id, the authority, the reading of sessions, the key history's version and, from
+schema version 17, the engine version ("Several instances on one database";
+[ADR-0091](adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)). An instance at 69 is refused beside a
+live one at 68, and one at 68 beside a live one at 69, so instances at 68 and at 69 never serve one
+database together, and no request is routed to an instance at 68 that answers `/act` `501` while
+another serves it. The platforms are not compared. To move a database's instances to a write
+platform:
 
-1. move every instance to this release, at the engine version it runs;
-2. move every instance to `engineVersion` `"69"` with no write platform; a re-read does not
-   change `engineVersion`, so each is stopped and started with the new file;
-3. give every instance the same write platform, and only then send `/act` to them.
+1. stop every instance, back the database up, and run `gateway store migrate` of this release
+   once (schema version 17, above);
+2. start every instance of this release at the engine version it ran;
+3. to move to `"69"`, stop every instance, set `engineVersion` to `"69"` in each file with no
+   write platform, and start them all; a re-read does not change `engineVersion`, and an instance
+   started at `"69"` while one at 68 is live is refused, naming it;
+4. give every instance the same write platform, and only then send `/act` to them.
 
 Run `gateway store rotate` and `gateway store remove-scope` on a database acted on at 69 with this
 release or a later one alone. v0.54.0 and v0.55.0 migrate a database to schema version 16 and read
@@ -2158,9 +2196,10 @@ a self-naming label of that form.
   not a failure to store the label. Where the insert meets `UNIQUE (series)` because another
   instance recorded the same value in the same namespace, the label's row now names the value,
   and the use continues that session.
-- **Instances at 57 and 58 on one database** are admitted beside one another, since the start
-  lease compares `labels` and not this. They agree: an instance at 57 answers a new nonce label
-  with a minted id.
+- **Instances at 57 and 58 on one database** are refused beside one another from schema version
+  17, which compares the engine version ([ADR-0091](adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)). On a database at schema version 14 to 16
+  they were admitted, since the start lease compared `labels` and not this, and agreed: an
+  instance at 57 answers a new nonce label with a minted id.
 - **Upgrading.** Stop every instance, back the database up, run `gateway store migrate` (schema
   version 14), raise `engineVersion` to `"58"`, and start. A v0.47.0 gateway refuses the migrated
   database.
