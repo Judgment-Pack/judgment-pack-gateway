@@ -865,8 +865,13 @@ records itself as the session's holder when it admits the call, before the sourc
   failover alone can fork a session once records are taken up:
   - **The database loses no acknowledged commit at a failover.** Every transaction of the gateway
     commits with `synchronous_commit` `on`, so a commit is acknowledged only once the standbys
-    named in `synchronous_standby_names` hold it. Name a synchronous standby and fail over only to
-    one, or use a service whose failover loses no acknowledged commit.
+    named in `synchronous_standby_names` hold it. A commit the server answers with a warning --
+    its wait for the standbys cancelled, by `pg_cancel_backend` for one, after it committed
+    locally -- is not taken as acknowledged, on every server version: the gateway reads it as a
+    commit whose answer never came, and sets `client_min_messages` to `warning` on its sessions
+    so that a role's or a database's setting does not hide the warning. Name a synchronous
+    standby and fail over only to one, or use a service whose failover loses no acknowledged
+    commit.
   - **After a failover that may have lost commits, every instance stops, and the open sessions
     are sealed after the interruption** (`gateway seal-open`, or a start with `sealOpenAtStart`)
     before any instance serves again. A restart alone is not enough: a restarted instance could
@@ -1051,13 +1056,11 @@ that loses acknowledged commits can lose:
 - an answer, its claim kept: the key reads as dispatched without an answer, and its retry reads
   it back.
 
-One case the standby's name does not cover, on a server before version 17: every statement runs
-under `statement_timeout` at the operation's bound, and a synchronous standby that stalls for
-longer than that bound has the commit's wait for it ended. The server then answers the commit as
-done with a warning that it may not have been replicated, and the gateway takes it as
-acknowledged (#802). There, keep the operation's bound above the standby's worst lag, or run
-server version 17 or later, where the gateway bounds the transaction instead and reads such a
-commit as uncertain.
+A commit whose wait for the standbys was cancelled after it committed locally is answered by the
+server as done, with a warning. The gateway reads it as a commit whose answer never came, not as
+acknowledged ("What `handOver` asks of the database"). The operation's bound does not end that
+wait: while a synchronous standby does not answer, a commit, and the locks it holds, wait past
+the bound until the standby answers or the backend is cancelled or ended.
 
 An instance finds that the database went back only after the fact ("A database that went back"),
 and from then admits nothing, `/act` among it; a request served between the failover and that
