@@ -438,8 +438,10 @@ func keyedEntryBody(by, scope, ackDigest string, st removalStatement, sessions i
 // with its records appended and the operator journal with its entry, read
 // as gateway verify reads them under walk. The entry loads under the
 // removal key and holds every rule of step 9, and each session the records
-// name is read as removed.
-func readKeyedRunBack(walk *registryWalk, registry, removal, appended, journal, entry []byte, sessions []string, continued bool) error {
+// name is read as removed. The statements are loaded against admissions
+// first, as every reader loads them (admitStatements).
+func readKeyedRunBack(walk *registryWalk, admissions admissionLoader, registry, removal, appended, journal, entry []byte, sessions []string, continued bool) error {
+	walk.admitStatements(admissions)
 	after := append(bytes.Clone(removal), appended...)
 	chain := append(bytes.Clone(journal), entry...)
 	lines, _ := journalLines(chain)

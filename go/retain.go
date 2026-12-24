@@ -1424,7 +1424,7 @@ func keyedRemovalsReadBack(o retainOptions, storeRoot string, walk *registryWalk
 	if err != nil {
 		return nil, fmt.Errorf("journal: %v; nothing was removed", err)
 	}
-	return entry, readKeyedRunBack(walk, o.registry, removal, lines, journal, entry, sessions, walk.continuation != nil)
+	return entry, readKeyedRunBack(walk, fsAdmissions(storeRoot), o.registry, removal, lines, journal, entry, sessions, walk.continuation != nil)
 }
 
 // fsDueCitations is, for each session of due, the others of due its

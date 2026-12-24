@@ -556,6 +556,7 @@ type retainPlan struct {
 	under                *retainUnder
 	walk                 *registryWalk
 	registry, file, rows []byte
+	admitted             []byte
 	records              []*vObject
 	lines                [][]byte
 	entry                []byte
@@ -717,7 +718,7 @@ func (p *retainPlan) signKeyedEntry(o retainOptions, deadline time.Time) error {
 			sessions = append(sessions, s.session)
 		}
 	}
-	if err := readKeyedRunBack(p.walk, p.registry, p.file, appended, p.rows, entry, sessions, true); err != nil {
+	if err := readKeyedRunBack(p.walk, onceAdmissions(func() []byte { return p.admitted }), p.registry, p.file, appended, p.rows, entry, sessions, true); err != nil {
 		return err
 	}
 	p.entry = entry
@@ -1206,6 +1207,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		// open (retainRun)
 		plan.reached, plan.journal = walk.keys, journal
 		plan.statement, plan.under, plan.walk, plan.registry, plan.file, plan.rows = st, under, walk, data, file, journalRows
+		plan.admitted = admitted
 		if _, err := c.exec("ROLLBACK"); err != nil {
 			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
 		}

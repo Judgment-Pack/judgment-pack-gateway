@@ -160,7 +160,7 @@ func TestRetainUnderTheRemovalKeySignsWithItAndTheStoreVerifies(t *testing.T) {
 	}
 	walk.admitStatements(fsAdmissions(g.storeRoot))
 	back := func(entry string, sessions ...string) error {
-		return readKeyedRunBack(walk, []byte(registry), []byte(removal), []byte(stdout), []byte(journal), []byte(entry+"\n"), sessions, false)
+		return readKeyedRunBack(walk, fsAdmissions(g.storeRoot), []byte(registry), []byte(removal), []byte(stdout), []byte(journal), []byte(entry+"\n"), sessions, false)
 	}
 	if err := back(lines[len(lines)-1], "a1"); err != nil {
 		t.Fatalf("the run read back: %v", err)
