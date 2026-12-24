@@ -8,11 +8,15 @@ package main
 // only what was appended past where the last read stopped, the line that
 // ended there with it, and walks that on from the walk kept, as a seal's own
 // append does (registryRead, ADR-0035). Its cost is what was appended since,
-// not the registry's size.
+// not the registry's size. At a start the store's own walk of the registry
+// is the reading's first (seed, #785), so a start reads the registry whole
+// once.
 
 import (
 	"bytes"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,8 +79,9 @@ type registryReading struct {
 	answeredFor heldKey
 	answer      *registryWalk
 	answerErr   error
-	// wholeReads and tailReads count the reads, for tests
-	wholeReads, tailReads int
+	// wholeReads and tailReads count the reads, and seeded the seeds
+	// taken, for tests
+	wholeReads, tailReads, seeded int
 }
 
 // readingBound is a bounded question's (storage.connectionWaitSeconds,
@@ -220,6 +225,61 @@ func (r *registryReading) read(read func(from int64) ([]byte, error), own heldKe
 		r.own, r.offset, r.last, r.walk, r.keyed = own, int64(len(data)), lastLine(data), walk, keyed
 	}
 	return walk, nil
+}
+
+// seed makes a reading that has read nothing what its own first read
+// would have made it, had that read read data whole and walked it, for the
+// key own, to walk (read): the cursor at data's end, the line that ends
+// there, a walk of its own equal to walk, and whether data holds a
+// key-continuation statement. The start's own walk of the registry
+// (newRegistryWriterRead) is so the reading's first, and a start reads the
+// registry whole once (#785).
+//
+// walk is engineWalk's of data for own, which held. It is copied, never
+// kept: the walk a seal's append keeps (registryRead) is the start's too,
+// and the two share nothing afterwards. A walk that does not hold for own,
+// or that passed another count of lines than data holds, seeds nothing; so
+// do bytes that end no line, which read keeps nothing of either, and the
+// next question then reads whole, as it did. A seed answers no question:
+// the next question reads, past the cursor, what was appended since data
+// was read -- the line that ended there with it, found again in its place,
+// or the log is read and walked whole -- as every later question does.
+func (r *registryReading) seed(data []byte, walk *registryWalk, own heldKey) {
+	if walk == nil || (len(data) > 0 && data[len(data)-1] != '\n') {
+		return
+	}
+	if walk.ownReading(own) != nil || walk.lines != bytes.Count(data, []byte{'\n'}) {
+		return
+	}
+	r.lock(time.Time{})
+	defer r.unlock()
+	if r.walk != nil || r.begun.Load() != 0 {
+		// a reading that has read is its own
+		return
+	}
+	_, keyed := registryFirstKeyOf(data, own)
+	r.own, r.offset, r.last, r.walk, r.keyed = own, int64(len(data)), lastLine(data), walk.clone(), keyed
+	r.seeded++
+}
+
+// clone is a copy of w that shares nothing w's walking on, or another's
+// absorb into it, changes: its maps and slices its own. The keys' bytes, the
+// store continuation and the findings' values are never changed once
+// read, and are shared.
+func (w *registryWalk) clone() *registryWalk {
+	c := *w
+	c.seals = maps.Clone(w.seals)
+	c.order = slices.Clone(w.order)
+	c.keys = slices.Clone(w.keys)
+	c.finding = maps.Clone(w.finding)
+	c.conflicted = maps.Clone(w.conflicted)
+	c.continuationFinding = maps.Clone(w.continuationFinding)
+	c.handovers = slices.Clone(w.handovers)
+	if w.continuation != nil {
+		continuation := *w.continuation
+		c.continuation = &continuation
+	}
+	return &c
 }
 
 // lastLine is the last line of data, which ends one, its line feed with it;

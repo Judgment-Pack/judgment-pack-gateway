@@ -496,8 +496,18 @@ func newRegistryWriterOn(log appendLog, name string, seed []byte, history func()
 // newRegistryWriterOnWith is newRegistryWriterOn sealing through signing:
 // the seed's key where it is nil. The registry's walk must end at its key.
 func newRegistryWriterOnWith(log appendLog, name string, seed []byte, signing *signerHolder, history func() (bool, error)) (*registryWriter, error) {
+	w, _, _, err := newRegistryWriterRead(log, name, seed, signing, history)
+	return w, err
+}
+
+// newRegistryWriterRead is newRegistryWriterOnWith answering, beside the
+// writer, the registry's bytes its start read and their walk, which held:
+// what the engine's own reading of the registry takes as its first read
+// (registryReading.seed). Where the writer keeps a walk for its seals
+// (registryRead), it is this one: a reading seeded from it takes a copy.
+func newRegistryWriterRead(log appendLog, name string, seed []byte, signing *signerHolder, history func() (bool, error)) (*registryWriter, []byte, *registryWalk, error) {
 	if len(seed) != seedBytes {
-		return nil, fmt.Errorf("an Ed25519 signing seed is %d bytes", seedBytes)
+		return nil, nil, nil, fmt.Errorf("an Ed25519 signing seed is %d bytes", seedBytes)
 	}
 	// The engine makes its registry, empty, when it starts without one, so
 	// that from then on the registry's absence is never an empty registry
@@ -525,7 +535,7 @@ func newRegistryWriterOnWith(log appendLog, name string, seed []byte, signing *s
 	if faultOf(err) == faultAbsent {
 		held, err := history()
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		there := false
 		if held && shared {
@@ -534,28 +544,28 @@ func newRegistryWriterOnWith(log appendLog, name string, seed []byte, signing *s
 			case err == nil:
 				there = true
 			case faultOf(err) != faultAbsent:
-				return nil, err
+				return nil, nil, nil, err
 			}
 		}
 		switch {
 		case there:
 		case held:
-			return nil, fmt.Errorf("the store holds sessions and the registry is not there: %s; restore the registry, or, knowing no session was ever sealed, make it empty by hand", name)
+			return nil, nil, nil, fmt.Errorf("the store holds sessions and the registry is not there: %s; restore the registry, or, knowing no session was ever sealed, make it empty by hand", name)
 		default:
 			if err := log.createLog(); err != nil {
 				// Where instances serve one database beside one another, another
 				// instance's start may have made the registry since this read: it
 				// is there, and is read and walked as a registry found is.
 				if !shared || faultOf(err) != faultTaken {
-					return nil, err
+					return nil, nil, nil, err
 				}
 				if existing, err = log.readLog(0); err != nil {
-					return nil, err
+					return nil, nil, nil, err
 				}
 			}
 		}
 	} else if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if signing == nil {
 		signing = newSignerHolder(newSeedSigner(seed))
@@ -567,14 +577,14 @@ func newRegistryWriterOnWith(log appendLog, name string, seed []byte, signing *s
 	// pending, and the seed it names is the one to start with.
 	walk, err := engineWalk(existing, own)
 	if err != nil {
-		return nil, fmt.Errorf("registry %s: %w", name, err)
+		return nil, nil, nil, fmt.Errorf("registry %s: %w", name, err)
 	}
 	// the key (ADR-0050), the seed's or a key service's, is held to the
 	// history as well: a record under a key no rotation leads from to it
 	// refuses the start, so a store a key service signed for does not take
 	// the seed's records, nor the seed's a key service's, without a rotation
 	if err := heldUnderAnotherKey(existing, walk.keys, own.key, nil, nil); err != nil {
-		return nil, fmt.Errorf("registry %s: %w", name, err)
+		return nil, nil, nil, fmt.Errorf("registry %s: %w", name, err)
 	}
 	w := &registryWriter{
 		path: name, log: log, seed: seed, signing: signing,
@@ -591,7 +601,7 @@ func newRegistryWriterOnWith(log appendLog, name string, seed []byte, signing *s
 			w.read.at(0, existing[:cut], prefix)
 		}
 	}
-	return w, nil
+	return w, existing, walk, nil
 }
 
 // seal appends a signed final count. Append-only: sealing an already sealed

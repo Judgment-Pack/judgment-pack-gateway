@@ -101,6 +101,24 @@ func sealOpenOnKindSink(kind *pgKind, authority string, writer *registryWriter, 
 	return sealOpenUnderSink(st, authority, writer, data, session, via, stamp, sink)
 }
 
+// sealOpenOnKindAtStart is sealOpenOnKindSink at a start, sealedVia start,
+// over the engine's own reading of the registry read on from the start's
+// walk (registryWalkAtStart, #785) rather than the registry read whole
+// once more, and each seal pending forwarding's line looked up in the
+// bytes the start read (startSealRecords).
+func sealOpenOnKindAtStart(service *gatewayService, kind *pgKind, stamp func() string, sink *sealOpenSink) ([]*vObject, []string, error) {
+	walk, err := service.registryWalkAtStart()
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := readPgSealOpenStore(kind)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the store's sessions could not be read, and nothing was sealed: %v", err)
+	}
+	st.registry = service.registry
+	return sealOpenUnderWalk(st, service.authority, service.registry, walk, service.startSealRecords(), "", sealedViaStart, stamp, sink)
+}
+
 // pgSealOpenStore is the kind's sessions as sealOpenUnder judges them: each
 // series' name and the scope that holds it, listed once, and the removal
 // records' bytes. A series' name is the key of gateway.series, so no two
@@ -110,6 +128,16 @@ type pgSealOpenStore struct {
 	names    []string          // of no scope first, then of each identifier
 	scopeOf  map[string]string // a series' name -> its scope's row
 	removalF []byte
+	// asNeeded is a store whose removal records are read only once a
+	// session read names a payload its scope holds no bytes of, the one
+	// receipt a record is asked about (artifactStep), and then into
+	// removalSet, which removals answered, under removalKeys
+	// (readPgSealOpenStore, #785). Where it is false, removalF holds the
+	// records, read before.
+	asNeeded     bool
+	removalsRead bool
+	removalKeys  []reachedKey
+	removalSet   map[string][]removalRecord
 	// elsewhere holds each series another live instance holds, which --all
 	// passes over
 	elsewhere map[string]bool
@@ -178,8 +206,8 @@ const refusalSealHeldElsewhere = "session %s is held by another gateway instance
 // the holder table does not make it the sealer's (#749).
 const refusalSealTakenUpElsewhere = "session %s was taken up, by its latest line in the registry, by another gateway instance serving this database that holds a turn of it and whose start lease is live; a later holder of it in gateway.series_holders is not taken for that instance, and it is not sealed"
 
-// sealOpenRecordsRead, where a test sets it, runs once seal-open has read
-// the removal records and the scope identifiers, before it lists each
+// sealOpenRecordsRead, where a test sets it, runs once seal-open has checked
+// the removal records and read the scope identifiers, before it lists each
 // scope's series: where gateway store retain, which runs beside it
 // (ADR-0072 §4), may commit a removal.
 var sealOpenRecordsRead func()
@@ -197,10 +225,13 @@ func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
 	// a taker's read of one session (pgKind.readTakeUp)
 	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k),
 		takeable: k.takesUp(), lines: map[string][]handoverLine{}}
+	// the removal records as the sessions read need them (asNeeded): none
+	// where no receipt of one names a payload its scope does not hold; here
+	// only what reading them whole refused is refused (pgRemovalsSound)
+	st.asNeeded = true
 	var recorded []string
 	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
-		var err error
-		if st.removalF, _, err = pgRemovalFile(tx); err != nil {
+		if err := pgRemovalsSound(tx); err != nil {
 			return err
 		}
 		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
@@ -295,11 +326,86 @@ func (st *pgSealOpenStore) misnamed(name string) string {
 }
 
 func (st *pgSealOpenStore) removals(keys []reachedKey) (map[string][]removalRecord, error) {
+	if st.asNeeded {
+		// filled, once a session read needs them, before it is judged
+		st.removalKeys, st.removalSet = keys, map[string][]removalRecord{}
+		return st.removalSet, nil
+	}
 	set, _, err := scanRecords(bytes.NewReader(st.removalF), keys)
 	if err != nil {
 		return nil, fmt.Errorf("removal records: %w", err)
 	}
 	return set.artifacts, nil
+}
+
+// pgRemovalsSound refuses the removal records as pgRemovalFile refuses
+// them, with nothing of them read but one row: ordinals that do not run
+// from 0 with no gap, or a record that holds a line feed, whichever comes
+// first in their order. Reading them whole refused these at every
+// seal-open; what is read where a session needs them is read through
+// pgRemovalFile again (needRemovals).
+func pgRemovalsSound(tx pgTx) error {
+	rows, err := tx.exec(`SELECT COALESCE(pg_catalog.min(CASE WHEN r.ordinal <> r.at THEN r.at END), -1)::int8,
+		COALESCE(pg_catalog.min(CASE WHEN pg_catalog.position(r.line, $2) > 0 THEN r.at END), -1)::int8
+		FROM (SELECT ordinal, line, (pg_catalog.row_number() OVER (ORDER BY ordinal) - 1)::int8 AS at
+			FROM gateway.removal_records WHERE scope = $1) r`, pgNoScope, []byte{'\n'})
+	if err != nil {
+		return err
+	}
+	if len(rows.rows) != 1 || len(rows.rows[0]) != 2 {
+		return storeFailure(faultUnreadable, "removal-records", errors.New("store: the removal records did not read"))
+	}
+	gap, gapOK := pgInt8(rows.rows[0][0])
+	feed, feedOK := pgInt8(rows.rows[0][1])
+	switch {
+	case !gapOK || !feedOK:
+		return storeFailure(faultUnreadable, "removal-records", errors.New("store: the removal records did not read"))
+	case gap >= 0 && (feed < 0 || gap <= feed):
+		return storeFailure(faultUnreadable, "removal-records", errors.New("store: the removal records do not run from 0 with no gap"))
+	case feed >= 0:
+		return storeFailure(faultUnreadable, "removal-records", errors.New("store: a removal record holds a line feed"))
+	}
+	return nil
+}
+
+// removalsUnread is the removal records not read where a session read
+// needed them: nothing is sealed, in the words of a read of the sessions
+// that failed.
+type removalsUnread struct{ err error }
+
+func (e removalsUnread) Error() string { return e.err.Error() }
+
+// needRemovals reads the removal records into the set removals answered,
+// the first time a session read names a payload its scope holds no bytes
+// of: whole, in a transaction of no scope, loaded as verify loads them.
+// gateway store retain, the one removal that runs beside a sealer, writes
+// no record of a payload (ADR-0072 §4), so the records of payloads read now
+// are those a read before the series were listed would have read.
+func (st *pgSealOpenStore) needRemovals() error {
+	if !st.asNeeded || st.removalsRead {
+		return nil
+	}
+	if st.removalSet == nil {
+		return removalsUnread{errors.New("the removal records were not asked for before a session was read, and nothing was sealed")}
+	}
+	var file []byte
+	err := st.kind.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
+		var err error
+		file, _, err = pgRemovalFile(tx)
+		return err
+	})
+	if err != nil {
+		return removalsUnread{fmt.Errorf("the store's sessions could not be read, and nothing was sealed: %v", pgFailure("list-series", false, err))}
+	}
+	set, _, err := scanRecords(bytes.NewReader(file), st.removalKeys)
+	if err != nil {
+		return removalsUnread{fmt.Errorf("removal records: %w, and nothing was sealed", err)}
+	}
+	for signature, records := range set.artifacts {
+		st.removalSet[signature] = records
+	}
+	st.removalsRead = true
+	return nil
 }
 
 // reading reads one session in one transaction of its own scope: each
@@ -386,6 +492,16 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 	}
 	if elsewhere || st.elsewhere[sessionID] {
 		return sessionReading{}, fmt.Sprintf(refusalSealHeldElsewhere, sessionID), nil
+	}
+	// a payload named that the scope holds no bytes of is the one a removal
+	// record is asked about (artifactStep): the records, read now
+	for _, sum := range sums {
+		if sum == "" {
+			if err := st.needRemovals(); err != nil {
+				return sessionReading{}, "", err
+			}
+			break
+		}
 	}
 	return sessionReading{
 		names: names,

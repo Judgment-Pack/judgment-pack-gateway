@@ -140,7 +140,9 @@ func pgRegistryAnswers(t *testing.T, g *gatewayService, kind *pgKind, sessions .
 	}
 }
 
-// What another instance appends is read at the next question; a registry
+// The reading is seeded with the start's walk of the registry, and what
+// another instance appends after that walk is read at the first question,
+// past the cursor, as what it appends later is at the next; a registry
 // that cannot be read is a refusal, never the reading kept; one whose last
 // line read was replaced, or that was cut shorter, is read whole again and
 // answered as it now is; and a record appended that breaks the walk refuses,
@@ -150,16 +152,19 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	g, reading := c.service, &c.service.registryReading
 	key := ed25519.NewKeyFromSeed(testSeed)
 	other := otherInstanceLog(t, c.db)
+	if reading.seeded != 1 {
+		t.Fatalf("the reading was seeded %d times by the service's start", reading.seeded)
+	}
 	appendRecords(t, other, registrySealLines(t, key, 0, 4)...)
 	x, y := "sealed-x", "sealed-y"
 	pgRegistryAnswers(t, g, c.kind, x, y, "sealed-000003")
-	if reading.wholeReads != 1 {
-		t.Fatalf("%d whole reads", reading.wholeReads)
+	if reading.wholeReads != 0 || reading.tailReads == 0 {
+		t.Fatalf("%d whole reads, %d past the cursor", reading.wholeReads, reading.tailReads)
 	}
 
 	// another instance's seal, appended after the reading was made
 	appendRecords(t, other, sealLine(t, key, x, 1))
-	if got := g.sealedElsewhere(x, nil); got != "session is sealed in the registry: "+x || reading.wholeReads != 1 {
+	if got := g.sealedElsewhere(x, nil); got != "session is sealed in the registry: "+x || reading.wholeReads != 0 {
 		t.Fatalf("a seal another instance appended: %q, %d whole reads", got, reading.wholeReads)
 	}
 
@@ -173,7 +178,7 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	}
 	c.db.asDatabaseOwner(t, "GRANT SELECT ON gateway.log_records TO "+c.db.roles.runtime)
 	pgRegistryAnswers(t, g, c.kind, x, y)
-	if reading.wholeReads != 1 {
+	if reading.wholeReads != 0 {
 		t.Fatalf("%d whole reads once the registry reads again", reading.wholeReads)
 	}
 
@@ -184,14 +189,14 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	}
 	c.db.asDatabaseOwner(t, fmt.Sprintf(`UPDATE gateway.log_records SET data = decode('%s', 'hex') WHERE log = 'registry' AND start = (SELECT max(start) FROM gateway.log_records WHERE log = 'registry')`, hex.EncodeToString([]byte(replaced))))
 	pgRegistryAnswers(t, g, c.kind, x, y)
-	if got := g.sealedElsewhere(y, nil); got == "" || reading.wholeReads != 2 {
+	if got := g.sealedElsewhere(y, nil); got == "" || reading.wholeReads != 1 {
 		t.Fatalf("the last line replaced: %q, %d whole reads", got, reading.wholeReads)
 	}
 
 	// cut shorter: read whole again, and answered as it now is
 	c.db.asDatabaseOwner(t, `DELETE FROM gateway.log_records WHERE log = 'registry' AND start = (SELECT max(start) FROM gateway.log_records WHERE log = 'registry')`)
 	pgRegistryAnswers(t, g, c.kind, x, y, "sealed-000003")
-	if got := g.sealedElsewhere(y, nil); got != "" || reading.wholeReads != 3 {
+	if got := g.sealedElsewhere(y, nil); got != "" || reading.wholeReads != 2 {
 		t.Fatalf("the registry cut shorter: %q, %d whole reads", got, reading.wholeReads)
 	}
 
@@ -210,7 +215,7 @@ func TestAPostgresRegistryReadingFollowsTheLog(t *testing.T) {
 	for round := 0; round < 2; round++ {
 		appendRecords(t, other, sealLine(t, key, fmt.Sprintf("after-%d", round), 1))
 		for _, session := range []string{x, "sealed-000000", fmt.Sprintf("after-%d", round)} {
-			if got := g.sealedElsewhere(session, nil); got != registryRefusal(walkErr) || reading.wholeReads != 3 {
+			if got := g.sealedElsewhere(session, nil); got != registryRefusal(walkErr) || reading.wholeReads != 2 {
 				t.Fatalf("round %d, %s past a forged rotation: %q, %d whole reads; the walk of the whole: %q", round, session, got, reading.wholeReads, registryRefusal(walkErr))
 			}
 		}
@@ -274,7 +279,62 @@ func TestAPostgresQuestionsAskedAtOnceSeeTheSealsAppendedBeforeThem(t *testing.T
 	for f := range failures {
 		t.Fatal(f)
 	}
-	if g.registryReading.wholeReads != 1 {
-		t.Fatalf("%d whole reads", g.registryReading.wholeReads)
+	if g.registryReading.seeded != 1 || g.registryReading.wholeReads != 0 {
+		t.Fatalf("seeded %d times, %d whole reads", g.registryReading.seeded, g.registryReading.wholeReads)
+	}
+}
+
+// The walk a seal's append keeps (registryRead) and the reading's are the
+// start's one walk, each a copy of its own: a seal this instance appends is
+// taken into the first, and into the reading at its next question, read
+// past its cursor, and never twice into either.
+func TestAPostgresSealsWalkAndTheReadingShareNothing(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	key := ed25519.NewKeyFromSeed(testSeed)
+	other := otherInstanceLog(t, db)
+	// a registry of one line at the start, so both keep its walk
+	if err := other.createLog(); err != nil {
+		t.Fatal(err)
+	}
+	appendRecords(t, other, sealLine(t, key, "sealed-before", 1))
+	kind, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(kind.close)
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	t.Setenv(envSourceHelper, "1")
+	g, err := newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{"screening-a": {argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading := &g.registryReading
+	if g.registry.read == nil || g.registry.read.walk == nil || reading.walk == nil {
+		t.Fatal("the seal's walk or the reading was not kept from the start's walk")
+	}
+	if g.registry.read.walk == reading.walk {
+		t.Fatal("the seal's walk and the reading's are one")
+	}
+	// the second seal's append reads the first past its cursor, and takes
+	// it into the seal's walk
+	for _, session := range []string{"sealed-here", "sealed-here-too"} {
+		if _, err := g.registry.seal(session, 1, "2026-10-01T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, kept := g.registry.read.walk.seals["sealed-here"]; !kept {
+		t.Fatal("the seal's walk did not take this instance's seal in")
+	}
+	if _, kept := reading.walk.seals["sealed-here"]; kept {
+		t.Fatal("the reading holds a seal it has not read")
+	}
+	appendRecords(t, other, sealLine(t, key, "sealed-there", 1))
+	pgRegistryAnswers(t, g, kind, "sealed-before", "sealed-here", "sealed-here-too", "sealed-there")
+	if reading.wholeReads != 0 || len(reading.walk.order) != 4 || reading.walk.lines != 4 {
+		t.Fatalf("%d whole reads; the reading holds %v over %d lines", reading.wholeReads, reading.walk.order, reading.walk.lines)
+	}
+	if _, kept := g.registry.read.walk.seals["sealed-there"]; kept {
+		t.Fatal("the seal's walk holds a seal it has not read")
 	}
 }
