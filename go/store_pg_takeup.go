@@ -41,6 +41,17 @@ func (k *pgKind) takeUpView(scope string) (*pgKind, error) {
 	return own, nil
 }
 
+// endingBy is the view whose transactions end by by, where it comes before
+// the operation's deadline: the connection's deadline is set there, so a
+// statement still running then is cut off and the transaction fails (a
+// take-up's read of a chain, ADR-0088 §6). Zero sets none. It is the view
+// in every other way, and so is every view made of it.
+func (k *pgKind) endingBy(by time.Time) *pgKind {
+	view := *k
+	view.endsBy = by
+	return &view
+}
+
 // settleTakeUp is step 1 (takeup.go): in one write transaction of the
 // scope's view, fenced on this instance's row, the series' holding is read;
 // where it holds a receipt and its holder is another instance whose row is
@@ -105,12 +116,23 @@ func (k *pgKind) settleTakeUp(name, scope string) (*takeUpHolding, seriesClaim, 
 // receipts, and what the scope holds of each payload they name -- and the
 // store's removal records of payloads under keys, as verify loads them. A
 // session another live instance holds is a refusal.
-func (k *pgKind) readTakeUp(name, scope string, keys []reachedKey) (sessionReading, *retention, string, error) {
+//
+// Where by is not zero, the read ends by it (#792): every transaction of
+// the read, and of what the reading answered reads later as the chain is
+// verified (key admissions, descriptor captures), ends there at the latest
+// (endingBy), and the bound is checked before each statement of the read
+// (takeupWithin), which fails with errTakeupBound once it has passed.
+func (k *pgKind) readTakeUp(name, scope string, keys []reachedKey, by time.Time) (sessionReading, *retention, string, error) {
+	k = k.endingBy(by)
 	own, err := k.takeUpView(scope)
 	if err != nil {
 		return sessionReading{}, nil, "", err
 	}
-	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{name: own.row}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k)}
+	st := &pgSealOpenStore{kind: k, scopeOf: map[string]string{name: own.row}, elsewhere: map[string]bool{}, admissions: pgAdmissions(k),
+		ending: func(where string) error { return takeupWithin(by, where) }}
+	if err := st.within(takeupAtRemovals); err != nil {
+		return sessionReading{}, nil, "", pgFailure("take-up", false, err)
+	}
 	err = k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
 		var err error
 		st.removalF, _, err = pgRemovalFile(tx)
@@ -122,6 +144,9 @@ func (k *pgKind) readTakeUp(name, scope string, keys []reachedKey) (sessionReadi
 	reading, refusal, err := st.reading(name)
 	if err != nil || refusal != "" {
 		return sessionReading{}, nil, refusal, err
+	}
+	if err := st.within(takeupAtRemovals); err != nil {
+		return sessionReading{}, nil, "", pgFailure("take-up", false, err)
 	}
 	removals, err := st.removals(keys)
 	if err != nil {

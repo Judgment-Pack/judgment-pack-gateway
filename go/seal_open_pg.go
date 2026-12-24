@@ -133,6 +133,19 @@ type pgSealOpenStore struct {
 	// read once its sealer's turn was held, which its seal's append holds
 	// the registry to (linesRead)
 	lines map[string][]handoverLine
+	// ending, on a take-up's store alone (pgKind.readTakeUp), is called
+	// before each statement of a session's reading, where names it: an
+	// error ends the reading there (within)
+	ending func(where string) error
+}
+
+// within is ending's check before a statement of a session's reading: nil
+// where no ending is set, as on every seal-open's store.
+func (st *pgSealOpenStore) within(where string) error {
+	if st.ending == nil {
+		return nil
+	}
+	return st.ending(where)
 }
 
 // linesRead is the session's hand-over records and take-up lines read once
@@ -325,6 +338,9 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 	var names []string
 	sums := map[string]string{} // a payload's name -> the SHA-256 held, "" for none
 	elsewhere := false
+	if err := st.within(takeupAtSession); err != nil {
+		return sessionReading{}, "", pgFailure("read-session", false, err)
+	}
 	err := view.transact(pgReadSnapshot, func(tx pgTx) error {
 		// who holds it, in the snapshot its receipts are read in: one a
 		// live instance holds, or took up since the listing, is not sealed
@@ -335,6 +351,9 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 		if h != nil && h.live && h.holder != st.kind.fence {
 			elsewhere = true
 			return nil
+		}
+		if err := st.within(takeupAtEntries); err != nil {
+			return err
 		}
 		entries, err := tx.exec(`SELECT name, data FROM gateway.entries WHERE scope = $1 AND series = $2 ORDER BY name`, view.row, sessionID)
 		if err != nil {
@@ -349,6 +368,9 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 			}
 		}
 		for hexSum := range sums {
+			if err := st.within(takeupAtPayload); err != nil {
+				return err
+			}
 			rows, err := tx.exec(`SELECT pg_catalog.encode(pg_catalog.sha256(data), 'hex') FROM gateway.blobs WHERE scope = $1 AND name = $2`, view.row, "sha256:"+hexSum)
 			if err != nil {
 				return err

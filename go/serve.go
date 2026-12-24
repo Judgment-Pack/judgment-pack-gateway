@@ -483,7 +483,11 @@ type gatewayService struct {
 	taker seriesTaker
 	// takeupRefused is each record whose rows a take-up refused, remembered
 	// so a call into it is refused before they are read again (takeup.go)
-	takeupRefused   takeupRefusals
+	takeupRefused takeupRefusals
+	// takeupFlights is each session whose chain a take-up reads and
+	// verifies with the lock let go, or has read, by its name: under the
+	// lock (takingUp, #792)
+	takeupFlights   map[string]*takeupFlight
 	authority       string
 	publicKey       ed25519.PublicKey
 	keyID           string
@@ -3167,7 +3171,17 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 // admitTargetWaiting is admitTarget; where bounded, for a request that has
 // run and written nothing yet, its store step waits at most
 // storage.connectionWaitSeconds for a pooled connection (admission_wait.go).
+// A take-up's read and verification of the session's chain are made with
+// the gateway's lock let go, and the part under the lock is then run again
+// (takingUp, #792).
 func (g *gatewayService) admitTargetWaiting(sessionID, scope string, target *scopeTarget, times *acquisitionTimes, bounded bool) error {
+	return g.takingUp(func() error {
+		return g.admitTargetHeld(sessionID, scope, target, times, bounded)
+	})
+}
+
+// admitTargetHeld is admitTargetWaiting's part under the gateway's lock.
+func (g *gatewayService) admitTargetHeld(sessionID, scope string, target *scopeTarget, times *acquisitionTimes, bounded bool) error {
 	g.lockFor(times)
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
@@ -3334,8 +3348,22 @@ func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string
 // sink after the session's receipts, in the queue it answers, which the
 // caller delivers once the lock is released; a seal this process appended
 // and the sink has since acknowledged is answered to the /seal that finds
-// it, once.
+// it, once. A take-up's read and verification of the session's chain are
+// made with the lock let go, and the part under the lock is then run again
+// (takingUp, #792).
 func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vObject, *forwardQueue, error) {
+	var record *vObject
+	var forwarding *forwardQueue
+	err := g.takingUp(func() error {
+		var err error
+		record, forwarding, err = g.sealHeld(sessionID, reach)
+		return err
+	})
+	return record, forwarding, err
+}
+
+// sealHeld is sealUnderLock's part under the gateway's lock.
+func (g *gatewayService) sealHeld(sessionID string, reach scopeReach) (*vObject, *forwardQueue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// once the database was found gone back nothing is sealed, nor a
