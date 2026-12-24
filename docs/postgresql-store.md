@@ -710,6 +710,14 @@ records itself as the session's holder when it admits the call, before the sourc
   code; the sentences may change. From engine version 65 the MCP front resends an acquisition of
   its own generated session once in a new session on either refusal, and says so in `resentFrom`
   (docs/design/mcp-server.md, "Sessions").
+- **A lost answer** (engine version 69,
+  [ADR-0090](adr/0090-a-caller-that-may-acquire-into-a-session-reads-its-head-to-learn-whether-a-lost-call-was-made.md)).
+  A call whose connection dropped before its answer may have written its receipt. `POST /head`
+  with the session's label and scope, at any instance, answers the store's `count` and the last
+  receipt's `signature` as `headSignature`, and `state` `"open"`, `"sealed"` or
+  `"held-elsewhere"`. The read is read-only, in one snapshot: it never claims or takes up the
+  session, even at an instance that does not hold it. A count one past the one the caller last saw
+  means the call was made; the same count and head mean it was not, and the call is sent again.
 - **The registry** stays one chain: a seal is judged against the registry in the append's own
   transaction, under its lock, so no session is sealed twice. An instance keeps its walk of the
   registry from its start on, and a seal reads and walks there only what was appended since the

@@ -4090,7 +4090,7 @@ the entry and the file (`<config>.descriptors/<hex>.json`) in place of the serve
 ## Refusal lines on stderr (ADR-0074; engine version 56)
 
 From engine version 56 (`refusalLogVersion`), `gateway serve` writes one line on stderr for each
-refused request of `/acquire`, `/act` and `/seal`, and `gateway mcp` one for each refusal it
+refused request of `/acquire`, `/act` and `/seal` (and, from version 69, `/head`), and `gateway mcp` one for each refusal it
 answers, a JSON-RPC error or a tool result with `isError` carried by an HTTP 200 included. The
 top-level member `refusalLog` is `true` where absent; `"refusalLog": false` turns the lines off.
 Below version 56 the member is refused by name and no line is written. `gateway serve` run from
@@ -4135,7 +4135,7 @@ own bound until it serves.
 code where the signer's answer carries one, and `signer_refused` otherwise.
 
 **The same codes in the answers.** From version 56 a refusal answer that carried no `code` carries
-its code of the table: every refusal of `/acquire`, `/act` and `/seal` (a throttled source's
+its code of the table: every refusal of `/acquire`, `/act`, `/seal` and, from version 69, `/head` (a throttled source's
 `source_throttled`, the 401's `unauthenticated`, the scope refusal's `scope_refused`, an unknown
 source's `unknown_source` among them), the limiter's 500 (`limit_uncounted`), the waiting answer
 (`not_serving`), the store's unavailability (`store_unavailable`, 503, always with its `code`), the front's transport refusals and its tool results with `isError`. The front
@@ -5027,3 +5027,48 @@ under `--ordinary-seals-only` the line is that finding. A file of version 68 or 
 such a session `session_left_open`, as before, and reads no turn at a write. Not covered: the
 filesystem kind, `/act`, instances of 68 and 69 on one database, and receipts lost before the
 take-up (ADR-0088, section 8).
+
+## Reading a session's head (ADR-0090; engine version 69)
+
+Version 69 (`headReadVersion` in `go/engine.go`, an alias of `takeUpLeftOpenVersion`; gateway #778)
+changes no member. On either storage kind, `gateway serve --config` also serves `POST /head`. A
+caller whose `/acquire` answer was lost uses it to learn whether the call was made. The body is
+`{session, scope}`, read as `/seal` reads it: `session` is the label, and `scope` is read only where
+some source is fixed to a scope identifier. The answer is `200`:
+
+```json
+{"count": 5, "headSignature": "<the signature member of the receipt at count - 1>", "state": "open"}
+```
+
+- `count` is the number of receipts the store holds for the session.
+- `headSignature` is the `signature` of the last receipt, or `null` where there is none. It is the
+  value the session's next receipt names as `prevSignature`, and its seal as `headSignature`.
+- `state` is `"open"`, `"sealed"` or `"held-elsewhere"`. The last means another live instance holds
+  the session, in the several-instances mode of the PostgreSQL kind.
+
+A caller whose last receipt was at `callIndex` n − 1, signed `headSignature`, and who now reads
+`count` n + 1, knows the call was made: its receipt is the store's at index n. A caller that reads
+`count` n and the same `headSignature` knows it was not, and sends the call again.
+
+The route admits a caller as `/seal` does: the token, the limits, the `Gateway-Session` header, the
+body, then the scope held to the caller's reach. The caller is refused, with
+`400` `{"code": "request_refused", "error": "no such session: <label>"}` and nothing read, where:
+
+- its reach does not hold the namespace;
+- no source that `/acquire` reads from serves the namespace;
+- the label names no session in the namespace.
+
+These three answers are the same, byte for byte. A token `/acquire` refuses is refused `401` here
+too.
+
+The read writes nothing, claims no series, takes no turn and takes nothing up, at the holder and at
+every other instance. It reads the registry, then the store. On the PostgreSQL kind the store read
+is one read-only transaction at `REPEATABLE READ`, of lookups by primary key, at most about twice
+the logarithm of the count of them, within `storage.operationSeconds`, its wait for a connection
+bounded by `storage.connectionWaitSeconds`. A failure is `503` `store_unavailable`.
+
+A refused head writes the refusal line, route `/head`. The route writes no acquisition line, no
+refusal journal entry, and is not served on `mcp.signer.listen`. A file of version 68 or earlier,
+and `serve` from flags, answer the path as any route the gateway does not serve. The count includes
+a receipt the receipt sink has not acknowledged. With several callers in one session the count
+does not tell whose call made a receipt (ADR-0090, "What it does not tell").

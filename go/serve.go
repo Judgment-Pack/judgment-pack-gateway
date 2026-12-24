@@ -663,6 +663,10 @@ type gatewayService struct {
 	sealing int
 	// ready is whether GET /ready is served (drainVersion, ADR-0084)
 	ready bool
+	// headRead is whether POST /head is served (headReadVersion,
+	// ADR-0090); a gateway that does not serve it answers the path as any
+	// other it does not serve
+	headRead bool
 	// handOverRetryAfter is the Retry-After of session_handing_over, the
 	// lease's renewal interval in whole seconds (runOnKind); 0 answers the
 	// interval of pgStartLeaseRenewal
@@ -3490,7 +3494,7 @@ func (g *gatewayService) handler() http.Handler {
 	// after its answer, outside everything that may answer it (ADR-0074)
 	// with acquisitionLog an acquisition's line is written outside that
 	// too, once its answer is (acquisition_log.go)
-	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes())))))
+	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, g.signerRefusalRouteOf, g.reread.heldHandler(g.limitedHandler(g.routes())))))
 }
 
 // readyRoute is GET /ready (drainVersion, ADR-0084, decision 6): the
@@ -4221,6 +4225,85 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		mux.HandleFunc("/delegation/credential", hostEndpoint(map[string]bool{"chain": true, "software": true, "key": true}, g.delegation.bind))
 		mux.HandleFunc("/delegation/revoke", hostEndpoint(map[string]bool{"credential": true, "delegation": true, "agent": true}, g.delegation.revoke))
+	}
+
+	// POST /head (headReadVersion, ADR-0090): the head of a session the
+	// caller may acquire into, read from the store with nothing written.
+	// Its admission is /seal's, in /seal's order: the token, the caller's
+	// one scope charged before the body, the Gateway-Session header's form,
+	// the body, the scope the request names held to the caller's reach and
+	// charged, and only then the label in that namespace (sessionHead).
+	// Below the version the path is a route the gateway does not serve.
+	if g.headRead {
+		mux.HandleFunc(headRoute, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				refuseAs(w, http.StatusNotFound, codeMethodNotAllowed, map[string]any{"error": "not found"})
+				return
+			}
+			who, ok := authenticate(w, r)
+			if !ok {
+				return
+			}
+			oneScope, one := g.oneScopeOf(who)
+			if one {
+				if err := chargeRequest(r, who, oneScope); err != nil {
+					writeLimitFailure(w, err, "", g.answerCodes)
+					return
+				}
+			}
+			named, err := requestSessionHeader(r)
+			if err != nil {
+				failAs(w, badRequest{err}, codeSessionRefused)
+				return
+			}
+			limitBody(w, r)
+			allowed := headRequestMembers
+			if scopedNow(r) {
+				allowed = withMember(allowed, "scope")
+			}
+			body, err := requestMembers(r.Body, allowed)
+			if err != nil {
+				failAs(w, badRequest{err}, codeRequestMalformed)
+				return
+			}
+			session, err := memberText(body, "session")
+			if err == nil {
+				err = requireSession(session)
+			}
+			if err != nil {
+				failAs(w, badRequest{err}, codeRequestMalformed)
+				return
+			}
+			asked, err := requestScope(body)
+			if err != nil {
+				failAs(w, badRequest{errors.New("scope must be a string, the scope identifier of the session whose head is read")}, codeRequestMalformed)
+				return
+			}
+			sources := g.admittedSources(r)
+			noteRefusalTarget(w, sources, "", asked.value)
+			reach := g.reachOf(who).narrowedTo(asked)
+			if !one {
+				// a caller of several scopes is charged to the scope the
+				// request names where its reach holds it, and otherwise
+				// holds a gateway-wide slot to its answer, as /seal does
+				scope := asked.value
+				if !(asked.named && scope == "") && reach.holds(scope) {
+					if err := chargeRequest(r, who, limitScopeKey(scope)); err != nil {
+						writeLimitFailure(w, err, "", g.answerCodes)
+						return
+					}
+				} else if refused := limitPassOf(r).holdBefore(); refused != nil {
+					writeLimitRefusal(w, refused, "")
+					return
+				}
+			}
+			out, err := g.sessionHead(session, named, asked, reach, sources)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, out)
+		})
 	}
 
 	mux.HandleFunc("/seal", func(w http.ResponseWriter, r *http.Request) {
