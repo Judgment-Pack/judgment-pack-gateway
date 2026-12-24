@@ -114,7 +114,7 @@ func TestAPostgresTwoFirstUsesOfANonceInOneScopeAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
 	// the instance records the scope, as its start does (scopeViews)
 	if err := kind.recordScopes([]string{"scope-a"}); err != nil {
 		t.Fatal(err)

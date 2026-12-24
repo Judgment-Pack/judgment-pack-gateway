@@ -211,7 +211,7 @@ func TestAcquisitionTimesAPooledConnectionWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
 	if err := kind.registry().createLog(); err != nil {
 		t.Fatal(err)
 	}

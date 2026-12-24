@@ -232,7 +232,7 @@ func TestAPostgresQuestionsAskedAtOnceSeeTheSealsAppendedBeforeThem(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
 	t.Setenv(envSourceHelper, "1")
 	g, err := newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{"screening-a": {argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"}})
 	if err != nil {
@@ -303,7 +303,7 @@ func TestAPostgresSealsWalkAndTheReadingShareNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
 	t.Setenv(envSourceHelper, "1")
 	g, err := newGatewayServiceOn(kind, testSeed, "gateway:test", map[string]sourceSpec{"screening-a": {argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"}})
 	if err != nil {
