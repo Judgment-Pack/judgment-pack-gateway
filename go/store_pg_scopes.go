@@ -397,7 +397,8 @@ func (k pgEveryScope) snapshot() (*storeCut, error) { return k.exportCut() }
 // two are refused rather than one taken for the other. Only the documents of
 // no scope are in it: an export writes no document.
 func (k *pgKind) exportCut() (*storeCut, error) {
-	cut := &storeCut{documents: map[string][]byte{}, revisions: map[string]string{}, entries: map[string][]string{}}
+	cut := &storeCut{documents: map[string][]byte{}, revisions: map[string]string{}, entries: map[string][]string{},
+		scopeOf: map[string]string{}}
 	seriesOf := map[string]string{}
 	blobsOf := map[string][]string{}
 	var removals []byte
@@ -448,6 +449,9 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 				return storeFailure(faultUnreadable, "snapshot", errors.New("store: two scopes hold one series' name"))
 			}
 			seriesOf[name] = row
+			if id, scoped := strings.CutPrefix(row, pgScopePrefix); scoped {
+				cut.scopeOf[name] = id
+			}
 			cut.series = append(cut.series, name)
 			cut.entries[name] = []string{}
 		}

@@ -201,7 +201,11 @@ sessions, a walk that finds anything, a session it cannot attribute, and a sessi
 holding a signed receipt of another scope or none; `--out` is then left as it was. A session that
 holds nothing -- listed in the cut with no receipt file, and named by no registry line and no
 removal record of the same cut -- is of no scope's export: it passes it over, writes nothing of
-it, and names it in the `passedOver` member of the summary it prints (ADR-0042, decision 10). A
+it, and says so in the summary it prints (ADR-0042, decision 10): it names the session in
+`passedOver` where the store shows it of the scope (a kind that keeps each series in one scope's
+rows, as the PostgreSQL kind does), and counts every other in `passedOverUnnamed`, so no other
+scope's session id is printed. The filesystem kind's empty session directory shows no scope:
+each such session is counted, none named. A
 call refused after its admission leaves one on the PostgreSQL kind with several instances, and
 `gateway verify --scope` of the store names it unattributed. What it writes:
 
