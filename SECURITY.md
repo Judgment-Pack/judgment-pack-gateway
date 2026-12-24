@@ -1165,12 +1165,15 @@ restored from a backup older than a take has forgotten it, as it has the key's
 entry. `maxRecordAgeSeconds` reads the gateway host's clock: whoever sets that
 clock back extends every record's age. Both hold only records a trusted runtime
 key signed, and establish nothing against the holder of such a key, who can sign
-a new record for each write. On the PostgreSQL kind a write platform is refused,
-so neither is in force there.
+a new record for each write. On the PostgreSQL kind both are in force from
+engine version 69, where a write platform is served, the take a row of the
+database (below); below version 69 a write platform is refused there, and
+neither is.
 
 From schema version 16 the PostgreSQL kind's database holds the action
-journal's tables ([ADR-0086](docs/adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md));
-this release writes no row of them. The run-time database login may read and
+journal's tables ([ADR-0086](docs/adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md)),
+whose rows an instance writes from engine version 69, where a write platform and
+`/act` are served on that kind, and below it never. The run-time database login may read and
 insert action rows (reservations, answers, marks, dispatch claims, first scopes
 and takes) and may not update, delete or truncate any: it cannot remove a
 dispatch claim, cannot remove a take and so let a record be acted on again, and
@@ -1213,8 +1216,17 @@ store that resolves it: a retry of a key after the rotation cites receipts the
 new database does not hold and is refused at its citations, so such a key could
 never be read back there. A request under the same key citing the new
 database's receipts is a first reservation there and may dispatch, as on the
-filesystem kind, whose rotation carries the takes alone (ADR-0086, decision 8). While a write platform is
-refused on this kind, no take is written.
+filesystem kind, whose rotation carries the takes alone (ADR-0086, decision 8).
+The rerun of a rotation cut off before its mark holds every action row the new
+database holds, of every scope, to those bytes, and is refused otherwise.
+
+A dispatch claim and a take hold only as long as the database keeps its
+acknowledged commits. A failover that loses some can lose a claim, and the next
+request under its key sends the write again, or a take, and another key acts on
+the record; an instance finds that the database went back only after the fact,
+and a request served before then is not held by it. A write platform on this
+kind needs a database that loses no acknowledged commit at a failover
+(`docs/postgresql-store.md`, "What a write platform asks of the database").
 
 Recovery uses only the binding's declared live read tool, source identity,
 credentials, sandbox and descriptor approval. The receipt records what that
