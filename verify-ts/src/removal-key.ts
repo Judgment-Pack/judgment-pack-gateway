@@ -151,11 +151,11 @@ export function acknowledgingKey(v: Value): ReachedKey | null {
   return keySound("ES256", raw) ? reached(raw, "ES256") : null;
 }
 
-// isRemovalKeyLine is whether a registry line, read, is one JSON object of
-// kind removal-key: such a line is read as a statement and as nothing else,
-// never as a seal.
-export function isRemovalKeyLine(v: Value | null): v is ObjectValue {
-  return v !== null && v.type === "object" && !hasDuplicate(v) && str(member(v, "kind")) === removalKeyKind;
+// removalKeyLine is a registry line, read, where it is one JSON object of
+// kind removal-key, and null for any other: such a line is read as a
+// statement and as nothing else, never as a seal.
+export function removalKeyLine(v: Value | null): ObjectValue | null {
+  return v !== null && v.type === "object" && !hasDuplicate(v) && str(member(v, "kind")) === removalKeyKind ? v : null;
 }
 
 // RemovalKeyLines is what the walk keeps of the registry's lines of kind
@@ -165,6 +165,9 @@ export class RemovalKeyLines {
   readonly places: number[] = [];
   readonly objects: ObjectValue[] = [];
   statements: RemovalStatement[] = [];
+  // lineCount is the registry's count of lines, as the walk counts them:
+  // where the last statement's force ends.
+  lineCount = 0;
   finding: { readonly status: RemovalStatus; readonly statement: bigint } | null = null;
 
   // read takes a line of kind removal-key where it stands, at place at,
@@ -193,9 +196,9 @@ export class RemovalKeyLines {
   }
 
   // forceEnd is where st's force ends: the next line of kind removal-key,
-  // loaded or not, or lines, the registry's end.
-  forceEnd(st: RemovalStatement, lines: number): number {
-    return this.places.find((p) => p > st.line) ?? lines;
+  // loaded or not, or the registry's end.
+  forceEnd(st: RemovalStatement): number {
+    return this.places.find((p) => p > st.line) ?? this.lineCount;
   }
 
   // refuseAdmitted is the statements' last check (§3i, §3g): the first that
