@@ -531,7 +531,7 @@ session's receipts then carry two instances' clocks, perhaps out of order. ADR-0
 | Threat | What answers it |
 |---|---|
 | The store replays an older record: a copy of an earlier line appended at the log's end | Step 3: the copy has the digest a take-up line already names, or a later line names the session. Step 5: its `count` and head are not the rows'. The verifier finds `handover-order` or `handover-not-taken-up`. |
-| The run-time login inserts a row into `gateway.series_holders` | Steps 4 and 7 can only refuse. A forged row makes a take-up refuse, and never allows one. |
+| The run-time login inserts a row into `gateway.series_holders` | Steps 4 and 7 can only refuse. Of the instances named at a turn of the series, one whose row of the start lease is live holds it, whatever a later turn names, and a take-up holds the row of every instance named at a turn before it reads the series again (amendment below). A row the gateway did not write makes a take-up refuse, and never allows one. From version 69 it also refuses the live holder's own next receipt write in the session (ADR-0088 §4): a denial, as an entry the login inserts at the session's next index is. |
 | The newest record is removed, the receipts after it remain | Step 3: the session's latest line is then a take-up line, or there is none. Step 5: the rows exceed the older record's `count`. The session is left open. The verifier finds nothing it can tie to the removal. |
 | The database's owner removes a take-up line with the taker's receipts, seal and turn | Decision 9: a fork, unless the taking instance's walk had passed the removed line (steps 2 and 3). No other check inside the database answers it. Two receipts at one index, held outside the database, prove it. |
 | The registry is restored, or rewritten under a live instance | Step 2: an instance that had walked a changed line takes up no session until it stops. A seal's append walks the registry again and goes on, as now. |
@@ -685,6 +685,48 @@ finding, the same day, not a maintainer decision.
    runs. `storage.handOver` stays off by default, and its documentation states the database's two
    duties (decision 1). A take-up also refuses at an instance whose own lease row has gone back
    (decision 4, step 2). Decision 9 states what holds the taker back on main and what remains.
+
+## Amendment (2026-12-23): a holder row the gateway did not write (#761)
+
+Decision 8 said a row the run-time login inserts into `gateway.series_holders` only makes a
+take-up refuse. On the code it described that held for step 4 and not for every take-up: the
+holding read (`pgSeriesHolder`) asked only whether the instance at the latest turn was live, and
+the settle held only that instance's row. A row inserted at a series' next turn naming an
+instance with no live row of the start lease therefore made a series held by a live instance read
+as held by none. Another instance then took an empty series up (`claimSeries`, an action's
+admission), settling only the inserted name, while the live holder still wrote: the holder's
+receipt write met the taker's entry at its index and was refused, so an action it had sent was
+left without its receipt. From version 69 the same row let a session holding receipts be taken up
+from its live holder (ADR-0088), and let `gateway seal-open` read it as not held.
+
+Now the read also finds, of the instances named at a turn of the series other than the reader,
+the one at the highest turn whose row is live, and that instance holds the series: claims,
+take-ups of either kind, an action's admission, a sealer's turn and a seal-open reading answer it
+`409` as they answer a live latest holder. Every take-up, ADR-0088's steps 1 and 8 among them,
+and a claim of a series this instance holds at a later turn, holds the row of each instance named
+at a turn `FOR UPDATE`, in byte order, before it reads the series again: an earlier turn's
+in-flight write has ended, or fails at its fence, as the latest's does.
+
+- **A row naming no live instance** over a live holder: refused while the holder's row lives; once
+  it ends, the series is taken up at the turn after the inserted one. Two turns ahead, or past a
+  gap, is the same.
+- **A row naming another live instance** that never took the series up: that instance is answered
+  as any other is, naming the holder, and a third instance is answered naming the instance the row
+  names. Neither writes into the series.
+- **A session holding receipts, at version 69:** no other instance takes it up and seal-open does
+  not seal it while the holder's row lives. The holder's next receipt write reads a latest turn
+  not its own and is refused (`request_refused`, then `session_left_open`). The session stops
+  there, one chain, and is taken up from it, or sealed, once the holder's row ends. That is an
+  availability loss, not a fork. At version 68 the holder check (step 4) refuses the take-up of a
+  record, as before.
+
+The gateway writes a turn only once the instance named before it is not live, and a row that is
+not live is never renewed (`pgStartLeaseRenew`), so in a database whose holder rows the gateway
+wrote no earlier turn is live and no answer changes: the fix is not versioned. A rule inside the
+database, a trigger or a check on the table's inserts that requires a live named instance and
+the previous one ended, would refuse such a row where it is written. It is a schema migration
+under a stopped deployment, it cannot tell which instance inserts (every instance runs as one
+login), and the owner role can still change the table, so it is not taken here.
 
 ## More information
 

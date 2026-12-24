@@ -687,7 +687,8 @@ records itself as the session's holder when it admits the call, before the sourc
 - **An instance that stops or dies** leaves its sessions as one instance's stop leaves them. While
   its lease is live, every other instance answers a call into them, or a seal of them, `409`.
   Once it has expired, a session that holds no receipt is taken up by the next instance a call
-  reaches -- after every write of the old instance has ended, or failed at its fence -- and one
+  reaches -- after every write of each instance named at a turn of it has ended, or failed at
+  its fence -- and one
   that holds receipts is refused as one another process left open, `400`, until it is sealed
   after the interruption ("Sealing the sessions an instance left open", below), or, from engine
   version 69 with `handOver`, taken up from its verified chain ("A session left open by an ended
@@ -1221,6 +1222,20 @@ held on the registry's key makes every append wait and fail at the lock timeout;
 `row_security` off for its own session, after which its statements on a scoped table fail rather
 than read past the policy. Whoever holds the run-time login's password can do these; keep it to the
 gateway.
+
+A row of `gateway.series_holders` the gateway did not write, such as one naming at a session's
+next turn an instance with no live row of the start lease, or a live instance that never took the
+session up, moves no session from its live holder. Of the instances named at a turn of a session,
+one whose row of the start lease is live holds it, whatever a later turn names: every other
+instance answers a call into it or a seal of it `409` and takes it up only once that row has
+ended, `gateway seal-open` refuses it as held elsewhere, and a take-up holds the row of each
+instance named at a turn `FOR UPDATE` before it reads the session again. Such a row
+can refuse: from engine version 69 the holder's next receipt write in the session reads a latest
+turn not its own and is answered `request_refused`, its next call `session_left_open`, as an
+entry inserted at the session's next index refuses that write at any version. Once the holder's
+row has ended, the session is taken up, or sealed after the interruption, as without the row
+([ADR-0084](adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md),
+amendment of 2026-12-23).
 
 ## Descriptor captures
 

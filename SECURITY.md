@@ -1058,7 +1058,16 @@ after it commits, and only then signs a receipt, chained from the record's head 
 The run-time login signs nothing, so it makes no record, take-up line or seal. What it can write
 refuses a take-up and grants none: a copy of an old record is not the session's latest line once
 a take-up line names it; a holder table naming another holder fails the holder check; rows
-removed, added or changed fail the count, the head or the ladder. The login can also append a
+removed, added or changed fail the count, the head or the ladder. A row of
+`gateway.series_holders` it inserts moves no session from a live holder: of the instances named
+at a turn of a session, one whose row of the start lease is live holds it whatever a later turn
+names, so while that row lives another instance answers the session `409`, and no process takes
+it up, takes a sealer's turn of it or seals it; every take-up waits first for each write of every
+instance named at a turn of the session. From engine version 69 such a row refuses its
+holder's next receipt write in the session, which reads a latest turn not its own: the session
+stops there, and is taken up or sealed once the holder's row ends. An entry the login inserts at
+a session's next index refuses that write at any version. Both are a denial: no index holds two
+receipts. The login can also append a
 copy of a session's signed record line after that record's take-up line: no instance takes it up,
 since the take-up line already names its digest, and `gateway verify` reports `handover-order`.
 The session's holder then does not hand it over again at its stop, and it is left open, to be
