@@ -1378,9 +1378,12 @@ available with this kind yet").
   `go/registry_reading_pg_test.go` counts 6 rows and 506 bytes read, in 11 statements, with 3 seals
   and with 3,003, where reading the registry whole read 3,008 rows and 865,082 bytes with 3,003 (8
   rows and 1,082 bytes with 3). The start's check of the walk, the seals the start compares the
-  store's sessions with, and the keys an action's citations are held to are read the same way; the
-  start's first question so reads the registry whole once more, after the start's own read of its
-  key ("What a start reads"). A seal
+  store's sessions with, and the keys an action's citations are held to are read the same way. The
+  reading's first read is the start's own read of the registry, which walked it whole for its key
+  (#785): the reading is seeded with a copy of that walk, at the end of the last line it read, and
+  the start's first question reads only what was appended past it, as a later question does; a
+  walk that refused seeds nothing, since the start then stops, and bytes that end no line seed
+  nothing either, so that question reads whole ("What a start reads"). A seal
   another instance appended is read at the next question: no question is answered from a read that
   began before it was asked, and questions asked at once share one that began after each. The answer
   is the walk of the whole registry's, refusals included: a record appended that the walk refuses

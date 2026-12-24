@@ -872,7 +872,7 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 	if keeps {
 		history = keeper.holdsAnySeries
 	}
-	reg, err := newRegistryWriterOnWith(kind.registry(), pgRegistryName, seed, st.signing, history)
+	reg, read, walked, err := newRegistryWriterRead(kind.registry(), pgRegistryName, seed, st.signing, history)
 	if err != nil {
 		return nil, err
 	}
@@ -885,6 +885,11 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 	}
 	g := newServiceAround(st, reg, "", "", authority, sources)
 	g.kind = kind
+	if _, onKind := kind.(*pgKind); onKind {
+		// the registry read whole once at a start: the writer's walk is the
+		// first read of the engine's own reading (registryReading.seed)
+		g.registryReading.seed(read, walked, reg.signing.key().held())
+	}
 	if keeps {
 		views, err := keeper.scopeViews(sourceScopes(sources))
 		if err != nil {
