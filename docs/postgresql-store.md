@@ -1991,15 +1991,15 @@ What the start reads and writes, and what each grows with (#762):
 | The server, the roles, the migrations, the privileges and the catalog ("What the run-time login may do"); again where the start waited for the lease | nothing | -- |
 | The key history a rotation carried | nothing (one row) | -- |
 | The start lease, taken; where `limits.shared` is set, the live instances counted | the instances that ever held a lease | no (a row each) |
-| The registry, read and walked whole by the start's own check of its key | the registry: seals, rotations, hand-overs | **no** |
-| The registry again, whole, by the first question to the instance's kept reading ("Whether the registry seals it"); later questions at the start read only what was appended since | the registry | **no** |
+| The registry, read and walked whole by the start's own check of its key: the one whole read of it at a start (#785) | the registry: seals, rotations, hand-overs | **no** |
+| The registry past that read, by the first question to the instance's kept reading, which a copy of the start's walk begins ("Whether the registry seals it"): its last line read again and what was appended since; later questions at the start likewise | what other instances appended meanwhile | -- |
 | The scope identifiers: one row recorded for each scope a source names; the whole list read by each read over every scope | the identifiers ever used | no (`gateway store remove-scope` alone) |
 | The first entry of each series, of no scope and of each scope a source names (the check that no session is under another key) | the sessions held | yes |
 | The admissions of no scope, only where a session's first receipt is under a key the registry's walk did not reach | the keys admitted | no |
 | Each scope's refusal journal: its key and one row | the scopes | -- |
 | From `engineVersion` 39 (labels): the series that hold an entry, in each scope, and every label of every scope | the sessions held, and those labelled | yes |
-| With `sealOpenAtStart`: the registry a third time, whole; the removal records, whole; every series and its holder; and, for each session left open, its receipts and their payloads' digests | the registry and the removed sessions; the sessions held; the open sessions and their receipts | **no** for the registry and the removal records; yes for the series; the open sessions are sealed by the start |
-| Without it, with seals forwarded: the registry a third time, whole, and the names of every record of no scope (the seals pending forwarding among them) | the registry; the admissions and the acknowledgment lines kept | **no** for the registry; partly for the names |
+| With `sealOpenAtStart`: the registry's walk from the kept reading, not a read of its own; of the removal records one row, whether their ordinals run from 0 with no gap and whether one holds a line feed, and every record only where a session left open names a payload its scope no longer holds, the one receipt a record is asked about; every series and its holder; and, for each session left open, its receipts and their payloads' digests | the removed sessions, only where a record is needed; the sessions held; the open sessions and their receipts | **no** for the removal records where they are read; yes for the series; the open sessions are sealed by the start |
+| Without it, with seals forwarded: the registry's walk from the kept reading, and the names of every record of no scope (the seals pending forwarding among them); each pending seal's line is taken from the start's own read, and the registry is read whole once more only for one appended after it | the admissions and the acknowledgment lines kept | partly for the names |
 
 The operator journal and the acknowledgment lines kept are not read at a start; `retain` reads
 them. No read of the start is of a session's receipts past its first, but `sealOpenAtStart`'s of a
@@ -2013,7 +2013,12 @@ the planner's choice no longer follows the statistics. `go/start_size_pg_test.go
 through a relay and the server's own counts of what it read, on a table never analysed: the
 statements (89 in its one-instance configuration, 88 in its several-instances one) and the rows
 sent back are the same at 10 and at 100 receipts a session, and the server reads two entries a series
-whatever the receipts.
+whatever the receipts. The same file starts an instance plain, with `sealOpenAtStart`, with seals
+forwarded, and with both, on a registry of 40 seals (10,800 bytes) and a session left open: each
+start reads the registry whole once and 1,506 to 1,799 bytes past it, where before #785 it read it
+whole two or three times (23,733 to 35,453 bytes); the removal records, at 30 and at 300 of them that
+no session needs, are one row of 31 bytes with `sealOpenAtStart` and none without it, where the
+start read every record.
 
 On one development machine (PostgreSQL 16.15, row security in force, the run-time role's view;
 synthetic data: 14,000 sessions holding 644,000 receipts of 1.9 KB, 161,000 pages, then a new
