@@ -15,10 +15,13 @@ package main
 //
 // Once the holder's row has expired -- the instance stopped, or crashed and
 // its row ran out -- a series that holds no receipt is taken up by the next
-// instance a call reaches: it holds the old holder's row FOR UPDATE first
-// (pgStartLeaseSettle), so every write of the old holder has ended or will
-// fail at its fence, reads again that the series holds no receipt, and
-// records itself at the series' next turn (gateway.series_holders). Two
+// instance a call reaches: it holds the row of every instance named at a
+// turn of the series FOR UPDATE first (settleNamed), so every write of each
+// has ended or will fail at its fence, reads again that the series holds no
+// receipt and that none of them is live, and records itself at the series'
+// next turn (gateway.series_holders). Of the instances named at a turn, one
+// whose row is live holds the series, whatever a later turn names: the
+// run-time login may insert a turn the gateway did not write (#761). Two
 // instances that take one series up at once meet at that turn's key, and
 // the one that comes second is answered 409. A series that holds a receipt
 // is never taken up: its holder's count is gone with its memory, and it is
@@ -78,20 +81,32 @@ type pgSeriesHolding struct {
 	// marked: the row is live and its stopping mark counts, by the
 	// database's clock (pgSeriesHolder)
 	marked bool
+	// elsewhere is the live instance other than the reader that holds the
+	// series, "" for none: of the instances named at a turn of it, the one
+	// at the highest turn whose row is live -- the latest turn's where that
+	// row is live, and otherwise an earlier turn's past a later row the
+	// gateway did not write (#761). elsewhereMarked is whether that row's
+	// stopping mark counts.
+	elsewhere       string
+	elsewhereMarked bool
 }
 
 // heldElsewhere is what a series another live instance holds is answered:
 // seriesHandingOver where this instance has storage.handOver on and that
-// instance's row is marked within its bound, seriesHeldElsewhere otherwise.
+// instance's row (h.elsewhere's) is marked within its bound,
+// seriesHeldElsewhere otherwise.
 func (k *pgKind) heldElsewhere(h *pgSeriesHolding) seriesClaim {
-	if k.handOver && h.marked {
+	if k.handOver && h.elsewhereMarked {
 		return seriesHandingOver
 	}
 	return seriesHeldElsewhere
 }
 
-func pgReadSeriesHolding(tx pgTx, row, name string) (*pgSeriesHolding, error) {
-	rows, err := tx.exec(pgSeriesHolder, row, name)
+// pgReadSeriesHolding reads the series name of the scope row as the
+// instance me reads it (its holder in the start lease, "" for none): nil
+// where the scope holds no series of the name.
+func pgReadSeriesHolding(tx pgTx, row, name, me string) (*pgSeriesHolding, error) {
+	rows, err := tx.exec(pgSeriesHolder, row, name, me)
 	if err != nil {
 		return nil, err
 	}
@@ -103,13 +118,22 @@ func pgReadSeriesHolding(tx pgTx, row, name string) (*pgSeriesHolding, error) {
 	if r[0] != nil {
 		h.holder = string(r[0])
 	}
-	var ok1, ok2, ok3, ok4 bool
+	if r[5] != nil {
+		h.elsewhere = string(r[5])
+	}
+	var ok1, ok2, ok3, ok4, ok5 bool
 	h.turn, ok1 = pgInt8(r[1])
 	h.receipts, ok2 = pgBool(r[2])
 	h.live, ok3 = pgBool(r[3])
 	h.marked, ok4 = pgBool(r[4])
-	if !ok1 || !ok2 || !ok3 || !ok4 {
+	h.elsewhereMarked, ok5 = pgBool(r[6])
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
 		return nil, errors.New("store: a series' holder did not read")
+	}
+	if h.live && h.holder != me && h.elsewhere == "" {
+		// the latest turn's row, read live, ran out before the read of the
+		// turns: it is answered as live, as it was read first
+		h.elsewhere, h.elsewhereMarked = h.holder, h.marked
 	}
 	return h, nil
 }
@@ -158,23 +182,25 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 			claim = seriesHeldHere
 			return true, nil
 		}
-		h, err := pgReadSeriesHolding(tx, row, name)
+		h, err := pgReadSeriesHolding(tx, row, name, me)
 		if err != nil || h == nil {
 			// not of this scope: another scope's, looked for next
 			return false, err
 		}
 		switch {
+		case h.elsewhere != "":
+			claim, holder = k.heldElsewhere(h), h.elsewhere
+			return true, nil
 		case h.holder == me && h.receipts:
 			// a receipt this instance's memory does not hold: one whose write
 			// reported a failure although it landed
 			claim = seriesLeftOpen
 			return true, nil
 		case h.holder == me:
-			claim = seriesHeldHere
-			return true, nil
-		case h.live:
-			claim, holder = k.heldElsewhere(h), h.holder
-			return true, nil
+			// made here, or taken up: held here once every other instance
+			// named at a turn of it is settled, as a take-up settles them
+			claim, holder, err = k.settleTurns(tx, row, name, h)
+			return err == nil, err
 		case h.receipts:
 			claim = seriesLeftOpen
 			return true, nil
@@ -206,36 +232,71 @@ func (k *pgKind) claimSeries(name, scope string) (seriesClaim, string, error) {
 
 // takeUpUnheld takes up, in claimSeries' transaction tx, the series name of
 // the scope row that h read as holding no receipt and held by no live
-// instance: every write of its holder is waited for, and fails at its fence
-// from here (pgStartLeaseSettle), before the series is read again and this
-// instance recorded at its next turn, whose key a second taker meets
+// instance: every write of each instance named at a turn of it is waited
+// for, and fails at its fence from here (settleTurns), before this instance
+// is recorded at its next turn, whose key a second taker meets
 // (pgUniqueViolation, answered by the caller). It answers seriesHeldHere once
 // taken; seriesLeftOpen where the series holds a receipt by then; and, with
-// its holder, the claim of an instance that took it up meanwhile or of a
-// holder whose row is live again: never taken up from a live holder. An
-// action's admission takes a series up by it too (act_pg.go).
+// its holder, the claim of an instance that took it up meanwhile or of one
+// whose row is live again: never taken up from a live holder. An action's
+// admission takes a series up by it too (act_pg.go).
 func (k *pgKind) takeUpUnheld(tx pgTx, row, name string, h *pgSeriesHolding) (seriesClaim, string, error) {
-	if h.holder != "" {
-		if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
-			return 0, "", err
-		}
-		again, err := pgReadSeriesHolding(tx, row, name)
-		if err != nil {
-			return 0, "", err
-		}
-		if again == nil || again.receipts {
-			return seriesLeftOpen, "", nil
-		}
-		if again.turn != h.turn || again.live {
-			// taken up meanwhile, by an instance that holds it now; or its
-			// holder's row is live again (a renewal that committed between
-			// the read and the settle)
-			return k.heldElsewhere(again), again.holder, nil
-		}
+	if claim, holder, err := k.settleTurns(tx, row, name, h); err != nil || claim != seriesHeldHere {
+		return claim, holder, err
 	}
 	if _, err := tx.exec(`INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ($1, $2, $3, $4)`,
 		row, name, h.turn+1, k.fence); err != nil {
 		return 0, "", err
+	}
+	return seriesHeldHere, "", nil
+}
+
+// settleNamed holds, in tx, the row of the start lease of every instance
+// named at a turn of the series name of the scope row other than this one
+// FOR UPDATE (pgStartLeaseSettle), one after another in byte order: every
+// write of each has ended, or fails at its fence from here, and none is
+// renewed before tx ends. A take-up settles every one, not the latest
+// turn's alone: a row of the series' holders the gateway did not write may
+// name, at the latest turn, an instance that never wrote into the series,
+// and an earlier turn's instance then wrote last (#761).
+func (k *pgKind) settleNamed(tx pgTx, row, name string) error {
+	rows, err := tx.exec(pgSeriesNamed, row, name, k.fence)
+	if err != nil {
+		return err
+	}
+	for _, holder := range pgNames(rows) {
+		if _, err := tx.exec(pgStartLeaseSettle, holder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settleTurns settles, in tx, every other instance named at a turn of the
+// series name of the scope row (settleNamed), which h read as holding no
+// receipt and held by no live instance other than this one, and reads it
+// again. It answers seriesHeldHere where it still reads so, at h's turn and
+// holder; seriesLeftOpen where it holds a receipt by then; and, with its
+// holder, the claim of an instance that took it up meanwhile or of one
+// whose row is live again.
+func (k *pgKind) settleTurns(tx pgTx, row, name string, h *pgSeriesHolding) (seriesClaim, string, error) {
+	if err := k.settleNamed(tx, row, name); err != nil {
+		return 0, "", err
+	}
+	again, err := pgReadSeriesHolding(tx, row, name, k.fence)
+	switch {
+	case err != nil:
+		return 0, "", err
+	case again == nil || again.receipts:
+		return seriesLeftOpen, "", nil
+	case again.elsewhere != "":
+		// an instance that took it up meanwhile and holds it now, or a row
+		// live again: a renewal that committed between the read and the
+		// settle
+		return k.heldElsewhere(again), again.elsewhere, nil
+	case again.turn != h.turn || again.holder != h.holder:
+		// taken up meanwhile
+		return k.heldElsewhere(again), again.holder, nil
 	}
 	return seriesHeldHere, "", nil
 }
@@ -247,9 +308,9 @@ func (k *pgKind) takeUpUnheld(tx pgTx, row, name string, h *pgSeriesHolding) (se
 func (k *pgKind) takenUpBy(own *pgKind, name string) string {
 	holder := ""
 	_ = own.transact(pgReadSnapshot, func(tx pgTx) error {
-		h, err := pgReadSeriesHolding(tx, own.row, name)
-		if err == nil && h != nil && h.live && h.holder != k.fence {
-			holder = h.holder
+		h, err := pgReadSeriesHolding(tx, own.row, name, k.fence)
+		if err == nil && h != nil {
+			holder = h.elsewhere
 		}
 		return err
 	})
@@ -268,13 +329,13 @@ func (k *pgKind) seriesHolding(name string) (seriesClaim, string, error) {
 	me := k.fence
 	claim, holder := seriesNone, ""
 	err := k.ownScopeFirst(pgReadSnapshot, k.ofNoScope(), func(tx pgTx, row string) (bool, error) {
-		h, err := pgReadSeriesHolding(tx, row, name)
+		h, err := pgReadSeriesHolding(tx, row, name, me)
 		if err != nil || h == nil {
 			return false, err
 		}
 		switch {
-		case h.live && h.holder != me:
-			claim, holder = k.heldElsewhere(h), h.holder
+		case h.elsewhere != "":
+			claim, holder = k.heldElsewhere(h), h.elsewhere
 		case h.receipts:
 			claim = seriesLeftOpen
 		default:

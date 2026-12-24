@@ -344,11 +344,11 @@ func (st *pgSealOpenStore) reading(sessionID string) (sessionReading, string, er
 	err := view.transact(pgReadSnapshot, func(tx pgTx) error {
 		// who holds it, in the snapshot its receipts are read in: one a
 		// live instance holds, or took up since the listing, is not sealed
-		h, err := pgReadSeriesHolding(tx, view.row, sessionID)
+		h, err := pgReadSeriesHolding(tx, view.row, sessionID, st.kind.fence)
 		if err != nil {
 			return err
 		}
-		if h != nil && h.live && h.holder != st.kind.fence {
+		if h != nil && h.elsewhere != "" {
 			elsewhere = true
 			return nil
 		}

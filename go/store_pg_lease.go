@@ -207,16 +207,35 @@ const (
 	// and now before stopping_since plus stopping_seconds, read as at most
 	// pgStoppingSecondsCap, plus the lease's period. A mark written for a
 	// time to come counts for nothing, so no mark outlasts its bound.
+	//
+	// It also reads, of every instance named at a turn of the series -- its
+	// own holder and each later turn's -- other than the reader $3, the one
+	// at the highest turn whose row is live (NULL for none), and whether
+	// that row's mark counts, as above. The gateway writes a turn only once
+	// the instance named before it is not live, and a row that is not live
+	// is never renewed; a row of the series' holders the gateway did not
+	// write may name, at the latest turn, an instance that never claimed
+	// the series while an earlier turn's still holds it (#761).
 	pgSeriesHolder = `SELECT h.holder, h.turn,
 			EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name),
 			EXISTS (SELECT 1 FROM gateway.start_lease l WHERE l.holder = h.holder AND l.expires > pg_catalog.clock_timestamp()),
 			EXISTS (SELECT 1 FROM gateway.start_lease l, (SELECT pg_catalog.clock_timestamp() AS now) n
 				WHERE l.holder = h.holder AND l.expires > n.now AND l.stopping_since <= n.now
-				AND n.now < l.stopping_since + (LEAST(l.stopping_seconds, 1800) + 30) * interval '1 second')
+				AND n.now < l.stopping_since + (LEAST(l.stopping_seconds, 1800) + 30) * interval '1 second'),
+			o.holder, COALESCE(o.marked, false)
 		FROM gateway.series s CROSS JOIN LATERAL (
 			SELECT t.holder, t.turn FROM gateway.series_holders t WHERE t.scope = s.scope AND t.series = s.name
 			UNION ALL SELECT s.holder, 0::int8
 			ORDER BY 2 DESC LIMIT 1) h
+		LEFT JOIN LATERAL (
+			SELECT t.holder, (l.stopping_since <= n.now
+				AND n.now < l.stopping_since + (LEAST(l.stopping_seconds, 1800) + 30) * interval '1 second') AS marked
+			FROM (SELECT t.holder, t.turn FROM gateway.series_holders t WHERE t.scope = s.scope AND t.series = s.name
+				UNION ALL SELECT s.holder, 0::int8) t
+			JOIN gateway.start_lease l ON l.holder = t.holder
+			CROSS JOIN (SELECT pg_catalog.clock_timestamp() AS now) n
+			WHERE l.expires > n.now AND t.holder <> $3
+			ORDER BY t.turn DESC LIMIT 1) o ON true
 		WHERE s.scope = $1 AND s.name = $2`
 	// pgSeriesHolders lists, in a transaction of the scope $1, each series'
 	// name and whether the instance that holds it is live, as pgSeriesHolder
@@ -228,6 +247,14 @@ const (
 			UNION ALL SELECT s.holder, 0::int8
 			ORDER BY 2 DESC LIMIT 1) h
 		WHERE s.scope = $1 ORDER BY s.name`
+	// pgSeriesNamed lists, in a transaction of the series' scope ($1), the
+	// instances named at a turn of the series $2 -- its own holder and each
+	// later turn's -- other than $3, once each: those a take-up holds the
+	// rows of (settleNamed).
+	pgSeriesNamed = `SELECT DISTINCT t.holder FROM (
+			SELECT t.holder FROM gateway.series_holders t WHERE t.scope = $1 AND t.series = $2
+			UNION ALL SELECT s.holder FROM gateway.series s WHERE s.scope = $1 AND s.name = $2) t
+		WHERE t.holder IS NOT NULL AND t.holder <> $3`
 	// pgStartLeaseSettle holds the row of an instance that is not live FOR
 	// UPDATE, to the transaction's end, waiting for every write of that
 	// instance that holds it; a write of it that comes later fails at its
