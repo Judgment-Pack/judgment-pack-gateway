@@ -3313,7 +3313,9 @@ not granted is still refused `401`, and the start and `/posture` say so.
   reach, or that no source `/acquire` reads from serves, is answered `400` `no such session:
   <label>` with nothing read, the bytes of the answer for a label the namespace does not hold;
   unlike `/seal`, a session sealed in the registry is said to be so only to a caller that
-  reaches its namespace.
+  reaches its namespace. On the PostgreSQL kind, an instance that has found its database gone back
+  answers a caller that reaches the namespace `503` `instance_stopping`, as it answers `/seal`,
+  for any label and with no count: a head read from such a store is not one to act on.
 - `/verify`: served to a caller that reaches every source, and, where no source is fixed to a
   scope identifier and the store holds no session of one (no receipt holding `scope`, no seal
   of version 2 or 3), to one that reaches the sources of none; otherwise `403`, before the store is
