@@ -737,7 +737,8 @@ func TestREADMEVectorCounts(t *testing.T) {
 	for _, edit := range []struct{ what, from, to string }{
 		{"the canon count", "**`canon.json`** — 30 vectors", "**`canon.json`** — 31 vectors"},
 		{"the store count", "**`stores/*.json`** — 102 vectors", "**`stores/*.json`** — 99 vectors"},
-		{"the version 3 count", "**`v3/stores/*.json`** — 292 vectors", "**`v3/stores/*.json`** — 293 vectors"},
+		{"the version 3 count", "**`v3/stores/*.json`** — 371 vectors", "**`v3/stores/*.json`** — 372 vectors"},
+		{"the permit-line count", "**`retention-permit/*.json`** — 28 vectors", "**`retention-permit/*.json`** — 27 vectors"},
 		{"the dry-run count", "**`dry-run/*.json`** — 12 vectors", "**`dry-run/*.json`** — 11 vectors"},
 		{"the witness count", "**`witness/*.json`** — 54 vectors", "**`witness/*.json`** — 55 vectors"},
 		{"a family's row", "| `chain` | 10 |", "| `chain` | 11 |"},

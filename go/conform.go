@@ -878,7 +878,7 @@ func vectorPin(corpusDir string, vector storeVector, ed []byte, p256 *heldKey) (
 }
 
 // corpusCounts is how many vectors of each family a run read.
-type corpusCounts struct{ canon, stores, witness, recovery, retentionAck, keyHistory, dryRun int }
+type corpusCounts struct{ canon, stores, witness, recovery, retentionAck, retentionPermit, keyHistory, dryRun int }
 
 func runCorpus(corpusDir string, impl implementation) ([]string, corpusCounts, error) {
 	var failures []string
@@ -959,6 +959,17 @@ func runCorpus(corpusDir string, impl implementation) ([]string, corpusCounts, e
 	}
 	counts.retentionAck = ackCount
 	failures = append(failures, ackFailures...)
+
+	// The permit lines are read by a verifier inside a record under a
+	// removal key, which the store vectors hold; the lines alone, with the
+	// answer gateway retain gives them, are run in process whatever
+	// implementation is under test (ADR-0092 §6).
+	permitFailures, permitCount, err := runRetentionPermitVectors(corpusDir)
+	if err != nil {
+		return nil, counts, err
+	}
+	counts.retentionPermit = permitCount
+	failures = append(failures, permitFailures...)
 
 	// The key histories are read by a consumer of /publickey/history, never
 	// by a verifier of the process contract, so they too are run in process
@@ -1146,6 +1157,7 @@ func cmdConform(args []string) int {
 		fmt.Printf("%d witness recovery vectors read and not run: they hold this reference witness's own storage, outside the process contract\n", counts.recovery)
 	}
 	fmt.Printf("this implementation's retain vs corpus: %d acknowledgment-line vectors, run in process\n", counts.retentionAck)
+	fmt.Printf("this implementation's reader and retain vs corpus: %d permit-line vectors, run in process\n", counts.retentionPermit)
 	fmt.Printf("this implementation's key-history check vs corpus: %d key-history vectors, run in process\n", counts.keyHistory)
 	fmt.Printf("this implementation's verify-dry-run vs corpus: %d dry-run vectors, run in process\n", counts.dryRun)
 	for _, failure := range failures {

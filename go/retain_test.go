@@ -332,3 +332,16 @@ func retainUnlockedLine() string {
 	}
 	return "retain: this platform locks no registry, so a gateway still running was not looked for; the gateway was to be stopped\n"
 }
+
+// TestRetentionPermitVectorsInProcess holds a reader's and retain's reading
+// of the permit and acknowledgment lines to every vector of
+// corpus/retention-permit (ADR-0092 §6).
+func TestRetentionPermitVectorsInProcess(t *testing.T) {
+	failures, n, err := runRetentionPermitVectors(corpusPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 28 || len(failures) != 0 {
+		t.Fatalf("%d vectors, failures: %v", n, failures)
+	}
+}

@@ -129,7 +129,7 @@ func beginPgOperatorJournalFrom(data []byte, version string, key *signingKey, ke
 	if len(lines) > 0 {
 		j.previous = journalDigest(lines[len(lines)-1])
 	}
-	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true).unnamed
+	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true, nil).unnamed
 	return j
 }
 

@@ -2440,6 +2440,54 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 	}
 	retentionStating = append(retentionStating, journal...)
 	retentionObserving = append(retentionObserving, journal...)
+	// The removal-key vectors (ADR-0092 §6): each states its observations,
+	// and each observes the statements that load, beside journal-from or
+	// session-retained; the two of a verdict by scope are read below.
+	removalKey := []string{
+		"v3-removal-key-admission-of-a-stated-key", "v3-removal-key-entry-names-another-line",
+		"v3-removal-key-lists-an-admitted-key", "v3-removal-key-names-an-acknowledging-key",
+		"v3-removal-key-names-an-admitted-key", "v3-removal-key-names-an-earlier-signing-key",
+		"v3-removal-key-names-the-signing-key", "v3-removal-key-replaced",
+		"v3-removal-key-restated-after-a-rotation", "v3-removal-key-rotation-to-a-stated-key",
+		"v3-removal-key-rotation-to-an-acknowledging-key", "v3-removal-key-run-time-line-stops-retention",
+		"v3-removal-key-signs-a-platform-reread-entry", "v3-removal-key-signs-a-receipt",
+		"v3-removal-key-signs-a-remove-scope-entry", "v3-removal-key-signs-a-rotation",
+		"v3-removal-key-signs-a-scope-removal", "v3-removal-key-signs-a-seal", "v3-removal-key-signs-a-statement",
+		"v3-removal-key-signs-a-takeup-line", "v3-removal-key-signs-an-artifact-removal",
+		"v3-removal-key-signs-records-in-a-remove-scope-range", "v3-removal-key-stated",
+		"v3-removal-key-statement-changed-after-signing", "v3-removal-key-statement-extra-member",
+		"v3-removal-key-statement-forged", "v3-removal-key-statement-named-by-no-entry",
+		"v3-removal-key-statement-out-of-order", "v3-removal-key-statement-replayed",
+		"v3-removal-key-statement-window-zero", "v3-removal-key-statement-without-a-journal",
+		"v3-removal-key-statement-without-a-window", "v3-removal-key-window-changed", "v3-removal-key-withdrawn",
+		"v3-session-removed-record-with-a-permit", "v3-session-removed-record-with-an-acknowledgment",
+		"v3-session-retained-acknowledgment-as-permit", "v3-session-retained-acknowledgment-before-the-seal",
+		"v3-session-retained-acknowledgment-changed-after-signing",
+		"v3-session-retained-acknowledgment-of-another-seal",
+		"v3-session-retained-acknowledgment-under-an-unlisted-key",
+		"v3-session-retained-beside-a-signing-key-record", "v3-session-retained-entry-counts-a-finished-session",
+		"v3-session-retained-entry-counts-fewer-sessions",
+		"v3-session-retained-entry-names-other-acknowledging-keys",
+		"v3-session-retained-entry-range-holds-a-signing-key-record", "v3-session-retained-permit-at-the-window",
+		"v3-session-retained-permit-changed-after-signing", "v3-session-retained-permit-early",
+		"v3-session-retained-permit-future-dated", "v3-session-retained-permit-missing",
+		"v3-session-retained-permit-of-another-seal", "v3-session-retained-permit-p256",
+		"v3-session-retained-permit-time-with-offset", "v3-session-retained-permit-under-an-unlisted-key",
+		"v3-session-retained-permit-under-another-listed-key",
+		"v3-session-retained-permit-under-the-acknowledgment-prefix",
+		"v3-session-retained-record-changed-after-signing", "v3-session-retained-record-in-no-retain-range",
+		"v3-session-retained-record-of-another-scope", "v3-session-retained-record-under-an-unstated-key",
+		"v3-session-retained-record-under-another-prefix", "v3-session-retained-record-without-an-acknowledgment",
+		"v3-session-retained-run-after-the-withdrawal", "v3-session-retained-run-before-the-statement",
+		"v3-session-retained-run-under-a-replaced-key", "v3-session-retained-run-written-in-before-the-withdrawal",
+		"v3-session-retained-seal-after-the-run", "v3-session-retained-seal-names-no-scope",
+		"v3-session-retained-seal-of-section-3-form", "v3-session-retained-seal-time-leap-second",
+		"v3-session-retained-seal-time-not-a-date", "v3-session-retained-seal-time-with-offset",
+		"v3-session-retained-seal-under-a-later-signing-key", "v3-session-retained-two-records-both-holding",
+		"v3-session-retained-two-records-one-early", "v3-session-retained-window-of-an-earlier-statement",
+	}
+	retentionStating = append(retentionStating, removalKey...)
+	retentionObserving = append(retentionObserving, removalKey...)
 	supplying := []string{
 		"v3-artifact-missing-no-record", "v3-artifact-not-retained-supplied-elsewhere",
 		"v3-artifact-not-retained-supplied-mismatch", "v3-artifact-not-retained-supplied",
@@ -2523,8 +2571,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 414 {
-				t.Fatalf("%d store vectors read, want 414", count)
+			if count != 493 {
+				t.Fatalf("%d store vectors read, want 493", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2707,7 +2755,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{414, 117, 411, 3, 33, 104, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{493, 131, 476, 3, 36, 183, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

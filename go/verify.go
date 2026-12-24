@@ -81,6 +81,10 @@ type report struct {
 	// what --require-journal reads (ADR-0056 §6).
 	journals        map[string]bool
 	journalEvidence bool
+	// operator is step 9's judgment of the operator journal, nil where the
+	// store holds none: what a record under a removal key's run is read
+	// from (SPEC.md §3i)
+	operator *journalJudgment
 }
 
 // rotationsFollowed is a report's rotations: how many the walk followed, and
@@ -816,13 +820,27 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		walk = walkRegistryFrom(registryData, pin)
 	}
 	seals, sealOrder := walk.seals, walk.order
+	// SPEC.md §3i: no statement of a removal key names a key an admission
+	// that loads under the walk's keys admits, and no admission of a key a
+	// line of kind removal-key names under a reached key admits anything.
+	walk.refuseAdmitted(fsAdmissions(storeRoot)(walk.keys).admits)
 	// The removal records load under the keys the walk reached (SPEC.md
 	// §1.3a): a file that cannot be read is no verdict.
 	records, err := loadRecords(storeRoot, walk.keys)
 	if err != nil {
 		return nil, err
 	}
-	ret := &retention{removals: records.artifacts, supplied: supplied, sessions: records.sessions}
+	ret := &retention{removals: records.artifacts, supplied: supplied, sessions: records.sessions, stated: walk.keysStatedBySigned()}
+	// SPEC.md §3i: the records under a removal key, read before a verdict
+	// by scope attributes an absent session by them; step 4 holds them to
+	// the operator journal once step 9 has judged it.
+	if len(walk.statements()) > 0 {
+		removalBytes, err := readRemovalBytes(storeRoot)
+		if err != nil {
+			return nil, err
+		}
+		ret.keyed = newKeyedReading(walk, registryData, removalBytes, nil)
+	}
 	if walk.followed() > 0 {
 		rep.Rotations = &rotationsFollowed{Count: walk.followed(), KeyID: walk.current().keyID}
 	}
@@ -890,6 +908,13 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 	if walk.finding != nil {
 		rep.Findings = append(rep.Findings, walk.finding)
 	}
+	// SPEC.md §3i: a line of kind removal-key that does not load, at most
+	// one, names the statement it would be and no session; each that loads
+	// is observed.
+	if f := walk.statementFinding(); f != nil {
+		rep.Findings = append(rep.Findings, f)
+	}
+	rep.Observations = append(rep.Observations, walk.removalKeyObservations()...)
 	// SPEC.md §3d: a store continuation that does not load where it stands
 	// is the registry's finding; one that loads is observed, and is none.
 	if walk.continuationFinding != nil {
@@ -911,6 +936,11 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 	}
 	if err := rep.judgeJournals(storeRoot, registryData, walk, only); err != nil {
 		return nil, err
+	}
+	// SPEC.md §3i: the records under a removal key are read against the
+	// journal just judged (step 4 reads them).
+	if ret.keyed != nil {
+		ret.keyed.journal = rep.operator
 	}
 
 	// SPEC.md §4 step 3: every session in the store must be anchored.
@@ -984,15 +1014,15 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		if inStore[sessionID] {
 			continue
 		}
-		if ret.sessionRemoved(sessionID, seals[sessionID]) {
+		if observation, status := ret.absentSession(sessionID, seals[sessionID]); status == "" {
 			rep.Observations = append(rep.Observations, finding{
-				"sessionId": sessionID, "observation": observationSessionRemoved,
+				"sessionId": sessionID, "observation": observation,
 			})
-			continue
+		} else {
+			rep.Findings = append(rep.Findings, finding{
+				"sessionId": sessionID, "status": status,
+			})
 		}
-		rep.Findings = append(rep.Findings, finding{
-			"sessionId": sessionID, "status": "sealed-session-missing",
-		})
 	}
 	// SPEC.md §3c: a session for which more than one seal loads, one of
 	// them at least a seal made after an interruption, has two answers to
@@ -1013,7 +1043,8 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		held: inStore, counts: counts, signatures: signatures, results: results,
 		removed: func(sessionID string) bool {
 			s, sealed := seals[sessionID]
-			return sealed && ret.sessionRemoved(sessionID, s)
+			_, status := ret.absentSession(sessionID, s)
+			return sealed && status == ""
 		},
 	}, ordinarySealsOnly)
 	rep.Findings = append(rep.Findings, handoverFindings...)
@@ -1601,7 +1632,7 @@ func checkReceiptProbed(data []byte, probe storeProbe, sessionID, fileName, auth
 	} else if probe.admissions != nil {
 		// A key an admission that loads admits at the receipt's servedAt
 		// (SPEC.md §3g), standing at the place of the key that admitted it.
-		if a, ok := probe.admissions(keys).covering(r.keyID, r.servedAt); ok {
+		if a, ok := probe.admissions(keys).covering(r.keyID, r.servedAt); ok && !ret.statedKey(a.admittedKeyID) {
 			r.keyPos, under = a.admittingPos, a.admitted
 		}
 	}

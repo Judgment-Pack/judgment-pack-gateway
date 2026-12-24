@@ -142,6 +142,82 @@ type retention struct {
 	supplied string
 	// sessions are the session-removal records that loaded (§4 step 4).
 	sessions map[string][]sessionRemoval
+	// keyed are the records under a removal key and what they are read
+	// against (SPEC.md §3i), nil where no statement loaded; stated the key
+	// ids a line of kind removal-key names under a reached key's signature,
+	// whose admission admits nothing (§3g)
+	keyed  *keyedReading
+	stated map[string]bool
+}
+
+// keyedScopeOf is the scope identifier a record under a removal key names
+// the sealed session of, where its scope digests to the seal's.
+func (ret *retention) keyedScopeOf(sessionID string, s seal) (string, bool) {
+	if ret == nil {
+		return "", false
+	}
+	return ret.keyed.scopeOf(sessionID, s)
+}
+
+// keyedReadingOf reads the records under a removal key of removal against
+// the walk of registry and the operator journal's bytes, judged as step 9
+// judges them (nil where it holds no entry, as in an export by scope); nil
+// where no statement loaded.
+func keyedReadingOf(walk *registryWalk, registry, removal, journal []byte, continued bool) *keyedReading {
+	if len(walk.statements()) == 0 {
+		return nil
+	}
+	var j *journalJudgment
+	if lines, _ := journalLines(journal); len(lines) > 0 {
+		j = judgeOperatorJournal(journal, false, walk.keys, registry, removal, continued, walk)
+	}
+	return newKeyedReading(walk, registry, removal, j)
+}
+
+// storeKeyedReading is keyedReadingOf on a store directory: its removal file
+// and its operator journal, read as a verifier reads them.
+func storeKeyedReading(storeRoot string, registry []byte, walk *registryWalk) (*keyedReading, error) {
+	if len(walk.statements()) == 0 {
+		return nil, nil
+	}
+	removal, err := readRemovalBytes(storeRoot)
+	if err != nil {
+		return nil, err
+	}
+	journal, _, err := readJournalPath(storeRoot, operatorJournal+".jsonl")
+	if errors.Is(err, errJournalNotRegular) {
+		journal, err = nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return keyedReadingOf(walk, registry, removal, journal, walk.continuation != nil), nil
+}
+
+// statedKey is whether a line of kind removal-key names keyID under a
+// reached key's signature, so that no admission of it admits anything
+// (SPEC.md §3g, §3i).
+func (ret *retention) statedKey(keyID string) bool {
+	return ret != nil && ret.stated[keyID]
+}
+
+// absentSession is step 4 for a sealed session absent from the store
+// (SPEC.md §1.3a, §3i): the observation where it is excused, or its
+// finding. Where a record under a removal key names it, every such record
+// is held, and the first that fails names the finding, though another
+// record holds; otherwise a session-removal record under the signing key
+// excuses it, as before.
+func (ret *retention) absentSession(sessionID string, s seal) (observation, status string) {
+	if ret != nil && ret.keyed.names(sessionID) {
+		if status := ret.keyed.judgeSession(sessionID, s); status != "" {
+			return "", status
+		}
+		return observationSessionRetained, ""
+	}
+	if ret.sessionRemoved(sessionID, s) {
+		return observationSessionRemoved, ""
+	}
+	return "", statusSealedMissing
 }
 
 // removalSigningInput is what a record's signature covers: the prefix, then

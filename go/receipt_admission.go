@@ -306,3 +306,10 @@ func fsAdmissions(storeRoot string) admissionLoader {
 		return set
 	}
 }
+
+// admits is whether an admission that loaded names keyID as its admitted
+// key's id: one that holds §3g's conditions, whether or not a conflict
+// leaves it admitting nothing (SPEC.md §3i, "No admitted key").
+func (s *admissionSet) admits(keyID string) bool {
+	return s != nil && len(s.byKey[keyID]) > 0
+}

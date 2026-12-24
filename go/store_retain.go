@@ -539,7 +539,8 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// with the records (ADR-0056 §5)
 	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk.keys, data, file, stamp)
 	loaded, _, _ := scanRecords(bytes.NewReader(file), walk.keys)
-	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions}
+	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions,
+		keyed: keyedReadingOf(walk, data, file, journalRows, true)}
 
 	// Every row scope there is -- no scope, and each identifier recorded --
 	// and the sessions of each, read under its row security. The receipts
