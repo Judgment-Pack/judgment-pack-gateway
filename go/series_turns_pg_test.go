@@ -132,8 +132,11 @@ func TestAPostgresTurnsTheGatewayDidNotWriteOnlyRefuseAClaim(t *testing.T) {
 		t.Fatalf("the holding of t-none: %v %q %v", got, by, err)
 	}
 	for _, k := range []*pgKind{b, c} {
-		if found, claim, by, err := k.actionSeries("t-live", "", false, true); err != nil || found != actionSeriesHeld || claim != seriesHeldElsewhere || by == "" || by == k.fence {
-			t.Fatalf("an action's series t-live: %v %v %q %v", found, claim, by, err)
+		// the look before an action's admission, and the admission
+		for _, making := range []bool{false, true} {
+			if found, claim, by, err := k.actionSeries("t-live", "", false, making); err != nil || found != actionSeriesHeld || claim != seriesHeldElsewhere || by == "" || by == k.fence {
+				t.Fatalf("an action's series t-live, making %v: %v %v %q %v", making, found, claim, by, err)
+			}
 		}
 	}
 	if held, err := b.sealerTurn(pgNoScope, "t-none", true); err != nil || held {
