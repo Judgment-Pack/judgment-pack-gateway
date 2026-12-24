@@ -434,7 +434,7 @@ func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 		}
 	}
 	other := hex.EncodeToString(statementKey().sk.public)
-	pinned := strings.Replace(raw, `"window":30`, `"removalKey":{"seed":"`+removalSeed+`","signingPublicKey":"`+other+`"},"window":30`, 1)
+	pinned := strings.Replace(raw, `"window":30`, `"removalKey":{"seed":`+string(seedJSON)+`,"signingPublicKey":"`+other+`"},"window":30`, 1)
 	pinned = strings.Replace(pinned, `"platforms":{}`, `"signingKeyVersion":"`+ksVersion1+`","signingPublicKey":"`+signing+`","platforms":{}`, 1)
 	if _, err := parseEngineConfig([]byte(pinned)); err == nil || !strings.Contains(err.Error(), "is the top-level signingPublicKey") {
 		t.Fatalf("a pin other than signingPublicKey: %v", err)
