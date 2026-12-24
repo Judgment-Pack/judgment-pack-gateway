@@ -111,8 +111,17 @@ func leftOpenRefusalKey(sessionID, scope string) takeupRefusalKey {
 // takeUpLeftOpen is steps 4 to 7 of a take-up of a session no loadable line
 // names (above), once steps 1 to 3 held: h is step 1's settled holding and
 // at what steps 2 and 3 read. It answers the session held in memory, at the
-// chain's count and head, or the refusal, with nothing held. refuse,
-// unread and elsewhere are takeUp's answers.
+// chain's count and head, or the refusal, with nothing held; or, under the
+// gateway's lock, the takeupPending of step 5's read and verification of the
+// chain, which are made with the lock let go, steps 6 and 7 following under
+// it again (takingUp, #792). refuse, unread and elsewhere are takeUp's
+// answers.
+//
+// The read and the verification end within storage.operationSeconds of the
+// read's start (ADR-0088 §6): each transaction of the read ends there at the
+// latest, and the bound is checked before each statement and each receipt's
+// check (takeupWithin), so a chain whose read or verification passes it
+// ends near it, refused as one that ended past it is.
 func (g *gatewayService) takeUpLeftOpen(sessionID, scope string, h *takeUpHolding, at takeupReading, refuse func(int, string) error, unread func(int, error) error, elsewhere func(int, seriesClaim, string, string) error) (*sessionState, error) {
 	t := g.taker
 	me := g.claimer.instanceName()
@@ -127,78 +136,102 @@ func (g *gatewayService) takeUpLeftOpen(sessionID, scope string, h *takeUpHoldin
 		return nil, refuse(5, "no source in force serves the session's scope")
 	}
 	remembered := leftOpenRefusalKey(sessionID, scope)
-	if why := g.takeupRefused.refused(remembered, time.Now()); why != "" {
+	if why := g.takeupRefused.refused(remembered, takeupClock()); why != "" {
 		return nil, refuse(5, "remembered for this session, the rows not read again: "+why)
 	}
-	started := time.Now()
-	reading, ret, refusal, err := t.readTakeUp(sessionID, scope, at.keys)
-	switch {
-	case err != nil:
-		return nil, unread(5, err)
-	case refusal != "":
-		return nil, refuse(5, refusal)
-	}
-	result, err := verifySessionRead(sessionID, g.authority, at.keys, ret, reading)
-	if err != nil {
-		return nil, unread(5, err)
-	}
-	count, head, scopeDigest, salt, why := leftOpenChain(sessionID, scope, result)
-	if why != "" {
-		until := time.Time{}
-		if !result.whole {
-			until = time.Now().Add(takeupNotWholeFor)
+	// read and verified with the gateway's lock let go: what read uses is
+	// its own, fixed here
+	authority := g.authority
+	bound := t.operationBound()
+	read := func() (*takeupChain, error) {
+		started := takeupClock()
+		by := time.Time{}
+		if bound > 0 {
+			by = started.Add(bound)
 		}
-		g.takeupRefused.remember(remembered, why, until)
-		return nil, refuse(5, why)
-	}
-	if bound := t.operationBound(); bound > 0 && time.Since(started) > bound {
 		// a chain whose read and verification do not end within the
 		// operation's bound is not taken up; the refusal is remembered as
 		// one of rows not whole is, and nothing is written
-		why := fmt.Sprintf("the chain of %d receipts was not read and verified within storage.operationSeconds", count)
-		g.takeupRefused.remember(remembered, why, time.Now().Add(takeupNotWholeFor))
-		return nil, refuse(5, why)
-	}
-	// 6. the take-up line, before anything else is written: the append
-	// holds steps 2 and 3 again, so no line names the session still
-	if takeupBeforeAppend != nil {
-		takeupBeforeAppend()
-	}
-	if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
-		return takeupLeftOpenLine(key, sessionID, count, head, scopeDigest, me, takeupStamp())
-	}); err != nil {
+		late := func(why string) error {
+			g.takeupRefused.remember(remembered, why, takeupClock().Add(takeupNotWholeFor))
+			return refuse(5, why)
+		}
+		cut := func(err error) bool { return errors.Is(err, errTakeupBound) || takeupPassed(by) }
+		reading, ret, refusal, err := t.readTakeUp(sessionID, scope, at.keys, by)
 		switch {
-		case errors.Is(err, errTakeupStopped):
-			return nil, refuse(6, takeupWalkLost)
-		case errors.Is(err, errTakeupSealed):
-			return nil, badRequest{errors.New("session is sealed in the registry: " + sessionID)}
-		case errors.Is(err, errTakeupTakenUp):
-			if g.reports != nil {
-				g.reports.trafficf("serve: session %s is not taken up: step 6 found another instance's take-up line", sessionID)
+		case err != nil && cut(err):
+			return nil, late("the chain was not read and verified within storage.operationSeconds")
+		case err != nil:
+			return nil, unread(5, err)
+		case refusal != "":
+			return nil, refuse(5, refusal)
+		}
+		result, err := verifySessionRead(sessionID, authority, at.keys, ret, takeupReadingBy(reading, by))
+		switch {
+		case err != nil && cut(err):
+			return nil, late("the chain was not read and verified within storage.operationSeconds")
+		case err != nil:
+			return nil, unread(5, err)
+		}
+		count, head, scopeDigest, salt, why := leftOpenChain(sessionID, scope, result)
+		if why != "" {
+			until := time.Time{}
+			if !result.whole {
+				until = takeupClock().Add(takeupNotWholeFor)
 			}
-			return nil, sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), ""}
-		case errors.Is(err, errTakeupChanged):
-			return nil, refuse(6, err.Error())
+			g.takeupRefused.remember(remembered, why, until)
+			return nil, refuse(5, why)
 		}
+		if bound > 0 && takeupClock().Sub(started) > bound {
+			return nil, late(fmt.Sprintf("the chain of %d receipts was not read and verified within storage.operationSeconds", count))
+		}
+		return &takeupChain{count: count, head: head, scopeDigest: scopeDigest, salt: salt}, nil
+	}
+	// steps 6 and 7, under the gateway's lock again, from the chain as read
+	finish := func(chain *takeupChain) (*sessionState, error) {
+		count, head := chain.count, chain.head
+		// 6. the take-up line, before anything else is written: the append
+		// holds steps 2 and 3 again, so no line names the session still
+		if takeupBeforeAppend != nil {
+			takeupBeforeAppend()
+		}
+		if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
+			return takeupLeftOpenLine(key, sessionID, count, head, chain.scopeDigest, me, takeupStamp())
+		}); err != nil {
+			switch {
+			case errors.Is(err, errTakeupStopped):
+				return nil, refuse(6, takeupWalkLost)
+			case errors.Is(err, errTakeupSealed):
+				return nil, badRequest{errors.New("session is sealed in the registry: " + sessionID)}
+			case errors.Is(err, errTakeupTakenUp):
+				if g.reports != nil {
+					g.reports.trafficf("serve: session %s is not taken up: step 6 found another instance's take-up line", sessionID)
+				}
+				return nil, sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), ""}
+			case errors.Is(err, errTakeupChanged):
+				return nil, refuse(6, err.Error())
+			}
+			if g.reports != nil {
+				g.reports.trafficf("serve: session %s is not taken up: its take-up line's append failed, or its outcome is not known: %v", sessionID, err)
+			}
+			return nil, storeUnavailable{fmt.Errorf(refusalLeftOpenTakeupUnknown, sessionID)}
+		}
+		// 7. the turn: the count and head read again, unchanged
+		claim, holder, err := t.claimTakeUp(sessionID, scope, h, count, head)
+		switch {
+		case err != nil:
+			return nil, unread(7, err)
+		case claim == seriesLeftOpen:
+			return nil, refuse(7, "the series' holding, count or head changed since step 5")
+		case claim != seriesHeldHere:
+			return nil, elsewhere(7, claim, holder, "the series' next turn was not taken")
+		}
+		state := &sessionState{scope: scope, index: count, prev: head, scopeSalt: chain.salt, opened: time.Now()}
+		g.sessions[sessionID] = state
 		if g.reports != nil {
-			g.reports.trafficf("serve: session %s is not taken up: its take-up line's append failed, or its outcome is not known: %v", sessionID, err)
+			g.reports.trafficf("serve: session %s, left open by an ended instance, taken up from its verified chain at count %d", sessionID, count)
 		}
-		return nil, storeUnavailable{fmt.Errorf(refusalLeftOpenTakeupUnknown, sessionID)}
+		return state, nil
 	}
-	// 7. the turn: the count and head read again, unchanged
-	claim, holder, err := t.claimTakeUp(sessionID, scope, h, count, head)
-	switch {
-	case err != nil:
-		return nil, unread(7, err)
-	case claim == seriesLeftOpen:
-		return nil, refuse(7, "the series' holding, count or head changed since step 5")
-	case claim != seriesHeldHere:
-		return nil, elsewhere(7, claim, holder, "the series' next turn was not taken")
-	}
-	state := &sessionState{scope: scope, index: count, prev: head, scopeSalt: salt, opened: time.Now()}
-	g.sessions[sessionID] = state
-	if g.reports != nil {
-		g.reports.trafficf("serve: session %s, left open by an ended instance, taken up from its verified chain at count %d", sessionID, count)
-	}
-	return state, nil
+	return nil, g.readChainFor(sessionID, scope, read, finish)
 }

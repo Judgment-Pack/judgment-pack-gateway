@@ -86,7 +86,7 @@ func (f *fakeTaker) settleTakeUp(string, string) (*takeUpHolding, seriesClaim, s
 	return &h, seriesLeftOpen, "", nil
 }
 
-func (f *fakeTaker) readTakeUp(name, _ string, _ []reachedKey) (sessionReading, *retention, string, error) {
+func (f *fakeTaker) readTakeUp(name, _ string, _ []reachedKey, _ time.Time) (sessionReading, *retention, string, error) {
 	f.steps = append(f.steps, "read")
 	if f.during != nil {
 		f.during()
@@ -102,6 +102,17 @@ func (f *fakeTaker) claimTakeUp(string, string, *takeUpHolding, int64, string) (
 		return seriesHeldElsewhere, "", nil
 	}
 	return seriesHeldHere, "", nil
+}
+
+// takingUpIn is leftInStore as an admission or a seal reaches it: its part
+// under the gateway's lock, and a take-up's read and verification of the
+// session's chain with the lock let go (takingUp, #792).
+func takingUpIn(g *gatewayService, sessionID, scope string, acquiring bool) error {
+	return g.takingUp(func() error {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.leftInStore(sessionID, scope, acquiring)
+	})
 }
 
 // takerOver is instance holder's service over the registry log, holding
@@ -154,7 +165,7 @@ func TestATakeUpAppendsItsLineBeforeItsTurnAndHoldsTheRecordsCountAndHead(t *tes
 	fx := newTakeupFixture(t)
 	log := &memJudgedLog{data: []byte(fx.record + "\n")}
 	g, f := takerOver(t, fx, log, "B", "A")
-	if err := g.leftInStore("s1", "", true); err != nil {
+	if err := takingUpIn(g, "s1", "", true); err != nil {
 		t.Fatalf("the take-up: %v (steps %v)", err, f.steps)
 	}
 	if !slices.Equal(f.steps, []string{"settle", "read", "turn"}) {
@@ -174,7 +185,7 @@ func TestATakeUpAppendsItsLineBeforeItsTurnAndHoldsTheRecordsCountAndHead(t *tes
 
 	// a second instance, after the take-up: nothing appended, nothing held
 	c, cf := takerOver(t, fx, log, "C", "A")
-	err := c.leftInStore("s1", "", true)
+	err := takingUpIn(c, "s1", "", true)
 	var refused badRequest
 	if !errors.As(err, &refused) || !leftOpen(err.Error()) || c.sessions["s1"] != nil || slices.Contains(cf.steps, "turn") || string(log.bytes()) != want {
 		t.Fatalf("a second take-up: %v, steps %v", err, cf.steps)
@@ -194,11 +205,11 @@ func TestOfTwoInstancesTakingUpOneRecordExactlyOneLineIsWritten(t *testing.T) {
 	c, cf := takerOver(t, fx, log, "C", "A")
 	// C runs its whole take-up after B's step 3 and before B's step 6
 	bf.during = func() {
-		if err := c.leftInStore("s1", "", true); err != nil {
+		if err := takingUpIn(c, "s1", "", true); err != nil {
 			t.Errorf("the first take-up: %v", err)
 		}
 	}
-	err := b.leftInStore("s1", "", true)
+	err := takingUpIn(b, "s1", "", true)
 	var held sessionHeldElsewhere
 	if !errors.As(err, &held) {
 		t.Fatalf("the second take-up is answered %v, not 409", err)
@@ -288,7 +299,7 @@ func TestATakeUpRefusesBeforeItWritesWhereAStepDoesNotHold(t *testing.T) {
 				}
 				t.Cleanup(func() { os.Remove(second) })
 			}
-			err := g.leftInStore("s1", "", true)
+			err := takingUpIn(g, "s1", "", true)
 			var got string
 			var bad badRequest
 			var held sessionHeldElsewhere
@@ -320,7 +331,7 @@ func TestATakeUpRefusesBeforeItWritesWhereAStepDoesNotHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	sealed := log.bytes()
-	if err := g.leftInStore("s1", "", true); err == nil || !strings.Contains(err.Error(), "session is sealed in the registry: s1") ||
+	if err := takingUpIn(g, "s1", "", true); err == nil || !strings.Contains(err.Error(), "session is sealed in the registry: s1") ||
 		g.sessions["s1"] != nil || slices.Contains(f.steps, "turn") || !bytes.Equal(log.bytes(), sealed) {
 		t.Fatalf("a sealed session: %v, steps %v", err, f.steps)
 	}
@@ -337,7 +348,7 @@ func TestARegistryNotTheOneWalkedStopsEveryTakeUpAfterIt(t *testing.T) {
 	var said []string
 	cf.guard.sayTo(func(why string) { said = append(said, why) })
 	// C walks the registry: B took the record up
-	if err := c.leftInStore("s1", "", true); err == nil || !leftOpen(err.Error()) {
+	if err := takingUpIn(c, "s1", "", true); err == nil || !leftOpen(err.Error()) {
 		t.Fatalf("a record taken up: %v", err)
 	}
 	// the database is restored to before B's take-up line
@@ -346,7 +357,7 @@ func TestARegistryNotTheOneWalkedStopsEveryTakeUpAfterIt(t *testing.T) {
 	log.mu.Unlock()
 	for range 2 {
 		cf.steps = nil
-		if err := c.leftInStore("s1", "", true); err == nil || !leftOpen(err.Error()) || c.sessions["s1"] != nil || slices.Contains(cf.steps, "turn") {
+		if err := takingUpIn(c, "s1", "", true); err == nil || !leftOpen(err.Error()) || c.sessions["s1"] != nil || slices.Contains(cf.steps, "turn") {
 			t.Fatalf("a take-up over a registry restored: %v, steps %v", err, cf.steps)
 		}
 	}
@@ -389,7 +400,7 @@ func TestASessionTakenUpIsHandedOverAndTakenUpAgain(t *testing.T) {
 	fx := newTakeupFixture(t)
 	log := &memJudgedLog{data: []byte(fx.record + "\n")}
 	b, _ := takerOver(t, fx, log, "B", "A")
-	if err := b.leftInStore("s1", "", true); err != nil {
+	if err := takingUpIn(b, "s1", "", true); err != nil {
 		t.Fatal(err)
 	}
 	// A, slow, holding s1 from before its record, hands nothing over
@@ -405,7 +416,7 @@ func TestASessionTakenUpIsHandedOverAndTakenUpAgain(t *testing.T) {
 		t.Fatalf("B hands its taken-up session over: %q", said.String())
 	}
 	d, df := takerOver(t, fx, log, "D", "B")
-	if err := d.leftInStore("s1", "", true); err != nil {
+	if err := takingUpIn(d, "s1", "", true); err != nil {
 		t.Fatalf("the second take-up: %v (steps %v)", err, df.steps)
 	}
 	walk, err := engineWalk(log.bytes(), newSigningKey(newSeedSigner(corpusSeed(t))).held())
@@ -540,7 +551,7 @@ func takenUpNot(t *testing.T, g *gatewayService, f *fakeTaker, log *memJudgedLog
 	t.Helper()
 	before := string(log.bytes())
 	turns := f.count("turn")
-	err := g.leftInStore("s1", "", true)
+	err := takingUpIn(g, "s1", "", true)
 	var bad badRequest
 	if line := queuedLines(g); !errors.As(err, &bad) || !leftOpen(err.Error()) || !strings.Contains(line, said) {
 		t.Fatalf("answered %v, said %q, not %q", err, line, said)
@@ -585,7 +596,7 @@ func TestARefusalOfTheRowsIsRememberedForItsRecordAndANewRecordIsReadAgain(t *te
 		t.Fatalf("B hands the session over at 2: %q", said.String())
 	}
 	cf.holding = &takeUpHolding{holder: handoverHolders["B"], turn: 1}
-	if err := c.leftInStore("s1", "", true); err != nil {
+	if err := takingUpIn(c, "s1", "", true); err != nil {
 		t.Fatalf("the new record: %v (steps %v, said %q)", err, cf.steps, queuedLines(c))
 	}
 	if state := c.sessions["s1"]; cf.count("read") != 2 || cf.count("turn") != 1 || state == nil || state.index != 2 || state.prev != sig1 {
@@ -630,7 +641,7 @@ func TestARefusalOfRowsNotWholeIsRememberedForABoundedTime(t *testing.T) {
 	if held != 1 {
 		t.Fatalf("%d refusals held", held)
 	}
-	if err := c.leftInStore("s1", "", true); err != nil || c.sessions["s1"] == nil || cf.count("read") != 2 {
+	if err := takingUpIn(c, "s1", "", true); err != nil || c.sessions["s1"] == nil || cf.count("read") != 2 {
 		t.Fatalf("once the bound passed: %v, steps %v", err, cf.steps)
 	}
 }

@@ -373,6 +373,8 @@ this order. A step that fails refuses the take-up with nothing written.
    receipts' salt, and is present exactly when the session has a scope. The call's scope is the
    series' scope (as now, `seriesOfOtherScope`). The whole read is made before step 6. The claim's
    transaction (step 7) reads the count and the head again and goes on only if both are unchanged.
+   The read and its verification are made with the gateway's lock let go, and one take-up at a
+   time reads a session; steps 1 to 4, 6 and 7 are made under the lock (#792, ADR-0088 §6).
 6. **The take-up line, before anything else is written.** The instance appends its take-up line in
    one append transaction under the registry's lock, fenced on its own row. In that transaction it
    reads what was appended since step 2 and holds step 3 again. A take-up line, a seal or a record

@@ -519,6 +519,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	service.admissionTimings = opts.admissionTimings
 	service.answerCodes = opts.answerCodes
 	service.ready = opts.ready
+	service.headRead = opts.headRead
 	service.scopeAnswers = opts.scopeAnswers
 	service.sealGrace = time.Duration(opts.removedScopeSealGrace) * time.Second
 	service.frontReach = opts.frontReach
@@ -1309,6 +1310,9 @@ type serveOptions struct {
 	// ready is whether GET /ready is served (drainVersion, ADR-0084); false
 	// from flags
 	ready bool
+	// headRead is whether POST /head is served (headReadVersion,
+	// ADR-0090); false from flags
+	headRead bool
 	// answerCodes is whether a refusal answer that carries no code gains
 	// its code of the closed table (refusalLogVersion, ADR-0074 §7);
 	// false from flags
