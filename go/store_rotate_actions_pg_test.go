@@ -1,10 +1,11 @@
 package main
 
 // What gateway store rotate carries of the action journal on the PostgreSQL
-// kind (store_rotate_actions_pg.go; ADR-0086, decision 8): every take, and
-// every scope's first scopes, each under its own scope, byte for byte, in
-// the transaction that makes the new registry; a rerun carries what a run
-// cut off left out and refuses action rows that are not the old ones.
+// kind (store_rotate_actions_pg.go; ADR-0086, decision 8, amended): every
+// take, and every scope's first scopes, each under its own scope, byte for
+// byte, in the transaction that makes the new registry; a rerun carries what
+// a run cut off left out and refuses action rows that are not the old ones;
+// and the rotation is refused, nothing written, while a key is pending.
 
 import (
 	"errors"
@@ -106,8 +107,8 @@ func wantContent(t *testing.T, what string, got, want map[string]string) {
 
 // A rotation carries every take and every scope's first scopes into the
 // new database, each scope's rows under its own scope, byte for byte, with
-// the identifier of each scope recorded; a key's reservation, its named
-// records and its dispatch claims stay in the old database, which the
+// the identifier of each scope recorded; a settled key's reservation, its
+// named records and its dispatch claims stay in the old database, which the
 // carry does not change. In the new database a record taken stays taken,
 // and a key's first scope and a delegated subject's refuse another, each
 // answered as in the old one. Every table of the schema is carried, made or
@@ -117,14 +118,9 @@ func TestAPostgresStoreRotationCarriesTheTakesAndTheFirstScopesOfEveryScope(t *t
 	b.settledActions(t, "", "", "n")
 	b.settledActions(t, "scope-a", "s-a", "a")
 	b.settledActions(t, "scope-b", "s-b", "b")
-	// a key dispatched without an answer: an entry the rotation does not carry
-	pending := conformEntry(t, conformJournal(t, pgActionSpace{k: b.kind}, "scope-a"), testNamespace("pending", "scope-a"))
-	if err := pending.claimDispatchTaking(1, nil, "", nil); err != nil {
-		t.Fatal(err)
-	}
 	rows := []string{pgNoScope, pgRowScope("scope-a"), pgRowScope("scope-b")}
 	source := pgActionContent(t, b.db, rows)
-	if source["record_takes"][:2] != "2 " || source[pgRowScope("scope-a")+" reservations"][:2] != "4 " {
+	if source["record_takes"][:2] != "2 " || source[pgRowScope("scope-a")+" reservations"][:2] != "3 " {
 		t.Fatalf("the old database's action rows: %v", source)
 	}
 	answers := func(space pgActionSpace) []string {
@@ -255,11 +251,43 @@ func TestAPostgresStoreRotationCarriesWhatARunCutOffLeftOutAndRefusesOtherAction
 	wantContent(t, "the old database", pgActionContent(t, b.db, rows), source)
 }
 
-// After a rotation a key's retry cites the receipts of the database rotated
-// from, which the new store does not hold: it is refused at its citations,
-// before its key is read, whether the key was answered or its instance
-// ended after the dispatch, and nothing is sent again.
-func TestAPostgresActionKeyRetriedAfterARotationSendsNothing(t *testing.T) {
+// pgStoreContent is every row db holds, as the owner reads them, in a
+// stable order, by table and, for a table with a scope column, by each of
+// rows, but for the tables named in except: what "unchanged" and "empty"
+// are held to, a table a later migration adds among them.
+func pgStoreContent(t *testing.T, db *pgTestDB, rows []string, except ...string) map[string]string {
+	t.Helper()
+	held := map[string]string{}
+	scoped := pgCatalogScopedTables(t, db)
+	for _, table := range pgCatalogTables(t, db) {
+		if slicesContain(except, table) {
+			continue
+		}
+		of := func(name, row, where string) {
+			r := asOwnerIn(t, db, row, `SELECT pg_catalog.count(*)::int8, coalesce(pg_catalog.string_agg(t::text, E'\n' ORDER BY t::text), '') FROM gateway.`+table+` t WHERE `+where, row)
+			n, _ := pgInt8(r.rows[0][0])
+			held[name] = strconv.FormatInt(n, 10) + " " + string(r.rows[0][1])
+		}
+		if !slicesContain(scoped, table) {
+			of(table, pgNoScope, `$1 = $1`)
+			continue
+		}
+		for _, row := range rows {
+			of(row+" "+table, row, `scope = $1`)
+		}
+	}
+	return held
+}
+
+// A rotation is refused while a key of the old database is pending -- here
+// one an instance ended after its dispatch, before its answer -- naming the
+// key and its journal: nothing is sealed or written in the old database and
+// the new one is not migrated. Once the key is retried on the old database,
+// which reads it back, the rotation carries the takes and the first scopes.
+// After it, a key's retry cites the receipts of the database rotated from,
+// which the new store does not hold: it is refused at its citations, before
+// its key is read, and nothing is sent again.
+func TestAPostgresStoreRotationIsRefusedWhileAKeyIsPendingAndCarriesOnceItIsReadBack(t *testing.T) {
 	s := newPgActStore(t, "")
 	g, _, down := s.up(t, "", nil)
 	s.prepare(t, g)
@@ -269,10 +297,40 @@ func TestAPostgresActionKeyRetriedAfterARotationSendsNothing(t *testing.T) {
 	}
 	s.crash(t, g, "crashed", crashed)
 	down()
+	rows := []string{pgNoScope}
+	before := pgStoreContent(t, s.db, rows, "start_lease")
 	target := pgTestDBBeside(t, s.db)
-	if code, stdout, stderr := rotatePg(t, s.seed, target, s.dir); code != 0 {
-		t.Fatalf("the rotation: %d %q %q", code, stdout, stderr)
+	code, stdout, stderr := rotatePg(t, s.seed, target, s.dir)
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "store rotate: action ") ||
+		!strings.Contains(stderr, " is pending in the action journal of no scope identifier: it was dispatched without an answer, or its dispatch record does not read; settle it before the store is rotated\n") ||
+		!strings.HasSuffix(stderr, "store rotate: "+storeRotateActionsPending+"\n") || strings.Count(stderr, "\n") != 2 {
+		t.Fatalf("the rotation with a key pending: %d %q %q", code, stdout, stderr)
 	}
+	// the new database is as it was made: no schema, so no row of a store
+	if pgHasSchema(t, target) {
+		t.Fatal("a rotation refused for a key pending migrated the new database")
+	}
+	if after := pgStoreContent(t, s.db, rows, "start_lease"); !maps2Equal(after, before) {
+		t.Fatalf("a rotation refused for a key pending changed the old database:\nbefore %v\nafter  %v", before, after)
+	}
+
+	g, _, down = s.up(t, "", nil)
+	out, err := s.act(g, "crashed", crashed)
+	if err != nil {
+		t.Fatalf("the read-back: %v", err)
+	}
+	if _, read := out["reconciliation"].(map[string]any); !read {
+		t.Fatalf("the key was not read back: %v", out)
+	}
+	wantSent(t, s.root, crashed, 1)
+	down()
+
+	source := pgActionContent(t, s.db, rows)
+	if code, stdout, stderr := rotatePg(t, s.seed, target, s.dir); code != 0 {
+		t.Fatalf("the rotation once the key was read back: %d %q %q", code, stdout, stderr)
+	}
+	wantContent(t, "the new database", pgActionContent(t, target, rows), carriedOf(source))
+
 	dir := tempDirAt(t, 0o700)
 	_, cfg := instancesPgConfig(t, target, dir, "engine.json", false)
 	if err := os.WriteFile(filepath.Join(dir, "decisions", "decision.json"), []byte(readFile(t, filepath.Join(s.dir, "decisions", "decision.json"))), 0o600); err != nil {
@@ -286,5 +344,41 @@ func TestAPostgresActionKeyRetriedAfterARotationSendsNothing(t *testing.T) {
 			t.Fatalf("the retry of %s after the rotation: %v", session, err)
 		}
 		wantSent(t, s.root, key, 1)
+	}
+}
+
+// A key answered uncertain, with no read-back in the store that resolves
+// it, is pending too: the rotation is refused, naming that key and its
+// scope's journal alone, while the journals of no scope and of another
+// scope hold settled keys only; nothing is sealed or written.
+func TestAPostgresStoreRotationIsRefusedWhileAnUncertainKeyOfOneScopeIsUnresolved(t *testing.T) {
+	b := newPgActionBed(t)
+	b.settledActions(t, "", "", "n")
+	b.settledActions(t, "scope-a", "s-a", "a")
+	b.settledActions(t, "scope-b", "s-b", "b")
+	uncertain := conformEntry(t, conformJournal(t, pgActionSpace{k: b.kind}, "scope-b"), conformOtherKey)
+	if err := uncertain.claimDispatchTaking(1, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("e", 64)
+	if err := uncertain.recordAnswer("s-b", map[string]any{"receipt": map[string]any{"sessionId": "s-b", "callIndex": 0, "signature": key,
+		"action": map[string]any{"delivery": map[string]any{"key": key, "outcome": "uncertain"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	b.release(t, b.kind)
+	rows := []string{pgNoScope, pgRowScope("scope-a"), pgRowScope("scope-b")}
+	before := pgStoreContent(t, b.db, rows, "start_lease")
+	target := pgTestDBBeside(t, b.db)
+	code, stdout, stderr := rotatePg(t, b.config, target, b.dir)
+	want := "store rotate: action key " + key + " is pending in the action journal of scope identifier scope-b: it is uncertain, and no read-back in the store resolves it; settle it before the store is rotated\n" +
+		"store rotate: " + storeRotateActionsPending + "\n"
+	if code != 1 || stdout != "" || stderr != want {
+		t.Fatalf("the rotation with an uncertain key: %d %q %q", code, stdout, stderr)
+	}
+	if pgHasSchema(t, target) {
+		t.Fatal("a rotation refused for a key pending migrated the new database")
+	}
+	if after := pgStoreContent(t, b.db, rows, "start_lease"); !maps2Equal(after, before) {
+		t.Fatalf("a rotation refused for a key pending changed the old database:\nbefore %v\nafter  %v", before, after)
 	}
 }

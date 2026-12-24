@@ -470,7 +470,7 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	// every row a DELETE below removes was judged here: the call is
 	// refused, naming each key, while one is pending (ADR-0054, "Removal")
 	if held.actions() {
-		pending, err := pgScopeActionsPending(tx, row, walk.keys, r.removals, onceAdmissions(func() []byte { return admitted }))
+		pending, err := pgScopeActionsPending(tx, row, walk.keys, r.removals, onceAdmissions(func() []byte { return admitted }), removalPending)
 		if err != nil {
 			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
 		}

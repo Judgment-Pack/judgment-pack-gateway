@@ -1,7 +1,8 @@
 package main
 
 // What `gateway store rotate` carries of the old database's action journal
-// into the new one on the PostgreSQL kind (ADR-0086, decision 8): every take
+// into the new one on the PostgreSQL kind (ADR-0086, decision 8, amended),
+// and the refusal while a key there is pending: every take
 // of a single-use record, so a record taken there stays taken (ADR-0085,
 // decision 10, as the filesystem kind's rotation carries them); and every
 // scope's first scopes -- each key's first-scope record and each delegated
@@ -9,7 +10,13 @@ package main
 // refusing. A key's entry, its attempts and its named records are not
 // carried: a key's retry citing the old database's receipts is refused at
 // its citations in the new one, before its key is read, as every request
-// citing them is.
+// citing them is. So the rotation is refused, naming each key, while one is
+// pending in any scope's journal or in no scope's -- dispatched without an
+// answer, or answered uncertain with no read-back in the store that
+// resolves it, by the predicate gateway store remove-scope holds a scope to
+// (pgScopeActionsPending) -- before anything is sealed or written: an entry
+// carried could never be read back. The key is settled by its retry on the
+// old database, which reads it back, and the rotation run again.
 //
 // The rows are read from the old database by the run-time login, under the
 // start lease and the migration's lock the rotation holds, each scope in a
@@ -28,7 +35,78 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
+
+// storeRotateActionsPending ends a rotation refused while an action key of
+// the old database is pending, after a line naming each key.
+const storeRotateActionsPending = "a key's journal entry is not carried, and its retry in the new database cites receipts that database does not hold, so it is refused there before its key is read and would never be read back; retry each key named against the old database, where it is read back, then rotate; nothing was sealed, written or marked"
+
+// pgActionsPendingAtRotation is a refusal for each pending key of the
+// action journals of the database k keeps, read by the run-time login: the
+// scope identifiers recorded, the removal records and the key admissions in
+// one snapshot of no scope, then each journal, no scope first and each
+// identifier in byte order, in a snapshot of its own view, by the predicate
+// gateway store remove-scope holds a scope to (pgScopeActionsPending),
+// under keys, the registry walk's. The rotation reads them under the start
+// lease, taken in the one-instance mode, so no instance serves and no key is
+// admitted, dispatched or answered there until the lease is released, after
+// the mark.
+func pgActionsPendingAtRotation(k *pgKind, keys []reachedKey) ([]string, error) {
+	var recorded []string
+	var removals, admitted []byte
+	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
+		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
+		if err != nil {
+			return err
+		}
+		recorded = pgNames(rows)
+		if removals, _, err = pgRemovalFile(tx); err != nil {
+			return err
+		}
+		admitted, err = pgAdmissionLines(tx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	admissions := onceAdmissions(func() []byte { return admitted })
+	var refused []string
+	for _, row := range append([]string{pgNoScope}, recorded...) {
+		words := pendingWords{"the action journal of no scope identifier", "the store is rotated"}
+		if row != pgNoScope {
+			words.journal = "the action journal of scope identifier " + strings.TrimPrefix(row, pgScopePrefix)
+		}
+		var pending []string
+		err := k.ofRow(row).transact(pgReadSnapshot, func(tx pgTx) error {
+			var err error
+			pending, err = pgScopeActionsPending(tx, row, keys, removals, admissions, words)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		refused = append(refused, pending...)
+	}
+	return refused, nil
+}
+
+// pgRefuseActionsPending refuses the rotation, nothing sealed, written or
+// marked, while a key of the database k keeps is pending, each named on
+// said.
+func pgRefuseActionsPending(k *pgKind, keys []reachedKey, said io.Writer) error {
+	pending, err := pgActionsPendingAtRotation(k, keys)
+	if err != nil {
+		return fmt.Errorf("the old database's action journal could not be read: %v; nothing was sealed, written or marked", err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	for _, refusal := range pending {
+		fmt.Fprintln(said, "store rotate:", refusal)
+	}
+	return errors.New(storeRotateActionsPending)
+}
 
 // pgCarriedActions is what a rotation carries of the action journal: the
 // takes, by id, and each scope's first scopes, no scope first and then each

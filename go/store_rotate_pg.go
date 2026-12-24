@@ -30,7 +30,9 @@ package main
 // run-time role is given what every migration gives it (grants.sql), and
 // nothing more: it reads the history and cannot change it. The takes of
 // single-use records and every scope's first scopes of action keys are
-// carried in that transaction too (store_rotate_actions_pg.go).
+// carried in that transaction too, and the rotation is refused before
+// anything is sealed while an action key is pending in the old database
+// (store_rotate_actions_pg.go).
 //
 // The old database is held, besides, under the migration's lock, taken at
 // session level on a connection of its own before the registry or the
@@ -111,6 +113,14 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 				return err
 			}
 			if err := heldUnderAnotherKey(data, walk.keys, key.public, kind.receipts(), kindAdmissions(kind)); err != nil {
+				return err
+			}
+			// a key pending in the old database refuses the rotation, each
+			// named, before anything is sealed or written (ADR-0086,
+			// decision 8, amended): under the lease no instance serves, so
+			// none becomes pending until the mark; a rerun after a run cut
+			// off before its mark is held to it again here
+			if err := pgRefuseActionsPending(kind, walk.keys, said); err != nil {
 				return err
 			}
 			// a continuation stamped before the last rotation of the history

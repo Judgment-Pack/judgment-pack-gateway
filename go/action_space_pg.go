@@ -268,6 +268,20 @@ func (r *pgJournalRead) uncertain() []*vObject {
 // uncertain with no read-back among all that resolves it; an entry whose
 // record does not read is pending.
 func (r *pgJournalRead) pending(all []*storedReceipt) []string {
+	return r.pendingAs(all, removalPending)
+}
+
+// pendingWords is how a refusal names the journal a key is pending in, and
+// what the key is to be settled before.
+type pendingWords struct{ journal, before string }
+
+// removalPending is the words of a scope identifier's removal, as
+// pendingScopedKeys words it.
+var removalPending = pendingWords{"the scope identifier's action journal", "the scope identifier is removed"}
+
+// pendingAs is pending, the journal and what a key is settled before named
+// by words.
+func (r *pgJournalRead) pendingAs(all []*storedReceipt, words pendingWords) []string {
 	var refused []string
 	for _, e := range r.entries {
 		named := "entry " + e.name
@@ -275,7 +289,7 @@ func (r *pgJournalRead) pending(all []*storedReceipt) []string {
 			named = "key " + key
 		}
 		pending := func(why string) {
-			refused = append(refused, fmt.Sprintf("action %s is pending in the scope identifier's action journal: %s; settle it before the scope identifier is removed", named, why))
+			refused = append(refused, fmt.Sprintf("action %s is pending in %s: %s; settle it before %s", named, words.journal, why, words.before))
 		}
 		if !e.answered {
 			// attempt counts a dispatch record that does not read as begun

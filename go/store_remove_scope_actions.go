@@ -18,21 +18,23 @@ import (
 )
 
 // pgScopeActionsPending is a refusal for each pending key of the journal of
-// the scope whose rows gateway.scope names in tx (row), read in the
-// removal's transaction after its rows were counted: the rule the
-// instance's pendingKeys reads (pgJournalRead.pending). Where an answer is
-// uncertain, the scope's receipts that could resolve it -- its action's
-// receipt and each receipt of the scope carrying a reconciliation -- are
-// read in tx and judged as a verifier judges them (pgScopeReadBacks), and a
-// read-back resolves the key as on the filesystem kind (readBackHeld).
-func pgScopeActionsPending(tx pgTx, row string, keys []reachedKey, removals []byte, admissions admissionLoader) ([]string, error) {
+// the scope whose rows gateway.scope names in tx (row), worded by words:
+// the rule the instance's pendingKeys reads (pgJournalRead.pending), read in
+// the removal's transaction after its rows were counted, and by gateway
+// store rotate in a snapshot of the scope's view (pgActionsPendingAtRotation).
+// Where an answer is uncertain, the scope's receipts that could resolve it
+// -- its action's receipt and each receipt of the scope carrying a
+// reconciliation -- are read in tx and judged as a verifier judges them
+// (pgScopeReadBacks), and a read-back resolves the key as on the filesystem
+// kind (readBackHeld).
+func pgScopeActionsPending(tx pgTx, row string, keys []reachedKey, removals []byte, admissions admissionLoader, words pendingWords) ([]string, error) {
 	read, err := pgReadJournal(tx, row)
 	if err != nil {
 		return nil, err
 	}
 	uncertain := read.uncertain()
 	if len(uncertain) == 0 {
-		return read.pending(nil), nil
+		return read.pendingAs(nil, words), nil
 	}
 	records, _, err := scanRecords(bytes.NewReader(removals), keys)
 	if err != nil {
@@ -43,7 +45,7 @@ func pgScopeActionsPending(tx pgTx, row string, keys []reachedKey, removals []by
 	if err != nil {
 		return nil, err
 	}
-	return read.pending(all), nil
+	return read.pendingAs(all, words), nil
 }
 
 // pgScopeReadBacks reads, in tx, the receipts of the scope a read-back of an
