@@ -1099,6 +1099,10 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	// storage.handOver: answered session_handing_over where the holder's row
 	// is marked (ADR-0084, decision 4)
 	kind.handOver = cfg.storage.handOver
+	// from engine version 69 with it, a session left open by an ended
+	// instance is taken up from its verified chain, and every chained write
+	// holds the series' latest turn (ADR-0088)
+	kind.takeUpLeftOpen = cfg.storage.handOver && versionAtLeast(cfg.version, takeUpLeftOpenVersion)
 	// and the version of the key history it answers: the instances on one
 	// database answer one (admitBeside, ADR-0062); a read of the carried
 	// history that fails fails the start

@@ -4989,6 +4989,45 @@ gateway older than this one refuses a version-66 file by its version. Set the me
 instance of a database: an instance without it answers a marked holder's sessions `409`, as
 before.
 
+## Taking up a session left open (ADR-0088; engine version 69)
+
+Version 69 (`takeUpLeftOpenVersion` in `go/engine.go`; gateway #778) changes no member. With
+`storage.handOver` `true` in the several-instances mode of the PostgreSQL kind, an instance also
+takes up a session whose holder ended without a hand-over record. Steps 1 and 2 above are
+unchanged; then:
+
+3. no loadable line names the session: no hand-over record, no take-up line of either kind, no
+   seal. A record that names it and cannot be used is refused as above, and never falls back here;
+4. the session is of a scope identifier a source in force serves, and the call's scope is it. A
+   session of no scope is refused: nothing signed says it had none;
+5. its receipts, read in one snapshot, verify whole by the verifier's ladder: every signature, the
+   names `0` to the last with none missing, each `prevSignature` the one before's, one scope and one
+   salt, at least one receipt. The read and the verification together end within
+   `storage.operationSeconds`, or the session is refused;
+6. the signed take-up line of a session left open (SPEC.md §3h, by the key that signs seals),
+   naming the count and the head step 5 found, is appended under the registry's lock, fenced on the
+   instance's row, in an append that finds no line naming the session still;
+7. in one transaction, the ended holder's row held `FOR UPDATE` again, the holding, the count and
+   the head read again and found unchanged, the instance records itself at the series' next turn.
+
+The answers are those above: `400` `session_left_open` where steps 1 to 5 or step 7's re-read refuse,
+`409` `session_held_elsewhere` where another instance's line or turn came first, `503` where the
+line's append fails or its outcome is not known. A refusal at step 5 is remembered, the rows not
+read again, for a minute where they were not whole or the bound was passed, and otherwise among
+the last 128 refusals the instance holds. A seal at another instance takes the session up the same way and seals it at the verified count.
+The receipt sink's acknowledgment is not a condition.
+
+At version 69 every chained receipt write in this mode holds the writer's own row `FOR KEY SHARE`,
+then reads the series' latest turn, which must be the writer's: an instance whose row ended and is
+live again writes nothing in a session another instance took up, its call is answered as a receipt
+that does not follow is (`request_refused`), and the session stops at that instance.
+
+The store verifies `ok`, the receipt at the line's count less one observed `taken-up-left-open`;
+under `--ordinary-seals-only` the line is that finding. A file of version 68 or earlier answers
+such a session `session_left_open`, as before, and reads no turn at a write. Not covered: the
+filesystem kind, `/act`, instances of 68 and 69 on one database, and receipts lost before the
+take-up (ADR-0088, section 8).
+
 ## The idle sessions handed over first at the stop (ADR-0089; engine version 69)
 
 Version 69 adds no member. It changes when a stop with `storage.handOver` on writes its hand-over

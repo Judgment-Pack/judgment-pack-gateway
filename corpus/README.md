@@ -63,7 +63,7 @@ surrogate, and neither survives being written into a document each language
 re-parses with its own defaults. Accepting vectors carry `expectedHex`; refusing
 vectors carry `reject: true`.
 
-**`stores/*.json`** — 89 vectors, each a complete store (a `path → text` map plus
+**`stores/*.json`** — 102 vectors, each a complete store (a `path → text` map plus
 the registry text) and its expected `(ok, findings)`. There is one per status an
 implementation can emit. Two of them, `key-mismatch` and `unsupported-version`,
 exist because a second implementation pointed out that those statuses were
@@ -212,6 +212,25 @@ before its line feed loads, its digest over the bytes without it, `ok`
 take-up line signed by it naming the test key's keyId, and one the retired test key signed, each
 loading nothing, `handover-not-taken-up` (`handover-takeup-names-another-key`,
 `handover-takeup-by-a-retired-key`).
+Thirteen more over `valid-sealed`, and two over `p256-scoped-seal` in `p256/stores`, hold the take-up
+line of a session left open (`SPEC.md` §3h; ADR-0088), written by the same file. Four verify with
+an observation: a session taken up at count 1 with no record, continued and sealed by a seal of §3's
+form, observed `taken-up-left-open` on receipt 0 (`takeup-left-open`, and `p256-takeup-left-open`
+naming the session's scope); the line, then a record of the taking instance taken up by another,
+observed `taken-up-left-open` on receipt 0 and `handed-over` on receipt 1
+(`takeup-left-open-handed-over-after`); and the line at 3 and a seal made after an interruption
+(`takeup-left-open-sealed-after-interruption`). Under `--ordinary-seals-only` the first is the
+finding `taken-up-left-open` (`ordinary-seals-only-takeup-left-open`). Three hold a line that loads nothing, so the store
+verifies with no observation: one signed under the take-up line's prefix, one carrying a
+`handoverDigest`, and one another key signed (`takeup-left-open-under-the-takeup-prefix`,
+`takeup-left-open-names-a-record`, `takeup-left-open-forged`). The rest hold a finding:
+`handover-order` for a line after a record, which is then `handover-not-taken-up` too, a second line,
+and a line after the seal (`takeup-left-open-after-a-record`, `takeup-left-open-twice`,
+`takeup-left-open-after-the-seal`); `handover-rollback`, `handover-head-mismatch` and
+`handover-scope-mismatch` (`takeup-left-open-rollback`, `takeup-left-open-head-mismatch`,
+`takeup-left-open-scope-mismatch`, and `p256-takeup-left-open-scope-unnamed` for a line naming no
+scope over a scoped session).
+
 A verifier written before §3h reads every line of either kind as a seal that loads nothing, and
 disagrees with each vector that finds something or observes `handed-over`.
 
@@ -619,7 +638,7 @@ question before it is an implementation one, the same rule as above.
 
 ## P-256 vectors
 
-**`p256/stores/*.json`** — 18 vectors for ECDSA P-256 with SHA-256, the `ES256` algorithm of
+**`p256/stores/*.json`** — 20 vectors for ECDSA P-256 with SHA-256, the `ES256` algorithm of
 [ADR-0053](../docs/adr/0053-an-ecdsa-p256-signer-at-a-key-services-hsm-protection-level.md): a
 record a P-256 key signs carries `alg: "ES256"` inside what it signs, its signature is `r||s` in
 128 lowercase hexadecimal characters with s ≤ (n − 1)/2, and its key is the 33-byte compressed point

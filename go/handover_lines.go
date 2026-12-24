@@ -16,11 +16,19 @@ import (
 // storage.handOver writes the hand-over record at a clean stop
 // (handover_write.go), and the take-up line where it takes a record up
 // (takeup.go). Both verifiers and the corpus read both.
+//
+// From engine version 69 (ADR-0088) a third kind, the take-up line of a
+// session left open, is written where an instance takes up a session that
+// an ended instance left open and that no line names: it names no record,
+// since none was written, and states the count and head of the chain the
+// taking instance verified whole from the store (takeup_left_open.go).
 const (
 	handoverKind          = "session-handover"
 	takeupKind            = "session-takeup"
+	takeupLeftOpenKind    = "session-takeup-left-open"
 	handoverContext       = "judgment-pack-gateway/session-handover/1:"
 	takeupContext         = "judgment-pack-gateway/session-takeup/1:"
+	takeupLeftOpenContext = "judgment-pack-gateway/session-takeup-left-open/1:"
 	handoverHolderContext = "judgment-pack-gateway/handover-holder/1:"
 
 	statusHandoverSessionMissing = "handover-session-missing"
@@ -35,6 +43,10 @@ const (
 	// statusHandedOver is the observation on the receipt at a record's
 	// count - 1, and, under --ordinary-seals-only, the session's finding.
 	statusHandedOver = "handed-over"
+	// statusTakenUpLeftOpen is the observation on the receipt at a take-up
+	// line of a session left open's count - 1, and, under
+	// --ordinary-seals-only, the session's finding (ADR-0088).
+	statusTakenUpLeftOpen = "taken-up-left-open"
 )
 
 // handoverMembers and takeupMembers are each kind's members, exactly; alg
@@ -50,15 +62,23 @@ var (
 		"keyId": true, "kind": true, "sessionId": true, "signature": true, "takenUpAt": true,
 		"takeupVersion": true, "alg": true,
 	}
+	takeupLeftOpenMembers = map[string]bool{
+		"count": true, "headSignature": true, "holderDigest": true, "keyId": true, "kind": true,
+		"sessionId": true, "signature": true, "takenUpAt": true, "takeupVersion": true,
+		"alg": true, "scopeDigest": true,
+	}
 )
 
 // handoverLine is a hand-over record or a take-up line that loaded, with its
 // place in the registry. digest is a record's own digest, and names the
 // record a take-up line's handoverDigest names; scopeDigest is a record's,
-// "" for none.
+// or a take-up line of a session left open's, "" for none. leftOpen marks
+// a take-up line of a session left open, which is a take-up line (takeup)
+// that names no record.
 type handoverLine struct {
 	sessionID    string
 	takeup       bool
+	leftOpen     bool
 	line         int
 	count        int64
 	head         string
@@ -91,8 +111,8 @@ func handoverLineDigest(line string) string {
 }
 
 // handoverKindLine is a registry line's object when the line is one JSON
-// object, read by §1.1's parser, whose kind is session-handover or
-// session-takeup, and nil for any other line.
+// object, read by §1.1's parser, whose kind is session-handover,
+// session-takeup or session-takeup-left-open, and nil for any other line.
 func handoverKindLine(line string) *vObject {
 	v, err := parseJSON([]byte(line))
 	if err != nil {
@@ -102,7 +122,7 @@ func handoverKindLine(line string) *vObject {
 	if !ok {
 		return nil
 	}
-	if kind, _ := memberString(obj, "kind"); kind != handoverKind && kind != takeupKind {
+	if kind, _ := memberString(obj, "kind"); kind != handoverKind && kind != takeupKind && kind != takeupLeftOpenKind {
 		return nil
 	}
 	return obj
@@ -113,9 +133,13 @@ func handoverKindLine(line string) *vObject {
 // its signature's bytes.
 func handoverLineOf(obj *vObject, line string) (handoverLine, string, []byte, bool) {
 	kind, _ := memberString(obj, "kind")
-	takeup := kind == takeupKind
+	leftOpen := kind == takeupLeftOpenKind
+	takeup := kind == takeupKind || leftOpen
 	members, versionName, atName := handoverMembers, "handoverVersion", "releasedAt"
-	if takeup {
+	switch {
+	case leftOpen:
+		members, versionName, atName = takeupLeftOpenMembers, "takeupVersion", "takenUpAt"
+	case takeup:
 		members, versionName, atName = takeupMembers, "takeupVersion", "takenUpAt"
 	}
 	// every other member is required below, and §1.1's parser admits no
@@ -144,8 +168,17 @@ func handoverLineOf(obj *vObject, line string) (handoverLine, string, []byte, bo
 		!okSig || !isLowerHexOfLen(signatureHex, 128) {
 		return handoverLine{}, "", nil, false
 	}
-	h := handoverLine{sessionID: sessionID, takeup: takeup, count: int64(count), head: head, holderDigest: holder}
-	if takeup {
+	h := handoverLine{sessionID: sessionID, takeup: takeup, leftOpen: leftOpen, count: int64(count), head: head, holderDigest: holder}
+	if leftOpen {
+		// it names no record; it names the session's scope as a record does
+		if _, held := obj.get("scopeDigest"); held {
+			scopeDigest, okScope := memberString(obj, "scopeDigest")
+			if !okScope || !isDigest(scopeDigest) {
+				return handoverLine{}, "", nil, false
+			}
+			h.scopeDigest = scopeDigest
+		}
+	} else if takeup {
 		names, okNames := memberString(obj, "handoverDigest")
 		if !okNames || !isDigest(names) {
 			return handoverLine{}, "", nil, false
@@ -182,7 +215,10 @@ func (w *registryWalk) loadHandover(obj *vObject, line string) {
 		return
 	}
 	prefix := handoverContext
-	if h.takeup {
+	switch {
+	case h.leftOpen:
+		prefix = takeupLeftOpenContext
+	case h.takeup:
 		prefix = takeupContext
 	}
 	current := w.current()
@@ -210,7 +246,10 @@ type handoverStore struct {
 // to the store and to their order (SPEC.md §3h, "What a verifier finds"):
 // each finding at most once a session; where none holds and the store holds
 // the session, the observation handed-over on the receipt at each record's
-// count - 1, or, under --ordinary-seals-only, the finding handed-over.
+// count - 1 and taken-up-left-open on the receipt at each take-up line of a
+// session left open's count - 1, or, under --ordinary-seals-only, the
+// finding handed-over where a record loads and taken-up-left-open where a
+// take-up line of a session left open does.
 func judgeHandovers(w *registryWalk, st handoverStore, ordinarySealsOnly bool) (findings, observations []finding) {
 	bySession := map[string][]handoverLine{}
 	var order []string
@@ -253,12 +292,12 @@ func judgeHandovers(w *registryWalk, st handoverStore, ordinarySealsOnly bool) (
 				} else if st.signatures[sessionID][strconv.FormatInt(h.count-1, 10)] != h.head {
 					add(statusHandoverHeadMismatch)
 				}
-				if h.takeup {
+				if h.takeup && !h.leftOpen {
 					continue
 				}
-				// a record names its session's scope over the salt, as a
-				// seal of version 3 does, and names none of a session
-				// of no scope
+				// a record, and a take-up line of a session left open,
+				// names its session's scope over the salt, as a seal of
+				// version 3 does, and names none of a session of no scope
 				if h.scopeDigest != "" && result.offScope(sessionID, seal{scopeDigest: h.scopeDigest, salted: true}) ||
 					h.scopeDigest == "" && len(result.scopes) > 0 {
 					add(statusHandoverScopeMismatch)
@@ -281,11 +320,24 @@ func judgeHandovers(w *registryWalk, st handoverStore, ordinarySealsOnly bool) (
 			continue
 		}
 		if ordinarySealsOnly {
-			findings = append(findings, finding{"sessionId": sessionID, "status": statusHandedOver})
+			record, leftOpen := false, false
+			for _, h := range lines {
+				record = record || !h.takeup
+				leftOpen = leftOpen || h.leftOpen
+			}
+			if record {
+				findings = append(findings, finding{"sessionId": sessionID, "status": statusHandedOver})
+			}
+			if leftOpen {
+				findings = append(findings, finding{"sessionId": sessionID, "status": statusTakenUpLeftOpen})
+			}
 			continue
 		}
 		for _, h := range lines {
-			if !h.takeup {
+			switch {
+			case h.leftOpen:
+				observations = append(observations, finding{"sessionId": sessionID, "callIndex": h.count - 1, "observation": statusTakenUpLeftOpen})
+			case !h.takeup:
 				observations = append(observations, finding{"sessionId": sessionID, "callIndex": h.count - 1, "observation": statusHandedOver})
 			}
 		}
@@ -297,7 +349,9 @@ func judgeHandovers(w *registryWalk, st handoverStore, ordinarySealsOnly bool) (
 // order and before its first loaded seal, to their order (SPEC.md §3h, "The
 // order of a session's lines"), adding each finding of the order it meets:
 // takeup-without-handover, handover-taken-twice, takeup-mismatch,
-// handover-order and handover-not-taken-up. sealedOrdinary is whether that
+// handover-order and handover-not-taken-up. A take-up line of a session left
+// open stands only first (handover-order elsewhere): it names no record, and
+// a record after it carries its holderDigest. sealedOrdinary is whether that
 // first seal is one of §3's form, which no record may stand before. It
 // answers the digests of the records a take-up line names. The verdict
 // (judgeHandovers) and a take-up (takeup.go, step 3) hold a session's
@@ -308,6 +362,14 @@ func handoverOrder(before []handoverLine, sealedOrdinary bool, add func(string))
 	named := map[string]bool{}
 	highest := int64(0)
 	for i, h := range before {
+		if h.leftOpen {
+			// no line stood before the take-up of a session left open
+			if i > 0 {
+				add(statusHandoverOrder)
+			}
+			highest = max(highest, h.count)
+			continue
+		}
 		if h.takeup {
 			named[h.names] = true
 			record, ok := records[h.names]
