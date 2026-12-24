@@ -217,6 +217,14 @@ func TestThePostgresStartSealsTheSessionsAStoppedInstanceLeftOpenInEveryScope(t 
 		t.Fatalf("s-a holds %d receipts", heads["s-a"].count)
 	}
 
+	registry := func() string {
+		data, err := db.open(t, nil).registry().readLog(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := registry()
 	var said bytes.Buffer
 	second, err := startEngineOnKind(atStart, testSeed, sources, nil, &said)
 	if err != nil {
@@ -227,6 +235,17 @@ func TestThePostgresStartSealsTheSessionsAStoppedInstanceLeftOpenInEveryScope(t 
 	got := sealOpenPgSeals(t, strings.Split(said.String(), "\n"), "start: sealed after an interruption: ", sealedViaStart, heads)
 	if strings.Join(got, ",") != "s-a,s-b,s-none" {
 		t.Fatalf("the start sealed %v:\n%s", got, said.String())
+	}
+	// what the start appended is the seals it said, line for line, byte for
+	// byte, and nothing else
+	var appended []string
+	for _, line := range strings.Split(said.String(), "\n") {
+		if record, ok := strings.CutPrefix(line, "start: sealed after an interruption: "); ok {
+			appended = append(appended, record+"\n")
+		}
+	}
+	if after := registry(); after != before+strings.Join(appended, "") {
+		t.Fatalf("the start appended %q; it said %q", strings.TrimPrefix(after, before), appended)
 	}
 	server := httptest.NewServer(second.service.handler())
 	t.Cleanup(server.Close)

@@ -101,6 +101,24 @@ func sealOpenOnKindSink(kind *pgKind, authority string, writer *registryWriter, 
 	return sealOpenUnderSink(st, authority, writer, data, session, via, stamp, sink)
 }
 
+// sealOpenOnKindAtStart is sealOpenOnKindSink at a start, sealedVia start,
+// over the engine's own reading of the registry read on from the start's
+// walk (registryWalkAtStart, #785) rather than the registry read whole
+// once more, and each seal pending forwarding's line looked up in the
+// bytes the start read (startSealRecords).
+func sealOpenOnKindAtStart(service *gatewayService, kind *pgKind, stamp func() string, sink *sealOpenSink) ([]*vObject, []string, error) {
+	walk, err := service.registryWalkAtStart()
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := readPgSealOpenStore(kind)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the store's sessions could not be read, and nothing was sealed: %v", err)
+	}
+	st.registry = service.registry
+	return sealOpenUnderWalk(st, service.authority, service.registry, walk, service.startSealRecords(), "", sealedViaStart, stamp, sink)
+}
+
 // pgSealOpenStore is the kind's sessions as sealOpenUnder judges them: each
 // series' name and the scope that holds it, listed once, and the removal
 // records' bytes. A series' name is the key of gateway.series, so no two

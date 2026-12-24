@@ -264,6 +264,14 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 	if err != nil {
 		return nil, nil, err
 	}
+	return sealOpenUnderWalk(st, authority, writer, walk, sealRecordsIn(data), session, via, stamp, sink)
+}
+
+// sealOpenUnderWalk is sealOpenUnderSink over walk, engineWalk's of the
+// registry, which held, with each seal pending forwarding's line as records
+// answers it.
+func sealOpenUnderWalk(st sealOpenStore, authority string, writer *registryWriter, walk *registryWalk, records sealRecords, session, via string, stamp func() string, sink *sealOpenSink) ([]*vObject, []string, error) {
+	var err error
 	// a kind whose sealer takes a handed-over session's turn first
 	// (pgSealOpenStore.handedOverIn) learns which sessions are
 	if handed, ok := st.(interface{ handedOverIn(*registryWalk) }); ok {
@@ -293,7 +301,7 @@ func sealOpenUnderSink(st sealOpenStore, authority string, writer *registryWrite
 	sinkDown := false
 	forwardSeals := sink != nil && sink.forwarder.seals
 	if forwardSeals {
-		held, acknowledged, err := sink.deliverPending(st.forwarding(), data, walk)
+		held, acknowledged, err := sink.deliverPending(st.forwarding(), records, walk)
 		if err != nil {
 			return nil, nil, fmt.Errorf("the seals pending forwarding could not be read, and nothing was sealed: %v", err)
 		}
@@ -400,7 +408,7 @@ func sealOpenAtStart(service *gatewayService, stderr io.Writer, stamp func() str
 		sink = &sealOpenSink{forwarder: service.forwarder, ctx: service.forwardingContext()}
 	}
 	if kind, onKind := service.kind.(*pgKind); onKind {
-		sealed, refused, err = sealOpenOnKindSink(kind, service.authority, service.registry, "", sealedViaStart, stamp, sink)
+		sealed, refused, err = sealOpenOnKindAtStart(service, kind, stamp, sink)
 	} else {
 		data, present, readErr := readRegistryBytes(service.regPath)
 		if readErr != nil {

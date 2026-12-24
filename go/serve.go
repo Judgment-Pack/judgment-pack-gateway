@@ -605,6 +605,11 @@ type gatewayService struct {
 	// registryReading is the engine's own reading of the registry the
 	// PostgreSQL kind keeps, as far as it was read (registry_reading.go).
 	registryReading registryReading
+	// startRegistry is, on that kind, the registry's bytes the start read
+	// and walked, kept until the start's seals are done (sealsAtStart):
+	// where a seal pending forwarding's line is looked up first
+	// (startSealRecords)
+	startRegistry []byte
 	// mintID, when a test sets it, mints a label's session id in place of
 	// mintSessionID, so a test can hand it an id that is taken
 	mintID func() (string, error)
@@ -889,6 +894,7 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 		// the registry read whole once at a start: the writer's walk is the
 		// first read of the engine's own reading (registryReading.seed)
 		g.registryReading.seed(read, walked, reg.signing.key().held())
+		g.startRegistry = read
 	}
 	if keeps {
 		views, err := keeper.scopeViews(sourceScopes(sources))
