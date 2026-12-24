@@ -190,6 +190,89 @@ func retainEachEntry(tx pgTx, row, series string, fn func(series string, data []
 	}
 }
 
+// pgRetainHeldPayloads answers which of the payload names given, one a
+// line, a row of gateway.blobs of the row scope holds: one probe of the
+// key for each, and no row held.
+const pgRetainHeldPayloads = `SELECT name FROM gateway.blobs WHERE scope = $1 AND name = ANY (pg_catalog.string_to_array($2, E'\n'))`
+
+// pgRetainSpelledPayloads answers which of the hex digests given, one a
+// line, the bytes of a receipt of the row scope spell, by one read of the
+// scope's receipts for all of them, and no row held. OFFSET 0 keeps the
+// digests inside each receipt's row: a receipt is read once and each
+// digest is looked for in its bytes, never the receipts read again for
+// each digest.
+const pgRetainSpelledPayloads = `WITH names AS MATERIALIZED (SELECT u.name, pg_catalog.convert_to(u.name, 'UTF8') AS spelled
+		FROM pg_catalog.unnest(pg_catalog.string_to_array($2, E'\n')) AS u (name))
+	SELECT DISTINCT n.name FROM gateway.entries AS e,
+		LATERAL (SELECT names.name FROM names WHERE pg_catalog.position(e.data, names.spelled) > 0 OFFSET 0) AS n
+	WHERE e.scope = $1`
+
+// retainUnspelled is the first pass over the payloads of ADR-0072 §3.3:
+// of names, (scope, name) pairs in that order, the ones a row of
+// gateway.blobs of the scope holds and the bytes of no receipt left in the
+// scope spell, in the same order. It reads each row scope under its row
+// security, by two reads at most, and holds no row. A name with
+// no payload's row is dropped before any receipt is read (#807): a store
+// whose sources keep no payload reads no receipt here.
+func retainUnspelled(tx pgTx, inScope func(row string) error, names [][2]string) ([][2]string, error) {
+	var left [][2]string
+	for from := 0; from < len(names); {
+		row := names[from][0]
+		to := from + 1
+		for to < len(names) && names[to][0] == row {
+			to++
+		}
+		scoped := names[from:to]
+		from = to
+		if err := inScope(row); err != nil {
+			return nil, err
+		}
+		digests := make([]string, len(scoped))
+		for i, p := range scoped {
+			digests[i] = p[1]
+		}
+		there, err := tx.exec(pgRetainHeldPayloads, row, strings.Join(digests, "\n"))
+		if err != nil {
+			return nil, err
+		}
+		held := map[string]bool{}
+		for _, r := range there.rows {
+			if len(r) != 1 {
+				return nil, errors.New("store: the payloads' rows did not answer")
+			}
+			held[string(r[0])] = true
+		}
+		var kept [][2]string
+		var hexes []string
+		for _, p := range scoped {
+			if held[p[1]] {
+				kept = append(kept, p)
+				hexes = append(hexes, strings.TrimPrefix(p[1], "sha256:"))
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		spelled, err := tx.exec(pgRetainSpelledPayloads, row, strings.Join(hexes, "\n"))
+		if err != nil {
+			return nil, err
+		}
+		found := map[string]bool{}
+		for _, r := range spelled.rows {
+			if len(r) != 1 {
+				return nil, errors.New("store: the receipts' bytes did not answer")
+			}
+			found[string(r[0])] = true
+		}
+		for i, p := range kept {
+			if !found[hexes[i]] {
+				left = append(left, p)
+			}
+		}
+	}
+	return left, nil
+}
+
 // retainRuns is how many times gateway store retain runs its transaction in
 // all, where a run lost a race with an instance's write and rolled back
 // with nothing removed (ADR-0072 §3): a deadlock, the operator journal's
@@ -777,17 +860,23 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	}
 
 	// The payloads last (ADR-0072 §3.3), after every session's rows, in
-	// two passes. The first holds no payload's row: a payload whose name
-	// the bytes of a receipt left in its scope spell is kept. A row from
-	// before schema version 13 does not change, and every write since that
-	// retains a payload names it in entries.payload, so the byte scan, the
-	// long read, holds no row while it reads. The second, in (scope, name)
-	// order, holds each payload's row left, then keeps it where anything
-	// left names it still -- a receipt of its scope by entries.payload, a
-	// capture's pin, a document of its scope, or the configuration's pin of
-	// a capture from before version 13 -- and only then removes it. A write
-	// naming it committed before the hold was granted and is read here; one
-	// after it fails on its foreign key, and retains the payload again.
+	// two passes. The first holds no payload's row. A name no row of
+	// gateway.blobs of its scope holds goes first -- every name a source
+	// that keeps no payload gave -- by one read of the blobs' key for each
+	// scope (#807): a name it drops is never removed, so a payload put
+	// after that read is kept, as one put after the second pass's hold is.
+	// Of the names left, a payload whose name the bytes of a receipt left
+	// in its scope spell is kept, by one read of the scope's receipts for
+	// all of them. A row from before schema version 13 does not change,
+	// and every write since that retains a payload names it in
+	// entries.payload, so the byte scan, the long read, holds no row while
+	// it reads. The second, in (scope, name) order, holds each payload's
+	// row left, then keeps it where anything left names it still -- a
+	// receipt of its scope by entries.payload, a capture's pin, a document
+	// of its scope, or the configuration's pin of a capture from before
+	// version 13 -- and only then removes it. A write naming it committed
+	// before the hold was granted and is read here; one after it fails on
+	// its foreign key, and retains the payload again.
 	payloadNames := make([][2]string, 0, len(named))
 	for p := range named {
 		payloadNames = append(payloadNames, p)
@@ -798,21 +887,9 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		}
 		return payloadNames[i][1] < payloadNames[j][1]
 	})
-	left := payloadNames[:0]
-	for _, p := range payloadNames {
-		row, digest := p[0], p[1]
-		if err := inScope(row); err != nil {
-			return failed(err)
-		}
-		spelled, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($2, 'UTF8')) > 0)`,
-			row, strings.TrimPrefix(digest, "sha256:"))
-		if err != nil {
-			return failed(err)
-		}
-		if shared, ok := pgBool(spelled.rows[0][0]); !ok || shared {
-			continue
-		}
-		left = append(left, p)
+	left, err := retainUnspelled(tx, inScope, payloadNames)
+	if err != nil {
+		return failed(err)
 	}
 	if retainPayloadsSifted != nil {
 		if err := retainPayloadsSifted(); err != nil {
