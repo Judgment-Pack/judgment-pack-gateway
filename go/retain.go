@@ -170,6 +170,23 @@ type retentionConfig struct {
 	// each held with its algorithm (ADR-0053 §9)
 	acknowledgedBy []heldKey
 	keyIDs         []string
+	// removalKey is retention.removalKey (ADR-0092, point 5; engine version
+	// 70), nil where the file names none
+	removalKey *retentionRemovalKey
+}
+
+// retentionRemovalKey is retention.removalKey as the load reads its form:
+// the removal key's seed, or its key version held to publicKey, and the
+// signing key in force, pinned. This release reads the member and no more
+// of it: retain and store retain refuse a file that carries it
+// (refuseRemovalKeyMember), and no command opens the key it names.
+type retentionRemovalKey struct {
+	seed                string
+	keyVersion          string
+	publicKey           string
+	algorithm           string
+	signingPublicKey    string
+	signingKeyAlgorithm string
 }
 
 // keyFor is the listed key whose id a line names, if one is.
@@ -195,7 +212,14 @@ func parseRetentionConfig(v value, version string) (*retentionConfig, error) {
 	if !ok {
 		return nil, errors.New("engine configuration: retention is an object")
 	}
-	if err := exactlyMembers(obj, map[string]bool{"window": true, "acknowledgedBy": true}, "engine configuration: retention"); err != nil {
+	if _, present := obj.get("removalKey"); present && !versionAtLeast(version, removalKeyVersion) {
+		return nil, fmt.Errorf("engine configuration: retention.removalKey is a version-%s member; engineVersion %s has no retention.removalKey", removalKeyVersion, version)
+	}
+	allowed := map[string]bool{"window": true, "acknowledgedBy": true}
+	if _, present := obj.get("removalKey"); present {
+		allowed["removalKey"] = false
+	}
+	if err := exactlyMembers(obj, allowed, "engine configuration: retention"); err != nil {
 		return nil, err
 	}
 	windowV, _ := obj.get("window")
@@ -226,7 +250,93 @@ func parseRetentionConfig(v value, version string) (*retentionConfig, error) {
 		cfg.acknowledgedBy = append(cfg.acknowledgedBy, key)
 		cfg.keyIDs = append(cfg.keyIDs, key.keyID())
 	}
+	if value, present := obj.get("removalKey"); present {
+		r, err := parseRetentionRemovalKey(value)
+		if err != nil {
+			return nil, err
+		}
+		cfg.removalKey = r
+	}
 	return cfg, nil
+}
+
+// parseRetentionRemovalKey reads retention.removalKey's form (ADR-0092,
+// point 5): exactly one of seed, or keyVersion and publicKey with algorithm
+// "ES256" optional; and always signingPublicKey, with signingKeyAlgorithm
+// "ES256" optional. Its equality with a top-level signingPublicKey is held
+// where both are read (parseEngineConfig).
+func parseRetentionRemovalKey(v value) (*retentionRemovalKey, error) {
+	const at = "engine configuration: retention.removalKey"
+	obj, ok := v.(*vObject)
+	if !ok {
+		return nil, errors.New(at + " is an object")
+	}
+	if err := exactlyMembers(obj, map[string]bool{"seed": false, "keyVersion": false, "publicKey": false, "algorithm": false,
+		"signingPublicKey": true, "signingKeyAlgorithm": false}, at); err != nil {
+		return nil, err
+	}
+	r := &retentionRemovalKey{algorithm: algEd25519, signingKeyAlgorithm: algEd25519}
+	_, hasSeed := obj.get("seed")
+	_, hasVersion := obj.get("keyVersion")
+	_, hasPublic := obj.get("publicKey")
+	_, hasAlg := obj.get("algorithm")
+	switch {
+	case hasSeed && !hasVersion && !hasPublic && !hasAlg:
+		seed, ok := memberString(obj, "seed")
+		if !ok || seed == "" {
+			return nil, errors.New(at + ".seed is the path of the removal key's own seed file")
+		}
+		r.seed = seed
+	case !hasSeed && hasVersion && hasPublic:
+		if hasAlg {
+			if alg, ok := memberString(obj, "algorithm"); !ok || alg != algES256 {
+				return nil, errors.New(at + `.algorithm is "ES256", or absent for Ed25519`)
+			}
+			r.algorithm = algES256
+		}
+		version, ok := memberString(obj, "keyVersion")
+		if !ok || !keyVersionForm.MatchString(version) {
+			return nil, errors.New(at + ".keyVersion is a key service's key version, named as signingKeyVersion is")
+		}
+		r.keyVersion = version
+		if r.publicKey, ok = removalKeyHex(obj, "publicKey", r.algorithm); !ok {
+			return nil, fmt.Errorf("%s.publicKey is the key version's public key under its algorithm: %d lowercase hexadecimal characters, a sound key", at, publicKeyHexLen(r.algorithm))
+		}
+	default:
+		return nil, errors.New(at + " holds exactly one of seed, or keyVersion and publicKey (with algorithm optional)")
+	}
+	if _, present := obj.get("signingKeyAlgorithm"); present {
+		if alg, ok := memberString(obj, "signingKeyAlgorithm"); !ok || alg != algES256 {
+			return nil, errors.New(at + `.signingKeyAlgorithm is "ES256", or absent for Ed25519`)
+		}
+		r.signingKeyAlgorithm = algES256
+	}
+	if r.signingPublicKey, ok = removalKeyHex(obj, "signingPublicKey", r.signingKeyAlgorithm); !ok {
+		return nil, fmt.Errorf("%s.signingPublicKey is the signing key in force under its algorithm: %d lowercase hexadecimal characters, a sound key", at, publicKeyHexLen(r.signingKeyAlgorithm))
+	}
+	return r, nil
+}
+
+// removalKeyHex is obj's member name, a public key under alg in lowercase
+// hexadecimal, sound.
+func removalKeyHex(obj *vObject, name, alg string) (string, bool) {
+	s, ok := memberString(obj, name)
+	if !ok || !isLowerHexOfLen(s, publicKeyHexLen(alg)) {
+		return "", false
+	}
+	key := decodeKeyHex(alg, s)
+	return s, key != nil && keySoundFor(alg, key)
+}
+
+// refuseRemovalKeyMember is retain's and store retain's refusal, in this
+// release, of a file that carries retention.removalKey (ADR-0092, point 4):
+// signing under the removal key is not built yet, and the run never falls
+// back to the signing key in its place.
+func refuseRemovalKeyMember(cfg engineConfig) error {
+	if cfg.retention == nil || cfg.retention.removalKey == nil {
+		return nil
+	}
+	return errors.New("the engine configuration names retention.removalKey, and this release signs no record of retain under a removal key, nor under the signing key in its place; nothing was removed")
 }
 
 // acknowledgingKey is the key retention.acknowledgedBy[i] lists, with its
@@ -931,6 +1041,9 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	if cfg.storage != nil {
 		return out, false, fmt.Errorf("%w: gateway retain removes the files of a store on disk; on the PostgreSQL kind, gateway store retain removes the rows", errStorageKindUnsupported)
 	}
+	if err := refuseRemovalKeyMember(cfg); err != nil {
+		return out, false, err
+	}
 	var acks []retentionAck
 	var sum string
 	if o.acks != "" {
@@ -1003,6 +1116,14 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	}
 	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts(), fsAdmissions(cfg.store)); err != nil {
 		return out, unlocked, err
+	}
+	// a removal key in force, or a statement finding, refuses the run before
+	// anything is written (ADR-0092, point 4), the statements read as
+	// verify reads them
+	walk.admitStatements(fsAdmissions(cfg.store))
+	if refusal := statementRefusesRetain(walk); refusal != "" {
+		out.refused = []string{refusal, "nothing was removed"}
+		return out, unlocked, nil
 	}
 	// the operator journal, its staged entry settled before the call's own
 	// work (ADR-0056 §5)

@@ -284,6 +284,11 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 	if !end.held().is(from.held()) {
 		return failed(fmt.Errorf("the registry's walk ends at key id %s, not at the key rotated from, key id %s: the key rotated from is the key in force, the seed's with no --from-key-version, or the key version --from-key-version and --from-public-key name", end.keyID, from.keyID))
 	}
+	// a next key a statement names is refused before anything is signed
+	// (ADR-0092, point 4)
+	if err := refuseRotationToStatedKey(walk, to.keyID); err != nil {
+		return failed(err)
+	}
 	// the key rotated from is the key in force: nothing in the registry,
 	// and no session's first receipt, is under a key the walk did not
 	// reach, read in every row scope under its row security

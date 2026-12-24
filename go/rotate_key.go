@@ -325,6 +325,13 @@ func rotateKey(seedPath, registryPath string, stamp func() string, random io.Rea
 	}
 	nextPrivate := ed25519.NewKeyFromSeed(persisted)
 	to := nextPrivate.Public().(ed25519.PublicKey)
+	// a next key a statement names is refused before the rotation is
+	// signed (ADR-0092, point 4)
+	if err := refuseRotationToStatedKey(walk, keyIDFor(to)); err != nil {
+		os.Remove(nextPath)
+		syncDir(filepath.Dir(seedPath))
+		return nil, err
+	}
 
 	// The record is kept, durably, before a byte of it reaches the
 	// registry: whatever stops the append, --resume knows exactly which

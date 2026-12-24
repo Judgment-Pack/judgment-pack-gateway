@@ -45,8 +45,11 @@ func cmdStore(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "rotate-key" {
 		return cmdStoreRotateKey(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "removal-key" {
+		return cmdStoreRemovalKey(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "migrate" {
-		fmt.Fprintln(stderr, storeUsage+"\n"+storeRemoveScopeUsage+"\n"+storeRetainUsage+"\n"+storeRotateUsage+"\n"+storeRotateKeyUsage+"\n"+storeJournalResetUsage)
+		fmt.Fprintln(stderr, storeUsage+"\n"+storeRemoveScopeUsage+"\n"+storeRetainUsage+"\n"+storeRotateUsage+"\n"+storeRotateKeyUsage+"\n"+storeRemovalKeyUsage+"\n"+storeJournalResetUsage)
 		return 2
 	}
 	flags, code := storeFlags(args[1:], []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--timeout"}, "store migrate", storeUsage, stderr)
