@@ -408,7 +408,12 @@ func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	signing := hex.EncodeToString(g.publicKey)
-	member := `"removalKey":{"seed":"` + removalSeed + `","signingPublicKey":"` + signing + `"},"window":30`
+	// the path as a JSON string: on Windows it holds backslashes
+	seedJSON, err := json.Marshal(removalSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := `"removalKey":{"seed":` + string(seedJSON) + `,"signingPublicKey":"` + signing + `"},"window":30`
 	raw := readFile(t, config)
 	with := strings.Replace(raw, `"window":30`, member, 1)
 	cfg, err := parseEngineConfig([]byte(with))
@@ -420,8 +425,8 @@ func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 	}
 	for _, bad := range []string{
 		`"removalKey":{"signingPublicKey":"` + signing + `"},"window":30`,
-		`"removalKey":{"seed":"` + removalSeed + `"},"window":30`,
-		`"removalKey":{"seed":"` + removalSeed + `","keyVersion":"v1","publicKey":"` + signing + `","signingPublicKey":"` + signing + `"},"window":30`,
+		`"removalKey":{"seed":` + string(seedJSON) + `},"window":30`,
+		`"removalKey":{"seed":` + string(seedJSON) + `,"keyVersion":"v1","publicKey":"` + signing + `","signingPublicKey":"` + signing + `"},"window":30`,
 		`"removalKey":{"keyVersion":"` + ksVersion1 + `","publicKey":"` + signing[2:] + `","signingPublicKey":"` + signing + `"},"window":30`,
 	} {
 		if _, err := parseEngineConfig([]byte(strings.Replace(raw, `"window":30`, bad, 1))); err == nil || !strings.Contains(err.Error(), "retention.removalKey") {
