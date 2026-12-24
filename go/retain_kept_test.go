@@ -108,7 +108,7 @@ func TestRetainKeepsAndNamesEachSessionWhoseKeptLineCannotBeUsed(t *testing.T) {
 	if strings.Contains(stderr, "kept for session p1") {
 		t.Errorf("the session of no scope was kept for a person:\n%s", stderr)
 	}
-	if code != retainExitKept || len(removedSessions(stdout)) != 1 || removedSessions(stdout)[0] != "a1" || !strings.Contains(lastSaid(stderr), " scope=1 operator=3 ") {
+	if code != retainExitKept || len(removedSessions(stdout)) != 1 || removedSessions(stdout)[0] != "a1" || !strings.Contains(lastSaid(stderr), " scope=1 empty=0 operator=3 ") {
 		t.Fatalf("retain: %d %q %q", code, stdout, stderr)
 	}
 	for _, session := range []string{"b1", "p1"} {
@@ -138,7 +138,7 @@ func TestAScheduledRunKeepsASessionOfNoScopeUnderItsKeptLineWithoutAWarning(t *t
 		code, stdout, stderr := runRetainKept(config, now)
 		if code != 0 || strings.Join(removedSessions(stdout), ",") != want || strings.Contains(stderr, "the session is kept") ||
 			!strings.Contains(stderr, "session p1 is of no scope identifier; it goes only with its whole store, and is kept") ||
-			!strings.Contains(lastSaid(stderr), " scope=1 operator=0 ") {
+			!strings.Contains(lastSaid(stderr), " scope=1 empty=0 operator=0 ") {
 			t.Fatalf("run %d: %d %q %q", run+1, code, stdout, stderr)
 		}
 	}
@@ -243,14 +243,14 @@ func TestRetainReadsAKeptLineStampedWithinTheClockToleranceAsNotYetDue(t *testin
 	keepLine(t, g.storeRoot, "a1", retentionAckLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(now.Add(retentionAckClockTolerance))))
 	code, stdout, stderr := runRetainKept(config, now)
 	if code != 0 || stdout != "" || !strings.Contains(stderr, "session a1 is within the retention window until ") || strings.Contains(stderr, "the session is kept") ||
-		!strings.Contains(lastSaid(stderr), " window=1 scope=0 operator=0 ") {
+		!strings.Contains(lastSaid(stderr), " window=1 scope=0 empty=0 operator=0 ") {
 		t.Fatalf("a line %s past the clock: %d %q %q", retentionAckClockTolerance, code, stdout, stderr)
 	}
 	keepLine(t, g.storeRoot, "b1", retentionAckLine(retentionAckKey, "b1", b1.signature, b1.finalCount, stampOf(now.Add(retentionAckClockTolerance+time.Second))))
 	code, stdout, stderr = runRetainKept(config, now)
 	if code != retainExitKept || stdout != "" ||
 		!strings.Contains(stderr, "the acknowledgment kept for session b1 names it at a time later than this command's clock; the session is kept") ||
-		!strings.Contains(lastSaid(stderr), " window=1 scope=0 operator=1 ") {
+		!strings.Contains(lastSaid(stderr), " window=1 scope=0 empty=0 operator=1 ") {
 		t.Fatalf("a line a second past the tolerance: %d %q %q", code, stdout, stderr)
 	}
 }

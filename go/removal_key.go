@@ -452,6 +452,31 @@ type retentionPermit struct {
 // prefix. why is the sentence, "" where it holds; the reader finds
 // retention-permit-forged for any.
 func retentionPermitObjectOf(obj *vObject, keyFor func(string) (heldKey, bool), listName string) (retentionPermit, string) {
+	p, why := retentionPermitFormOf(obj)
+	if why != "" {
+		return retentionPermit{}, why
+	}
+	keyID, _ := memberString(obj, "keyId")
+	sigHex, _ := memberString(obj, "signature")
+	alg, _ := recordAlg(obj, "alg")
+	key, listed := keyFor(keyID)
+	if !listed {
+		return retentionPermit{}, "names a key that " + listName + " does not list"
+	}
+	sig, _ := hex.DecodeString(sigHex)
+	// the line's alg names the listed key's algorithm, or it does not
+	// verify; a high-S P-256 signature does not verify either
+	if !verifyByAlgorithm(alg, key, recordSigningInput(retentionPermitContext, obj), sig) {
+		return retentionPermit{}, fmt.Sprintf("does not verify under %s, key %s", listName, keyID)
+	}
+	return p, ""
+}
+
+// retentionPermitFormOf is retentionPermitObjectOf's first half, the form
+// alone: exactly a permit's members, each of its form, permittedAt by the
+// grammar. It reads no key, so gateway retain holds a permits file to it
+// before the registry, and the statement in force, are read.
+func retentionPermitFormOf(obj *vObject) (retentionPermit, string) {
 	members := membersWithAlg(retentionPermitMembers, obj)
 	if len(obj.byName) != len(members) || !exactMembers(obj, members) {
 		return retentionPermit{}, "does not hold exactly a permit's members"
@@ -463,21 +488,11 @@ func retentionPermitObjectOf(obj *vObject, keyFor func(string) (heldKey, bool), 
 	keyID, okK := memberString(obj, "keyId")
 	sigHex, okSig := memberString(obj, "signature")
 	count, okC := memberValue(obj, "finalCount").(vInt)
-	alg, okAlg := recordAlg(obj, "alg")
+	_, okAlg := recordAlg(obj, "alg")
 	when, okWhen := removalInstant(at)
 	if kind != retentionPermitKind || !okAlg || !okS || requireSession(session) != nil || !okSeal || !isLowerHexOfLen(sealSig, 128) ||
 		!okAt || !okWhen || !okK || !isLowerHexOfLen(keyID, 32) || !okSig || !isLowerHexOfLen(sigHex, 128) || !okC || count < 0 {
 		return retentionPermit{}, "is not of a permit's form"
-	}
-	key, listed := keyFor(keyID)
-	if !listed {
-		return retentionPermit{}, "names a key that " + listName + " does not list"
-	}
-	sig, _ := hex.DecodeString(sigHex)
-	// the line's alg names the listed key's algorithm, or it does not
-	// verify; a high-S P-256 signature does not verify either
-	if !verifyByAlgorithm(alg, key, recordSigningInput(retentionPermitContext, obj), sig) {
-		return retentionPermit{}, fmt.Sprintf("does not verify under %s, key %s", listName, keyID)
 	}
 	return retentionPermit{sessionID: session, sealSignature: sealSig, finalCount: int64(count), permittedAt: when}, ""
 }

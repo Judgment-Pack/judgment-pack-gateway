@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
+const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--permits <file>] [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
 Removes, beside the instances serving the database, the rows of each sealed
 session of a scope identifier whose seal an acknowledgment names exactly, once
 the configuration's retention.window has passed since the later of the seal's
@@ -37,7 +37,10 @@ rotate-key or rotate running), tried without waiting, nothing done. --limit
 bounds the sessions a run removes as gateway retain's does.
 --acknowledgments-kept reads the lines the receipt sink signed and the
 gateway kept, in the run's transaction before the registry, and checks each
-again as gateway retain does.`
+again as gateway retain does. --permits is gateway retain's: under
+retention.removalKey the records are signed by the removal key, each permit
+judged before the lock; under it the statement in force is read again, and
+where it changed the run refuses, and what it signed is discarded.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -51,7 +54,7 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 		fmt.Fprintf(stderr, "%s: %s\n%s\n", command, why, usage)
 		return 2
 	}
-	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--scope", "--by", "--limit", "--timeout"}, command, usage, stderr)
+	flags, code := storeFlags(args, []string{"--connection-file", "--connection-env", "--owner", "--runtime", "--config", "--acknowledgments", "--permits", "--scope", "--by", "--limit", "--timeout"}, command, usage, stderr)
 	if code != 0 {
 		return code
 	}
@@ -80,7 +83,7 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	if code != 0 {
 		return code
 	}
-	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept}
+	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], permits: flags["--permits"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept}
 	out, err := storeRetain(spec, pgRoles{owner: flags["--owner"], runtime: flags["--runtime"]}, o, timeout, stamp, now().UTC())
 	for _, record := range out.appended {
 		fmt.Fprintf(stdout, "%s\n", canon(record))
@@ -105,8 +108,8 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	if cfg.storage == nil {
 		return removalOutcome{}, errors.New("the engine configuration names the filesystem kind; gateway retain removes its files")
 	}
-	if err := refuseRemovalKeyMember(cfg); err != nil {
-		return removalOutcome{}, err
+	if why := refusePermitsFlag(cfg.retention, o.permits); why != "" {
+		return removalOutcome{refused: []string{why, "nothing was removed"}}, nil
 	}
 	var acks []retentionAck
 	var sum string
@@ -120,9 +123,15 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 			return removalOutcome{refused: append(refused, "nothing was removed")}, nil
 		}
 	}
-	seed, err := loadSeed(cfg.seed)
-	if err != nil {
-		return removalOutcome{}, fmt.Errorf("seed: %w", err)
+	// the permits, whole, before the registry (ADR-0092, point 3a)
+	if o.permits != "" {
+		var refused []string
+		if o.read, refused, err = readRetainPermits(o.permits); err != nil {
+			return removalOutcome{}, fmt.Errorf("%v; nothing was removed", err)
+		}
+		if len(refused) > 0 {
+			return removalOutcome{refused: append(refused, "nothing was removed")}, nil
+		}
 	}
 	dsn, err := storageConnection(spec)
 	if err != nil {
@@ -130,18 +139,21 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	}
 	// the key in force signs the records: the key service's key version the
 	// configuration names, held to signingPublicKey, or else the seed's
-	// (ADR-0050)
-	sig, err := commandSigner(cfg.signingKeyVersion, cfg.signingPublicKey, cfg.signingKeyAlgorithm, seed)
+	// (ADR-0050); under retention.removalKey the removal key, the registry
+	// walked to the signing key the member pins (retainSigner; ADR-0092)
+	key, own, seed, err := retainSigner(cfg)
 	if err != nil {
 		return removalOutcome{}, err
 	}
-	key := newSigningKey(sig)
+	if cfg.retention.removalKey != nil {
+		o.pinned = &own
+	}
 	// the sink's kept lines remove sessions unattended: none is taken while
 	// an acknowledging key is one this gateway signs with, the seed's key
 	// among them; the keys the registry's walk reached are held to it in the
 	// run (retainRun)
 	if o.kept {
-		o.signsWith = keysSignedWith(seed, key.held(), nil)
+		o.signsWith = append(keysSignedWith(seed, key.held(), nil), own)
 		if err := acknowledgedByOwnKey(cfg.retention, o.signsWith); err != nil {
 			return removalOutcome{refused: []string{err.Error(), "nothing was removed"}}, nil
 		}
@@ -535,12 +547,19 @@ type retainPlan struct {
 	// signing reads; what was signed, a record and its line for each
 	// session taken, in order, and the entry; and whether phase two sent
 	// its commit, after which whether the lines were written is not known
-	reached    []reachedKey
-	journal    *pgOperatorJournalCall
-	records    []*vObject
-	lines      [][]byte
-	entry      []byte
-	committing bool
+	reached []reachedKey
+	journal *pgOperatorJournalCall
+	// under a removal key (ADR-0092): the statement in force phase one read,
+	// which phase two holds the store to, the permits judged, and what the
+	// records are read back against before the transaction
+	statement            *removalStatement
+	under                *retainUnder
+	walk                 *registryWalk
+	registry, file, rows []byte
+	records              []*vObject
+	lines                [][]byte
+	entry                []byte
+	committing           bool
 }
 
 // retainPlanned is one session a run removes, with what its record names.
@@ -554,6 +573,9 @@ type retainPlanned struct {
 	// a seal of version 3
 	seal seal
 	salt string
+	// ack and permit are what the session's record carries under a
+	// removal key
+	ack, permit *vObject
 }
 
 // retainKeyNames are keys by their ids and algorithms, in order.
@@ -626,12 +648,22 @@ func (p *retainPlan) sign(priv *signingKey, o retainOptions, cfg *retentionConfi
 		if !time.Now().Before(deadline) {
 			return errRetainOutOfTime
 		}
-		record, line, err := signedSessionRemoval(priv, p.reached, s.session, s.seal, s.scope, s.salt, o.by, stamp())
+		var record *vObject
+		var line []byte
+		var err error
+		if p.statement != nil {
+			record, line, err = signedKeyedRemoval(priv, *p.statement, s.session, s.seal, s.scope, s.salt, o.by, stamp(), s.ack, s.permit)
+		} else {
+			record, line, err = signedSessionRemoval(priv, p.reached, s.session, s.seal, s.scope, s.salt, o.by, stamp())
+		}
 		if err != nil {
 			return err
 		}
 		p.records = append(p.records, record)
 		p.lines = append(p.lines, line)
+	}
+	if p.statement != nil && len(p.lines) > 0 {
+		return p.signKeyedEntry(o, deadline)
 	}
 	if len(p.lines) == 0 || p.journal == nil {
 		return nil
@@ -661,6 +693,37 @@ func (p *retainPlan) sign(priv *signingKey, o retainOptions, cfg *retentionConfi
 // nil, answering the plan where something is to be written and nil where
 // its outcome is the run's; phase two otherwise, writing signed's lines
 // where it chooses the same. cause is what failed it, as retainRun's.
+// signKeyedEntry is sign's entry under a removal key, read back with the
+// records as a verifier reads them before the transaction (ADR-0092, point
+// 8), against the store phase one read, which phase two holds to.
+func (p *retainPlan) signKeyedEntry(o retainOptions, deadline time.Time) error {
+	if p.journal == nil {
+		return errors.New("a record under a removal key is named by its run's entry, and this store holds no operator journal")
+	}
+	if !time.Now().Before(deadline) {
+		return errRetainOutOfTime
+	}
+	entry, err := p.journal.removalLine(p.lines, keyedEntryBody(o.by, o.scope, p.acknowledgments, *p.statement, len(p.sessions)))
+	if err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	var appended []byte
+	var sessions []string
+	for _, line := range p.lines {
+		appended = append(appended, line...)
+	}
+	for _, s := range p.sessions {
+		if !s.finish {
+			sessions = append(sessions, s.session)
+		}
+	}
+	if err := readKeyedRunBack(p.walk, p.registry, p.file, appended, p.rows, entry, sessions, true); err != nil {
+		return err
+	}
+	p.entry = entry
+	return nil
+}
+
 func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, pins map[[2]string]bool, acks []retentionAck, priv *signingKey,
 	stamp func() string, now time.Time, signed *retainPlan) (plan *retainPlan, out removalOutcome, cause error, err error) {
 	one := signed == nil
@@ -799,7 +862,13 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	if !present {
 		return failed(errors.New("the registry is not there; a gateway makes it when it starts, and its walk names the key the records are signed under"))
 	}
-	walk, err := engineWalk(data, priv.held())
+	// the walk to the key in force, or under retention.removalKey to the
+	// signing key the member pins (ADR-0092, point 5)
+	own := priv.held()
+	if o.pinned != nil {
+		own = *o.pinned
+	}
+	walk, err := engineWalk(data, own)
 	if err != nil {
 		return failed(err)
 	}
@@ -815,7 +884,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// the key in force signs here: a registry holding records under a key
 	// the walk did not reach, the seed's or a key service's, is refused
 	// (ADR-0050)
-	if err := heldUnderAnotherKey(data, walk.keys, priv.public, nil, nil); err != nil {
+	if err := heldUnderAnotherKey(data, walk.keys, own.key, nil, nil); err != nil {
 		return failed(err)
 	}
 	file, next, err := pgRemovalFile(tx)
@@ -842,8 +911,24 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// a removal key in force, or a statement finding, refuses the run, in
 	// each phase: phase two reads the statements again under the lock
 	// (ADR-0092, point 4)
-	if refusal := statementRefusesRetain(walk); refusal != "" {
+	var removal *heldKey
+	if o.pinned != nil {
+		held := priv.held()
+		removal = &held
+	}
+	st, refusal := statementForRetain(walk, cfg, removal)
+	if refusal != "" {
 		return refuse(nil, []string{refusal})
+	}
+	var under *retainUnder
+	switch {
+	case !one && !sameStatement(st, signed.statement):
+		return refuse(nil, []string{"the statement in force changed between the run's two phases, so the records it signed before the lock are not those the store now takes; the run refuses, and what it signed is discarded (ADR-0092, point 4)"})
+	case st != nil && one:
+		under = newRetainUnder(*st, o.read)
+	case st != nil:
+		under = signed.under
+		under.begin(true)
 	}
 	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions, stated: stated,
 		keyed: keyedReadingOf(walk, data, file, journalRows, true)}
@@ -881,9 +966,14 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			return retentionHold{held: true}
 		}
 		return retentionHold{held: true, scope: strings.TrimPrefix(row, pgScopePrefix)}
-	})
+	}, under)
 	if len(choice.refused) > 0 {
 		return refuse(choice.notes, choice.refused)
+	}
+	if under != nil && under.missed {
+		// a session phase one did not judge: the store changed between the
+		// phases, and the run is run again, no permit judged under the lock
+		return failed(fmt.Errorf("%w: a session's permit was not judged before the lock", errRetainChanged))
 	}
 	// a kept line whose session is recorded as removed and gone goes, as on
 	// the filesystem kind (retainFrom): one the run-time login kept after
@@ -1098,6 +1188,9 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	for _, session := range sessions {
 		_, finish := choice.finish[session]
 		planned := retainPlanned{session: session, row: seriesRow[session], scope: gone[session], finish: finish, seal: walk.seals[session]}
+		if under != nil {
+			planned.ack, planned.permit = under.taken[session].ack, under.taken[session].permit
+		}
 		if !finish && planned.seal.salted {
 			if err := inScope(planned.row); err != nil {
 				return failed(err)
@@ -1112,6 +1205,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		// phase one ends here: its records are signed with no transaction
 		// open (retainRun)
 		plan.reached, plan.journal = walk.keys, journal
+		plan.statement, plan.under, plan.walk, plan.registry, plan.file, plan.rows = st, under, walk, data, file, journalRows
 		if _, err := c.exec("ROLLBACK"); err != nil {
 			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
 		}

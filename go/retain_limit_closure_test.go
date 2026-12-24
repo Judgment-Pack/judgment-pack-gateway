@@ -109,7 +109,7 @@ func TestRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) {
 	union := removedSessions(stdout)
 
 	code, stdout, stderr = runRetain(config, acks, now, "--limit", "1")
-	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=2 unacknowledged=2 window=0 scope=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
+	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=2 unacknowledged=2 window=0 scope=0 empty=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
 		!strings.Contains(stderr, "retain: --limit 1 is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit 2 takes the first group, or --limit 0 every session; nothing was removed\n") {
 		t.Fatalf("a run of --limit 1 on the pair: %d %q %q", code, stdout, stderr)
 	}

@@ -2017,7 +2017,7 @@ says last, on stderr, one line of this fixed form, every field always there and 
 named:
 
 ```
-store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n>
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n>
 ```
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of

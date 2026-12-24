@@ -363,21 +363,6 @@ func readEntryBack(entry []byte, walk *registryWalk, registry []byte, ordinal in
 	return nil
 }
 
-// statementRefusesRetain is gateway retain's and gateway store retain's
-// refusal in this release (ADR-0092, point 4), whose retain signs under the
-// signing key alone: a statement finding, or a removal key in force, the
-// signing key signing no record of retain while one is. walk's statements
-// are read with the admission refusal applied. "" where the run goes on.
-func statementRefusesRetain(walk *registryWalk) string {
-	if f := walk.statementFinding(); f != nil {
-		return fmt.Sprintf("the registry's statement %v of a removal key does not hold (%v): retention stops while a statement finding stands, which a store rotation alone ends (ADR-0092, point 4)", f["statement"], f["status"])
-	}
-	if st := statementInForce(walk); st != nil {
-		return fmt.Sprintf("a removal key is in force (statement %d names key id %s), and the signing key signs no record of retain while one is; this release signs none under a removal key (ADR-0092, point 4)", st.ordinal, st.keyID)
-	}
-	return ""
-}
-
 // refuseRotationToStatedKey is a rotation command's refusal, before it signs,
 // of a next key a loaded statement names, as its removal key or among its
 // acknowledging keys (ADR-0092, point 4; SPEC.md §3b, check 4): the

@@ -399,7 +399,8 @@ func TestRemovalKeyRefusesAnAdmittedKey(t *testing.T) {
 
 // retention.removalKey is a version-70 member, read in its form; its pin of
 // the signing key is the top-level signingPublicKey where both are given;
-// and gateway retain refuses a file carrying it, signing nothing.
+// and gateway retain refuses a file carrying it without --permits, signing
+// nothing.
 func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 	g, config := statementStore(t)
 	dir := filepath.Dir(config)
@@ -440,7 +441,7 @@ func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 	removalPath := filepath.Join(g.storeRoot, removalsFile)
 	registry, removal := readFile(t, g.regPath), readOptional(removalPath)
 	run, _ := retainA1(t, g, config)
-	if code, stderr := run(); code != 1 || !strings.Contains(stderr, "names retention.removalKey, and this release signs no record of retain under a removal key") {
+	if code, stderr := run(); code != 1 || !strings.Contains(stderr, "names retention.removalKey, and --permits is required") {
 		t.Fatalf("retain with the member: %d %q", code, stderr)
 	}
 	if readFile(t, g.regPath) != registry || readOptional(removalPath) != removal {

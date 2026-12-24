@@ -43,7 +43,7 @@ func TestAPostgresTwoRetainsAtOnceTheSecondExitsHeld(t *testing.T) {
 		t.Fatalf("the second retain: %+v", second)
 	}
 	if code != 0 || strings.Count(stdout, `"kind":"session-removal"`) != 1 ||
-		lastSaid(stderr) != "store retain: summary removed=1 receipts=1 payloads=1 kept=0 unacknowledged=0 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
+		lastSaid(stderr) != "store retain: summary removed=1 receipts=1 payloads=1 kept=0 unacknowledged=0 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
 		t.Fatalf("the first retain: %d %q %q", code, stdout, stderr)
 	}
 	if lines := strings.Count(pgRowsFile(t, f.db, "removal_records"), "\n"); lines != 1 {
