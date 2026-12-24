@@ -218,10 +218,15 @@ func runOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, ide
 		mark = func() { started.markAtStop(bound, r.said) }
 		started.service.handOverRetryAfter = retryAfterOf(r.every)
 	}
+	// from engine version 69 the stop hands over from its signal on
+	// (handover_stop.go, ADR-0089); before it, once serving has ended
+	if handsOverAtTheSignal(cfg) {
+		started.handing = started.stopHandOverFor(cfg.storage.operation, r.said)
+	}
 	code := serveUntilStopped(started.service, cfg, delegation, started.keep, serveStop{
 		stopped: r.stopped, restore: r.restore, drain: cfg.storage.operation, hold: cfg.storage.drain,
 		retryAfter: retryAfterOf(r.every), listener: listener, frontListener: frontListener, said: r.said,
-		mark: mark,
+		mark: mark, handOver: started.handing,
 	})
 	// the hand-over records, once serving has ended and before the lease
 	// is released (the deferred stop)
@@ -497,6 +502,13 @@ func (v *handoverView) Close() error {
 // service's lifetime, upon which serveOn kills the sources still running
 // and waits for the requests still open, and the lease is released after
 // (kindStart.stop).
+//
+// From engine version 69 with storage.handOver (s.handOver, ADR-0089), the
+// stop hands over each session it holds with nothing in flight right after
+// the mark, the gate closed for the stop or the drain begun, and before the
+// drain or the wait for what was admitted; and, at each poll of either and
+// once nothing is in flight, each session that has come to have nothing in
+// flight since (handover_stop.go).
 func (g *gatewayService) drainOnStop(s serveStop) {
 	select {
 	case <-g.ctx.Done():
@@ -510,6 +522,10 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	if s.mark != nil {
 		s.mark()
 	}
+	h := s.handOver
+	if h != nil {
+		h.begin(g, s.hold)
+	}
 	if s.hold > 0 && !g.drainSessions(s) {
 		return
 	}
@@ -517,13 +533,50 @@ func (g *gatewayService) drainOnStop(s serveStop) {
 	fmt.Fprintf(s.said, "stop: admitting nothing more; waiting up to %s for %d acquisitions in flight, then releasing the start lease\n", s.drain, pending)
 	limit := time.NewTimer(s.drain)
 	defer limit.Stop()
-	select {
-	case <-drained:
-	case <-limit.C:
-		fmt.Fprintf(s.said, "stop: the acquisitions still in flight after %s are cancelled\n", s.drain)
-	case <-g.ctx.Done():
+	until := time.Now().Add(s.drain)
+	if h == nil {
+		select {
+		case <-drained:
+		case <-limit.C:
+			fmt.Fprintf(s.said, "stop: the acquisitions still in flight after %s are cancelled\n", s.drain)
+		case <-g.ctx.Done():
+		}
+		g.cancel()
+		return
+	}
+	// with no drain, the first pass comes here: the gate is closed for the
+	// stop, as it was before this version, and nothing more is admitted
+	if s.hold <= 0 {
+		g.firstHandOver(h, until)
+	}
+	poll := time.NewTicker(drainPollEvery)
+	defer poll.Stop()
+	for waiting := true; waiting; {
+		select {
+		case <-drained:
+			// nothing is in flight: each session is eligible that the sink
+			// has acknowledged
+			h.more(g, until)
+			waiting = false
+		case <-limit.C:
+			fmt.Fprintf(s.said, "stop: the acquisitions still in flight after %s are cancelled\n", s.drain)
+			waiting = false
+		case <-g.ctx.Done():
+			waiting = false
+		case <-poll.C:
+			h.more(g, until)
+		}
 	}
 	g.cancel()
+}
+
+// firstHandOver is the stop's first pass (stopHandOver.first), ending by
+// until, then the hook a test sets after it.
+func (g *gatewayService) firstHandOver(h *stopHandOver, until time.Time) {
+	h.first(g, until)
+	if g.afterFirstHandOver != nil {
+		g.afterFirstHandOver()
+	}
 }
 
 // drainPollEvery is how often the drain looks for the last open session, or
@@ -540,14 +593,27 @@ const drainPollEvery = 50 * time.Millisecond
 // follows), and the stop of drainOnStop follows. It
 // returns false where the service's lifetime ended meanwhile (a lost lease,
 // a serving failure), when there is nothing to stop.
+//
+// From engine version 69 with storage.handOver (s.handOver), the drain's
+// first pass hands over each session held with nothing in flight, and each
+// poll each one that has come to have nothing in flight since: a session
+// handed over is no longer held open, and is answered from then as the stop
+// answers (ADR-0089).
 func (g *gatewayService) drainSessions(s serveStop) bool {
 	open := g.beginDrain(s.retryAfter)
 	fmt.Fprintf(s.said, "stop: draining for up to %s: serving the %d sessions held open, and admitting nothing else\n", s.hold, open)
 	limit := time.NewTimer(s.hold)
 	defer limit.Stop()
+	until := time.Now().Add(s.hold)
+	if s.handOver != nil {
+		g.firstHandOver(s.handOver, until)
+	}
 	poll := time.NewTicker(drainPollEvery)
 	defer poll.Stop()
 	for {
+		if s.handOver != nil {
+			s.handOver.more(g, until)
+		}
 		open, sealing := g.drainWork()
 		if open == 0 && sealing == 0 {
 			fmt.Fprintln(s.said, "stop: the drain ended: no session is held open")
