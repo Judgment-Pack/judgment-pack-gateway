@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -169,14 +170,16 @@ func TestAPostgresStopHandsOverABusySessionOnlyOnceItsReceiptStepEnded(t *testin
 	t1 := takeupPgAcquire(t, serverA, `{"session":"t-1","source":"plain","arguments":{"q":"x"}}`)
 	t2 := takeupPgAcquire(t, serverA, `{"session":"t-2","source":"plain","arguments":{"q":"x"}}`)
 
+	// the first receipt step from here waits in its durable part; every
+	// later one goes on
 	arrived := make(chan struct{})
 	proceed := make(chan struct{})
-	var once sync.Once
+	var hooked atomic.Bool
 	a.service.beforeStamp = func() {
-		once.Do(func() {
+		if hooked.CompareAndSwap(false, true) {
 			close(arrived)
 			<-proceed
-		})
+		}
 	}
 	busy := postAsync(serverA, "/acquire", `{"session":"t-2","source":"plain","arguments":{"q":"y"}}`)
 	<-arrived
