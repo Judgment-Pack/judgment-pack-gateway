@@ -267,3 +267,67 @@ func TestAPostgresHeadTheStoreCannotServeIsStoreUnavailable(t *testing.T) {
 		t.Fatalf("the head once the connection is free: %v %v", head, err)
 	}
 }
+
+// Once the kind found the database gone back (#740), a head in the namespace
+// the caller reaches is refused as a seal is: 503 instance_stopping with the
+// lease's Retry-After, the seal's bytes and its refusal line, route /head,
+// and no count; a label the namespace does not hold gets the same bytes but
+// the label is not in them. A caller outside the namespace is answered no
+// such session, the bytes it had before.
+func TestAPostgresInstanceFoundGoneBackAnswersNoHead(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	_, cfg := leftOpenPgConfig(t, db, dir, "engine.json", headReadVersion)
+	var said bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &said)
+	t.Cleanup(func() { serverA.Close(); a.stop(&said) })
+	if a.kind.wentBack == nil {
+		t.Fatal("the kind keeps no went-back flag")
+	}
+	lines := make(headLines, 64)
+	a.service.refusalLog = newRefusalLogger(roleSigner, lines)
+	server := httptest.NewServer(a.service.handler())
+	t.Cleanup(server.Close)
+	id := takeupPgAcquire(t, server, leftOpenScoped("g-1", "x"))
+	wantHeadPg(t, "before", server, "g-1", 1, headPgSignature(t, db, id, 0), headOpen)
+	answer := func(path, body string) (int, string, string) {
+		t.Helper()
+		resp, err := http.Post(server.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Retry-After"), string(raw)
+	}
+	// no source serves scope-z: the namespace is refused before anything is
+	// read, by the check that refuses one the caller does not reach
+	outside := `{"session":"g-1","scope":"scope-z"}`
+	codeO, _, bodyO := answer(headRoute, outside)
+	if codeO != http.StatusBadRequest || bodyO != `{"code":"request_refused","error":"no such session: g-1"}` {
+		t.Fatalf("outside the namespace before: %d %s", codeO, bodyO)
+	}
+	lines.next(t)
+
+	a.kind.wentBack.Store(true)
+	t.Cleanup(func() { a.kind.wentBack.Store(false) })
+	codeS, afterS, bodyS := answer("/seal", `{"session":"g-1","scope":"scope-a"}`)
+	sealLine := lines.next(t)
+	if codeS != http.StatusServiceUnavailable || signerCode([]byte(bodyS)) != codeInstanceStopping || afterS != strconv.Itoa(retryAfterOf(pgStartLeaseRenewal)) {
+		t.Fatalf("the seal once the database went back: %d %q %s", codeS, afterS, bodyS)
+	}
+	for _, label := range []string{"g-1", "g-9"} {
+		code, after, body := answer(headRoute, `{"session":"`+label+`","scope":"scope-a"}`)
+		if code != codeS || after != afterS || body != bodyS || strings.Contains(body, "count") || strings.Contains(body, label) {
+			t.Fatalf("the head of %s once the database went back: %d %q %s, want the seal's %d %q %s", label, code, after, body, codeS, afterS, bodyS)
+		}
+		line := lines.next(t)
+		if !strings.Contains(line, `"route":"/head"`) || strings.Replace(line, `"route":"/head"`, `"route":"/seal"`, 1) != sealLine {
+			t.Fatalf("the head's refusal line: %s, the seal's %s", line, sealLine)
+		}
+	}
+	if code, _, body := answer(headRoute, outside); code != codeO || body != bodyO {
+		t.Fatalf("outside the namespace once the database went back: %d %s, before %d %s", code, body, codeO, bodyO)
+	}
+}

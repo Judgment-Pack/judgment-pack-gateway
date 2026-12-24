@@ -108,6 +108,15 @@ holds, for exactly the callers who could make the call again, without touching t
    session whose holder's row has ended reads `"open"`. The next `/acquire` decides whether it is
    taken up.
 
+   Once the PostgreSQL kind has found the database gone back (#740), the head is refused as `/seal`
+   is: `503` `instance_stopping` with the lease's renewal interval as `Retry-After`, and no count.
+   The store may then hold fewer receipts than one the caller holds, and a count read from it would
+   tell the caller its call was not made. The refusal comes after the namespace checks, which read
+   nothing, so a caller outside the namespace is answered `no such session` whatever the instance's
+   state. It comes before the label lookup, so it says the same of every label in the namespace.
+   The maintenance gate and the drain are not checked: a read mints nothing, and while an instance
+   drains or stops, the head is still the store's.
+
 5. **Limits and lines.** The route counts against the request limits as `/seal` does. A refusal writes
    the signer's refusal line, route `/head`, from `refusalLogVersion`. The route writes no
    acquisition line. The signed refusal journal does not list the route, and its format is

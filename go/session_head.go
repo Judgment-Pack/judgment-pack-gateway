@@ -108,6 +108,18 @@ func (g *gatewayService) sessionHead(label, named string, asked requestedScope, 
 	if (asked.named && scope == "") || !reach.holds(scope) || !headNamespaceServed(sources, scope) || g.labels == nil {
 		return nil, noSuch
 	}
+	// once the database was found gone back no head is answered, as no call
+	// is admitted and no seal made (#740): the store may hold fewer receipts
+	// than one its caller holds. It comes after the namespace, which reads
+	// nothing, so a caller outside it is answered no such session whatever
+	// the instance's state, and before the label, so it says the same of
+	// every label in the namespace
+	g.mu.Lock()
+	refused := g.kindWentBackRefusal()
+	g.mu.Unlock()
+	if refused != nil {
+		return nil, refused
+	}
 	id, err := g.labels.labelSession(scope, label)
 	if err != nil {
 		return nil, storeRefusal(err, fmt.Sprintf(refusalLabelUnread, label))
