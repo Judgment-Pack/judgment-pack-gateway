@@ -531,6 +531,10 @@ type gatewayService struct {
 	// afterFirstHandOver, when a test sets it, runs where the stop's first
 	// pass of hand-over records has ended (handover_stop.go, ADR-0089).
 	afterFirstHandOver func()
+	// beforeHandoverSigned, when a test sets it, runs where a pass of the
+	// stop's hand-over is about to sign a session's record, before the
+	// writer's switching hold is taken (appendHandoverBatch).
+	beforeHandoverSigned func(sessionID string)
 	// identity is who may call (serveOptions.identity); nil when no
 	// issuer is configured, and every receipt then carries caller null.
 	identity *identityConfig

@@ -864,8 +864,9 @@ records itself as the session's holder when it admits the call, before the sourc
      so a pass costs about one database round trip per 64 sessions. With a key service that signs
      seals, each record is one signing request, bounded by 5 seconds. With `receiptSink.seals`,
      each record first waits for the sink's acknowledgment: at most three attempts of 5 seconds
-     each, 0.25 and 0.5 seconds apart. The pass ends by `operationSeconds` (30 by default) from
-     its start.
+     each, 0.25 and 0.5 seconds apart. The records are signed and acknowledged before the
+     registry's append hold is taken, so a seal at the stopping instance waits for the append
+     alone. The pass ends by `operationSeconds` (30 by default) from its start.
   4. The calls in flight. Every 50 ms, each session whose calls have ended, or whose receipts the
      sink has acknowledged since, is handed over the same way.
   5. Once serving has ended, a last pass, then the release.

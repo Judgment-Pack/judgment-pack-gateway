@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -238,5 +239,21 @@ func TestTheStopHandsOverFromItsSignalFromVersion69Alone(t *testing.T) {
 		if got := handsOverAtTheSignal(cfg); got != tc.want {
 			t.Fatalf("version %s, handOver %v: %v", tc.version, tc.handOver, got)
 		}
+	}
+}
+
+// The records of a batch are signed under the key read once before them;
+// where the key in force is another by the append, the batch is refused,
+// nothing appended, and the writing ends.
+func TestABatchSignedUnderAKeyNoLongerInForceIsNotAppended(t *testing.T) {
+	g, log := stoppingSessions(t)
+	var said syncBuffer
+	h := stopHandOverForTest(&said, heldAlways)
+	h.begin(g, 0)
+	other := newSigningKey(newSeedSigner(bytes.Repeat([]byte{7}, 32)))
+	g.beforeHandoverSigned = func(string) { g.registry.signing.switchTo(other) }
+	h.first(g, time.Time{})
+	if log.appends != 0 || !strings.Contains(said.String(), "stop: no more hand-over records are written: the hand-over records could not be appended: the key that signs seals changed while the hand-over records were signed") {
+		t.Fatalf("a key switched while signing: %d appends\n%s", log.appends, said.String())
 	}
 }

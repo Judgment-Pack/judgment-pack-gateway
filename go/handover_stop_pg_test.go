@@ -249,3 +249,83 @@ func TestAPostgresStopHandsOverABusySessionOnlyOnceItsReceiptStepEnded(t *testin
 		t.Fatalf("the export's verdict: %s", verdict)
 	}
 }
+
+// answerWithin is the status ch sends, failing t where none comes within a
+// minute: a request held behind the stop's hand-over never answers.
+func answerWithin(t *testing.T, ch <-chan int, what string) int {
+	t.Helper()
+	select {
+	case code := <-ch:
+		return code
+	case <-time.After(time.Minute):
+		t.Fatalf("%s did not answer", what)
+		return 0
+	}
+}
+
+// While an early pass signs its records -- held here before a record is
+// signed -- the instance's own seal of another session it holds, and a
+// call into a new session, are served: the pass holds the registry
+// writer's switching hold, which a seal takes under the service's lock,
+// only for its judged append.
+func TestAPostgresSealAndCallAreServedWhileAnEarlyPassSignsItsRecords(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	_, cfg := stopPgConfig(t, db, dir, "engine.json", "")
+	var saidA bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &saidA)
+	stopA := sync.OnceFunc(func() { serverA.Close(); a.stop(&saidA) })
+	t.Cleanup(stopA)
+	t1 := takeupPgAcquire(t, serverA, `{"session":"t-1","source":"plain","arguments":{"q":"x"}}`)
+	arrived := make(chan struct{})
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(release)
+	var hooked atomic.Bool
+	a.service.beforeHandoverSigned = func(string) {
+		if hooked.CompareAndSwap(false, true) {
+			close(arrived)
+			<-proceed
+		}
+	}
+	var said syncBuffer
+	h := a.stopHandOverFor(cfg.storage.operation, &said)
+	h.begin(a.service, 0)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		h.first(a.service, time.Time{})
+	}()
+	<-arrived
+	if code := answerWithin(t, postAsync(serverA, "/acquire", `{"session":"t-2","source":"plain","arguments":{"q":"x"}}`), "a call into a new session"); code != http.StatusOK {
+		t.Fatalf("a call into a new session: %d", code)
+	}
+	sealed := postAsync(serverA, "/seal", `{"session":"t-2"}`)
+	again := postAsync(serverA, "/acquire", `{"session":"t-3","source":"plain","arguments":{"q":"x"}}`)
+	if code := answerWithin(t, sealed, "the seal"); code != http.StatusOK {
+		t.Fatalf("the seal of a session held, during the pass: %d", code)
+	}
+	if code := answerWithin(t, again, "a call"); code != http.StatusOK {
+		t.Fatalf("a call into another session, during the pass: %d", code)
+	}
+	release()
+	<-passed
+	// the pass hands over t-1, and t-3 in its batch after; never the
+	// session sealed
+	registry := []byte(pgRegistryText(t, db))
+	got := handedOverIn(t, registry)
+	if got[t1].count != 1 {
+		t.Fatalf("the pass: %+v\n%s", got, said.String())
+	}
+	walk, err := engineWalk(registry, edKey(ed25519.NewKeyFromSeed(testSeed).Public().(ed25519.PublicKey)))
+	if err != nil || len(walk.seals) != 1 {
+		t.Fatalf("the registry: %v %+v", err, walk.seals)
+	}
+	for id := range walk.seals {
+		if _, handed := got[id]; handed || id == t1 {
+			t.Fatalf("the session sealed was handed over: %+v", got)
+		}
+	}
+	stopA()
+}

@@ -180,21 +180,21 @@ func (l pgLog) within(d time.Duration) judgedAppendLog {
 // this instance's take-up line as its latest (handoverNamedAlready), is left
 // out of the append, and the batch's other records are appended; so is a
 // record not signed or not acknowledged. Each session left out is left open
-// and named to leave, once.
+// and named to leave, once. The records are signed, and delivered to the
+// sink, before the writer's switching hold is taken: a seal, which takes
+// that hold under the service's lock, waits only for the judged append,
+// never for a signer or the sink. The key is read once, before the records
+// are signed; under the hold, a key in force that is not that one refuses
+// the batch, nothing appended (a judged log refuses a rotation while
+// serving, rotateTo).
 func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
 	log, judged := w.log.(judgedAppendLog)
 	if !judged || w.read == nil {
 		return nil, errors.New("hand-over records are appended only to a registry several instances append to")
 	}
-	if bounded, ok := w.log.(boundedLog); ok {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return nil, errors.New("the stop's bound for the hand-over records has passed")
-		}
-		log = bounded.within(left)
+	if _, ok := w.log.(boundedLog); ok && !time.Now().Before(deadline) {
+		return nil, errors.New("the stop's bound for the hand-over records has passed")
 	}
-	w.switching.Lock()
-	defer w.switching.Unlock()
 	key := w.signing.key()
 	var records []*vObject
 	var ids []string
@@ -215,6 +215,20 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 	}
 	if len(records) == 0 {
 		return nil, nil
+	}
+	w.switching.Lock()
+	defer w.switching.Unlock()
+	if w.signing.key() != key {
+		return nil, errors.New("the key that signs seals changed while the hand-over records were signed; none of them was appended")
+	}
+	// what is left of the bound, once the records are signed, bounds the
+	// append
+	if bounded, ok := w.log.(boundedLog); ok {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, errors.New("the stop's bound for the hand-over records has passed")
+		}
+		log = bounded.within(left)
 	}
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()

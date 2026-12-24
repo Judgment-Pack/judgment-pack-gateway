@@ -86,6 +86,11 @@ whether its record's append succeeds or not.
   is `drainSeconds` plus twice `operationSeconds` plus serving's grace (15 seconds) from the signal,
   the bound the records had before.
 - A record not signed by its pass's end is not written, and its session is left open.
+- A batch's records are signed, and delivered to the sink, before the registry writer's hold that a
+  seal takes is taken. That hold covers the judged append alone, so a seal at the stopping instance,
+  which takes it under the service's lock, never waits for a signer or the sink. The key is read
+  once, before the records are signed. Where the key in force is another by the append, the batch is
+  refused and nothing is appended; on this registry no rotation runs while serving.
 - A key service that signs seals signs the records of the early passes within the service's
   lifetime, as it signs receipts, each signature bounded by 5 seconds. The last pass alone gives it
   a lifetime of its own, as before.

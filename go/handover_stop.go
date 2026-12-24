@@ -259,6 +259,9 @@ func (g *gatewayService) handOverPass(holder string, deadline time.Time, stamp f
 	defer cancel()
 	sign, deliver, leave := g.handOverWriting(ctx, holder, stamp, said)
 	signBy := func(key *signingKey, out handoverOut) (*vObject, error) {
+		if g.beforeHandoverSigned != nil {
+			g.beforeHandoverSigned(out.sessionID)
+		}
 		if !time.Now().Before(deadline) {
 			return nil, errHandoverPassEnded
 		}
