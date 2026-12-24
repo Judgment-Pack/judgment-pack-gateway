@@ -83,7 +83,16 @@ export type Verdict = {
   // identifier, the sessions of it, and those it could attribute to none,
   // each sorted; absent from a verdict of the whole store.
   readonly cut?: Cut;
+  // A verdict read as an export by scope (§5a, "An export by scope"):
+  // whether the store's operator journal was there to be checked; absent
+  // from a verdict read without the option.
+  readonly scopeExport?: ScopeExport;
 };
+
+// What a verdict read as an export by scope says of the operator journal:
+// "checked" where the store holds it, judged as in any store, and
+// "not-checked" where it holds none.
+export type ScopeExport = { readonly operatorJournal: "checked" | "not-checked" };
 
 // A cut by one scope identifier, as a verdict reports it.
 export type Cut = { readonly scope: string; readonly sessions: readonly string[]; readonly unattributed: readonly string[] };
@@ -1083,7 +1092,7 @@ export function verifyStore(
   authority: string,
   decisionRecordsPath: string | undefined,
   publicKey: Uint8Array | Pin,
-  options: { readonly ordinarySealsOnly?: boolean; readonly artifacts?: string; readonly scope?: string; readonly previous?: string; readonly requireJournal?: readonly string[] } = {},
+  options: { readonly ordinarySealsOnly?: boolean; readonly artifacts?: string; readonly scope?: string; readonly previous?: string; readonly requireJournal?: readonly string[]; readonly scopeExport?: boolean } = {},
 ): Verdict {
   const ordinarySealsOnly = options.ordinarySealsOnly === true;
   // A verdict by scope names a scope identifier of its form, and reads no
@@ -1094,6 +1103,16 @@ export function verifyStore(
   }
   if (options.scope !== undefined && decisionRecordsPath !== undefined) {
     throw new NoVerdict("a verdict by scope reads no decision records");
+  }
+  // An export by scope holds no action receipt and no operator journal
+  // (§5a): read as one, the store takes no decision records, and no
+  // requirement of the operator journal.
+  const scopeExport = options.scopeExport === true;
+  if (scopeExport && decisionRecordsPath !== undefined) {
+    throw new NoVerdict("an export by scope reads no decision records: it holds no action receipt");
+  }
+  if (scopeExport && (options.requireJournal ?? []).includes("operator")) {
+    throw new NoVerdict("an export by scope holds no operator journal: it takes no requirement of one");
   }
   refuseUnsupportedPlatform();
   // The key pinned, with its algorithm (ADR-0053 §11): 32 raw bytes of an
@@ -1264,7 +1283,7 @@ export function verifyStore(
   // §4 step 9: the store's journals (ADR-0056 §6), and --require-journal.
   // A verdict by scope reads its scope's refusal journal alone (ADR-0059 §8).
   const onlyJournal = options.scope === undefined ? undefined : refusalJournalName(options.scope);
-  const journals = judgeJournals(root, registryPath, keys, continuation !== null, options.requireJournal ?? [], statements, onlyJournal);
+  const journals = judgeJournals(root, registryPath, keys, continuation !== null, options.requireJournal ?? [], statements, scopeExport, onlyJournal);
   const retention: Retention = { removals: loaded.removals, supplied: options.artifacts };
   // §4 step 4: a sealed session a session-removal record names, by its id,
   // its seal's signature and count, under the seal's key or one the walk
@@ -1841,6 +1860,7 @@ export function verifyStore(
   return {
     ok,
     ...(cut !== undefined && { cut }),
+    ...(scopeExport && { scopeExport: { operatorJournal: journals.operatorHeld ? "checked" : "not-checked" } as const }),
     findings: { [Symbol.iterator]: findings },
     observations: { [Symbol.iterator]: observations },
     witnesses: { [Symbol.iterator]: witnesses },
@@ -2006,7 +2026,8 @@ export function writeVerdict(v: Verdict, write: (text: string) => void): void {
   // The rotations followed close the verdict, with the last array.
   const rotations = v.rotations === null ? "" : `,"rotations":${JSON.stringify({ count: v.rotations.count, keyId: v.rotations.keyId })}`;
   const cut = v.cut === undefined ? "" : `,"cut":${JSON.stringify({ scope: v.cut.scope, sessions: v.cut.sessions, unattributed: v.cut.unattributed })}`;
-  write(`]${rotations}${cut}}\n`);
+  const scopeExport = v.scopeExport === undefined ? "" : `,"scopeExport":${JSON.stringify({ operatorJournal: v.scopeExport.operatorJournal })}`;
+  write(`]${rotations}${cut}${scopeExport}}\n`);
 }
 
 // registryLink is what a store continuation names of a registry (§3d): its
@@ -3176,8 +3197,9 @@ function judgeJournals(
   continued: boolean,
   required: readonly string[],
   statements: RemovalKeyLines,
+  scopeExport: boolean,
   only?: string,
-): { findings: Finding[]; observations: Finding[]; operator: OperatorJudgment | undefined; registry: Buffer; removal: Buffer } {
+): { findings: Finding[]; observations: Finding[]; operator: OperatorJudgment | undefined; operatorHeld: boolean; registry: Buffer; removal: Buffer } {
   const findings: Finding[] = [];
   const observations: Finding[] = [];
   // any file of journals/ but the operator journal's two, and a refusal
@@ -3263,8 +3285,10 @@ function judgeJournals(
     }
   }
   // a statement of a removal key that loaded asks for the journal that
-  // orders it against every run (§3i)
-  if (!held.has("operator") && statements.statements.length > 0) {
+  // orders it against every run (§3i), but in a store read as an export by
+  // scope, which holds none (§5a)
+  const operatorHeld = held.has("operator");
+  if (!operatorHeld && statements.statements.length > 0 && !scopeExport) {
     held.add("operator");
     findings.push([["status", "journal-missing"], ["journal", "operator"]]);
   }
@@ -3273,7 +3297,7 @@ function judgeJournals(
       findings.push([["status", "journal-missing"], ["journal", name]]);
     }
   }
-  return { findings, observations, operator, registry, removal };
+  return { findings, observations, operator, operatorHeld, registry, removal };
 }
 
 // judgeRefusalJournal is §4 step 9 on one refusal journal: at most one

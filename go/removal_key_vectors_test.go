@@ -123,6 +123,11 @@ func newRKWorld(t *testing.T) *rkWorld {
 // rkSeal is a seal of version 3 of session over scope-a and the salt, or,
 // section3, one of SPEC.md §3's form, naming no scope.
 func (w *rkWorld) seal(k rkKey, session string, count int64, sealedAt string, section3 bool) (line, signature string) {
+	return w.sealOf(k, session, count, sealedAt, section3, rkScope)
+}
+
+// sealOf is seal, its version 3 seal naming scope.
+func (w *rkWorld) sealOf(k rkKey, session string, count int64, sealedAt string, section3 bool, scope string) (line, signature string) {
 	obj := newObject()
 	obj.set("finalCount", vInt(count))
 	obj.set("sealedAt", vString(sealedAt))
@@ -132,7 +137,7 @@ func (w *rkWorld) seal(k rkKey, session string, count int64, sealedAt string, se
 		obj.set("keyId", vString(k.id))
 		input = sealSigningInputFor(algEd25519, session, count, sealedAt, k.id)
 	} else {
-		obj.set("scopeDigest", vString(saltedScopeDigest(session, rkScope, rkSalt)))
+		obj.set("scopeDigest", vString(saltedScopeDigest(session, scope, rkSalt)))
 		obj.set("sealVersion", vString(sealVersionSalted))
 		obj.set("keyId", vString(k.id))
 		input = signedOver(saltedSealContext, obj)
@@ -380,18 +385,20 @@ func (s *rkeyStore) run(k rkKey, acks []rkKey, sessions int64, lines ...string) 
 
 // rkVector is a store vector as the corpus writes one.
 type rkVector struct {
-	Name      string            `json:"name"`
-	Note      string            `json:"note"`
-	Authority string            `json:"authority"`
-	Files     map[string]string `json:"files"`
-	Registry  string            `json:"registry"`
-	Scope     string            `json:"scope,omitempty"`
-	Expected  struct {
+	Name        string            `json:"name"`
+	Note        string            `json:"note"`
+	Authority   string            `json:"authority"`
+	Files       map[string]string `json:"files"`
+	Registry    string            `json:"registry"`
+	Scope       string            `json:"scope,omitempty"`
+	ScopeExport bool              `json:"scopeExport,omitempty"`
+	Expected    struct {
 		OK           bool             `json:"ok"`
 		Findings     []map[string]any `json:"findings"`
 		Observations []map[string]any `json:"observations"`
 		Rotations    map[string]any   `json:"rotations,omitempty"`
 		Cut          map[string]any   `json:"cut,omitempty"`
+		ScopeExport  map[string]any   `json:"scopeExport,omitempty"`
 	} `json:"expected"`
 }
 
@@ -1030,6 +1037,90 @@ func (w *rkWorld) recordVectors(add func(rkVector), one rkOne, missing []map[str
 		rkCase{scope: rkScope}, nil)
 	one("v3-cut-session-retained-permit-early", rkBase+", its permit one second short of the window, read by --scope scope-a: s1 is of the scope by its record, retention-permit-early (SPEC.md §3i).",
 		rkCase{scope: rkScope, permit: func(sig string) *vObject { return w.permit(w.a1, "s1", sig, 2, "2026-10-12T00:00:04Z") }}, rkFindings(fSession(statusPermitEarly, "s1")))
+
+	// --- an export by scope, read with --scope-export -------------------
+	w.scopeExportVectors(add, none)
+}
+
+// scopeExportVectors are the vectors of a store read as an export by scope
+// (gateway verify --scope-export; SPEC.md §3i, §5a): it holds no operator
+// journal, and a record under a removal key is held to every item but the
+// run; without the option, the same store is journal-missing.
+func (w *rkWorld) scopeExportVectors(add func(rkVector), none func(string) *vObject) {
+	t := w.t
+	missingJournal := map[string]any{"status": "journal-missing", "journal": operatorJournal}
+	notChecked := map[string]any{"operatorJournal": "not-checked"}
+	exportBase := "s1 sealed by a seal of version 3 of scope-a; statement 1 naming removal key 1, acknowledging key 1 and a window of 30 days; a record under removal key 1 removing s1, carrying the acknowledgment and the permit acknowledging key 1 signed; no operator journal, as an export by scope holds none"
+	// exported is v3-removal-key-stated's store as an export by scope holds
+	// it: c's change, the operator journal left out
+	exported := func(name, note string, c rkCase, option bool, findings, obs []map[string]any) {
+		s := w.retained(c)
+		s.journal = nil
+		v := s.vector(name, note, findings, obs)
+		if option {
+			v.ScopeExport = true
+			v.Expected.ScopeExport = notChecked
+		}
+		add(v)
+	}
+	retained := []map[string]any{oStated(1, w.r1, 30), oRetained("s1")}
+	stated := []map[string]any{oStated(1, w.r1, 30)}
+	exported("v3-scope-export-session-retained", exportBase+", read with --scope-export: the record holds but for the run, which no journal shows, and s1 is session-retained; the verdict says the operator journal was not checked (SPEC.md §3i, §5a).",
+		rkCase{}, true, nil, retained)
+	exported("v3-scope-export-session-retained-without-the-option", exportBase+", read without --scope-export: the statement asks for the operator journal the store does not hold, journal-missing, though the record holds but for the run (SPEC.md §3i).",
+		rkCase{}, false, rkFindings(missingJournal), retained)
+	exported("v3-scope-export-permit-early", exportBase+", its permit one second short of the window, read with --scope-export: the option leaves out the run alone, and the permit is retention-permit-early (SPEC.md §3i, §5a).",
+		rkCase{permit: func(sig string) *vObject { return w.permit(w.a1, "s1", sig, 2, "2026-10-12T00:00:04Z") }}, true, rkFindings(fSession(statusPermitEarly, "s1")), stated)
+	exported("v3-scope-export-permit-missing", exportBase+", the record carrying no permit, read with --scope-export: retention-permit-missing (SPEC.md §3i, §5a).",
+		rkCase{permit: none}, true, rkFindings(fSession(statusPermitMissing, "s1")), stated)
+	exported("v3-scope-export-permit-forged", exportBase+", the permit's permittedAt changed after it was signed, read with --scope-export: retention-permit-forged (SPEC.md §3i, §5a).",
+		rkCase{permit: func(sig string) *vObject {
+			return rkCopy(t, w.defaultPermit(sig), func(o *vObject) { o.set("permittedAt", vString("2026-10-12T06:00:01Z")) })
+		}}, true, rkFindings(fSession(statusPermitForged, "s1")), stated)
+	{
+		// a whole store, of two scopes, its operator journal deleted: no
+		// export by scope, and read without the option
+		s := w.store()
+		line1, sig1 := w.sealOf(w.k0, "s1", 2, rkSealedAt, false, rkScope)
+		line2, sig2 := w.sealOf(w.k0, "s2", 2, rkSealedAt, false, "scope-b")
+		s.add(line1)
+		s.add(line2)
+		s.add(w.statement(w.k0, 1, &w.r1, []rkKey{w.a1}, 30, nil))
+		s.records(
+			w.record(w.r1, "s1", sig1, 2, rkScope, w.defaultAck(sig1), w.defaultPermit(sig1), nil),
+			w.record(w.r1, "s2", sig2, 2, "scope-b", w.ack(w.a1, "s2", sig2, 2, rkAckAt), w.permit(w.a1, "s2", sig2, 2, rkPermitAt), nil))
+		add(s.vector("v3-session-retained-journal-deleted", "s1 sealed of scope-a and s2 of scope-b; statement 1 naming removal key 1; records under removal key 1 removing both; the operator journal deleted, read whole without --scope-export: a store of two scopes, no export by scope, and its statement asks for the journal it does not hold, journal-missing (SPEC.md §3i).",
+			rkFindings(missingJournal), []map[string]any{oStated(1, w.r1, 30), oRetained("s1"), oRetained("s2")}))
+	}
+	{
+		s := w.store()
+		line, sig := w.seal(w.k0, "s1", 2, rkSealedAt, false)
+		s.add(line)
+		s.add(w.statement(w.k0, 1, &w.r1, []rkKey{w.a1}, 30, nil))
+		s.add(w.statement(w.k0, 2, nil, nil, 0, nil))
+		s.records(w.record(w.r1, "s1", sig, 2, rkScope, w.defaultAck(sig), w.defaultPermit(sig), nil))
+		v := s.vector("v3-cut-session-retained-run-after-the-withdrawal", "s1 sealed; statement 1 naming removal key 1; statement 2, a withdrawal; a record under removal key 1 removing s1, written after the withdrawal; no operator journal, as an export by scope holds none, read with --scope scope-a --scope-export: the run's place, past the withdrawal, is what no journal shows, and the record holds by every other item, session-retained (SPEC.md §3i, §5a).",
+			nil, []map[string]any{oStated(1, w.r1, 30), oWithdrawn(2), oRetained("s1")})
+		v.Scope, v.ScopeExport = rkScope, true
+		v.Expected.Cut = map[string]any{"scope": rkScope, "sessions": []string{"s1"}, "unattributed": []string{}}
+		v.Expected.ScopeExport = notChecked
+		add(v)
+	}
+	{
+		// the store of v3-session-retained-run-after-the-withdrawal, its
+		// journal held: read with the option, the journal is judged
+		s := w.store()
+		line, sig := w.seal(w.k0, "s1", 2, rkSealedAt, false)
+		s.add(line)
+		s.entry(w.k0, s.keyEntry(s.add(w.statement(w.k0, 1, &w.r1, []rkKey{w.a1}, 30, nil)), 1))
+		s.entry(w.k0, s.keyEntry(s.add(w.statement(w.k0, 2, nil, nil, 0, nil)), 2))
+		s.run(w.r1, []rkKey{w.a1}, 1, w.record(w.r1, "s1", sig, 2, rkScope, w.defaultAck(sig), w.defaultPermit(sig), nil))
+		v := s.vector("v3-scope-export-holding-its-journal", "v3-session-retained-run-after-the-withdrawal's store, its operator journal held, read with --scope-export: a journal the store holds is judged as in any store, journal-entry-forged, and s1 is sealed-session-missing; the verdict says the operator journal was checked (SPEC.md §3i, §5a).",
+			rkFindings(fSession(statusSealedMissing, "s1"), fJournal("journal-entry-forged", 2)), []map[string]any{oStated(1, w.r1, 30), oWithdrawn(2)})
+		v.ScopeExport = true
+		v.Expected.ScopeExport = map[string]any{"operatorJournal": "checked"}
+		add(v)
+	}
 }
 
 // notSignedVectors are the vectors of what a removal key may not sign
@@ -1188,7 +1279,7 @@ func rkCheck(t *testing.T, v rkVector) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := verifierByPin(false, vec.Scope)(root, registryPath, vec.Authority, decisionRecords, "", pin)
+	rep, err := verifierByReading(false, vec.Scope, vec.ScopeExport)(root, registryPath, vec.Authority, decisionRecords, "", pin)
 	if err != nil {
 		return fmt.Sprintf("%s: no verdict: %v", v.Name, err)
 	}
@@ -1217,6 +1308,14 @@ func rkCheck(t *testing.T, v rkVector) string {
 	}
 	if want, have := rotationsText(vec.Expected.Rotations), rotationsText(rotations); want != have {
 		out = append(out, fmt.Sprintf("rotations %s, want %s", have, want))
+	}
+	var scopeExport map[string]any
+	if rep.ScopeExport != nil {
+		encoded, _ := json.Marshal(rep.ScopeExport)
+		_ = json.Unmarshal(encoded, &scopeExport)
+	}
+	if want, have := rotationsText(vec.Expected.ScopeExport), rotationsText(scopeExport); want != have {
+		out = append(out, fmt.Sprintf("scopeExport %s, want %s", have, want))
 	}
 	if len(out) == 0 {
 		return ""

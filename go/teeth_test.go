@@ -129,11 +129,11 @@ func linkFindings(registryPath, previous string, publicKey []byte) ([]finding, e
 	return rep.Findings, nil
 }
 
-func (d defective) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
+func (d defective) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, scopeExport, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
 	if pin.alg != algEd25519 {
 		// each defect is of a verifier reading Ed25519 stores; a P-256 pin
 		// is read as the reference reads it
-		return inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, ordinarySealsOnly, requireJournal, previous, pin)
+		return inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, scopeExport, ordinarySealsOnly, requireJournal, previous, pin)
 	}
 	if d.followNoRotation {
 		// Read so, the registry is the registry without its rotation
@@ -149,12 +149,12 @@ func (d defective) verify(storeRoot, registryPath, authority, decisionRecords, s
 				return contractVerdict{}, err
 			}
 		}
-		return inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, ordinarySealsOnly, requireJournal, previous, pin)
+		return inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, scopeExport, ordinarySealsOnly, requireJournal, previous, pin)
 	}
 	// The faults are of ok and the findings; the observations, the
 	// witnesses and the rotations are the reference's, but for the witness
 	// fault, which names no witness.
-	reference, err := inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, ordinarySealsOnly, requireJournal, previous, pin)
+	reference, err := inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, scopeExport, ordinarySealsOnly, requireJournal, previous, pin)
 	if err != nil {
 		return contractVerdict{}, err
 	}
@@ -305,7 +305,7 @@ func (d defective) verifyFindings(storeRoot, registryPath, authority, decisionRe
 		// Every ladder and registry check intact; SPEC.md §4 steps 5 and 6
 		// never run -- a verifier that treats an action receipt's citations
 		// and decision record as decoration.
-		verdict, err := inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, ordinarySealsOnly, nil, "", edKey(publicKey))
+		verdict, err := inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, false, ordinarySealsOnly, nil, "", edKey(publicKey))
 		if err != nil {
 			return false, nil, err
 		}
@@ -325,7 +325,7 @@ func (d defective) verifyFindings(storeRoot, registryPath, authority, decisionRe
 		return ok, kept, nil
 	}
 	if !d.ignoreAnchor {
-		verdict, err := inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, ordinarySealsOnly, nil, "", edKey(publicKey))
+		verdict, err := inProcess{}.verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope, false, ordinarySealsOnly, nil, "", edKey(publicKey))
 		return verdict.OK, verdict.Findings, err
 	}
 	// Every receipt checked, the registry anchor ignored -- the exact gap this
@@ -2032,6 +2032,12 @@ func conformStub(mode string, args []string) int {
 	if len(args) > 1 && args[0] == "--scope" {
 		scope, args = args[1], args[2:]
 	}
+	// --scope-export after it, as gateway verify takes it: every stub
+	// reads an export by scope as the faithful one does.
+	scopeExport := len(args) > 0 && args[0] == "--scope-export"
+	if scopeExport {
+		args = args[1:]
+	}
 	option := len(args) > 0 && args[0] == "--ordinary-seals-only"
 	if option {
 		args = args[1:]
@@ -2069,7 +2075,7 @@ func conformStub(mode string, args []string) int {
 	if err != nil {
 		return 1
 	}
-	rep, err := verifierByPin(option, scope, previous)(args[0], args[1], args[2], decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey})
+	rep, err := verifierByReading(option, scope, scopeExport, previous)(args[0], args[1], args[2], decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "verify:", err)
 		return 1
@@ -2084,7 +2090,7 @@ func conformStub(mode string, args []string) int {
 	case "observations-malformed":
 	case "observation-kept-under-option":
 		if option {
-			plain, err := verifierByPin(false, scope)(args[0], args[1], args[2], decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey})
+			plain, err := verifierByReading(false, scope, scopeExport)(args[0], args[1], args[2], decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "verify:", err)
 				return 1
@@ -2460,6 +2466,9 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-removal-key-statement-out-of-order", "v3-removal-key-statement-replayed",
 		"v3-removal-key-statement-window-zero", "v3-removal-key-statement-without-a-journal",
 		"v3-removal-key-statement-without-a-window", "v3-removal-key-window-changed", "v3-removal-key-withdrawn",
+		"v3-scope-export-holding-its-journal", "v3-scope-export-permit-early", "v3-scope-export-permit-forged",
+		"v3-scope-export-permit-missing", "v3-scope-export-session-retained",
+		"v3-scope-export-session-retained-without-the-option",
 		"v3-session-removed-record-with-a-permit", "v3-session-removed-record-with-an-acknowledgment",
 		"v3-session-retained-acknowledgment-as-permit", "v3-session-retained-acknowledgment-before-the-seal",
 		"v3-session-retained-acknowledgment-changed-after-signing",
@@ -2468,7 +2477,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-session-retained-beside-a-signing-key-record", "v3-session-retained-entry-counts-a-finished-session",
 		"v3-session-retained-entry-counts-fewer-sessions",
 		"v3-session-retained-entry-names-other-acknowledging-keys",
-		"v3-session-retained-entry-range-holds-a-signing-key-record", "v3-session-retained-permit-at-the-window",
+		"v3-session-retained-entry-range-holds-a-signing-key-record", "v3-session-retained-journal-deleted",
+		"v3-session-retained-permit-at-the-window",
 		"v3-session-retained-permit-changed-after-signing", "v3-session-retained-permit-early",
 		"v3-session-retained-permit-future-dated", "v3-session-retained-permit-missing",
 		"v3-session-retained-permit-of-another-seal", "v3-session-retained-permit-p256",
@@ -2571,8 +2581,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 495 {
-				t.Fatalf("%d store vectors read, want 495", count)
+			if count != 503 {
+				t.Fatalf("%d store vectors read, want 503", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2622,13 +2632,13 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 func TestNoVerdictIsAnImplementationThatRanAndExitedNonZero(t *testing.T) {
 	store := t.TempDir()
 	t.Setenv(envConformStub, "rejects-option")
-	_, err := subprocess{argv: []string{os.Args[0]}}.verify(store, filepath.Join(store, "registry"), "a", "", "", "", true, nil, "", edKey(make([]byte, 32)))
+	_, err := subprocess{argv: []string{os.Args[0]}}.verify(store, filepath.Join(store, "registry"), "a", "", "", "", false, true, nil, "", edKey(make([]byte, 32)))
 	var refused noVerdict
 	if !errors.As(err, &refused) || refused.stderr != conformStubUsage+"\n" {
 		t.Fatalf("an implementation refusing the option: %v, want no verdict with its usage", err)
 	}
 	absent := filepath.Join(t.TempDir(), "no-such-implementation")
-	_, err = subprocess{argv: []string{absent}}.verify(store, filepath.Join(store, "registry"), "a", "", "", "", true, nil, "", edKey(make([]byte, 32)))
+	_, err = subprocess{argv: []string{absent}}.verify(store, filepath.Join(store, "registry"), "a", "", "", "", false, true, nil, "", edKey(make([]byte, 32)))
 	if err == nil || errors.As(err, &refused) {
 		t.Fatalf("an implementation that could not be started: %v, want an error that is not no verdict", err)
 	}
@@ -2718,7 +2728,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdict, err := inProcess{}.verify(storeRoot, registryPath, vector.Authority, decisionRecords, suppliedOf(vector, root), vector.Scope, vector.OrdinarySealsOnly, vector.RequireJournal, previousOf(vector, root), pin)
+		verdict, err := inProcess{}.verify(storeRoot, registryPath, vector.Authority, decisionRecords, suppliedOf(vector, root), vector.Scope, vector.ScopeExport, vector.OrdinarySealsOnly, vector.RequireJournal, previousOf(vector, root), pin)
 		os.RemoveAll(root)
 		if err != nil {
 			t.Fatal(err)
@@ -2755,7 +2765,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{495, 131, 478, 3, 36, 185, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{503, 133, 484, 3, 36, 193, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {
@@ -3013,8 +3023,8 @@ type editing struct {
 	edit string
 }
 
-func (e editing) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
-	rep, err := verifierByPin(ordinarySealsOnly, scope, previous)(storeRoot, registryPath, authority, decisionRecords, supplied, pin)
+func (e editing) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, scopeExport, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
+	rep, err := verifierByReading(ordinarySealsOnly, scope, scopeExport, previous)(storeRoot, registryPath, authority, decisionRecords, supplied, pin)
 	if err != nil {
 		return contractVerdict{}, err
 	}
@@ -3060,7 +3070,7 @@ type answering struct {
 	verdict, answer string
 }
 
-func (a answering) verify(string, string, string, string, string, string, bool, []string, string, heldKey) (contractVerdict, error) {
+func (a answering) verify(string, string, string, string, string, string, bool, bool, []string, string, heldKey) (contractVerdict, error) {
 	return decodeVerdict([]byte(a.verdict))
 }
 

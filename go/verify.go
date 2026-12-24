@@ -62,6 +62,14 @@ type report struct {
 	// scope identifier, the sessions of it and those it could attribute to
 	// none; absent from a verdict of the whole store.
 	Cut *scopeCut `json:"cut,omitempty"`
+	// ScopeExport is a verdict read with --scope-export (SPEC.md §5a, "An
+	// export by scope"): whether the store's operator journal was checked;
+	// absent from a verdict read without the option.
+	ScopeExport *scopeExportReading `json:"scopeExport,omitempty"`
+	// scopeExport is the option: a statement of a removal key that loaded
+	// does not ask for the operator journal where the store holds none
+	// (SPEC.md §3i).
+	scopeExport bool
 	// namedAt is, for each of them, when the receipts naming it were
 	// minted, earliest first; the reader's report says so (witness fetch).
 	namedAt map[witnessTriple][]string
@@ -85,6 +93,13 @@ type report struct {
 	// store holds none: what a record under a removal key's run is read
 	// from (SPEC.md §3i)
 	operator *journalJudgment
+}
+
+// scopeExportReading is what a verdict read with --scope-export says of the
+// operator journal: "checked" where the store holds it, which is then
+// judged as in any store, "not-checked" where it holds none.
+type scopeExportReading struct {
+	OperatorJournal string `json:"operatorJournal"`
 }
 
 // rotationsFollowed is a report's rotations: how many the walk followed, and
@@ -751,6 +766,17 @@ func verifySuppliedPin(storeRoot, registryPath, authority, decisionRecords, supp
 	return verifyAgainstPin(storeRoot, registryPath, authority, decisionRecords, supplied, pin, false, ordinarySealsOnly, scope)
 }
 
+// verifyScopeExportPin is verifySuppliedPin reading the store as an export
+// by scope (gateway verify --scope-export; SPEC.md §5a): a statement of a
+// removal key that loaded does not ask for an operator journal the store
+// does not hold, and the verdict says whether it held one.
+func verifyScopeExportPin(storeRoot, registryPath, authority, decisionRecords, supplied string, pin heldKey, ordinarySealsOnly bool, scope string) (*report, error) {
+	if decisionRecords != "" {
+		return nil, errors.New("an export by scope reads no decision records: it holds no action receipt")
+	}
+	return verifyReading(storeRoot, registryPath, authority, decisionRecords, nil, supplied, pin, false, ordinarySealsOnly, scope, true)
+}
+
 // verifyAgainstPin is the verdict under the key pinned, pin, read with the
 // algorithm it was given with.
 func verifyAgainstPin(storeRoot, registryPath, authority, decisionRecords, supplied string, pin heldKey, registryRequired, ordinarySealsOnly bool, scope string) (*report, error) {
@@ -761,6 +787,12 @@ func verifyAgainstPin(storeRoot, registryPath, authority, decisionRecords, suppl
 // decision-record directories, or nil where one directory holds every
 // record (gateway verify --decision-records, whose walk is recursive).
 func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords string, scopeRecords map[string][]string, supplied string, pin heldKey, registryRequired, ordinarySealsOnly bool, scope string) (*report, error) {
+	return verifyReading(storeRoot, registryPath, authority, decisionRecords, scopeRecords, supplied, pin, registryRequired, ordinarySealsOnly, scope, false)
+}
+
+// verifyReading is verifyAgainstPinIn, reading the store as an export by
+// scope where scopeExport is set (verifyScopeExportPin).
+func verifyReading(storeRoot, registryPath, authority, decisionRecords string, scopeRecords map[string][]string, supplied string, pin heldKey, registryRequired, ordinarySealsOnly bool, scope string, scopeExport bool) (*report, error) {
 	// A verdict by scope names a scope identifier of its form, and reads no
 	// decision record: an action receipt carries no scope, and a session of
 	// a scope identifier is refused one (SPEC.md §4, "A verdict by scope").
@@ -796,7 +828,7 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 	if 2*len(pin.key) != publicKeyHexLen(pin.alg) {
 		return nil, fmt.Errorf("public key must be %d bytes", publicKeyHexLen(pin.alg)/2)
 	}
-	rep := &report{OK: true, Findings: []finding{}}
+	rep := &report{OK: true, Findings: []finding{}, scopeExport: scopeExport}
 
 	sessions, err := listSessions(storeRoot)
 	if err != nil {
@@ -1227,6 +1259,14 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		if f["status"] != "ok" {
 			rep.OK = false
 			break
+		}
+	}
+	// read as an export by scope, the verdict says whether the operator
+	// journal was there to be checked (SPEC.md §5a)
+	if scopeExport {
+		rep.ScopeExport = &scopeExportReading{OperatorJournal: "not-checked"}
+		if rep.journals[operatorJournal] {
+			rep.ScopeExport.OperatorJournal = "checked"
 		}
 	}
 	return rep, nil

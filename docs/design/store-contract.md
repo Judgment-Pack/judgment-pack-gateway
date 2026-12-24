@@ -211,15 +211,24 @@ holding a signed receipt of another scope or none; `--out` is then left as it wa
 It takes no `--observations` (a journal is of the custody, of no scope), writes no decision
 records (an action receipt carries no scope), and no descriptor snapshots (a platform's pins are
 of the configuration). It carries nothing of another scope beyond the key's rotations. A reader
-verifies it, whole or by its scope, against its own registry. Its completeness is the exporter's
-attribution (SPEC.md §5a).
+verifies it, whole or by its scope, against its own registry, with `gateway verify
+--scope-export`, which reads it as the export it is: it holds no operator journal, so a statement
+of a removal key does not ask for one, and the verdict says the journal was not checked (SPEC.md
+§4, "An export by scope read as one"). Without the option, a cut holding such a statement is
+`journal-missing`: the manifest naming the scope is not signed, so no verifier takes it for the
+choice. Its completeness is the exporter's attribution (SPEC.md §5a).
 
 `gateway export --check <dir>` holds an export, or a restore of one, to its manifest: every file it
 names there, of its size and digesting to its digest; nothing there it does not name; every
 session it names a directory, and no other; the decision-record directory there exactly when it
 says one was. It prints `{"findings":[{"path","status"}],"ok"}`, a status one of `missing`,
 `unlisted`, `size-mismatch`, `digest-mismatch` and `not-a-file`, and exits 0 when it reaches a
-verdict, as `verify` does. A manifest it cannot read -- missing, empty, past its bound, not in the
+verdict, as `verify` does. `gateway export --check --scope-export <dir>` holds it to being an
+export by scope as well: a manifest that names no scope is the finding `not-a-scope-export` at
+`manifest.json`, and one that names a scope gives the answer the member `scopeExport`,
+`{"scope"}`, and says on standard error that it checked the files alone, the verdict being
+`gateway verify --scope-export`'s. The option without `--check`, or given twice, is a usage
+error. A manifest it cannot read -- missing, empty, past its bound, not in the
 canonical form it is written in, of another `exportVersion`, naming a path no export writes, a file
 twice, a file in a session it does not name -- is no verdict. A restore is a copy of the export's
 files back into place; `--check` and `gateway verify` read the restore as they read the export

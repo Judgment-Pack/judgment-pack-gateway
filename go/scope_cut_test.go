@@ -436,9 +436,11 @@ func unprovenOfCut(rep *report) []finding {
 
 // Every corpus vector of a verdict by scope: where its cut attributes every
 // session, the store exports by that scope, and a restore of the export
-// checks against its manifest and verifies by the scope, byte for byte, as
-// the store did; where it does not, the export is refused and nothing is
-// written.
+// checks against its manifest, as an export by scope too, and verifies by
+// the scope, read with --scope-export, byte for byte as the store did, but
+// for the operator journal the export does not hold, and for a record under
+// a removal key the exporter left out; where it does not, the export is
+// refused and nothing is written.
 func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) {
 	corpus := filepath.Join("..", "corpus")
 	publicKey, err := corpusPublicKey(corpus)
@@ -469,8 +471,8 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer os.RemoveAll(root)
-			verdict := func(store, registry string) ([]byte, *report) {
-				rep, err := verifyByScope(store, registry, vector.Authority, "", vector.Scope, publicKey, false)
+			verdict := func(store, registry string, scopeExport bool) ([]byte, *report) {
+				rep, err := verifyReading(store, registry, vector.Authority, "", nil, "", edKey(publicKey), false, false, vector.Scope, scopeExport)
 				if err != nil {
 					t.Fatalf("no verdict for %s: %v", store, err)
 				}
@@ -480,7 +482,7 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 				}
 				return out, rep
 			}
-			live, rep := verdict(storeRoot, registryPath)
+			_, rep := verdict(storeRoot, registryPath, vector.ScopeExport)
 			out := filepath.Join(t.TempDir(), "export")
 			in := exportInputs{authority: vector.Authority, keyID: keyIDFor(publicKey), publicKey: publicKey,
 				kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope}
@@ -509,24 +511,43 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 			restored := filepath.Join(t.TempDir(), "restored")
 			restoreTree(t, out, restored)
 			requireExportChecks(t, restored)
+			if checked, err := checkExportAs(restored, true); err != nil || !strings.Contains(string(canon(checked)), `"ok":true,"scopeExport":{"scope":"`+vector.Scope+`"}`) {
+				t.Fatalf("the restored export does not check as one by scope: %s %v", canon(checked), err)
+			}
+			// a record under a removal key the store's journal does not
+			// hold is left out of the export (SPEC.md §5a): its session is
+			// not retained there
+			if left := keyedFindingsOf(rep); len(left) > 0 {
+				_, got := verdict(filepath.Join(restored, "store"), filepath.Join(restored, "registry"), true)
+				if got.OK {
+					t.Fatalf("the export of a cut whose records under a removal key fail %v verifies ok", left)
+				}
+				for _, o := range got.Observations {
+					if o["observation"] == "session-retained" && slices.Contains(left, o["sessionId"].(string)) {
+						t.Fatalf("the export retains %s, whose record the store's verdict fails", o["sessionId"])
+					}
+				}
+				return
+			}
 			// An export by scope takes no refusal journal (ADR-0059 §8), so
 			// the restored export reads as the store does with its refusal
 			// journals left out, and holds none of them.
 			if journals, err := refusalJournalFilesIn(filepath.Join(restored, "store")); err != nil || len(journals) > 0 {
 				t.Fatalf("an export by scope took refusal journals: %d %v", len(journals), err)
 			}
-			cutWant := live
 			if kept := withoutRefusalJournals(rep); kept != nil {
 				rep = kept
-				if cutWant, err = rep.marshal(); err != nil {
-					t.Fatal(err)
-				}
 			}
-			if got, _ := verdict(filepath.Join(restored, "store"), filepath.Join(restored, "registry")); !bytes.Equal(got, cutWant) {
+			rep = asExportByScope(rep)
+			cutWant, err := rep.marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := verdict(filepath.Join(restored, "store"), filepath.Join(restored, "registry"), true); !bytes.Equal(got, cutWant) {
 				t.Fatalf("the restored export's verdict by scope differs from the store's:\nstore:    %s\nrestored: %s", cutWant, got)
 			}
 			// verified whole, the export gives the same verdict, but for the cut
-			whole, err := verifySupplied(filepath.Join(restored, "store"), filepath.Join(restored, "registry"), vector.Authority, "", "", publicKey, false)
+			whole, err := verifyReading(filepath.Join(restored, "store"), filepath.Join(restored, "registry"), vector.Authority, "", nil, "", edKey(publicKey), false, false, "", true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -555,6 +576,14 @@ func TestTheScopeOptionsOnTheCommandLine(t *testing.T) {
 		{"--scope", testScope, "store", "registry", "gateway:test", "records"},
 		{"--scope", "", "store", "registry", "gateway:test"},
 		{"--scope"},
+		// --scope-export after --scope, before every other option, never
+		// requiring the operator journal nor with decision records
+		{"--ordinary-seals-only", "--scope-export", "store", "registry", "gateway:test"},
+		{"--scope-export", "--scope", testScope, "store", "registry", "gateway:test"},
+		{"--scope-export", "--scope-export", "store", "registry", "gateway:test"},
+		{"--scope-export", "--require-journal", "operator", "store", "registry", "gateway:test"},
+		{"--scope", testScope, "--scope-export", "--require-journal", "operator", "store", "registry", "gateway:test"},
+		{"--scope-export", "store", "registry", "gateway:test", "records"},
 	} {
 		if code := cmdVerify(args); code != 2 {
 			t.Errorf("gateway verify %q: exit %d, want 2", args, code)
@@ -565,11 +594,44 @@ func TestTheScopeOptionsOnTheCommandLine(t *testing.T) {
 		{"--config", "c", "--out", "o", "--scope", testScope, "--observations", "j"},
 		{"--config", "c", "--out", "o", "--scope", ""},
 		{"--config", "c", "--out", "o", "--scope", testScope, "--scope", testScope},
+		{"--scope-export"},
+		{"--config", "c", "--out", "o", "--scope", testScope, "--scope-export"},
+		{"--check", "dir", "--scope-export", "--scope-export"},
 	} {
 		if code := cmdExport(args, io.Discard, io.Discard); code != 2 {
 			t.Errorf("gateway export %q: exit %d, want 2", args, code)
 		}
 	}
+}
+
+// asExportByScope is the verdict a store's verdict gives its export by
+// scope read with --scope-export: the operator journal's observations left
+// out, as the export holds no journal, and the verdict saying it was not
+// checked (SPEC.md §5a).
+func asExportByScope(rep *report) *report {
+	out := *rep
+	var kept []finding
+	for _, o := range rep.Observations {
+		if o["journal"] != operatorJournal {
+			kept = append(kept, o)
+		}
+	}
+	out.Observations = kept
+	out.ScopeExport = &scopeExportReading{OperatorJournal: "not-checked"}
+	return &out
+}
+
+// keyedFindingsOf is the sessions a verdict finds a record under a removal
+// key failing for, by its seal's time or its permit (SPEC.md §3i).
+func keyedFindingsOf(rep *report) []string {
+	var out []string
+	for _, f := range rep.Findings {
+		switch f["status"] {
+		case statusSealTimeMalformed, statusPermitMissing, statusPermitForged, statusPermitEarly:
+			out = append(out, f["sessionId"].(string))
+		}
+	}
+	return out
 }
 
 // withoutRefusalJournals is a verdict with its refusal journals' findings and
@@ -602,4 +664,75 @@ func withoutRefusalJournals(rep *report) *report {
 	}
 	out.Findings, out.Observations = findings, observations
 	return &out
+}
+
+// gateway verify --scope-export reads a store as an export by scope (SPEC.md
+// §4, "An export by scope read as one"): its verdict carries scopeExport,
+// last, and says on standard error that the operator journal was not
+// checked; without the option, and with --scope alone, the same store's
+// statement asks for the journal, journal-missing.
+func TestVerifyScopeExportOnTheCommandLine(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(corpusPath(), "v3", "stores", "v3-scope-export-session-retained.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vector storeVector
+	if err := decodeVectorFile(raw, &vector, false); err != nil {
+		t.Fatal(err)
+	}
+	root, storeRoot, registryPath, _, err := materializeVector(vector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	publicKey, err := corpusPublicKey(corpusPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := captureStderr(t)
+	oldStdin, oldStdout := os.Stdin, os.Stdout
+	t.Cleanup(func() { os.Stdin, os.Stdout = oldStdin, oldStdout })
+	said := 0
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		in, err := os.Create(filepath.Join(dir, "key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer in.Close()
+		if _, err := in.Write(publicKey); err != nil {
+			t.Fatal(err)
+		}
+		in.Seek(0, 0)
+		out, err := os.Create(filepath.Join(dir, "out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Close()
+		os.Stdin, os.Stdout = in, out
+		code := cmdVerify(args)
+		os.Stdin, os.Stdout = oldStdin, oldStdout
+		all := stderr()
+		errText := all[said:]
+		said = len(all)
+		return code, readFile(t, out.Name()), errText
+	}
+	code, out, errText := run("--scope-export", storeRoot, registryPath, vector.Authority)
+	if code != 0 || !strings.HasPrefix(out, `{"ok":true,`) || !strings.HasSuffix(out, `,"scopeExport":{"operatorJournal":"not-checked"}}`+"\n") {
+		t.Fatalf("--scope-export: %d %s", code, out)
+	}
+	if want := "gateway verify: scope export: operator journal not checked; a run's place in the force of the statement naming its key is not checked (SPEC.md §5a)\n"; errText != want {
+		t.Fatalf("standard error:\n got %q\nwant %q", errText, want)
+	}
+	code, out, _ = run("--scope", "scope-a", "--scope-export", storeRoot, registryPath, vector.Authority)
+	if code != 0 || !strings.HasSuffix(out, `"cut":{"scope":"scope-a","sessions":["s1"],"unattributed":[]},"scopeExport":{"operatorJournal":"not-checked"}}`+"\n") {
+		t.Fatalf("--scope with --scope-export: %d %s", code, out)
+	}
+	for _, args := range [][]string{{storeRoot, registryPath, vector.Authority}, {"--scope", "scope-a", storeRoot, registryPath, vector.Authority}} {
+		code, out, errText := run(args...)
+		if code != 0 || !strings.Contains(out, `{"journal":"operator","status":"journal-missing"}`) || strings.Contains(out, "scopeExport") || errText != "" {
+			t.Fatalf("%q: %d %s %q", args, code, out, errText)
+		}
+	}
 }

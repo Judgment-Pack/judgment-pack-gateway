@@ -2647,7 +2647,11 @@ A record that fails anything else names nothing, and the session is `sealed-sess
 every record holds, the session is no finding and carries the observation `session-retained`,
 `{sessionId, observation}`. A statement that loaded asks for the operator journal: a store that
 holds none, and stages no entry, is `journal-missing`, `{status, journal}`, for `operator`, once,
-as `--require-journal operator` makes it. No finding refuses a permit dated after the reader's own
+as `--require-journal operator` makes it; but not a store read with `--scope-export`, as an export
+by scope, which holds no journal (§4, "An export by scope read as one"; §5a). Read so, the store's
+records under a removal key are held to every item above but the run, by item 4's reading of a
+store that holds no operator journal. A store read so that does hold the operator journal, or
+stages an entry, has it judged as any store's, and its records to every item. No finding refuses a permit dated after the reader's own
 time: a reader holds no clock.
 
 **What else a removal key signs.** Nothing a reader accepts. A receipt under it is `key-mismatch`;
@@ -2849,7 +2853,8 @@ of every other finding and of whether any action receipt names that record.
    otherwise the observation `journal-from`. A store that holds no journal is reported nothing of one,
    unless `--require-journal <name>` is given and it holds a removal record or a command seal: then
    `journal-missing`, `{status, journal}`; and a store whose registry holds a statement of a removal
-   key that loaded (§3i) is `journal-missing` for `operator` without it, once. The operator journal
+   key that loaded (§3i) is `journal-missing` for `operator` without it, once, unless the store is
+read with `--scope-export` (below). The operator journal
    is read beside the registry's statements: §3f's rules for an entry under a removal key, a
    `removal-key` entry and a line of kind `removal-key` no entry names. A refusal journal (§3f) is judged alone: at most
    `journal-entry-forged` or `journal-order`, otherwise `journal-from`, `{observation, journal,
@@ -2975,6 +2980,32 @@ session: such a session may be of S, so the cut cannot be shown to hold all of S
 names the sessions that stand in the way, and reports what it finds of each, rather than leaving
 them out. A session of S that neither the store nor the registry holds any more is in neither
 list, as a verdict of the whole store finds nothing of it either (§4.1).
+
+**An export by scope read as one.** A verifier may be run with the option `--scope-export`, given
+to `gateway verify` and to verify-ts's `verify` after `--scope` where both are and before every
+other option, and to verify-ts's `verifyStore` as `scopeExport: true`. It reads the store as an
+export by scope (§5a), which holds no operator journal: a statement of a removal key that loaded
+(§3i) does not ask for an operator journal the store does not hold and stages no entry of, so
+the verdict finds no `journal-missing` for it, and a record under a removal key is held to §3i's
+items but the run. Nothing else changes: the statements, the records' form, seal, reach, scope,
+acknowledgment and permit, every other journal and every other step are read as without it. A
+store read so that holds the operator journal, or stages an entry, has it judged as any store's,
+and its records held to the run too: the option never passes over a journal that is there. The
+option is a reader's named choice, as cutting by scope is, and separate from it: `--scope` alone
+never stops the operator journal being asked for, and `--scope-export` neither requires nor
+implies `--scope` (an export holds one scope's sessions, so its verdict whole is of them). It is
+never given with `--require-journal operator`, nor with a decision-record directory, since an
+export by scope holds neither an operator journal nor an action receipt; the option in another
+place, or with either, is a usage error (exit 2 from `gateway verify`, 64 from verify-ts's
+`verify`; `verifyStore` gives no verdict), and a store root so spelled is given as
+`./--scope-export`. The verdict carries the member `scopeExport`, `{"operatorJournal":
+"checked"}` where the store held the operator journal or staged an entry of it, and
+`{"operatorJournal": "not-checked"}` otherwise, written after `cut` where both are; a verdict
+without the option carries none. Each verifier says so on standard error too, after its
+command's name: `scope export: operator journal not checked; a run's place in the force of the
+statement naming its key is not checked (SPEC.md §5a)`, or `scope export: operator journal
+checked`. The member does not change `ok`; it says what `ok` was read over, so that a verdict of
+an export is not taken for a check of the whole store's journal.
 
 `ok` is true only if the inline verify passed **and** no registry finding fired
 **and** no rotation finding fired (§3b) **and** no citation, decision-record,
@@ -3228,14 +3259,22 @@ operator journal (§3i); a record that does not is left out, and its session is
 `sealed-session-missing` in the cut. It carries no journal, so a reader of it holds such a record to
 §3i's items but the run: it does not see that the run lay within the force of the statement naming
 the record's key, and so that the window the permit met was the one in force at the run, nor a tail
-cut back. A reader is not told that a store is an export by scope (its manifest is read by
-`gateway export --check` alone), so a cut holding a statement that loads is, as a store that holds
-no operator journal, `journal-missing` (§3i).
+cut back. That is what reading it as an export gives up, and its reader names the choice:
+`gateway verify --scope-export` and verify-ts's `verify --scope-export` (§4, "An export by scope
+read as one") read such a record so, and the verdict says `"scopeExport": {"operatorJournal":
+"not-checked"}`. A record whose seal, reach, scope, acknowledgment or permit fails fails so with
+the option as without it. Without the option the export is, as any store holding a statement that
+loads and no operator journal, `journal-missing` (§3i): the manifest naming S is not signed, so
+no verifier takes it for the choice. `gateway export --check --scope-export <dir>` checks the
+export's files against its manifest and finds `not-a-scope-export`, `{path: "manifest.json",
+status}`, where the manifest names no scope; its answer then carries `"scopeExport": {"scope":
+S}`. It checks the files alone: the verdict is `gateway verify --scope-export`'s.
 
 Every rotation is kept and the walk found nothing, so the walk of the export's registry from
 the pinned key reaches each line it holds under the key it reached it under in the registry.
-Against its own registry the export therefore verifies by S as the store does by S, and whole
-to the same findings.
+Against its own registry the export, read with `--scope-export`, therefore verifies by S as the
+store does by S, and whole to the same findings, but for the operator journal's observations, the
+`scopeExport` member and a record left out as above.
 That registry shows that each seal it holds is the gateway's. It does not show that the store
 held no other session of S: that rests on the exporter's attribution, which a reader of the
 export alone cannot repeat, since a seal of version 3 names its scope only over a salt carried
@@ -4796,6 +4835,13 @@ every other option, and the vector states the `cut` it expects, which the runner
 whole; a vector without it expects no `cut`. No verdict for such a vector, as a verifier written
 before the option gives, disagrees with that vector, and the run goes on to the next, as under
 `--ordinary-seals-only`.
+
+**An export by scope read as one.** A store vector may give `"scopeExport": true`
+(`corpus/README.md`): the process contract then passes `--scope-export` after `--scope` where
+both are and before every other option, and the vector states the `scopeExport` it expects,
+`{"operatorJournal": "checked" | "not-checked"}`, which the runner compares whole; a vector
+without it expects no `scopeExport`. No verdict for such a vector disagrees with it, and the run
+goes on to the next, as under `--ordinary-seals-only`.
 
 **Removed sessions.** The store vectors of §1.3a's removed session state their observations,
 so a verifier that does not report `session-removed` disagrees with those that observe one. A

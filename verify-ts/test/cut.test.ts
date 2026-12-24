@@ -6,6 +6,8 @@ import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { test } from "node:test";
 
+import { NoVerdict } from "../src/inputs.ts";
+import { verifyStore } from "../src/verify.ts";
 import { corpus, materialize, publicKey, readStoreVector } from "./support.ts";
 
 const main = path.join(import.meta.dirname, "..", "src", "main.ts");
@@ -25,7 +27,7 @@ test("main.ts verify takes --scope first or not at all, and the verdict it write
   assert.equal(whole.status, 0, whole.stderr.toString());
   assert.ok(!whole.stdout.toString().includes('"cut"'), whole.stdout.toString());
   const usage =
-    "usage: main.ts canon | main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--ordinary-seals-only] [--artifacts <dir>] <store-root> <registry-path> <authority> [<decision-records-dir>] | main.ts verify-key-history [--public-key <key> [--public-key-alg ES256]] [--require-version 2] <file|-> | main.ts witness --trail <hex> --witness-key <file>... [--witness <file>]... [--witness-head <file>]\n";
+    "usage: main.ts canon | main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] [--artifacts <dir>] <store-root> <registry-path> <authority> [<decision-records-dir>] | main.ts verify-key-history [--public-key <key> [--public-key-alg ES256]] [--require-version 2] <file|-> | main.ts witness --trail <hex> --witness-key <file>... [--witness <file>]... [--witness-head <file>]\n";
   const notFirst = "verify: --scope goes first, before every other option; a directory so named is given as ./--scope\n";
   for (const [name, args, said] of [
     ["after the store root", [root, "--scope", "scope-a", registry, v.authority], notFirst],
@@ -40,4 +42,61 @@ test("main.ts verify takes --scope first or not at all, and the verdict it write
     assert.equal(r.stdout.toString(), "", name);
     assert.equal(r.stderr.toString(), said + usage, name);
   }
+});
+
+// An export by scope (SPEC.md §5a) through main.ts: --scope-export after
+// --scope and before every other option, never with --require-journal
+// operator or a decision-records directory; the verdict says the operator
+// journal was not checked, in its scopeExport member, last, and on
+// standard error; without the option the same store is journal-missing.
+test("main.ts verify takes --scope-export after --scope, and the verdict says the operator journal was not checked", () => {
+  const v = readStoreVector(path.join(corpus, "v3", "stores", "v3-scope-export-session-retained.json"));
+  const { root, registry } = materialize(v);
+  const run = (...args: string[]) => spawnSync(process.execPath, [main, "verify", ...args], { input: publicKey });
+  const read = run("--scope-export", root, registry, v.authority);
+  assert.equal(read.status, 0, read.stderr.toString());
+  assert.ok(read.stdout.toString().startsWith('{"ok":true,'), read.stdout.toString());
+  assert.ok(read.stdout.toString().endsWith(',"scopeExport":{"operatorJournal":"not-checked"}}\n'), read.stdout.toString());
+  assert.equal(
+    read.stderr.toString(),
+    "verify: scope export: operator journal not checked; a run's place in the force of the statement naming its key is not checked (SPEC.md §5a)\n",
+  );
+  const cut = run("--scope", "scope-a", "--scope-export", root, registry, v.authority);
+  assert.equal(cut.status, 0, cut.stderr.toString());
+  assert.ok(cut.stdout.toString().endsWith('"cut":{"scope":"scope-a","sessions":["s1"],"unattributed":[]},"scopeExport":{"operatorJournal":"not-checked"}}\n'), cut.stdout.toString());
+  // --scope alone never switches the journal off
+  for (const args of [[root, registry, v.authority], ["--scope", "scope-a", root, registry, v.authority]]) {
+    const plain = run(...args);
+    assert.equal(plain.status, 0, plain.stderr.toString());
+    assert.ok(plain.stdout.toString().includes('{"status":"journal-missing","journal":"operator"}'), plain.stdout.toString());
+    assert.ok(!plain.stdout.toString().includes("scopeExport"), plain.stdout.toString());
+    assert.equal(plain.stderr.toString(), "");
+  }
+  const usage =
+    "usage: main.ts canon | main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] [--artifacts <dir>] <store-root> <registry-path> <authority> [<decision-records-dir>] | main.ts verify-key-history [--public-key <key> [--public-key-alg ES256]] [--require-version 2] <file|-> | main.ts witness --trail <hex> --witness-key <file>... [--witness <file>]... [--witness-head <file>]\n";
+  const misplaced = "verify: --scope-export goes after --scope, before every other option; a directory so named is given as ./--scope-export\n";
+  for (const [name, args, said] of [
+    ["after --ordinary-seals-only", ["--ordinary-seals-only", "--scope-export", root, registry, v.authority], misplaced],
+    ["after the store root", [root, "--scope-export", registry, v.authority], misplaced],
+    ["twice", ["--scope-export", "--scope-export", root, registry, v.authority], misplaced],
+    ["before --scope", ["--scope-export", "--scope", "scope-a", root, registry, v.authority], "verify: --scope goes first, before every other option; a directory so named is given as ./--scope\n"],
+    ["requiring the operator journal", ["--scope-export", "--require-journal", "operator", root, registry, v.authority], "verify: --scope-export reads an export by scope, which holds no operator journal; it takes no --require-journal operator\n"],
+    ["with a decision-records directory", ["--scope-export", root, registry, v.authority, root], "verify: --scope-export reads an export by scope, which holds no action receipt; it takes no decision records\n"],
+  ] as [string, string[], string][]) {
+    const r = run(...args);
+    assert.equal(r.status, 64, name);
+    assert.equal(r.stdout.toString(), "", name);
+    assert.equal(r.stderr.toString(), said + usage, name);
+  }
+});
+
+// The API refuses what the command line refuses: an export by scope holds
+// no operator journal to require and no action receipt to read.
+test("verifyStore gives no verdict read as an export by scope requiring the operator journal or with decision records", () => {
+  const v = readStoreVector(path.join(corpus, "v3", "stores", "v3-scope-export-session-retained.json"));
+  const { root, registry } = materialize(v);
+  assert.throws(() => verifyStore(root, registry, v.authority, undefined, publicKey, { scopeExport: true, requireJournal: ["operator"] }), NoVerdict);
+  assert.throws(() => verifyStore(root, registry, v.authority, root, publicKey, { scopeExport: true }), NoVerdict);
+  assert.deepEqual(verifyStore(root, registry, v.authority, undefined, publicKey, { scopeExport: true }).scopeExport, { operatorJournal: "not-checked" });
+  assert.equal(verifyStore(root, registry, v.authority, undefined, publicKey, { scope: "scope-a" }).scopeExport, undefined);
 });

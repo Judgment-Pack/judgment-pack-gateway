@@ -5,7 +5,7 @@
 //   main.ts canon      stdin: one JSON document; stdout: its canonical
 //                      bytes; exit 0 inside the domain, 1 refused, 2
 //                      past what this implementation reads
-//   main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--ordinary-seals-only] [--artifacts <dir>] [--require-journal <name>]... [--previous <registry>] <store-root> <registry-path> <authority> [<decision-records-dir>]
+//   main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] [--artifacts <dir>] [--require-journal <name>]... [--previous <registry>] <store-root> <registry-path> <authority> [<decision-records-dir>]
 //                      stdin: the 32-byte Ed25519 public key, or under
 //                      --public-key-alg ES256, first or not at all,
 //                      exactly the 66 lowercase hexadecimal characters of
@@ -24,7 +24,15 @@
 //                      at all, cuts the verdict by the scope identifier
 //                      (SPEC.md §4, "A verdict by scope") and takes no
 //                      decision-records directory, and in any other place,
-//                      or with one, is a usage error, exit 64
+//                      or with one, is a usage error, exit 64;
+//                      --scope-export, after --scope and before every
+//                      other option, reads the store as an export by scope
+//                      (SPEC.md §5a): a statement of a removal key does not
+//                      ask for an operator journal the store does not hold,
+//                      the verdict says so in its scopeExport member and on
+//                      standard error, and it takes no decision-records
+//                      directory and no --require-journal operator; in any
+//                      other place, or with either, a usage error, exit 64
 //   main.ts verify-key-history [--public-key <key> [--public-key-alg ES256]] [--require-version 2] <file|->
 //                      the consumer's check of a fetched key history
 //                      (SPEC.md §3e; ADR-0055); <key> is the first key's
@@ -214,8 +222,13 @@ function main(args: string[]): number {
   // --scope <identifier>, first after it or not at all.
   const scoped = command === "verify" && unpinned[0] === "--scope";
   const badScope = scoped && (unpinned.length < 2 || !isScopeIdentifier(unpinned[1]!));
-  const options = scoped ? unpinned.slice(2) : unpinned;
+  const scopedOptions = scoped ? unpinned.slice(2) : unpinned;
+  // --scope-export, after --scope and before every other option, or not at
+  // all (SPEC.md §5a, "An export by scope").
+  const scopeExport = command === "verify" && scopedOptions[0] === "--scope-export";
+  const options = scopeExport ? scopedOptions.slice(1) : scopedOptions;
   const misplacedScope = command === "verify" && options.includes("--scope");
+  const misplacedScopeExport = command === "verify" && options.includes("--scope-export");
   const ordinarySealsOnly = command === "verify" && options[0] === "--ordinary-seals-only";
   const afterOption = ordinarySealsOnly ? options.slice(1) : options;
   // --artifacts <dir>, after --ordinary-seals-only and before the store
@@ -246,7 +259,9 @@ function main(args: string[]): number {
   // argument and the plain verdict run in its stead.
   const misplaced = command === "verify" && options.slice(1).includes("--ordinary-seals-only");
   const misplacedArtifacts = command === "verify" && (positional.includes("--artifacts") || (afterOption[0] === "--artifacts" && !supplied));
-  if (command === "verify" && !badAlg && !misplacedAlg && !badScope && !misplacedScope && !misplaced && !misplacedArtifacts && !misplacedPrevious && !misplacedRequire && (positional.length === 3 || (positional.length === 4 && !scoped))) {
+  // An export by scope holds no operator journal and no action receipt.
+  const scopeExportRefused = scopeExport && (requireJournal.includes("operator") || positional.length === 4);
+  if (command === "verify" && !badAlg && !misplacedAlg && !badScope && !misplacedScope && !misplacedScopeExport && !scopeExportRefused && !misplaced && !misplacedArtifacts && !misplacedPrevious && !misplacedRequire && (positional.length === 3 || (positional.length === 4 && !scoped))) {
     try {
       // The directory comes right before the positional arguments, so the
       // command line's last entries are it and them.
@@ -275,11 +290,21 @@ function main(args: string[]): number {
         ...(requireJournal.length > 0 && { requireJournal }),
         ...(artifacts !== undefined && { artifacts }),
         ...(scope !== undefined && { scope }),
+        ...(scopeExport && { scopeExport }),
         ...(linked && { previous: afterArtifacts[1]! }),
       });
       const output = new Output();
       writeVerdict(verdict, (text) => output.write(text));
       output.flush();
+      // read as an export by scope, the verdict says so where a reader
+      // looks as well, so it is never taken for a full check (§5a)
+      if (verdict.scopeExport !== undefined) {
+        process.stderr.write(
+          verdict.scopeExport.operatorJournal === "checked"
+            ? "verify: scope export: operator journal checked\n"
+            : "verify: scope export: operator journal not checked; a run's place in the force of the statement naming its key is not checked (SPEC.md §5a)\n",
+        );
+      }
       return 0;
     } catch (e) {
       if (e instanceof NoVerdict) {
@@ -304,6 +329,15 @@ function main(args: string[]): number {
   if (scoped && !badScope && positional.length === 4) {
     process.stderr.write("verify: a verdict by scope reads no decision records\n");
   }
+  if (misplacedScopeExport) {
+    process.stderr.write("verify: --scope-export goes after --scope, before every other option; a directory so named is given as ./--scope-export\n");
+  }
+  if (scopeExport && requireJournal.includes("operator")) {
+    process.stderr.write("verify: --scope-export reads an export by scope, which holds no operator journal; it takes no --require-journal operator\n");
+  }
+  if (scopeExport && !misplacedScopeExport && positional.length === 4) {
+    process.stderr.write("verify: --scope-export reads an export by scope, which holds no action receipt; it takes no decision records\n");
+  }
   if (misplaced) {
     process.stderr.write("verify: --ordinary-seals-only goes first, before the store root; a directory so named is given as ./--ordinary-seals-only\n");
   }
@@ -311,7 +345,7 @@ function main(args: string[]): number {
     process.stderr.write("verify: --artifacts <dir> goes before the store root, after --ordinary-seals-only; a directory so named is given as ./--artifacts\n");
   }
   process.stderr.write(
-    "usage: main.ts canon | main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--ordinary-seals-only] [--artifacts <dir>] <store-root> <registry-path> <authority> [<decision-records-dir>] | main.ts verify-key-history [--public-key <key> [--public-key-alg ES256]] [--require-version 2] <file|-> | main.ts witness --trail <hex> --witness-key <file>... [--witness <file>]... [--witness-head <file>]\n",
+    "usage: main.ts canon | main.ts verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] [--artifacts <dir>] <store-root> <registry-path> <authority> [<decision-records-dir>] | main.ts verify-key-history [--public-key <key> [--public-key-alg ES256]] [--require-version 2] <file|-> | main.ts witness --trail <hex> --witness-key <file>... [--witness <file>]... [--witness-head <file>]\n",
   );
   return 64;
 }

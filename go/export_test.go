@@ -79,6 +79,18 @@ func requireExportChecks(t *testing.T, dir string) {
 	if ok, _ := report.get("ok"); ok != vBool(true) {
 		t.Fatalf("the export does not check against its manifest: %s", canon(report))
 	}
+	// a whole export is no export by scope: --scope-export finds so at the
+	// manifest, and gives no scopeExport
+	if m, err := readExportManifest(dir); err == nil && m.scope == "" {
+		as, err := checkExportAs(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(canon(as))
+		if !strings.Contains(text, `{"path":"manifest.json","status":"not-a-scope-export"}`) || strings.Contains(text, `"ok":true`) || strings.Contains(text, "scopeExport") {
+			t.Fatalf("a whole export checked as one by scope: %s", text)
+		}
+	}
 }
 
 // Every corpus store -- damaged ones too: misfiled and malformed receipts,

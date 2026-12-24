@@ -353,6 +353,10 @@ type storeVector struct {
 	// by scope"): the process contract passes --scope <identifier> first,
 	// before every other option. Absent is a verdict of the whole store.
 	Scope string `json:"scope"`
+	// ScopeExport reads the store as an export by scope (SPEC.md §5a): the
+	// process contract passes --scope-export after --scope, before
+	// --ordinary-seals-only. Absent is false.
+	ScopeExport bool `json:"scopeExport"`
 	// PreviousRegistry is the registry of the store before this one
 	// (SPEC.md §3d), materialized beside the vector's registry: the process
 	// contract then passes --previous <file>, after --artifacts and before
@@ -387,6 +391,10 @@ type storeVector struct {
 		// Cut is a verdict by scope's cut, compared whole; absent means a
 		// verdict of the whole store, which gives none.
 		Cut map[string]any `json:"cut"`
+		// ScopeExport is what a verdict read with --scope-export says of
+		// the operator journal, compared whole; absent means a verdict
+		// read without the option, which gives none.
+		ScopeExport map[string]any `json:"scopeExport"`
 	} `json:"expected"`
 }
 
@@ -427,6 +435,7 @@ type contractVerdict struct {
 	Witnesses    []map[string]any `json:"witnesses"`
 	Rotations    map[string]any   `json:"rotations"`
 	Cut          map[string]any   `json:"cut"`
+	ScopeExport  map[string]any   `json:"scopeExport"`
 }
 
 // implementation is either this binary's own code or another process.
@@ -435,8 +444,9 @@ type implementation interface {
 	// verify answers the verdict the process contract gives (SPEC.md §4),
 	// under --ordinary-seals-only when ordinarySealsOnly is set, with
 	// --artifacts supplied when supplied is not "", and cut by --scope scope
-	// when scope is not "", under the key pin pins with its algorithm.
-	verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error)
+	// when scope is not "", read as an export by scope where scopeExport is
+	// set, under the key pin pins with its algorithm.
+	verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, scopeExport, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error)
 	// witness reads one chain of witness statements (SPEC.md §8.6) from
 	// files, and answers with the verdict the process contract gives.
 	witness(trail string, keyPaths, statementPaths []string, headPath string) (map[string]any, error)
@@ -455,8 +465,11 @@ func (inProcess) canon(source string) ([]byte, bool) {
 	return out, true
 }
 
-func (inProcess) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
-	rep, err := verifierByPin(ordinarySealsOnly, scope, previous)(storeRoot, registryPath, authority, decisionRecords, supplied, pin)
+func (inProcess) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, scopeExport, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
+	if scopeExport && contains(requireJournal, operatorJournal) {
+		return contractVerdict{}, errors.New("an export by scope holds no operator journal to require")
+	}
+	rep, err := verifierByReading(ordinarySealsOnly, scope, scopeExport, previous)(storeRoot, registryPath, authority, decisionRecords, supplied, pin)
 	if err != nil {
 		return contractVerdict{}, err
 	}
@@ -520,6 +533,24 @@ func verifierByPin(ordinarySealsOnly bool, scope string, previous ...string) fun
 	}
 }
 
+// verifierByReading is verifierByPin, reading the store as an export by
+// scope where scopeExport is set (gateway verify --scope-export).
+func verifierByReading(ordinarySealsOnly bool, scope string, scopeExport bool, previous ...string) func(storeRoot, registryPath, authority, decisionRecords, supplied string, pin heldKey) (*report, error) {
+	if !scopeExport {
+		return verifierByPin(ordinarySealsOnly, scope, previous...)
+	}
+	return func(storeRoot, registryPath, authority, decisionRecords, supplied string, pin heldKey) (*report, error) {
+		rep, err := verifyScopeExportPin(storeRoot, registryPath, authority, decisionRecords, supplied, pin, ordinarySealsOnly, scope)
+		if err != nil || len(previous) == 0 || previous[0] == "" {
+			return rep, err
+		}
+		if err := linkPrevious(rep, previous[0], pin); err != nil {
+			return nil, err
+		}
+		return rep, nil
+	}
+}
+
 // decodeVerdict reads a verdict as the process contract gives it, its
 // members by their exact names (decodeAnswer).
 func decodeVerdict(raw []byte) (contractVerdict, error) {
@@ -561,7 +592,7 @@ func (s subprocess) canon(source string) ([]byte, bool) {
 	return stdout.Bytes(), true
 }
 
-func (s subprocess) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
+func (s subprocess) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, scopeExport, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
 	args := append(append([]string{}, s.argv[1:]...), "verify")
 	stdin := pin.key
 	if pin.alg == algES256 {
@@ -575,6 +606,11 @@ func (s subprocess) verify(storeRoot, registryPath, authority, decisionRecords, 
 		// First, before every other option (corpus/README.md): passed
 		// exactly when the vector is a verdict by scope.
 		args = append(args, "--scope", scope)
+	}
+	if scopeExport {
+		// After it, before --ordinary-seals-only (corpus/README.md):
+		// passed exactly when the vector reads an export by scope.
+		args = append(args, "--scope-export")
 	}
 	if ordinarySealsOnly {
 		// The option first, before the store root, as gateway verify takes
@@ -1030,10 +1066,10 @@ func runStoreVectors(corpusDir string, impl implementation) ([]string, int, erro
 		if err != nil {
 			return nil, 0, err
 		}
-		verdict, err := impl.verify(storeRoot, registryPath, vector.Authority, decisionRecords, suppliedOf(vector, root), vector.Scope, vector.OrdinarySealsOnly, vector.RequireJournal, previousOf(vector, root), pin)
+		verdict, err := impl.verify(storeRoot, registryPath, vector.Authority, decisionRecords, suppliedOf(vector, root), vector.Scope, vector.ScopeExport, vector.OrdinarySealsOnly, vector.RequireJournal, previousOf(vector, root), pin)
 		os.RemoveAll(root)
 		var refused noVerdict
-		if err != nil && (vector.OrdinarySealsOnly || vector.SuppliedArtifacts != nil || vector.Scope != "" || vector.PreviousRegistry != nil || vector.PublicKeyAlg != "" || vector.RequireJournal != nil) && errors.As(err, &refused) {
+		if err != nil && (vector.OrdinarySealsOnly || vector.SuppliedArtifacts != nil || vector.Scope != "" || vector.ScopeExport || vector.PreviousRegistry != nil || vector.PublicKeyAlg != "" || vector.RequireJournal != nil) && errors.As(err, &refused) {
 			// A verifier written before the option refuses one it does not
 			// know: that is its answer to this vector, a disagreement, and
 			// the run goes on (SPEC.md §7). No verdict for a vector run
@@ -1044,6 +1080,8 @@ func runStoreVectors(corpusDir string, impl implementation) ([]string, int, erro
 				option = "--public-key-alg"
 			case vector.Scope != "":
 				option = "--scope"
+			case vector.ScopeExport:
+				option = "--scope-export"
 			case vector.PreviousRegistry != nil:
 				option = "--previous"
 			case vector.RequireJournal != nil:
@@ -1083,6 +1121,13 @@ func runStoreVectors(corpusDir string, impl implementation) ([]string, int, erro
 		if want, have := rotationsText(vector.Expected.Cut), rotationsText(verdict.Cut); want != have {
 			failures = append(failures, fmt.Sprintf(
 				"store %s: cut disagrees\n    expected: %s\n    produced: %s",
+				vector.Name, want, have))
+		}
+		// What a verdict read as an export by scope says of the operator
+		// journal, whole; one read without the option gives none.
+		if want, have := rotationsText(vector.Expected.ScopeExport), rotationsText(verdict.ScopeExport); want != have {
+			failures = append(failures, fmt.Sprintf(
+				"store %s: scopeExport disagrees\n    expected: %s\n    produced: %s",
 				vector.Name, want, have))
 		}
 		// Only where the vector states them (SPEC.md §7): a vector without

@@ -20,7 +20,8 @@ deciders: maintainer
 >   was removed on (required); the retention window is held by a reader, built in this release, by a
 >   permit the acknowledging party signs once the window has passed and the record carries; an
 >   export by scope reads such a record by reach, acknowledgment and permit, the exporter having
->   held each record to the journal before writing it.
+>   held each record to the journal before writing it; its reader names that reading with
+>   `--scope-export`, and the verdict says the operator journal was not checked.
 > - **Chosen here:** a registry line of kind `removal-key`, numbered, signed by the signing key in
 >   force, named by an operator-journal entry of its own, stating the removal key, the acknowledging
 >   keys and the window; written only by the one-off commands `gateway removal-key` and `gateway
@@ -275,6 +276,39 @@ the permit met was the one in force at the run, rather than that of another stat
 same key whose reach holds the seal; and a tail cut back. A cut assembled by hand by one who holds
 the removal key, not written by an exporter, can carry a record whose run lay outside its key's
 force where the reach, the acknowledgment and the permit hold. The whole export is not affected.
+
+**The reader's choice** (decided on 2026-12-24, #808). A verifier is not told that a store is an
+export by scope: the manifest naming the scope is unsigned and read by `gateway export --check`
+alone. So the reading above is a choice the reader names, `--scope-export`, on every check a
+keeper of exports runs: `gateway verify`, `gateway export --check`, and verify-ts's `verify` and
+`verifyStore` (`scopeExport: true`). The name is the code's own: SPEC.md §5a and `gateway export
+--scope` call the thing "an export by scope"; "cut" is already the verdict member of a verdict by
+scope, which works on a whole store too, and would read as that.
+
+- It is separate from `--scope`. `--scope` alone never stops a statement asking for the operator
+  journal; `--scope-export` neither requires nor implies `--scope`, since an export holds one
+  scope's sessions and its verdict whole is of them. It is given after `--scope` where both are
+  and before every other option, and refused (a usage error; no verdict from `verifyStore`) with
+  `--require-journal operator` and with a decision-record directory: an export by scope holds
+  neither an operator journal nor an action receipt.
+- With it, a statement that loaded does not ask for an operator journal the store does not hold
+  and stages no entry of: no `journal-missing`, and records under a removal key are read by items
+  1, 2, 3 and 5 (and the acknowledgment and permit they carry), as above. Everything else is
+  unchanged.
+- Where the store does hold the operator journal, or stages an entry, the journal is judged as in
+  any store and the records held to the run too (fail closed: the option never passes over a
+  journal that is there).
+- The verdict says so: the member `scopeExport`, `{"operatorJournal": "checked" | "not-checked"}`,
+  present exactly when the option is given and written after `cut`, in both verifiers alike, and
+  on standard error `scope export: operator journal not checked; a run's place in the force of the
+  statement naming its key is not checked (SPEC.md §5a)`. It does not change `ok`.
+- `gateway export --check --scope-export` finds `not-a-scope-export` at `manifest.json` where the
+  manifest names no scope, and otherwise gives its answer `scopeExport`, `{"scope"}`; it checks the
+  files alone.
+
+What the option gives up is what SPEC.md §5a already discloses for a cut assembled by hand: the
+run's place within its key's force, so which statement's window applied, and a tail cut back.
+Without it, the export is `journal-missing`, as any store holding a statement and no journal.
 
 ### 3. What the removal key signs, and what a reader refuses under it
 
@@ -854,7 +888,9 @@ Both verifiers, Go (`go/rotation.go`, `go/retention.go`, `go/operator_journal.go
   - `journal-entry-missing` also where a line of kind `removal-key`, loaded or not, anywhere in the
     registry, is named by no entry;
   - `journal-missing` where a statement loaded and the store holds no operator journal, as
-    `--require-journal operator` makes it.
+    `--require-journal operator` makes it, but not in a store read with `--scope-export` (point 2,
+    "The reader's choice"), whose verdict carries `scopeExport`,
+    `{"operatorJournal": "checked" | "not-checked"}`, instead.
 
 Three new findings of the registry, each `{status, statement}`, `statement` being the ordinal the
 line would take, with neither `sessionId` nor `rotation` (§5a's list of findings that name no
@@ -977,8 +1013,17 @@ permits file, with a worked example under the synthetic key of its acknowledgmen
   (`journal-entry-forged`).
 - An export by scope: `v3-cut-session-retained` (holds), `v3-cut-session-retained-permit-early`
   (`retention-permit-early`), and `v3-cut-session-retained-run-after-the-withdrawal` (holds in the
-  cut, assembled by hand; `journal-entry-forged` in the whole export it was cut from: what §5a says
-  a cut does not show).
+  cut, assembled by hand and read with `--scope-export`, `not-checked`; `journal-entry-forged` in
+  the whole export it was cut from: what §5a says a cut does not show).
+- The reader's choice, each vector's `"scopeExport": true` passing the option and its `expected`
+  stating `scopeExport`: `v3-scope-export-session-retained` (holds, `not-checked`) and
+  `v3-scope-export-session-retained-without-the-option`, the same store read without it
+  (`journal-missing`); `v3-session-retained-journal-deleted`, a whole store of two scopes holding
+  their records and no journal (`journal-missing`); `v3-scope-export-permit-early`,
+  `v3-scope-export-permit-missing` and `v3-scope-export-permit-forged`, each failing with the
+  option; and `v3-scope-export-holding-its-journal`, the store of the run after a withdrawal with
+  its journal, read with the option (`sealed-session-missing` and `journal-entry-forged`,
+  `checked`).
 
 **Line vectors** in `corpus/retention-permit/*.json`, as `corpus/retention-ack/` publishes the
 acknowledgment line, run by `go/retain_test.go` and, since both verifiers now read the line inside
@@ -1096,7 +1141,8 @@ Each merges on its own, in this order:
    `corpus/retention-permit/`), and the permit line's parser beside `retentionAckOf`. An export by
    scope keeps every statement (`registryOfCut`) and reads records under a removal key by reach,
    acknowledgment and permit; the exporter holds each to the journal before writing it into the cut
-   (`go/scope_cut.go`). `retain`'s reading of records already made (`removedUnder`) and
+   (`go/scope_cut.go`). The reader's choice, `--scope-export`, on `gateway verify`, `gateway export
+   --check` and verify-ts (point 2). `retain`'s reading of records already made (`removedUnder`) and
    `remove-scope`'s (`removedInScope`) read records under a removal key. The readers hold the
    scope the seal must name, the rule for several records naming one session, the grammar of the
    three times with `retention-seal-time-malformed`, the `retain` entry held to its run, and an
@@ -1143,7 +1189,9 @@ The three points this record left open were decided (#808):
    3a).
 3. **An export by scope:** reads a record under a removal key by reach, acknowledgment and permit,
    the exporter having held each record to the journal before writing it; §5a says what such an
-   export does not show (point 2).
+   export does not show (point 2). Its reader names that reading: `--scope-export`, separate from
+   `--scope`, the verdict's `scopeExport` member saying whether the operator journal was checked,
+   and a journal the store holds judged as usual (point 2, "The reader's choice").
 
 An independent security read of this record, the same day, found no high finding; its changes are
 folded in, each taking the refusing option where a choice was needed:

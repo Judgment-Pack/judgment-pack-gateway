@@ -823,8 +823,10 @@ func (r *report) judgeOperatorJournalOf(storeRoot string, registry []byte, walk 
 	if !there || len(lines) == 0 {
 		if !pending {
 			// a statement of a removal key that loaded asks for the
-			// journal that orders it against every run (SPEC.md §3i)
-			if len(walk.statements()) > 0 {
+			// journal that orders it against every run (SPEC.md §3i),
+			// but in a store read as an export by scope, which holds
+			// none (§5a)
+			if len(walk.statements()) > 0 && !r.scopeExport {
 				r.Findings = append(r.Findings, finding{"status": "journal-missing", "journal": operatorJournal})
 			}
 			return nil

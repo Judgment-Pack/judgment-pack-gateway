@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 373 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 381 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -630,14 +630,15 @@ to carry `scope-a`, in a session sealed by a seal of version 3 for `scope-b`, is
 that passes the signed orders. A verifier written before the
 option refuses it, which disagrees with each of these vectors.
 
-Eighty-one are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
+Eighty-nine are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
 the registry, signed by the key in force, names a key that signs `session-removal` records alone,
 the keys that acknowledge and permit, and a window; a record under it holds only in the force of
 its statement, in a `retain` range under its key, for a seal of version 3 its scope and salt digest
 to, before its run, and carrying an acknowledgment and a permit signed under a key the statement
 lists, the permit no earlier than the window after the later of the seal's time and the
 acknowledgment's. Each is signed under `TEST-SEED` and holds `journals/operator.jsonl` but for
-one, and its observations name each statement that loads (`removal-key`). The removal keys and
+eight (`v3-removal-key-statement-without-a-journal`, `v3-session-retained-journal-deleted`, the
+third `v3-cut-*` and five of the `v3-scope-export-*`), and its observations name each statement that loads (`removal-key`). The removal keys and
 the acknowledging keys are made from published seeds, as `TEST-SEED` is: the SHA-256 of the ASCII
 text `judgment-pack-gateway corpus removal key 1`, of `judgment-pack-gateway corpus acknowledging
 key 1`, and of each ending in `2`; one vector lists the P-256 test key to acknowledge and permit.
@@ -653,11 +654,19 @@ and an entry naming another line (`journal-entry-missing`, `journal-missing`,
 `journal-entry-mismatch`); and what the removal key may not sign, a receipt, a seal, a rotation,
 a statement, a take-up line, an artifact removal, a scope removal, records in a `remove-scope`
 range and a `remove-scope` or platform re-read entry, each refused or passed over as a line no
-key the walk reached signed. The forty-five `v3-session-retained-*` and `v3-session-removed-*` are
+key the walk reached signed. The forty-six `v3-session-retained-*` and `v3-session-removed-*` are
 the records': `s1` sealed and absent, observed `session-retained` where its record holds, and
 `sealed-session-missing`, `retention-seal-time-malformed`, `retention-permit-missing`,
-`retention-permit-forged` or `retention-permit-early` where it does not. The two `v3-cut-*` give
-`"scope": "scope-a"` over the same store, `s1` of the scope by its record. A verifier written
+`retention-permit-forged` or `retention-permit-early` where it does not; one of them, a store of
+two scopes whose journal was deleted, is `journal-missing`. The three `v3-cut-*` give
+`"scope": "scope-a"`, `s1` of the scope by its record; one of them is an export by scope, holding
+no journal, and gives `"scopeExport": true` too, its run after a withdrawal what no journal shows.
+The six `v3-scope-export-*` are a store as an export by scope holds it, no operator journal: read
+with `"scopeExport": true`, `s1` `session-retained`, and `retention-permit-early`,
+`retention-permit-missing` or `retention-permit-forged` for a permit that fails, each stating
+`scopeExport`, `{"operatorJournal": "not-checked"}`, in `expected`; the same store without the
+option, `journal-missing`; and a store that holds its journal read with the option, the journal
+judged, `{"operatorJournal": "checked"}`. A verifier written
 before the statement (v0.56.0, in Go and in TypeScript) loads none and reads every record under a
 removal key as one no key it reached signed, `sealed-session-missing`.
 
@@ -1018,7 +1027,7 @@ this one:
 - `CMD canon` — stdin: one JSON document (the *text*). stdout: the canonical
   bytes, exactly, no trailing newline. Exit 0 if inside the domain, non-zero if
   refused.
-- `CMD verify [--public-key-alg ES256] [--scope <identifier>] [--ordinary-seals-only] [--artifacts <dir>] [--require-journal <name>]... [--previous <registry>] <store-root> <registry-path> <authority> [<decision-records-dir>]`
+- `CMD verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] [--artifacts <dir>] [--require-journal <name>]... [--previous <registry>] <store-root> <registry-path> <authority> [<decision-records-dir>]`
   — stdin: the 32-byte Ed25519 **public** key, raw bytes, never a secret; under
   `--public-key-alg ES256`, exactly the 66 lowercase hexadecimal characters of a P-256 compressed
   point, nothing around them.
@@ -1060,6 +1069,13 @@ this one:
   member, `{"scope", "sessions", "unattributed"}`, which the runner compares whole, and a
   verdict without the option gives none. No verdict for a vector run with it disagrees with
   that vector, `store <name>: no verdict under --scope:`, and the run goes on.
+  `--scope-export` reads the store as an export by scope (`SPEC.md` §5a), given after `--scope`
+  where both are and before every other option, never with `--require-journal operator` or a
+  decision-record directory; the runner passes it exactly when the vector gives
+  `"scopeExport": true`, and nothing in its place otherwise. Its verdict gives the `scopeExport`
+  member, `{"operatorJournal": "checked" | "not-checked"}`, which the runner compares whole, and a
+  verdict without the option gives none. No verdict for a vector run with it disagrees with that
+  vector, `store <name>: no verdict under --scope-export:`, and the run goes on.
   `--public-key-alg ES256` pins a P-256 key (ADR-0053 §11), given first, before every other option,
   `--scope` among them; the runner passes it exactly when the vector gives `"publicKeyAlg": "ES256"`,
   standard input then the 66 characters of `TEST-P256-PUBLIC-KEY`, and nothing in its place
