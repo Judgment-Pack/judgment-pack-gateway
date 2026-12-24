@@ -5072,8 +5072,9 @@ What a short grace completes: [postgresql-store.md](../postgresql-store.md), "A 
 short grace".
 
 **Upgrading.** Raise `engineVersion` to `"69"`. A version 68 file loads unchanged and stops as
-before. A gateway older than this one refuses a version-69 file by its version. Instances of one
-database may run either version: the records and the take-up are the same.
+before. A gateway older than this one refuses a version-69 file by its version. From schema
+version 17 instances at 68 and 69 do not serve one database together
+([ADR-0091](../adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)).
 
 ## Reading a session's head (ADR-0090; engine version 69)
 
@@ -5179,6 +5180,6 @@ schema version 17 of the store a start is refused beside a live instance at anot
 stopped, migrate the database to schema version 17 and start them all at the version they ran;
 then stop them all, set `"69"` in each file with no write platform, and start them all; then give
 each the same write platform. The platforms are not compared beside live instances. A gateway
-older than this one refuses a version-69 file by its version; one of v0.54.0 or v0.55.0, which migrates the database
-to schema version 16, reads no action row, so run `gateway store rotate` and
-`gateway store remove-scope` on a database acted on at 69 with this release or later.
+older than this one refuses a version-69 file by its version, and v0.54.0 and v0.55.0, which
+read no action row, refuse a database at schema version 17: `gateway store rotate` and
+`gateway store remove-scope` run on a database acted on at 69 with this release or later.

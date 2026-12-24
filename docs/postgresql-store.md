@@ -1121,10 +1121,8 @@ platform:
 4. give every instance the same write platform, and only then send `/act` to them.
 
 Run `gateway store rotate` and `gateway store remove-scope` on a database acted on at 69 with this
-release or a later one alone. v0.54.0 and v0.55.0 migrate a database to schema version 16 and read
-none of its action rows: their rotation carries no take and is not refused while a key is
-unsettled, so a record taken before it can be taken again after it, and their removal leaves the
-scope's action rows behind.
+release or a later one alone. v0.54.0 and v0.55.0 read none of a database's action rows, and they
+refuse a database at schema version 17, which a database acted on at 69 is.
 
 **Limits.**
 

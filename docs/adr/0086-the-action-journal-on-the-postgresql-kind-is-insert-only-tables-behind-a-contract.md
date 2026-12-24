@@ -417,8 +417,9 @@ instance at 68 served beside one at 69 and answered `/act` `501`, and the guide 
 order instead. The engine version is compared from schema version 17
 ([ADR-0091](0091-postgresql-instances-of-one-database-run-one-engine-version.md)): an instance at
 68 is refused beside a live one at 69, and the other way round. The platforms are still not
-compared. The store commands of v0.54.0 and v0.55.0, which migrate to schema version 16, read
-no action row; the guide says to run them on a database acted on at 69 with this release or later.
+compared. The store commands of v0.54.0 and v0.55.0 read no action row, and they refuse a database
+at schema version 17, so a database acted on at 69 is rotated, and its scopes removed, with this
+release or later.
 
 What remains: signing of the action rows (#759), approval records in the store (#756), and the
 start's comparison above. Decision 8's carry of the
