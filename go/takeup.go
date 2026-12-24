@@ -43,6 +43,10 @@ package main
 // Only then is the session held in memory, at the record's count and head,
 // and the first receipt signed chains from them. A /seal takes up by the
 // same steps and seals at once. An /act never takes a session up.
+//
+// Every step is made under the gateway's lock but step 5's read and
+// verification of the rows, which are made with it let go, one at a time
+// for a session (takingUp, below, #792).
 
 import (
 	"cmp"
@@ -229,7 +233,8 @@ type seriesTaker interface {
 	settleTakeUp(name, scope string) (*takeUpHolding, seriesClaim, string, error)
 	// readTakeUp is step 5's read: the session as verification reads it,
 	// and the store's removal records of payloads under keys; or a refusal.
-	readTakeUp(name, scope string, keys []reachedKey) (sessionReading, *retention, string, error)
+	// Where by is not zero the read ends by it: past it, it fails (#792).
+	readTakeUp(name, scope string, keys []reachedKey, by time.Time) (sessionReading, *retention, string, error)
 	// claimTakeUp is step 7: the holding, the count and the head read
 	// again, unchanged, and this instance inserted at the series' next turn.
 	claimTakeUp(name, scope string, h *takeUpHolding, count int64, head string) (seriesClaim, string, error)
@@ -526,14 +531,22 @@ func (g *gatewayService) claimRefusal(sessionID string, claim seriesClaim, holde
 
 // takeUp takes up the session sessionID of scope from its hand-over record,
 // by the steps of ADR-0084 decision 4 in their order (above), under the
-// gateway's lock; it answers the session held in memory, at the record's
-// count and head, or the refusal, with nothing held. A refusal of steps 1
-// to 5, and of 7 where the series is not another instance's, is the
-// left-open refusal that says no record could be used, and the diagnostics
-// line names the step. A refusal of the rows at step 5 is remembered for the
-// record (takeupRefusals), and a call into it is then refused at step 5
-// before its rows are read.
+// gateway's lock, but for step 5's read and verification of the session's
+// rows, which are made with the lock let go (#792, takingUp): it answers
+// a takeupPending once steps 1 to 4 have held, and, once the rows are read
+// and verified, the same call under the lock again goes on from them at
+// step 6 (takeUpFlight). It answers the session held in memory, at the
+// record's count and head, or the refusal, with nothing held. A refusal of
+// steps 1 to 5, and of 7 where the series is not another instance's, is
+// the left-open refusal that says no record could be used, and the
+// diagnostics line names the step. A refusal of the rows at step 5 is
+// remembered for the record (takeupRefusals), and a call into it is then
+// refused at step 5 before its rows are read.
 func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) {
+	if f := g.takeupFlights[sessionID]; f != nil {
+		// the session's rows are being read, or were read, for a take-up
+		return g.takeUpFlight(sessionID, scope, f)
+	}
 	t := g.taker
 	me := g.claimer.instanceName()
 	refuse := func(step int, why string) error {
@@ -606,70 +619,313 @@ func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) 
 	// the rows' refusal of this record remembered (takeupRefusals): refused
 	// again before the rows are read
 	remembered := takeupRefusalKey{digest: record.digest, line: record.line, scope: scope}
-	if why := g.takeupRefused.refused(remembered, time.Now()); why != "" {
+	if why := g.takeupRefused.refused(remembered, takeupClock()); why != "" {
 		return nil, refuse(5, "remembered for this record, the rows not read again: "+why)
 	}
-	reading, ret, refusal, err := t.readTakeUp(sessionID, scope, at.keys)
-	switch {
-	case err != nil:
-		return nil, unread(5, err)
-	case refusal != "":
-		return nil, refuse(5, refusal)
-	}
-	result, err := verifySessionRead(sessionID, g.authority, at.keys, ret, reading)
-	if err != nil {
-		return nil, unread(5, err)
-	}
-	salt, why := takeupRowsRefusal(sessionID, scope, at, result)
-	if why != "" {
-		until := time.Time{}
-		if !result.whole {
-			until = time.Now().Add(takeupNotWholeFor)
-		}
-		g.takeupRefused.remember(remembered, why, until)
-		return nil, refuse(5, why)
-	}
-	// 6. the take-up line, before anything else is written
-	if takeupBeforeAppend != nil {
-		takeupBeforeAppend()
-	}
-	if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
-		return takeupLine(key, record, sessionID, me, takeupStamp())
-	}); err != nil {
+	// read and verified with the gateway's lock let go: what read uses is
+	// its own, fixed here
+	authority := g.authority
+	read := func() (*takeupChain, error) {
+		reading, ret, refusal, err := t.readTakeUp(sessionID, scope, at.keys, time.Time{})
 		switch {
-		case errors.Is(err, errTakeupStopped):
-			return nil, refuse(6, takeupWalkLost)
-		case errors.Is(err, errTakeupSealed):
-			return nil, badRequest{errors.New("session is sealed in the registry: " + sessionID)}
-		case errors.Is(err, errTakeupTakenUp):
-			if g.reports != nil {
-				g.reports.trafficf("serve: session %s is not taken up: step 6 found another instance's take-up line", sessionID)
+		case err != nil:
+			return nil, unread(5, err)
+		case refusal != "":
+			return nil, refuse(5, refusal)
+		}
+		result, err := verifySessionRead(sessionID, authority, at.keys, ret, takeupReadingBy(reading, time.Time{}))
+		if err != nil {
+			return nil, unread(5, err)
+		}
+		salt, why := takeupRowsRefusal(sessionID, scope, at, result)
+		if why != "" {
+			until := time.Time{}
+			if !result.whole {
+				until = takeupClock().Add(takeupNotWholeFor)
 			}
-			return nil, sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), ""}
-		case errors.Is(err, errTakeupChanged):
-			return nil, refuse(6, err.Error())
+			g.takeupRefused.remember(remembered, why, until)
+			return nil, refuse(5, why)
 		}
+		return &takeupChain{count: record.count, head: record.head, salt: salt}, nil
+	}
+	// steps 6 and 7, under the gateway's lock again, from the rows as read
+	finish := func(chain *takeupChain) (*sessionState, error) {
+		// 6. the take-up line, before anything else is written
+		if takeupBeforeAppend != nil {
+			takeupBeforeAppend()
+		}
+		if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
+			return takeupLine(key, record, sessionID, me, takeupStamp())
+		}); err != nil {
+			switch {
+			case errors.Is(err, errTakeupStopped):
+				return nil, refuse(6, takeupWalkLost)
+			case errors.Is(err, errTakeupSealed):
+				return nil, badRequest{errors.New("session is sealed in the registry: " + sessionID)}
+			case errors.Is(err, errTakeupTakenUp):
+				if g.reports != nil {
+					g.reports.trafficf("serve: session %s is not taken up: step 6 found another instance's take-up line", sessionID)
+				}
+				return nil, sessionHeldElsewhere{fmt.Errorf(refusalHeldElsewhere, sessionID), ""}
+			case errors.Is(err, errTakeupChanged):
+				return nil, refuse(6, err.Error())
+			}
+			if g.reports != nil {
+				g.reports.trafficf("serve: session %s is not taken up: its take-up line's append failed, or its outcome is not known: %v", sessionID, err)
+			}
+			return nil, storeUnavailable{fmt.Errorf(refusalTakeupUnknown, sessionID)}
+		}
+		// 7. the turn
+		claim, holder, err := t.claimTakeUp(sessionID, scope, h, record.count, record.head)
+		switch {
+		case err != nil:
+			return nil, unread(7, err)
+		case claim == seriesLeftOpen:
+			return nil, refuse(7, "the series' holding, count or head changed since step 1")
+		case claim != seriesHeldHere:
+			return nil, elsewhere(7, claim, holder, "the series' next turn was not taken")
+		}
+		state := &sessionState{scope: scope, index: record.count, prev: record.head, scopeSalt: chain.salt, opened: time.Now()}
+		g.sessions[sessionID] = state
 		if g.reports != nil {
-			g.reports.trafficf("serve: session %s is not taken up: its take-up line's append failed, or its outcome is not known: %v", sessionID, err)
+			g.reports.trafficf("serve: session %s taken up from its hand-over record at count %d", sessionID, record.count)
 		}
-		return nil, storeUnavailable{fmt.Errorf(refusalTakeupUnknown, sessionID)}
+		return state, nil
 	}
-	// 7. the turn
-	claim, holder, err = t.claimTakeUp(sessionID, scope, h, record.count, record.head)
+	return nil, g.readChainFor(sessionID, scope, read, finish)
+}
+
+// The take-up's step 5 with the gateway's lock let go (#792). Before it,
+// a take-up read and verified the session's whole chain under the lock
+// that every admission, release and seal of the instance takes, so one
+// call naming a long session held every other call of the instance for
+// the read's statements and the verification. Now steps 1 to 4 are judged
+// under the lock, the read and the verification are made with it let go,
+// and steps 6 and 7 are made under it again:
+//
+//   - one take-up at a time reads a session: the request whose take-up
+//     passes steps 1 to 4 first holds the session's flight (takeupFlight,
+//     in g.takeupFlights, under the lock) and reads; a take-up of the
+//     session that finds the flight under way waits for it, with the lock
+//     let go, then runs its part under the lock again from its start,
+//     where it finds the session held, or the flight's chain, or a
+//     remembered refusal, or nothing (and, steps 1 to 4 holding, reads);
+//   - the request that read takes the lock again and runs its part under
+//     it from its start (takingUp): every check that comes before the
+//     take-up -- the gate, a database gone back, the session not held, the
+//     claim or holding of its series -- is made again, and the take-up goes
+//     on at step 6 from the chain read (takeUpFlight). What steps 6 and 7
+//     use is read again there or does not change: the append (step 6)
+//     reads the registry again in its own transaction and holds steps 2
+//     and 3 again; the claim (step 7) holds the ended holder's row (from
+//     version 69) and reads step 1's holding, the count and the head again
+//     in the transaction that takes the turn, as before, so the chain's salt
+//     and scope digest are of receipts the store still holds at that count
+//     and head; the record is fixed by its digest and line, and the served
+//     scopes (g.scoped) and the authority by the start;
+//   - a chain read is kept only until the part under the lock of the
+//     request that read it has run again, and a read that refused keeps
+//     nothing: what is remembered past it is takeupRefusals' alone;
+//   - no goroutine is started: the read is the request's own, and a wait
+//     ends once the read has (readFlight ends the flight on every way out
+//     of the read, a panic among them).
+
+// takeupClock is the time a take-up reads its bound and its remembered
+// refusals by: time.Now, which a test moves on.
+var takeupClock = time.Now
+
+// takeupChainHook, where a test sets it, runs at each point a take-up's
+// read and verification of a chain check their bound (takeupWithin), with
+// the lock let go, told which point (takeupAt*).
+var takeupChainHook func(where string)
+
+// takeupWaiting, where a test sets it, runs as a take-up begins to wait
+// for another request's read of the session's chain.
+var takeupWaiting func()
+
+// Where a take-up's read and verification of a chain check their bound:
+// before the removal records' transaction, before the session's
+// transaction, before its entries' statement and each payload's statement,
+// and before each receipt's check.
+const (
+	takeupAtRemovals = "removals"
+	takeupAtSession  = "session"
+	takeupAtEntries  = "entries"
+	takeupAtPayload  = "payload"
+	takeupAtReceipt  = "receipt"
+)
+
+// errTakeupBound ends a take-up's read or verification of a chain whose
+// bound has passed (takeupWithin).
+var errTakeupBound = errors.New("the take-up's read and verification of the session's chain passed its bound")
+
+// takeupPassed is whether by, a take-up's bound, has passed; never where by
+// is zero.
+func takeupPassed(by time.Time) bool { return !by.IsZero() && takeupClock().After(by) }
+
+// takeupWithin is a take-up's check of its bound at a point of its read or
+// verification: errTakeupBound once by has passed, nil before it or where
+// by is zero.
+func takeupWithin(by time.Time, where string) error {
+	if takeupChainHook != nil {
+		takeupChainHook(where)
+	}
+	if takeupPassed(by) {
+		return errTakeupBound
+	}
+	return nil
+}
+
+// takeupReadingBy is reading whose every receipt's read checks the bound by
+// first, so a verification past it ends at the next receipt with
+// errTakeupBound.
+func takeupReadingBy(reading sessionReading, by time.Time) sessionReading {
+	read := reading.read
+	reading.read = func(name string) ([]byte, error) {
+		if err := takeupWithin(by, takeupAtReceipt); err != nil {
+			return nil, err
+		}
+		return read(name)
+	}
+	return reading
+}
+
+// takeupChain is what step 5 found the session's chain to be: the count and
+// the head its next receipt follows, the salt of its scope, and, for a
+// session left open (ADR-0088), the scope digest its line names.
+type takeupChain struct {
+	count       int64
+	head        string
+	scopeDigest string
+	salt        string
+}
+
+// takeupFlight is one take-up's read and verification of a session's chain,
+// made with the gateway's lock let go. It is in g.takeupFlights from the
+// read's start until its chain is used, the read refuses, or the request
+// that read has run its part under the lock again; read, finish, session
+// and scope are set before then and never changed. chain is set, under the
+// lock, once the read has found one; done is closed, under the lock, once
+// the read has ended, whatever it found.
+type takeupFlight struct {
+	session, scope string
+	read           func() (*takeupChain, error)
+	finish         func(*takeupChain) (*sessionState, error)
+	chain          *takeupChain
+	done           chan struct{}
+}
+
+// takeupPending is a take-up whose step 5 is made with the gateway's lock
+// let go: by this request (reads), or by another, whose end it waits for.
+// It is never an answer: takingUp runs the request's part under the lock
+// again.
+type takeupPending struct {
+	flight *takeupFlight
+	reads  bool
+}
+
+func (p *takeupPending) Error() string {
+	return "the chain of session " + p.flight.session + " is being read for its take-up"
+}
+
+// readChainFor holds the session's flight of read and finish, under the
+// gateway's lock, and answers that this request reads (takeupPending).
+func (g *gatewayService) readChainFor(sessionID, scope string, read func() (*takeupChain, error), finish func(*takeupChain) (*sessionState, error)) error {
+	if g.takeupFlights == nil {
+		g.takeupFlights = map[string]*takeupFlight{}
+	}
+	f := &takeupFlight{session: sessionID, scope: scope, read: read, finish: finish, done: make(chan struct{})}
+	g.takeupFlights[sessionID] = f
+	return &takeupPending{flight: f, reads: true}
+}
+
+// takeUpFlight is a take-up, under the gateway's lock, of a session whose
+// flight is held: one whose read is under way is waited for; one that found
+// a chain goes on from it, once, at step 6 (finish). A session's series is
+// of one scope, so a call of another scope is refused as one into another
+// scope's session is.
+func (g *gatewayService) takeUpFlight(sessionID, scope string, f *takeupFlight) (*sessionState, error) {
 	switch {
-	case err != nil:
-		return nil, unread(7, err)
-	case claim == seriesLeftOpen:
-		return nil, refuse(7, "the series' holding, count or head changed since step 1")
-	case claim != seriesHeldHere:
-		return nil, elsewhere(7, claim, holder, "the series' next turn was not taken")
+	case f.scope != scope:
+		return nil, badRequest{fmt.Errorf(refusalOtherScope, sessionID)}
+	case f.chain == nil:
+		return nil, &takeupPending{flight: f}
 	}
-	state := &sessionState{scope: scope, index: record.count, prev: record.head, scopeSalt: salt, opened: time.Now()}
-	g.sessions[sessionID] = state
-	if g.reports != nil {
-		g.reports.trafficf("serve: session %s taken up from its hand-over record at count %d", sessionID, record.count)
+	delete(g.takeupFlights, sessionID)
+	return f.finish(f.chain)
+}
+
+// takingUp runs held, a request's part under the gateway's lock -- which
+// takes the lock and lets it go itself -- until it answers anything but a
+// take-up's step 5 to be made with the lock let go (takeupPending): this
+// request's read (readFlight), whose refusal is the answer, or the wait for
+// another request's. After either, held runs again from its start. A chain
+// this request read and the part under the lock did not use is let go
+// once that part has run again.
+func (g *gatewayService) takingUp(held func() error) error {
+	var read *takeupFlight
+	defer func() {
+		if read != nil {
+			g.letFlightGo(read)
+		}
+	}()
+	for {
+		err := held()
+		if read != nil {
+			g.letFlightGo(read)
+			read = nil
+		}
+		var pending *takeupPending
+		if !errors.As(err, &pending) {
+			return err
+		}
+		if !pending.reads {
+			if takeupWaiting != nil {
+				takeupWaiting()
+			}
+			<-pending.flight.done
+			continue
+		}
+		if refused := g.readFlight(pending.flight); refused != nil {
+			return refused
+		}
+		read = pending.flight
 	}
-	return state, nil
+}
+
+// readFlight makes f's read with the gateway's lock let go, and ends f under
+// the lock on every way out of it: its chain kept for the take-up under the
+// lock, or, where the read found none, f let go; and done closed.
+func (g *gatewayService) readFlight(f *takeupFlight) error {
+	var chain *takeupChain
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		f.chain = chain
+		if chain == nil && g.takeupFlights[f.session] == f {
+			delete(g.takeupFlights, f.session)
+		}
+		close(f.done)
+	}()
+	found, err := f.read()
+	if err != nil {
+		return err
+	}
+	if found == nil {
+		return badRequest{fmt.Errorf(refusalNotTakenUp, f.session)}
+	}
+	chain = found
+	return nil
+}
+
+// letFlightGo lets f go, under the gateway's lock, where it is still the
+// session's flight.
+func (g *gatewayService) letFlightGo(f *takeupFlight) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.takeupFlights[f.session] == f {
+		delete(g.takeupFlights, f.session)
+	}
 }
 
 // takeupRowsRefusal is step 5's judgment of the session's receipts as read

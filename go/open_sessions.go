@@ -149,7 +149,8 @@ type sessionHeldElsewhere struct {
 // absence is a refusal, never an empty session.
 //
 // Called under the service's lock, by a read's admission and by a seal, for
-// a session not in its map: a session this process has minted into stays
+// a session not in its map (a take-up's read of a session's chain answers
+// takeupPending, which the caller makes with the lock let go: takingUp): a session this process has minted into stays
 // in the map (release) -- but for one whose first receipt's write reported an
 // error although the file landed, which is refused here too -- so what the store holds in one that is not there
 // is another process's. The directory is read only as far as its first
@@ -198,7 +199,9 @@ func (g *gatewayService) leftInStoreWaiting(sessionID, scope string, acquiring, 
 // With storage.handOver on (g.taker), a series that holds receipts and whose
 // holder's row has ended is taken up from its hand-over record, by an
 // acquisition and by a seal alike (takeUp), and held in g.sessions; where it
-// cannot be, the refusal says no record could be used.
+// cannot be, the refusal says no record could be used. The take-up's read
+// and verification of the session's chain are its takeupPending, which the
+// caller makes with the lock let go (takingUp, #792).
 func (g *gatewayService) heldInStore(sessionID, scope string, acquiring, bounded bool, times *acquisitionTimes) error {
 	var claim seriesClaim
 	var holder string

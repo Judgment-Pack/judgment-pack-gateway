@@ -147,7 +147,12 @@ one a take-up line names, a verifier reports the take-up, and `gateway seal-open
 where the holder's row is live again, that holder goes on past the line's count. A hand-over
 record's take-up has the same order. The verifier's
 refusal of the rows is remembered for the session (`takeupRefusals`), as ADR-0084 remembers a
-record's, so a call into it is refused again without the rows being read.
+record's, so a call into it is refused again without the rows being read. A chain not whole by the
+ladder, and one whose read and verification passed the bound (§6), is remembered for one minute. A
+chain refused though whole is remembered with no expiry: one that holds no receipt to continue
+from, whose last receipt carries no signature, or whose receipts are not of the call's scope with
+one salt. It is remembered until the instance stops, or until 128 later refusals push it out
+(`takeupRefusalsHeld`), since only its database's owner changes it (#792).
 
 ### 4. How the ended instance is kept out
 
@@ -190,13 +195,23 @@ as a line that loads nothing.
 ### 6. What it costs, and its bound
 
 The chain is read and verified whole at every take-up: one snapshot read of `count` entries and
-`count` signature verifications in memory, under the gateway's lock, as ADR-0084's step 5 does for a
-record. Each statement and lock wait of the read is bounded by `storage.operationSeconds`, and, from
-PostgreSQL 17, the whole transaction. From the start of the read to the end of the verification the
-take-up must end within `storage.operationSeconds`; where it does not, the session is refused
-`session_left_open`, nothing is written, the refusal is remembered for a minute, and the way out is
-`gateway seal-open`, as today. The verification already begun is not interrupted: its work is
-bounded by what one snapshot read within the bound. Not measured on a long chain.
+`count` signature verifications in memory, as ADR-0084's step 5 does for a record. Both are made
+with the gateway's lock let go (#792): steps 1 to 4 are judged under it, the read and the
+verification are made without it, and steps 6 and 7 under it again. Every other call of the
+instance goes on meanwhile. One take-up at a time reads a session. A second call into it waits for
+the first's read, then is judged under the lock again from its start: it finds the session held, or
+goes on from the first's chain at step 6, or is refused as the first was. What steps 6 and 7 use is
+read again there (the registry by the append; the holding, the count and the head by the claim, §3)
+or does not change (the record, the served scopes, the keys walked), as before.
+
+From the start of the read to the end of the verification the take-up must end within
+`storage.operationSeconds`. Every transaction of the read, and every read the verification makes
+(key admissions, descriptor captures), ends at that bound at the latest: a statement still running
+then is cut off. The bound is also checked before each statement of the read and before each
+receipt's check, so a read or a verification that passes it ends at the next check. Where it does
+not end within the bound, the session is refused `session_left_open`, nothing is written, the
+refusal is remembered for a minute, and the way out is `gateway seal-open`, as today. Not measured
+on a long chain.
 
 ### 7. The version
 
@@ -243,7 +258,10 @@ the findings under `--ordinary-seals-only`.
 - Good, because the ended instance is kept out by two fences, the second independent of its row.
 - Bad, because every chained receipt write at version 69 reads one row more and holds the writer's
   own row earlier in its transaction.
-- Bad, because a long chain is verified under the gateway's lock, as a record's take-up is (#792).
+- Good, because a long chain is read and verified with the gateway's lock let go, as a record's
+  rows are, and a call waits for it only in the session taken up (#792).
+- Bad, because a call into a session whose chain is being read waits for that read, within the
+  bound, and is then judged again from its start.
 - Revisit when receipts are fenced by something other than the series' turn, when the sink's
   acknowledgment becomes a condition elsewhere, or when the open points are decided.
 

@@ -483,7 +483,11 @@ type gatewayService struct {
 	taker seriesTaker
 	// takeupRefused is each record whose rows a take-up refused, remembered
 	// so a call into it is refused before they are read again (takeup.go)
-	takeupRefused   takeupRefusals
+	takeupRefused takeupRefusals
+	// takeupFlights is each session whose chain a take-up reads and
+	// verifies with the lock let go, or has read, by its name: under the
+	// lock (takingUp, #792)
+	takeupFlights   map[string]*takeupFlight
 	authority       string
 	publicKey       ed25519.PublicKey
 	keyID           string
@@ -675,6 +679,10 @@ type gatewayService struct {
 	sealing int
 	// ready is whether GET /ready is served (drainVersion, ADR-0084)
 	ready bool
+	// headRead is whether POST /head is served (headReadVersion,
+	// ADR-0090); a gateway that does not serve it answers the path as any
+	// other it does not serve
+	headRead bool
 	// handOverRetryAfter is the Retry-After of session_handing_over, the
 	// lease's renewal interval in whole seconds (runOnKind); 0 answers the
 	// interval of pgStartLeaseRenewal
@@ -3178,7 +3186,17 @@ func (g *gatewayService) admitTarget(sessionID, scope string, target *scopeTarge
 // admitTargetWaiting is admitTarget; where bounded, for a request that has
 // run and written nothing yet, its store step waits at most
 // storage.connectionWaitSeconds for a pooled connection (admission_wait.go).
+// A take-up's read and verification of the session's chain are made with
+// the gateway's lock let go, and the part under the lock is then run again
+// (takingUp, #792).
 func (g *gatewayService) admitTargetWaiting(sessionID, scope string, target *scopeTarget, times *acquisitionTimes, bounded bool) error {
+	return g.takingUp(func() error {
+		return g.admitTargetHeld(sessionID, scope, target, times, bounded)
+	})
+}
+
+// admitTargetHeld is admitTargetWaiting's part under the gateway's lock.
+func (g *gatewayService) admitTargetHeld(sessionID, scope string, target *scopeTarget, times *acquisitionTimes, bounded bool) error {
 	g.lockFor(times)
 	defer g.mu.Unlock()
 	// the gate first, before anything is made: a closed signer admits
@@ -3345,8 +3363,22 @@ func (g *gatewayService) sealFor(sessionID string, reach scopeReach) (map[string
 // sink after the session's receipts, in the queue it answers, which the
 // caller delivers once the lock is released; a seal this process appended
 // and the sink has since acknowledged is answered to the /seal that finds
-// it, once.
+// it, once. A take-up's read and verification of the session's chain are
+// made with the lock let go, and the part under the lock is then run again
+// (takingUp, #792).
 func (g *gatewayService) sealUnderLock(sessionID string, reach scopeReach) (*vObject, *forwardQueue, error) {
+	var record *vObject
+	var forwarding *forwardQueue
+	err := g.takingUp(func() error {
+		var err error
+		record, forwarding, err = g.sealHeld(sessionID, reach)
+		return err
+	})
+	return record, forwarding, err
+}
+
+// sealHeld is sealUnderLock's part under the gateway's lock.
+func (g *gatewayService) sealHeld(sessionID string, reach scopeReach) (*vObject, *forwardQueue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// once the database was found gone back nothing is sealed, nor a
@@ -3508,7 +3540,7 @@ func (g *gatewayService) handler() http.Handler {
 	// after its answer, outside everything that may answer it (ADR-0074)
 	// with acquisitionLog an acquisition's line is written outside that
 	// too, once its answer is (acquisition_log.go)
-	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, signerRefusalRoute, g.reread.heldHandler(g.limitedHandler(g.routes())))))
+	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, g.signerRefusalRouteOf, g.reread.heldHandler(g.limitedHandler(g.routes())))))
 }
 
 // readyRoute is GET /ready (drainVersion, ADR-0084, decision 6): the
@@ -4239,6 +4271,85 @@ func (g *gatewayService) routes() http.Handler {
 		}
 		mux.HandleFunc("/delegation/credential", hostEndpoint(map[string]bool{"chain": true, "software": true, "key": true}, g.delegation.bind))
 		mux.HandleFunc("/delegation/revoke", hostEndpoint(map[string]bool{"credential": true, "delegation": true, "agent": true}, g.delegation.revoke))
+	}
+
+	// POST /head (headReadVersion, ADR-0090): the head of a session the
+	// caller may acquire into, read from the store with nothing written.
+	// Its admission is /seal's, in /seal's order: the token, the caller's
+	// one scope charged before the body, the Gateway-Session header's form,
+	// the body, the scope the request names held to the caller's reach and
+	// charged, and only then the label in that namespace (sessionHead).
+	// Below the version the path is a route the gateway does not serve.
+	if g.headRead {
+		mux.HandleFunc(headRoute, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				refuseAs(w, http.StatusNotFound, codeMethodNotAllowed, map[string]any{"error": "not found"})
+				return
+			}
+			who, ok := authenticate(w, r)
+			if !ok {
+				return
+			}
+			oneScope, one := g.oneScopeOf(who)
+			if one {
+				if err := chargeRequest(r, who, oneScope); err != nil {
+					writeLimitFailure(w, err, "", g.answerCodes)
+					return
+				}
+			}
+			named, err := requestSessionHeader(r)
+			if err != nil {
+				failAs(w, badRequest{err}, codeSessionRefused)
+				return
+			}
+			limitBody(w, r)
+			allowed := headRequestMembers
+			if scopedNow(r) {
+				allowed = withMember(allowed, "scope")
+			}
+			body, err := requestMembers(r.Body, allowed)
+			if err != nil {
+				failAs(w, badRequest{err}, codeRequestMalformed)
+				return
+			}
+			session, err := memberText(body, "session")
+			if err == nil {
+				err = requireSession(session)
+			}
+			if err != nil {
+				failAs(w, badRequest{err}, codeRequestMalformed)
+				return
+			}
+			asked, err := requestScope(body)
+			if err != nil {
+				failAs(w, badRequest{errors.New("scope must be a string, the scope identifier of the session whose head is read")}, codeRequestMalformed)
+				return
+			}
+			sources := g.admittedSources(r)
+			noteRefusalTarget(w, sources, "", asked.value)
+			reach := g.reachOf(who).narrowedTo(asked)
+			if !one {
+				// a caller of several scopes is charged to the scope the
+				// request names where its reach holds it, and otherwise
+				// holds a gateway-wide slot to its answer, as /seal does
+				scope := asked.value
+				if !(asked.named && scope == "") && reach.holds(scope) {
+					if err := chargeRequest(r, who, limitScopeKey(scope)); err != nil {
+						writeLimitFailure(w, err, "", g.answerCodes)
+						return
+					}
+				} else if refused := limitPassOf(r).holdBefore(); refused != nil {
+					writeLimitRefusal(w, refused, "")
+					return
+				}
+			}
+			out, err := g.sessionHead(session, named, asked, reach, sources)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, out)
+		})
 	}
 
 	mux.HandleFunc("/seal", func(w http.ResponseWriter, r *http.Request) {

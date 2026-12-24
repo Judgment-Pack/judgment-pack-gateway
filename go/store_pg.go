@@ -314,6 +314,10 @@ type pgKind struct {
 	// errConnectionWaitPassed, where it ends before the other bounds; zero
 	// sets none
 	connectionBy time.Time
+	// endsBy, on a view endingBy makes, is when each of the view's
+	// transactions ends, where it ends before the operation's deadline:
+	// the connection's deadline is set there; zero sets none
+	endsBy time.Time
 }
 
 // timedBy is the view that adds each of its transactions' wait for a
@@ -446,7 +450,10 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // transact runs fn in one transaction of mode, with this view's scope set
 // for that transaction alone, and commits it. A failure fn returns rolls it
 // back; a commit the server answered other than COMMIT is a failure; a
-// commit whose answer never came is pgCommitUnknown.
+// commit whose answer never came is pgCommitUnknown. Its deadline, for the
+// wait for a connection and for every statement and the commit, is the
+// operation's bound from its asking, or a view's endsBy where that comes
+// first (endingBy).
 //
 // A connection the pool handed out from its idle list may have been ended
 // by the server or by something between, with nothing to tell the client
@@ -463,6 +470,9 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
 	asked := time.Now()
 	deadline := asked.Add(k.operation)
+	if !k.endsBy.IsZero() && k.endsBy.Before(deadline) {
+		deadline = k.endsBy
+	}
 	slotBy, passed := deadline, error(nil)
 	if k.connectionWait > 0 && asked.Add(k.connectionWait).Before(deadline) {
 		slotBy, passed = asked.Add(k.connectionWait), errConnectionWaitPassed
