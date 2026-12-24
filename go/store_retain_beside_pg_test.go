@@ -37,9 +37,17 @@ type besideFixture struct {
 	server        *httptest.Server
 	pub           ed25519.PublicKey
 	payload, rowA string
+	source        sourceSpec
 }
 
 func newBesideFixture(t *testing.T) *besideFixture {
+	t.Helper()
+	return newBesideFixtureOf(t, sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"})
+}
+
+// newBesideFixtureOf is newBesideFixture with source as screening-a; of a
+// source that keeps no payload, payload is "".
+func newBesideFixtureOf(t *testing.T, source sourceSpec) *besideFixture {
 	t.Helper()
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -58,7 +66,7 @@ func newBesideFixture(t *testing.T) *besideFixture {
 	}
 	text := `{"engineVersion":"26","authority":"gateway:test","seed":"` + abs(t, seedPath) + `","storage":{"kind":"postgresql","connection":{"file":"` + abs(t, connection) + `"},"connections":2,"instances":"several"},` +
 		`"decisionRecords":"` + abs(t, dir, "decisions") + `","listen":"127.0.0.1:8787","catalog":"` + abs(t, dir, "catalog") + `","platforms":{}}`
-	f := &besideFixture{db: db, dir: dir, config: filepath.Join(dir, "engine.json"), retainConfig: filepath.Join(dir, "retain.json"), rowA: pgRowScope("scope-a")}
+	f := &besideFixture{db: db, dir: dir, config: filepath.Join(dir, "engine.json"), retainConfig: filepath.Join(dir, "retain.json"), rowA: pgRowScope("scope-a"), source: source}
 	if err := os.WriteFile(f.config, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +81,9 @@ func newBesideFixture(t *testing.T) *besideFixture {
 	if code, got := post(t, f.server, "/seal", `{"session":"s-a"}`); code != http.StatusOK {
 		t.Fatalf("seal s-a: %d %v", code, got)
 	}
-	f.payload = f.payloadOf(t, "s-a")
+	if !source.notRetained {
+		f.payload = f.payloadOf(t, "s-a")
+	}
 	t.Chdir(dir)
 	return f
 }
@@ -86,7 +96,7 @@ func (f *besideFixture) start(t *testing.T) (*kindStart, *httptest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources := map[string]sourceSpec{"screening-a": {argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"}}
+	sources := map[string]sourceSpec{"screening-a": f.source}
 	said := &syncBuffer{}
 	started, err := startEngineOnKind(cfg, testSeed, sources, nil, said)
 	if err != nil {
