@@ -528,6 +528,13 @@ type gatewayService struct {
 	// stamp has made the session's directory and not yet written the
 	// receipt, under the session's lock and not the service's (ADR-0087).
 	afterSeriesMade func()
+	// afterFirstHandOver, when a test sets it, runs where the stop's first
+	// pass of hand-over records has ended (handover_stop.go, ADR-0089).
+	afterFirstHandOver func()
+	// beforeHandoverSigned, when a test sets it, runs where a pass of the
+	// stop's hand-over is about to sign a session's record, before the
+	// writer's switching hold is taken (appendHandoverBatch).
+	beforeHandoverSigned func(sessionID string)
 	// identity is who may call (serveOptions.identity); nil when no
 	// issuer is configured, and every receipt then carries caller null.
 	identity *identityConfig
@@ -1249,12 +1256,12 @@ func (g *gatewayService) drainWork() (open, sealing int) {
 }
 
 // openSessionsLocked counts the sessions a drain waits for: neither sealed
-// nor stopped at this instance (sessionState.wentBack), which no call seals
-// here.
+// nor stopped at this instance (sessionState.wentBack) nor handed over
+// (sessionState.handedOver), which no call seals here.
 func (g *gatewayService) openSessionsLocked() int {
 	n := 0
 	for _, state := range g.sessions {
-		if !state.sealed && !state.wentBack {
+		if !state.sealed && !state.wentBack && !state.handedOver {
 			n++
 		}
 	}

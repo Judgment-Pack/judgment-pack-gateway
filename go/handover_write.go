@@ -182,25 +182,85 @@ func (l pgLog) within(d time.Duration) judgedAppendLog {
 // record not signed or not acknowledged. Each session left out is left open
 // and named to leave, once.
 func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
+	got := w.appendHandoverBatch(outs, sign, deliver, leave, deadline)
+	for _, out := range got.unsigned {
+		leave(out.sessionID, fmt.Errorf("its hand-over record could not be signed: %w", errHandoverPassEnded))
+	}
+	return got.appended, got.err
+}
+
+// errHandoverAppendBound is why a batch's signed records were not appended
+// where its append ran out of its pass's bound and nothing of it was
+// committed (appendRanOutOfItsBound).
+var errHandoverAppendBound = errors.New("the append ran out of its pass's bound, and nothing of it was committed")
+
+// handoverAppended is what came of one batch of hand-over records.
+type handoverAppended struct {
+	// appended are the sessions whose records were appended
+	appended []string
+	// unsigned are the sessions chosen whose records were never signed,
+	// the pass's bound having passed first (errHandoverPassEnded): no
+	// append included them
+	unsigned []handoverOut
+	// unappended are the sessions whose records were signed, and
+	// acknowledged where the sink is named, and not appended, where err is
+	// errHandoverAppendBound
+	unappended []string
+	err        error
+}
+
+// appendRanOutOfItsBound is whether err, the failure of an append bounded
+// by deadline, is that bound passing alone, with nothing of the append
+// committed: a durability fault with no byte written and no commit begun --
+// on the PostgreSQL kind, a transaction that never reached its COMMIT, or
+// that was rolled back -- answered at deadline or after it, and no lease
+// lost and no database found gone back. The database ends a statement by a
+// timer of whole milliseconds that it starts itself, so its answer may come
+// a little before deadline by this process's clock: an answer within
+// appendBoundSlack of deadline is at it. An answer earlier than that, a
+// commit whose outcome is not known, a refusal, the registry not there, a
+// lost lease and a database found gone back are each a failure of the
+// append.
+func appendRanOutOfItsBound(err error, deadline time.Time) bool {
+	var e *storeError
+	return errors.As(err, &e) && e.fault == faultDurability && e.written == 0 && !e.committing &&
+		!errors.Is(err, errStartLeaseLost) && !errors.Is(err, errDatabaseWentBack) &&
+		!time.Now().Before(deadline.Add(-appendBoundSlack))
+}
+
+// appendBoundSlack is how long before an append's bound an answer that the
+// bound ended may come (appendRanOutOfItsBound).
+const appendBoundSlack = 50 * time.Millisecond
+
+// appendHandoverBatch is appendHandovers, answering as well the sessions
+// whose records the pass's bound left unsigned, and, where the append ran
+// out of that bound and nothing of it was committed (errHandoverAppendBound),
+// those whose records were signed and not appended; it names neither to
+// leave. The records are signed, and delivered to the sink, before the
+// writer's switching hold is taken: a seal, which takes that hold under the
+// service's lock, waits only for the judged append, never for a signer or
+// the sink. The key is read once, before the records are signed; under the
+// hold, a key in force that is not that one refuses the batch, nothing
+// appended (a judged log refuses a rotation while serving, rotateTo).
+func (w *registryWriter) appendHandoverBatch(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) handoverAppended {
 	log, judged := w.log.(judgedAppendLog)
 	if !judged || w.read == nil {
-		return nil, errors.New("hand-over records are appended only to a registry several instances append to")
+		return handoverAppended{err: errors.New("hand-over records are appended only to a registry several instances append to")}
 	}
-	if bounded, ok := w.log.(boundedLog); ok {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return nil, errors.New("the stop's bound for the hand-over records has passed")
-		}
-		log = bounded.within(left)
+	if !time.Now().Before(deadline) {
+		return handoverAppended{unsigned: outs}
 	}
-	w.switching.Lock()
-	defer w.switching.Unlock()
 	key := w.signing.key()
+	var got handoverAppended
 	var records []*vObject
 	var ids []string
 	named := map[string]handoverOut{}
 	for _, out := range outs {
 		record, err := sign(key, out)
+		if errors.Is(err, errHandoverPassEnded) {
+			got.unsigned = append(got.unsigned, out)
+			continue
+		}
 		if err != nil {
 			leave(out.sessionID, fmt.Errorf("its hand-over record could not be signed: %w", err))
 			continue
@@ -214,13 +274,29 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 		named[out.sessionID] = out
 	}
 	if len(records) == 0 {
-		return nil, nil
+		return got
+	}
+	w.switching.Lock()
+	defer w.switching.Unlock()
+	if w.signing.key() != key {
+		got.err = errors.New("the key that signs seals changed while the hand-over records were signed; none of them was appended")
+		return got
+	}
+	// what is left of the bound, once the records are signed, bounds the
+	// append; none left, none of them is appended
+	left := time.Until(deadline)
+	if left <= 0 {
+		got.unappended, got.err = ids, errHandoverAppendBound
+		return got
+	}
+	if bounded, ok := w.log.(boundedLog); ok {
+		log = bounded.within(left)
 	}
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
-	var appended, left []string
+	var appended, namedAlready []string
 	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
-		appended, left = nil, nil
+		appended, namedAlready = nil, nil
 		var taken map[string]bool
 		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {
 			taken = handoverNamedAlready(walk, kept, named)
@@ -236,7 +312,7 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 		}
 		for i, record := range records {
 			if taken[ids[i]] {
-				left = append(left, ids[i])
+				namedAlready = append(namedAlready, ids[i])
 				continue
 			}
 			appended = append(appended, ids[i])
@@ -248,15 +324,21 @@ func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingK
 		return data, nil
 	})
 	if err != nil && !errors.Is(err, errHandoverNamed) {
-		return nil, err
+		if appendRanOutOfItsBound(err, deadline) {
+			got.unappended, got.err = ids, fmt.Errorf("%w: %w", errHandoverAppendBound, err)
+			return got
+		}
+		got.err = err
+		return got
 	}
-	for _, id := range left {
+	for _, id := range namedAlready {
 		leave(id, errHandoverNamed)
 	}
 	if err != nil {
-		return nil, nil
+		return got
 	}
-	return appended, nil
+	got.appended = appended
+	return got
 }
 
 // handOverSessions writes the hand-over records of a clean stop (ADR-0084,
@@ -301,22 +383,7 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 			b.bindLife(ctx)
 		}
 	}
-	leave := func(sessionID string, why error) {
-		fmt.Fprintf(said, "stop: session %s is left open, to be sealed after the interruption: %v\n", sessionID, why)
-	}
-	var deliver func(*vObject) bool
-	if g.forwarder != nil && g.forwarder.seals {
-		forwarder := g.forwarder
-		deliver = func(record *vObject) bool {
-			body, digest := sinkDeliveryV3Envelope(sinkKindHandover, canon(record), func(o *vObject) {
-				o.set("handover", record)
-			})
-			return forwarder.deliverOne(ctx, heldReceipt{index: sealIndex, body: body, digest: digest})
-		}
-	}
-	sign := func(key *signingKey, out handoverOut) (*vObject, error) {
-		return handoverRecord(key, out, holder, stamp())
-	}
+	sign, deliver, leave := g.handOverWriting(ctx, holder, stamp, said)
 	if wentBack {
 		fmt.Fprintln(said, "stop: no hand-over record is written: the database was found gone back, and the store may not hold the receipts this instance counts; the sessions held open are left open, to be sealed after the interruption with gateway seal-open")
 	}
@@ -334,6 +401,30 @@ func (g *gatewayService) handOverSessions(holder string, deadline time.Time, sta
 	}
 	fmt.Fprintf(said, "stop: %d sessions handed over by a hand-over record; %d left open, to be sealed after the interruption\n", handed, open-handed)
 	return handed, open
+}
+
+// handOverWriting is how a stop's hand-over records are made: sign signs a
+// session's record as holder, stamped by stamp; deliver, where
+// receiptSink.seals is on, delivers it to the sink within ctx and says
+// whether the sink acknowledged it (nil otherwise); leave says on said that
+// a session is left open, and why.
+func (g *gatewayService) handOverWriting(ctx context.Context, holder string, stamp func() string, said io.Writer) (sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error)) {
+	leave = func(sessionID string, why error) {
+		fmt.Fprintf(said, "stop: session %s is left open, to be sealed after the interruption: %v\n", sessionID, why)
+	}
+	if g.forwarder != nil && g.forwarder.seals {
+		forwarder := g.forwarder
+		deliver = func(record *vObject) bool {
+			body, digest := sinkDeliveryV3Envelope(sinkKindHandover, canon(record), func(o *vObject) {
+				o.set("handover", record)
+			})
+			return forwarder.deliverOne(ctx, heldReceipt{index: sealIndex, body: body, digest: digest})
+		}
+	}
+	sign = func(key *signingKey, out handoverOut) (*vObject, error) {
+		return handoverRecord(key, out, holder, stamp())
+	}
+	return sign, deliver, leave
 }
 
 // markAtStop writes this instance's stopping mark at its first stop signal,
@@ -357,8 +448,14 @@ func (s *kindStart) markAtStop(seconds int64, said io.Writer) {
 // signal (stopped ended), and while the lease's renewal still runs -- one
 // that ended reported a loss of the lease -- it writes the hand-over records
 // within operation. Otherwise it writes nothing, and every session held open
-// is left open, as before.
+// is left open, as before. From engine version 69 (s.handing, ADR-0089) the
+// stop has handed over what it could from the signal on, and this is its
+// last pass (stopHandOver.finish).
 func (s *kindStart) afterServing(on bool, code int, stopped context.Context, operation time.Duration, said io.Writer) {
+	if h := s.handing; h != nil && on && s.service != nil {
+		h.finish(s.service, code == 0 && stopped.Err() != nil)
+		return
+	}
 	if !on || code != 0 || stopped.Err() == nil || s.service == nil {
 		return
 	}

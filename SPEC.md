@@ -2299,7 +2299,9 @@ refused when an admitted key signed it (ADR-0068, section 10).
 
 A session is held by the instance that admitted its first call, which keeps its count and chain in
 memory (§3c). Where gateway instances serve one store beside one another (§6, `/acquire`), a holder
-that stops cleanly may hand a session it holds over by a signed registry line, and another instance
+that stops may hand a session it holds over by a signed registry line, once nothing is in flight in
+the session and the holder makes no receipt in it or seal of it again
+(`docs/adr/0089-a-stopping-instance-hands-over-its-idle-sessions-first-and-each-busy-one-once-idle.md`), and another instance
 may take the session up by a signed line of its own and continue it from the count the first line
 carries, never from the store (`docs/adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md`,
 decision 2). The reference gateway writes these lines only on the PostgreSQL kind in the
@@ -4457,7 +4459,7 @@ under engine version 35, no seal is delivered.
   reads it.
 
 **Hand-over records (engine version 66).** A gateway with `storage.handOver` and
-`receiptSink.seals` delivers each hand-over record (§3h) it writes at a clean stop, before it
+`receiptSink.seals` delivers each hand-over record (§3h) it writes at its stop, before it
 appends it, as the `deliveryVersion` `"3"` envelope of kind `"session-handover"` whose member
 `handover` is the record, and appends it only once the sink acknowledges it by its digest. A
 record the sink does not acknowledge is not appended, and its session is left open. A record the

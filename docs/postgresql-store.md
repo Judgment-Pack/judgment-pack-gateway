@@ -747,7 +747,8 @@ records itself as the session's holder when it admits the call, before the sourc
   `drainSeconds`, `operationSeconds` and 20 seconds. With `handOver` (below) the hand-over
   records take up to `operationSeconds` more before the release: give it more than
   `drainSeconds`, twice `operationSeconds` and 20 seconds. A kill before the records are written
-  is a crash: the sessions are left open.
+  is a crash: the sessions are left open. From engine version 69 the records of the idle sessions
+  are written at the signal ("A stop inside a short grace", below).
 - **A hand-over at the stop** (`handOver`, engine version 66,
   [ADR-0084](adr/0084-a-stopping-instance-drains-and-hands-its-sessions-over-by-a-signed-registry-record.md),
   decision 3; docs/design/engine-config.md, "A hand-over record at the stop"). `storage.handOver`,
@@ -760,7 +761,8 @@ records itself as the session's holder when it admits the call, before the sourc
   instance with the member on answers a call into, or a seal of, that instance's sessions `503`
   `session_handing_over` with `Retry-After` 10, naming no instance, instead of `409`. The
   instance never clears its mark; the next take of its row does. Once serving has ended and
-  before the lease is released, the instance writes one signed hand-over record (SPEC.md §3h)
+  before the lease is released (from engine version 69, from the signal on: "A stop inside a
+  short grace", below), the instance writes one signed hand-over record (SPEC.md §3h)
   into the registry for each session it holds open with at least one receipt, nothing in flight,
   no seal held, and every receipt acknowledged by the receipt sink, where one is named; with
   `receiptSink.seals` each record is acknowledged by the sink before it is appended. The records
@@ -854,6 +856,60 @@ records itself as the session's holder when it admits the call, before the sourc
     lease row reading an earlier `renewed` than one the database acknowledged, which stops the
     instance too ("A database that went back", above) -- and its diagnostics say so once; that
     is a refusal of the instance, not a check that a loss was seen, and the duty stands.
+- **A stop inside a short grace** (engine version 69,
+  [ADR-0089](adr/0089-a-stopping-instance-hands-over-its-idle-sessions-first-and-each-busy-one-once-idle.md);
+  docs/design/engine-config.md, "The idle sessions handed over first at the stop"). With
+  `handOver` on and `engineVersion` `"69"`, the stop hands over what it can from its signal on.
+  A grace shorter than the stop's longest run then still keeps the sessions that were idle. In
+  order:
+  1. The stopping mark: one fenced write on the lease's own connection, bounded by 5 seconds.
+  2. The gate closes for the stop, or the drain begins.
+  3. The first pass. It writes one record for each session that is idle (nothing in flight, no
+     receipt step running) and whose receipts the receipt sink has acknowledged, where one is
+     named. The session must also hold a receipt, have no failed write and hold no seal. Records
+     are appended 64 to a transaction, the lowest session ids first; a batch is written whole or
+     not at all. Signing with the configuration's seed takes well under a millisecond a record,
+     so a pass costs about one database round trip per 64 sessions. With a key service that signs
+     seals, each record is one signing request, bounded by 5 seconds. With `receiptSink.seals`,
+     each record first waits for the sink's acknowledgment: at most three attempts of 5 seconds
+     each, 0.25 and 0.5 seconds apart. The records are signed and acknowledged before the
+     registry's append hold is taken, so a seal at the stopping instance waits for the append
+     alone. The pass ends by `operationSeconds` (30 by default) from its start, and by the end of
+     the drain or of the wait for the calls in flight it runs in.
+  4. The calls in flight. Every 50 ms, each session whose calls have ended, or whose receipts the
+     sink has acknowledged since, is handed over the same way. A pass with less than 1 second
+     left to the end of the drain or wait chooses nothing; its sessions wait for a later pass, the
+     last one at the latest. A session whose record such a pass had not signed by its end is not
+     left open: the next pass may hand it over. An append that ran out of its pass's time, nothing
+     of it committed, ends nothing either: its sessions are left open, and the later passes go on.
+  5. Once serving has ended, a last pass, then the release.
+
+  With a grace of 10 seconds, `drainSeconds` 0 and the other defaults, the stop completes:
+  - the mark and the first pass, for every session idle at the signal, when the pass ends within
+    the grace. With seed signing and no seal sink, hundreds of sessions take a few round trips;
+  - each busy session whose calls in flight end within the grace, handed over within 50 ms of the
+    last one ending;
+  - the release, when every call in flight has ended in time. The lease is released at once, and
+    another instance takes the sessions up at their next call or seal.
+
+  It does not complete:
+  - a call in flight longer than the grace. Its session is left open and sealed after the
+    interruption ("Sealing the sessions an instance left open", below);
+  - a session whose receipts the sink has not acknowledged by the kill. It is left open;
+  - a pass that its signer or its sink slows past the grace. The sessions whose records it
+    signed and has not appended are left open;
+  - the release, when the process is killed first. Its row stays live until it expires, within 30
+    seconds of its last renewal (the lease renews every 10 seconds). Until then other instances
+    answer the sessions it handed over `503` `session_handing_over` with `Retry-After` 10, and
+    after that they take them up.
+
+  A session with no receipt needs no record: once the row has ended, another instance serves it,
+  as before. From the moment its session is chosen, the stopping instance answers a call into it
+  or a seal of it as the stop answers, `503` `instance_stopping` with `Retry-After`, during a
+  drain too. A drain therefore ends once every session it holds is handed over. stderr says how
+  many sessions the first pass handed over, how many each later pass did, and at the end how
+  many were handed over and how many left open. A file of version 68 or earlier writes the
+  records only once serving has ended, as above.
 - **`GET /ready`** (engine version 65) answers a router's probe, with no token and no body read,
   and names no session, scope, caller or key: `200` `{"ready":true}` while the instance serves with
   admission open; `503` with `Retry-After` and `{"code":"instance_stopping","error":…}` from the

@@ -21,12 +21,16 @@ import (
 // memJudgedLog is a log several writers append to, in memory: build reads
 // it, and the append lands, under the log's lock, as pgLog's do under the
 // registry's append lock. fail, where set, fails the append after build, as
-// a fence that no longer holds fails it.
+// a fence that no longer holds fails it. hold, where set, runs after build;
+// failAfter, where set, lands the append and then fails it, as a commit
+// whose answer was lost does.
 type memJudgedLog struct {
-	mu      sync.Mutex
-	data    []byte
-	fail    error
-	appends int
+	mu        sync.Mutex
+	data      []byte
+	fail      error
+	hold      func()
+	failAfter error
+	appends   int
 }
 
 func (l *memJudgedLog) appendRecord(data []byte) (int, error) {
@@ -58,11 +62,17 @@ func (l *memJudgedLog) appendJudged(build func(read func(from int64) ([]byte, er
 	if err != nil {
 		return 0, err
 	}
+	if l.hold != nil {
+		l.hold()
+	}
 	if l.fail != nil {
 		return 0, l.fail
 	}
 	l.data = append(l.data, data...)
 	l.appends++
+	if l.failAfter != nil {
+		return len(data), l.failAfter
+	}
 	return len(data), nil
 }
 

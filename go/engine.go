@@ -356,6 +356,18 @@ const totalInFlightVersion = shortWindowVersion
 // 68 or earlier answers such a session session_left_open, as before.
 const takeUpLeftOpenVersion = "69"
 
+// Version 69 also (handOverFirstVersion; handover_stop.go, gateway #778,
+// ADR-0089) changes no member: with storage.handOver on, a stopping
+// instance writes the hand-over record of each session it holds with
+// nothing in flight and every receipt acknowledged by the receipt sink at
+// once, after its stopping mark and before its drain, and each other
+// session's once nothing is in flight in it, as far as the stop's bound
+// allows, rather than all of them once serving has ended. A session handed
+// over is answered from then as the stop answers it (503
+// instance_stopping), its seal included. A file of version 68 or earlier
+// writes the records once serving has ended, as before.
+const handOverFirstVersion = takeUpLeftOpenVersion
+
 // Version 69 also (headReadVersion; session_head.go, gateway #778,
 // ADR-0090) serves POST /head: a caller that may acquire into a session
 // reads its head from the store -- the count of its receipts, the
@@ -365,7 +377,7 @@ const takeUpLeftOpenVersion = "69"
 // is answered as any route the gateway does not serve.
 const headReadVersion = takeUpLeftOpenVersion
 
-const engineVersion = takeUpLeftOpenVersion
+const engineVersion = headReadVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and

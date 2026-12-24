@@ -845,6 +845,11 @@ type serveStop struct {
 	// mark, where it is not nil, writes the instance's stopping mark at the
 	// stop signal, before the drain (storage.handOver, ADR-0084 decision 3)
 	mark func()
+	// handOver, where it is not nil (storage.handOver from engine version
+	// 69, ADR-0089), hands over each session held with nothing in flight
+	// after the mark and before the drain, and each other one once nothing
+	// is in flight in it, while the stop lasts (handover_stop.go)
+	handOver *stopHandOver
 	// listener is bound already (runOnKind), or nil: the service binds
 	// listen.
 	listener net.Listener
@@ -1007,6 +1012,11 @@ type kindStart struct {
 	endRenewal context.CancelFunc
 	renewed    chan struct{}
 	lost       chan error
+
+	// handing is the stop's hand-over from engine version 69 with
+	// storage.handOver (handover_stop.go, ADR-0089); nil otherwise, and the
+	// records are written once serving has ended (afterServing)
+	handing *stopHandOver
 }
 
 // renew starts the lease's renewal (pgStartLease.keep), as soon as the
