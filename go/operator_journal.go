@@ -1079,7 +1079,11 @@ func (j *operatorJournalCall) follows(e *journalEntry) bool {
 // its registryFrom, a whole line beginning there whose SHA-256 is its
 // statementDigest, and it follows the journal's last entry; removed where
 // the registry holds no whole line of kind removal-key there, the call
-// having appended none; and otherwise refused, nothing changed.
+// having appended none; and otherwise refused, nothing changed. The line
+// written whole but for its line feed is refused and the entry kept: the
+// walk reads an unterminated last line, so it is a statement, and with its
+// entry removed no entry would name it, and a seal ending it would leave it
+// so for good.
 func (j *operatorJournalCall) settleStatement(e *journalEntry, staged, line, data, registry []byte) (bool, error) {
 	if lines, _ := journalLines(data); len(lines) > 0 && bytes.Equal(lines[len(lines)-1], line) {
 		return false, j.removePending()
@@ -1098,6 +1102,8 @@ func (j *operatorJournalCall) settleStatement(e *journalEntry, staged, line, dat
 			return false, err
 		}
 		return true, j.removePending()
+	case !whole && len(text) > 0 && journalDigest(text) == e.statementDigest:
+		return false, fmt.Errorf("journal: the registry ends in the statement the staged entry names, written whole but for its line feed (%s): it is read as a statement that gateway verify finds no entry for (journal-entry-missing) until the line is ended, as a gateway ends a seal line written whole but for its line feed before its next seal (SPEC.md §3), and the next journaled command commits the entry; or until the registry is cut back to the end of its last complete line, and the next journaled command removes the entry; nothing is changed", j.registry)
 	case !whole || removalKeyLine(string(text)) == nil:
 		return false, j.removePending()
 	}

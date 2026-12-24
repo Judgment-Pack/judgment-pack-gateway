@@ -5253,8 +5253,10 @@ It refuses, writing nothing:
 
 - a configuration below version 70, or without `retention`;
 - a rotation under way beside the seed, or a store rotated away from;
-- a registry that does not walk to the key in force, a line under a key the walk did not reach, or
-  a statement that does not hold (a statement finding, which a store rotation alone ends);
+- a registry that does not walk to the key in force, a line under a key the walk did not reach, a
+  first receipt of a session under a key the walk did not reach and no key admission of the store
+  admits (on the filesystem kind, as `gateway retain` reads them), or a statement that does not
+  hold (a statement finding, which a store rotation alone ends);
 - a removal key among `retention.acknowledgedBy`;
 - a removal key or an acknowledging key the walk reached, one this gateway signs with (the key in
   force, the seed's, the walk's), or one a key admission of the store admits (SPEC.md §3g);
@@ -5265,7 +5267,13 @@ It refuses, writing nothing:
 
 On the filesystem kind a run cut off between staging the entry and committing it is settled by
 the next journaled command, as ADR-0056 §5 settles a removal's: the entry committed where its
-line is whole at the place it names, removed where no line is there.
+line is whole at the place it names, removed where no line is there or only part of one. A line
+written whole but for its line feed is read as a statement, by the walk and by `gateway verify`,
+which finds no entry for it (`journal-entry-missing`): journaled commands refuse, keeping the
+entry, until the line is ended, as a gateway ends a seal line written whole but for its line feed
+before its next seal (SPEC.md §3), and the next journaled command commits the entry; or until the
+registry is cut back to the end of its last complete line, and the next journaled command removes
+the entry.
 
 **Beside a statement.** While a removal key is in force, `gateway retain` and `gateway store retain`
 of this release refuse, writing nothing: `a removal key is in force (statement <n> names key id

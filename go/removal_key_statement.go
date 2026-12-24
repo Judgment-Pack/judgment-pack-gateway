@@ -513,7 +513,10 @@ func removalKeyStatement(o statementOptions, stamp func() string) (out statement
 	if err != nil {
 		return out, unlocked, err
 	}
-	if err := heldUnderAnotherKey(data, walk.keys, key.public, nil, nil); err != nil {
+	// the registry's records and the first receipt of each of the store's
+	// sessions, under a key the walk reached or one a key admission of the
+	// store admits, as the other commands on this kind hold them
+	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts(), fsAdmissions(cfg.store)); err != nil {
 		return out, unlocked, err
 	}
 	// the operator journal, its staged entry settled before the call's own
@@ -565,7 +568,7 @@ func removalKeyStatement(o statementOptions, stamp func() string) (out statement
 	}
 	if n, err := log.appendRecord(record); err != nil {
 		if n > 0 || committed(err) {
-			return out, unlocked, fmt.Errorf("the statement may be in the registry in part (%v); its entry is staged, and the next journaled command settles it", err)
+			return out, unlocked, fmt.Errorf("the statement may be in the registry in part (%v); its entry is staged. Written in part, the line is no statement, and the next journaled command removes the entry. Written whole but for its line feed, it is read as a statement that gateway verify finds no entry for (journal-entry-missing), and journaled commands refuse, until the line is ended, as a gateway ends a seal line written whole but for its line feed before its next seal (SPEC.md §3), and the next journaled command commits the entry; or until the registry is cut back to the end of its last complete line, and the next journaled command removes the entry", err)
 		}
 		if rmErr := j.removePending(); rmErr != nil {
 			return out, unlocked, fmt.Errorf("%v; the staged entry is left, and the next journaled command settles it: %v", err, rmErr)
