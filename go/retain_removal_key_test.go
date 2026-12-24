@@ -8,7 +8,8 @@ package main
 // load, at a start and at the run; the permits file read whole; each
 // permit judged as a verifier judges it, within the clock's tolerance and
 // the permit grace; sessions of a seal naming no scope and sealed empty
-// kept; a torn removal file refused; a record under the removal key torn
+// kept, the empty ones counted by --scope where the store shows their
+// scope; a torn removal file refused; a record under the removal key torn
 // but for its line feed refused by a command under the signing key; and
 // the read-back. Synthetic stores and fixture keys only.
 
@@ -404,6 +405,45 @@ func TestRetainUnderARemovalKeyKeepsAnUnscopedSealAndAnEmptySession(t *testing.T
 		!strings.Contains(stderr, "session c1 is of scope identifier "+testScope+", and its seal names no scope") ||
 		!strings.Contains(stderr, "session e1 holds no receipt; under a removal key it is kept") || !strings.Contains(stderr, "session e2 holds no receipt") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
+	}
+}
+
+// Under a removal key with --scope, a sealed session holding no receipt is
+// counted empty= only where it is of the scope --scope names, where the
+// store shows its scope identifier (the PostgreSQL kind, by its row):
+// acknowledged and of another, it is counted scope=; named by no
+// acknowledgment, unacknowledged=. Where the store shows none (the
+// filesystem kind), every such session is counted empty=, as without
+// --scope.
+func TestRetainUnderARemovalKeyCountsEmptySessionsOfTheScopeAlone(t *testing.T) {
+	sealedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	walk := &registryWalk{seals: map[string]seal{}, conflicted: map[string]bool{}}
+	scopes := map[string]string{"e-a": "scope-a", "e-b": "scope-b", "u-a": "scope-a", "u-b": "scope-b"}
+	var acks []retentionAck
+	for session := range scopes {
+		walk.seals[session] = seal{signature: strings.Repeat("ab", 64), sealedAt: stampOf(sealedAt)}
+		if strings.HasPrefix(session, "e-") {
+			acks = append(acks, retentionAck{line: len(acks) + 1, sessionID: session, sealSignature: strings.Repeat("ab", 64), acknowledgedAt: sealedAt})
+		}
+	}
+	cfg := &retentionConfig{window: 7 * 24 * time.Hour, windowDays: 7}
+	none := func(string, seal) (string, bool) { return "", false }
+	shown := func(session string) retentionHold { return retentionHold{held: true, scope: scopes[session]} }
+	unshown := func(string) retentionHold { return retentionHold{held: true, empty: true} }
+	for _, c := range []struct {
+		name, only string
+		hold       func(string) retentionHold
+		want       retainCounts
+	}{
+		{"the scope shown, --scope", "scope-a", shown, retainCounts{empty: 2, scope: 1, unacknowledged: 1}},
+		{"the scope shown, no --scope", "", shown, retainCounts{empty: 4}},
+		{"no scope shown, --scope", "scope-a", unshown, retainCounts{empty: 4}},
+	} {
+		choice := chooseRetained(acks, walk, cfg, sealedAt.Add(30*24*time.Hour), c.only, none, c.hold, newRetainUnder(removalStatement{}, &retainPermits{}))
+		got := retainCounts{empty: choice.kept.empty, scope: choice.kept.scope, unacknowledged: choice.kept.unacknowledged}
+		if len(choice.refused) != 0 || len(choice.take) != 0 || got != c.want || choice.kept.window != 0 || choice.kept.operator != 0 {
+			t.Fatalf("%s: %+v", c.name, choice)
+		}
 	}
 }
 

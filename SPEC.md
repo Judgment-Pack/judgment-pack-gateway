@@ -3947,9 +3947,9 @@ statement, signed by the key in force, naming that key with the configuration's 
 and window, and refuses otherwise; it never signs a record of `retain` with the signing key while
 a removal key is in force. It judges each permit by §3i's rule under the statement in force, and
 refuses one stamped more than 300 seconds past its own clock, which no reader can. It keeps a
-session whose seal names no scope, a sealed session holding no receipt among them, for which no
-reader accepts a record under a removal key. Before it writes, it reads its records and its entry
-back as §4 reads them. On the PostgreSQL kind it judges the permits before the migration's lock,
+session whose seal names no scope, for which no reader accepts a record under a removal key, and a
+sealed session holding no receipt, whatever its seal names. Before it writes, it reads its records
+and its entry back as §4 reads them. On the PostgreSQL kind it judges the permits before the migration's lock,
 and under it reads the statement in force again: a change refuses the run, and what it signed is
 discarded.
 

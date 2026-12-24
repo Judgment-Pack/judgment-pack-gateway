@@ -5343,8 +5343,13 @@ A session of a scope identifier whose seal names no scope (a seal made before AD
 named, counted `scope=`; a sealed session holding no receipt (`finalCount` 0) is kept and counted
 `empty=`, never `operator` and never exit 4. No reader accepts a record under a removal key for
 either: they go with their scope identifier (`gateway remove-scope`, under the signing key) or
-their store. Before anything is written the run reads its records and its entry back as `gateway
-verify` reads them. A removal file ending in an unterminated line is refused under the removal key,
+their store. With `--scope`, the PostgreSQL kind shows a session holding no receipt of its scope
+identifier by its row, and counts it `empty=` only where it is of the scope `--scope` names; one of
+another is counted as any session of another: `scope=` where an acknowledgment names it,
+`unacknowledged=` where none does. The filesystem kind shows no scope identifier for a session
+holding no receipt, so there every such session is counted `empty=`, whatever `--scope` names.
+Before anything is written the run reads its records and its entry back as `gateway verify` reads
+them. A removal file ending in an unterminated line is refused under the removal key,
 since the run's entry names the key's records and nothing else: cut the file back to the end of
 its last complete line. On the PostgreSQL kind the permits are judged before the lock is taken,
 and under it the statement in force is read again; a change refuses the run, and what it signed is

@@ -1337,9 +1337,15 @@ stops no start.
 
 A key is not both an admitted receipt key and a stated key: a statement naming a key an admission
 admits is `removal-key-refused`, and an admission of a key a signed statement names admits nothing.
-The removal key is a key of its own: a configuration whose removal key is the signing key it pins,
-an acknowledging key, the top-level seed's path or `signingKeyVersion` is refused at load, and one
-whose removal key is a key the instance signs with is refused at a start.
+The removal key is a key of its own. At load, a configuration is refused whose key version's
+`publicKey` is the signing key the member pins (the top-level `signingPublicKey` where given) or an
+acknowledging key, whose `seed` is at the top-level seed's path, or whose `keyVersion` is
+`signingKeyVersion`. At a start, one is refused whose key version's `publicKey` is a key the
+instance signs with: the key in force, the seed's, or a key the walk reached. A seed's key is known
+only once its seed is read, so a start does not check it; at a run of `retain` or `store retain`
+the removal key, of either form, is refused where it is the signing key the member pins or an
+acknowledging key. The run opens neither the top-level seed nor `signingKeyVersion`, so it does not
+compare the removal key with the seed's key or with an earlier signing key.
 
 A verifier of v0.56.0 or earlier fails a store holding a statement, and withdrawing the key does
 not change that. Once a statement is written, no command of an earlier release writes the store.

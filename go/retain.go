@@ -672,6 +672,12 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	// unscopedSeal counts, under a removal key, the sessions of a scope
 	// identifier whose seal names no scope, counted in kept.scope too
 	unscopedSeal := 0
+	// shownOtherScope is a session the store shows of another scope
+	// identifier than --scope names: under a removal key, one holding no
+	// receipt is counted empty= only where it is not
+	shownOtherScope := func(h retentionHold) bool {
+		return onlyScope != "" && h.scope != "" && subtle.ConstantTimeCompare([]byte(h.scope), []byte(onlyScope)) != 1
+	}
 	// keep counts a session kept for a reason, and names it in a note up
 	// to retainNoteCap of that reason
 	keep := func(reason *int, note string) {
@@ -741,6 +747,13 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 			continue
 		}
 		if under != nil && s.finalCount == 0 {
+			// --scope's filter first, where the store shows the scope
+			// identifier of a session holding no receipt (the PostgreSQL
+			// kind, by its row; the filesystem kind shows none)
+			if shownOtherScope(h) {
+				keep(&c.kept.scope, fmt.Sprintf("session %s is of another scope identifier than --scope names; it is kept", ack.sessionID))
+				continue
+			}
 			keep(&c.kept.empty, fmt.Sprintf("session %s holds no receipt; under a removal key it is kept, and goes with its scope identifier (gateway remove-scope) or its store", ack.sessionID))
 			continue
 		}
@@ -843,7 +856,7 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 	}
 	sort.Strings(unnamed)
 	for _, session := range unnamed {
-		if under != nil && walk.seals[session].finalCount == 0 {
+		if under != nil && walk.seals[session].finalCount == 0 && !shownOtherScope(hold(session)) {
 			keep(&c.kept.empty, fmt.Sprintf("session %s holds no receipt; under a removal key it is kept, and goes with its scope identifier (gateway remove-scope) or its store", session))
 			continue
 		}
