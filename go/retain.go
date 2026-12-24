@@ -1027,7 +1027,8 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	if err != nil {
 		return out, fmt.Errorf("%v, and nothing was removed", err)
 	}
-	ret := &retention{removals: records.artifacts, sessions: records.sessions}
+	// the statements as verify loads them, the admission refusal applied
+	ret := &retention{removals: records.artifacts, sessions: records.sessions, stated: walk.admitStatements(fsAdmissions(storeRoot))}
 	if ret.keyed, err = storeKeyedReading(storeRoot, o.registry, walk); err != nil {
 		return out, fmt.Errorf("%v, and nothing was removed", err)
 	}

@@ -316,6 +316,21 @@ func (w *registryWalk) refuseAdmitted(admitted func(keyID string) bool) {
 	}
 }
 
+// admitStatements is the walk's statements as every reader loads them
+// (SPEC.md §3g, §3i): refused from the first that names, as its removal key
+// or as an acknowledging key, a key an admission that loads under the
+// walk's keys admits (refuseAdmitted), the admissions those admissions
+// loads; and it answers the keys signed lines name (keysStatedBySigned), of
+// which no admission admits anything. verify, retain, remove-scope and an
+// export by scope each read the statements after it, so none treats as
+// loaded a statement verify refuses.
+func (w *registryWalk) admitStatements(admissions admissionLoader) map[string]bool {
+	if admissions != nil {
+		w.refuseAdmitted(admissions(w.keys).admits)
+	}
+	return w.keysStatedBySigned()
+}
+
 // keysStatedBySigned is the id of every key a line of kind removal-key
 // names, as removalKey or in acknowledgedBy, where the line's signature
 // verifies under a key the walk reached, loaded or not: an admission of one

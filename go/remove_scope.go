@@ -332,7 +332,8 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	if err != nil {
 		return out, fmt.Errorf("%v, and nothing was removed", err)
 	}
-	ret := &retention{removals: records.artifacts, sessions: records.sessions}
+	// the statements as verify loads them, the admission refusal applied
+	ret := &retention{removals: records.artifacts, sessions: records.sessions, stated: walk.admitStatements(fsAdmissions(storeRoot))}
 	registry, _, err := readRegistryBytes(o.registry)
 	if err != nil {
 		return out, fmt.Errorf("registry: %v, and nothing was removed", err)

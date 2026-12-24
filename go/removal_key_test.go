@@ -5,6 +5,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/hex"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -121,5 +125,85 @@ func TestAStatementOfAP256RemovalKeyLoadsAndItsRecordsHold(t *testing.T) {
 	v = s.vector("p256-removal-key-without-its-alg", "", rkFindings(fStatement(statusRemovalKeyForged, 1), fSession(statusSealedMissing, "s1")), []map[string]any{s.from})
 	if msg := rkCheck(t, v); msg != "" {
 		t.Fatal(msg)
+	}
+}
+
+// A statement naming a key an admission admits loads for no reader
+// (SPEC.md §3g, §3i): admitStatements refuses it and answers the key as
+// stated, and every function that reads the records under a removal key --
+// retain, remove-scope, an export by scope, the PostgreSQL kind's retain,
+// verify -- loads the statements through it first, so none treats as
+// loaded a statement verify refuses.
+func TestEveryReaderOfTheStatementsRefusesAnAdmittedKey(t *testing.T) {
+	w := newRKWorld(t)
+	admission := w.admissionVector()
+	admitted := rkKey{hex: admission.admittedHex, id: admission.admittedID}
+	walk, err := engineWalk([]byte(w.statement(w.k0, 1, &admitted, []rkKey{w.a1}, 30, nil)+"\n"), w.k0.sk.held())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(walk.statements()) != 1 {
+		t.Fatalf("%d statements before the admissions are read, want 1", len(walk.statements()))
+	}
+	stated := walk.admitStatements(onceAdmissions(func() []byte { return []byte(admission.line) }))
+	if len(walk.statements()) != 0 || walk.removal.finding["status"] != statusRemovalKeyRefused || !stated[admitted.id] {
+		t.Fatalf("statements %v, finding %v, stated %v: want none, removal-key-refused, the admitted key", walk.statements(), walk.removal.finding, stated)
+	}
+
+	readers := map[string]bool{"keyedReadingOf": true, "storeKeyedReading": true, "newKeyedReading": true}
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	read := map[string]bool{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := goparser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || readers[fn.Name.Name] {
+				continue
+			}
+			admittedAt, readAt := token.NoPos, token.NoPos
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var callee string
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					callee = f.Name
+				case *ast.SelectorExpr:
+					callee = f.Sel.Name
+				}
+				if callee == "admitStatements" && !admittedAt.IsValid() {
+					admittedAt = call.Pos()
+				}
+				if readers[callee] && !readAt.IsValid() {
+					readAt = call.Pos()
+				}
+				return true
+			})
+			if !readAt.IsValid() {
+				continue
+			}
+			read[name+" "+fn.Name.Name] = true
+			if !admittedAt.IsValid() || admittedAt > readAt {
+				t.Errorf("%s %s reads the records under a removal key before admitStatements loads the statements", name, fn.Name.Name)
+			}
+		}
+	}
+	for _, want := range []string{"verify.go verifyReading", "retain.go retainFrom", "remove_scope.go removeScopeFrom",
+		"export_scope.go exportSelection", "store_retain.go retainPhase"} {
+		if !read[want] {
+			t.Errorf("%s reads no records under a removal key: the list is out of date (%v)", want, read)
+		}
 	}
 }

@@ -63,8 +63,6 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	if err != nil {
 		return nil, err
 	}
-	ret := &retention{removals: records.artifacts, sessions: records.sessions,
-		keyed: keyedReadingOf(walk, log, removals, journal, walk.continuation != nil)}
 	// a receipt a short-lived key signed is attributed through its
 	// admission, as the export's verifier reads it (ADR-0068 §6)
 	admissions, err := exportAdmissions(cut, in.storeRoot)
@@ -73,6 +71,12 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	}
 	probe := attributionProbe
 	probe.admissions = onceAdmissions(func() []byte { return admissions })
+	// the statements as verify loads them, judged under the STORE's
+	// admissions, before anything is written: the cut carries only the
+	// admissions of keys its receipts name (admissionsOfCut, SPEC.md §5a)
+	stated := walk.admitStatements(probe.admissions)
+	ret := &retention{removals: records.artifacts, sessions: records.sessions, stated: stated,
+		keyed: keyedReadingOf(walk, log, removals, journal, walk.continuation != nil)}
 	holdings := map[string]*scopeHolding{}
 	// unproven are each session's receipt files that fail the signed orders
 	unproven := map[string][]string{}
@@ -97,7 +101,9 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			if signature, ok := topLevelSignature(data); ok {
 				signatures[entry] = signature
 			}
-			r, status, err := checkReceiptProbed(data, probe, series, entry+".json", in.authority, walk.keys, nil)
+			// an admission of a key a line of kind removal-key names admits
+			// nothing (SPEC.md §3g, §3i), as verify reads it
+			r, status, err := checkReceiptProbed(data, probe, series, entry+".json", in.authority, walk.keys, &retention{stated: stated})
 			if err != nil {
 				return nil, err
 			}
@@ -258,7 +264,8 @@ func registryOfCut(log []byte, sel *scopeCut) []byte {
 // scope. Every other line, and an unfinished last one, is left out; so is a
 // record under a removal key that does not hold under the store's operator
 // journal (SPEC.md §3i, §5a), whose session is then sealed-session-missing
-// in the cut.
+// in the cut, or session-removed where a record under a reached key, which
+// the cut keeps, names it too.
 func removalsOfCut(data []byte, sel *scopeCut) []byte {
 	of := map[string]bool{}
 	for _, id := range sel.Sessions {

@@ -855,14 +855,14 @@ func verifyReading(storeRoot, registryPath, authority, decisionRecords string, s
 	// SPEC.md §3i: no statement of a removal key names a key an admission
 	// that loads under the walk's keys admits, and no admission of a key a
 	// line of kind removal-key names under a reached key admits anything.
-	walk.refuseAdmitted(fsAdmissions(storeRoot)(walk.keys).admits)
+	stated := walk.admitStatements(fsAdmissions(storeRoot))
 	// The removal records load under the keys the walk reached (SPEC.md
 	// §1.3a): a file that cannot be read is no verdict.
 	records, err := loadRecords(storeRoot, walk.keys)
 	if err != nil {
 		return nil, err
 	}
-	ret := &retention{removals: records.artifacts, supplied: supplied, sessions: records.sessions, stated: walk.keysStatedBySigned()}
+	ret := &retention{removals: records.artifacts, supplied: supplied, sessions: records.sessions, stated: stated}
 	// SPEC.md §3i: the records under a removal key, read before a verdict
 	// by scope attributes an absent session by them; step 4 holds them to
 	// the operator journal once step 9 has judged it.
