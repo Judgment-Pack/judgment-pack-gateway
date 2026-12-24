@@ -131,6 +131,19 @@ func TestAPostgresStoreRemovalKeyRefusesWhileTheLockIsHeld(t *testing.T) {
 	if code, stdout, stderr := pgStatement(t, f.db, config, "--public-key", ackHex()); code != 1 || stdout != "" || !strings.Contains(stderr, "is retention.acknowledgedBy[0]") {
 		t.Fatalf("the removal key acknowledging: %d %q %q", code, stdout, stderr)
 	}
+	// the lock taken by another between the phases: phase two finds it
+	// held, and writes nothing
+	setHook(t, &statementChosen, func() error {
+		_, err := c.exec(`SELECT pg_catalog.pg_advisory_lock($1)`, int64(pgMigrationLock))
+		return err
+	})
+	if code, stdout, stderr := pgStatement(t, f.db, config, "--public-key", r1.hex); code != 3 || stdout != "" || !strings.Contains(stderr, "the migration's lock on the database is held") {
+		t.Fatalf("the lock taken between the phases: %d %q %q", code, stdout, stderr)
+	}
+	statementChosen = nil
+	if _, err := c.exec(`SELECT pg_catalog.pg_advisory_unlock($1)`, int64(pgMigrationLock)); err != nil {
+		t.Fatal(err)
+	}
 	if pgRowsFile(t, f.db, "journal_records") != journal {
 		t.Fatal("a refused run wrote")
 	}

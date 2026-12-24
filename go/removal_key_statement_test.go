@@ -447,3 +447,64 @@ func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 		t.Fatal("the refused retain wrote")
 	}
 }
+
+// The read-back refuses a statement or an entry that is not what was
+// signed, as a verifier would read it: a line under a key the walk did not
+// reach, out of order, or naming another window, and an entry naming
+// another line or another statement.
+func TestTheStatementIsReadBackBeforeItIsWritten(t *testing.T) {
+	w := newRKWorld(t)
+	s := w.store()
+	seal, _ := w.seal(w.k0, "s1", 2, rkSealedAt, false)
+	s.add(seal)
+	data := []byte(s.registry())
+	own := w.k0.sk.held()
+	o := statementOptions{key: edKey(w.r1.sk.public), keyHex: w.r1.hex}
+	cfg := &retentionConfig{windowDays: 30, acknowledgedBy: []heldKey{edKey(w.a1.sk.public)}, keyIDs: []string{w.a1.id}}
+	with := func(k *signingKey, ordinal int64, c *retentionConfig) ([]byte, []byte, int64) {
+		line, err := signedStatement(k, ordinal, removalStamp, o, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, start := statementRecord(data, line)
+		return line, append(bytes.Clone(data), record...), start
+	}
+	line, after, start := with(w.k0.sk, 1, cfg)
+	walk, err := readStatementBack(after, own, nil, 1, o, cfg)
+	if err != nil {
+		t.Fatalf("the statement signed: %v", err)
+	}
+	for name, c := range map[string]struct {
+		key     *signingKey
+		ordinal int64
+		cfg     *retentionConfig
+	}{
+		"under a key the walk did not reach": {w.k1.sk, 1, cfg},
+		"out of order":                       {w.k0.sk, 2, cfg},
+		"naming another window":              {w.k0.sk, 1, &retentionConfig{windowDays: 31, acknowledgedBy: cfg.acknowledgedBy, keyIDs: cfg.keyIDs}},
+	} {
+		_, other, _ := with(c.key, c.ordinal, c.cfg)
+		if _, err := readStatementBack(other, own, nil, 1, o, cfg); err == nil {
+			t.Errorf("a statement %s was read back as the one signed", name)
+		}
+	}
+	entry := func(digestOf []byte, statement int64) []byte {
+		body := statementBody("operator-1", statement, digestOf)
+		body.set("registryFrom", vInt(start))
+		body.set("removalFrom", vInt(0))
+		e, err := signedJournalEntry(w.k0.sk, operatorJournal, 0, "", removalStamp, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if err := readEntryBack(entry(line, 1), walk, after, 0, "", 1); err != nil {
+		t.Fatalf("the entry signed: %v", err)
+	}
+	if err := readEntryBack(entry([]byte("another line"), 1), walk, after, 0, "", 1); err == nil {
+		t.Error("an entry naming another line was read back as the one signed")
+	}
+	if err := readEntryBack(entry(line, 2), walk, after, 0, "", 2); err == nil {
+		t.Error("an entry naming another statement was read back as the one signed")
+	}
+}
