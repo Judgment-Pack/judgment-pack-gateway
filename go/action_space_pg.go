@@ -23,11 +23,10 @@ package main
 // durable once its commit is answered: every transaction of the kind sets
 // synchronous_commit on, so settle has nothing left to do.
 //
-// The kind's start reaches this space only where actOnPostgreSQLForTests
-// is on (act_pg.go), which tests alone set: with it off, g.actions()
-// answers the refusing space for this kind, the load refuses write: true,
-// and /act answers 501, until the engine version that lifts the refusal
-// (ADR-0086, slice 6).
+// The kind's start reaches this space from engine version 69
+// (actOnPostgreSQLVersion; act_pg.go): below it, g.actions() answers the
+// refusing space for this kind, the load refuses write: true, and /act
+// answers 501 (ADR-0086, decision 6).
 
 import (
 	"encoding/json"

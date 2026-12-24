@@ -386,7 +386,17 @@ const headReadVersion = takeUpLeftOpenVersion
 // or earlier writes the entry without it, as before.
 const inFlightChangedVersion = takeUpLeftOpenVersion
 
-const engineVersion = inFlightChangedVersion
+// Version 69 also (actOnPostgreSQLVersion; act_pg.go, gateway #755,
+// ADR-0086, decision 6) changes no member: on the PostgreSQL kind a
+// platform's write: true is admitted at the load, and /act, its dry run
+// and the read-back of an uncertain dispatch are served through the
+// action rows of migration 0016, one dispatch per key across the
+// instances of one database. A file of version 68 or earlier refuses
+// write: true on that kind at the load, and /act answers 501 there, as
+// before. The filesystem kind is unchanged.
+const actOnPostgreSQLVersion = takeUpLeftOpenVersion
+
+const engineVersion = actOnPostgreSQLVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -3436,7 +3446,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), nonceLabels: versionAtLeast(cfg.version, nonceLabelVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, acquisitionLog: cfg.acquisitionLog, admissionTimings: versionAtLeast(cfg.version, acquisitionLogVersion), ready: versionAtLeast(cfg.version, drainVersion), headRead: versionAtLeast(cfg.version, headReadVersion), answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp).at(cfg.version), scopeAnswers: versionAtLeast(cfg.version, scopeAnswersVersion), removedScopeSealGrace: cfg.removedScopeSealGrace}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), nonceLabels: versionAtLeast(cfg.version, nonceLabelVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, acquisitionLog: cfg.acquisitionLog, admissionTimings: versionAtLeast(cfg.version, acquisitionLogVersion), ready: versionAtLeast(cfg.version, drainVersion), headRead: versionAtLeast(cfg.version, headReadVersion), actOnKind: versionAtLeast(cfg.version, actOnPostgreSQLVersion), answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp).at(cfg.version), scopeAnswers: versionAtLeast(cfg.version, scopeAnswersVersion), removedScopeSealGrace: cfg.removedScopeSealGrace}
 }
 
 // maxKeySetBytes bounds the issuer's key file.

@@ -25,7 +25,9 @@ deciders: maintainer
 >   is not handed over. Migration 0016 is one-way.
 > - **Chosen here:** the journal's operations as one contract in Go, `actionSpace`, with each
 >   operation's atomicity stated and the filesystem kind behind it unchanged (option 11); the
->   tables' outline; six slices, of which this record is the first.
+>   tables' outline; six slices, of which this record is the first. All six are built: from
+>   engine version `69` a write platform loads and `/act` is served on this kind ("Slices",
+>   "Slice 6, as built").
 > - **The first-scope index** (and a delegated subject's record) is kept per scope, as the
 >   filesystem kind keeps it per journal ("The first-scope index").
 
@@ -271,9 +273,9 @@ write platform and `/act` still answers `501`: only tests construct the new spac
 claim's row records the instance's row of the start lease and a time of the instance's own clock,
 for slice 4.
 
-Slice 4, as built, behind a switch only tests set (`actOnPostgreSQLForTests`, `go/act_pg.go`;
-slice 6 replaces it with engine version `69`). With it off, as every build runs, the load still
-refuses a write platform on this kind and `/act` still answers `501`. With it on:
+Slice 4, as built, behind a switch only tests set (`actOnPostgreSQLForTests`, `go/act_pg.go`),
+which slice 6 replaced with engine version `69`. With it off, as every build ran, the load still
+refused a write platform on this kind and `/act` still answered `501`. With it on:
 
 - **Every step of `/act` that touched the disk reads the kind.** The session's claim is its series:
   admission inserts it for this instance, or finds it this instance's own (turn 0 held by this
@@ -391,8 +393,33 @@ Slice 5, as built: what each store command does with the action rows.
 - **The session step** reads the seals from the database's registry (`engineSeals`, `go/serve.go`),
   not a registry file: an action into a session sealed there is refused as sealed.
 
-Slice 5 is complete. What remains: slice 6 (engine version `69`, the switch removed), signing of
-the action rows (#759), and approval records in the store (#756). Decision 8's carry of the
+Slice 6, as built: engine version `69` (`actOnPostgreSQLVersion`, `go/engine.go`) replaces the
+switch, which is removed. From it the load admits `write: true` on this kind (`storageRefusals`,
+`go/storage_kind.go`) and the start serves `/act` there (`engineServeOptions`; the service's
+`actionKind`, `go/act_pg.go`). A file of version 68 or earlier is refused at the load and its
+`/act` answered `501`, each byte for byte as before (tests hold both to the earlier bytes), and a
+kind that keeps no action journal answers `501` at 69 too. No package-level hook of the action
+path or of the store commands is set outside tests (a static test). Tested at 69 with a write
+platform and no switch: one dispatch and its receipt, a retry answered from the first result, a
+dry run that writes no action row, two instances sending one key once, and a killed instance's key
+read back by another. Pinned besides: an action cites at least one receipt, and each citation
+resolves before the key is read, on the keyed, dry-run, minted-label and delegated-actor paths,
+leaving no action row, series or label; and each write of a scope's action rows is refused until
+the instance has recorded the scope identifier (`heldToRecord`). The rerun of a rotation now reads
+the scopes the four scoped action tables hold across every scope, the forcing of row security on
+the owner lifted for that read and restored in the same transaction, so a row of a scope the new
+database records no identifier of refuses it. `docs/postgresql-store.md` ("Actions on this kind")
+states decision 7's duty, the upgrade from version 68 with several instances, and the limits.
+
+Not built: a start beside live instances compares neither the engine version nor the platforms
+(`admitBeside`, `go/store_pg_lease.go`; the start lease has no column for either), so an instance
+at 68 serves beside one at 69 and answers `/act` `501`. A comparison needs such a column, which is
+a migration, and is left open; the guide gives the upgrade's order instead, as ADR-0088 does for
+its version. The store commands of v0.54.0 and v0.55.0, which migrate to schema version 16, read
+no action row; the guide says to run them on a database acted on at 69 with this release or later.
+
+What remains: signing of the action rows (#759), approval records in the store (#756), and the
+start's comparison above. Decision 8's carry of the
 unsettled entries is replaced by the refusal above: after a rotation no request reaches a key's
 entry under the content it was reserved for, since `/act` resolves every citation in the store it
 serves before it reads the key, an action cites at least one receipt, and the new database holds
@@ -402,8 +429,8 @@ operator retries each key named on the old database, where it is read back, and 
 
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,
-and slice 6 replaces the sentence that a write platform is refused on this kind
-(SECURITY.md, "Durable action identity").
+and slice 6 replaced the sentence that a write platform is refused on this kind with the
+database's duty and the rerun's hold on every scope (SECURITY.md, "Durable action identity").
 
 ### Consequences
 

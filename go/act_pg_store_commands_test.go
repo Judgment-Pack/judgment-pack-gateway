@@ -32,9 +32,6 @@ type pgActStore struct {
 
 func newPgActStore(t *testing.T, scope string) *pgActStore {
 	t.Helper()
-	was := actOnPostgreSQLForTests
-	actOnPostgreSQLForTests = true
-	t.Cleanup(func() { actOnPostgreSQLForTests = was })
 	standInKeyService(t)
 	s := &pgActStore{rkStore: newRkStore(t), scope: scope, root: t.TempDir()}
 	t.Setenv(envSourceHelper, "1")
@@ -61,6 +58,10 @@ func (s *pgActStore) up(t *testing.T, version string, sig signer) (*gatewayServi
 	t.Helper()
 	k := s.start(t, version, sig)
 	k.service.requireActionKey = true
+	// the configurations are of a version below 69, whose other members
+	// these tests do not take on: the service serves /act as one of 69
+	// would
+	actingOnKind(k.service)
 	server := httptest.NewServer(k.service.handler())
 	down := sync.OnceFunc(func() {
 		server.Close()

@@ -201,8 +201,10 @@ func slicesContain(list []string, s string) bool {
 // not even its migrations,
 // and its rerun carries everything; one cut off after its commit, before
 // its mark, leaves the continuation and the rows carried, and its rerun
-// refuses a row there of other bytes, changing nothing, and carries again
-// a row lost, so the new database ends holding each carried row once.
+// refuses a row there of other bytes, or one of a scope it records no
+// identifier of, changing nothing, and carries again a row lost, so the
+// new database ends holding each carried row once, under row security
+// forced on the owner as before.
 func TestAPostgresStoreRotationCarriesWhatARunCutOffLeftOutAndRefusesOtherActionRows(t *testing.T) {
 	b := newPgActionBed(t)
 	b.settledActions(t, "", "", "n")
@@ -243,12 +245,28 @@ func TestAPostgresStoreRotationCarriesWhatARunCutOffLeftOutAndRefusesOtherAction
 	wantContent(t, "the new database after the refused rerun", pgActionContent(t, target, rows), tampered)
 
 	asOwnerIn(t, target, pgNoScope, `DELETE FROM gateway.record_takes WHERE id = $1 RETURNING id`, id)
+
+	// a row of a scope the new database records no identifier of, which no
+	// view of a scope it records reads
+	stray := pgRowScope("scope-stray")
+	asOwnerIn(t, target, stray, `INSERT INTO gateway.action_key_index (scope, key, record) VALUES ($1, $2, pg_catalog.convert_to($3, 'UTF8')) RETURNING key`, stray, strings.Repeat("5", 64), `{"stray":true}`)
+	code, _, stderr = rotatePg(t, b.config, target, b.dir)
+	if code != 1 || !strings.Contains(stderr, "the new database: it holds action rows that are not the old database's carried ones: gateway.action_key_index of scope:scope-stray; nothing was changed in it, and the old one is not marked rotated") {
+		t.Fatalf("the rerun into a database holding a row of a scope it does not record: %d %q", code, stderr)
+	}
+	asOwnerIn(t, target, stray, `DELETE FROM gateway.action_key_index WHERE scope = $1 RETURNING key`, stray)
+
 	code, stdout, stderr := rotatePg(t, b.config, target, b.dir)
 	if code != 0 || !strings.Contains(stderr, "the new database holds the old one's 1 take(s)") {
 		t.Fatalf("the rerun: %d %q %q", code, stdout, stderr)
 	}
 	wantContent(t, "the new database after the rerun", pgActionContent(t, target, rows), want)
 	wantContent(t, "the old database", pgActionContent(t, b.db, rows), source)
+	forced := asOwnerIn(t, target, pgNoScope, `SELECT c.relname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'gateway' AND c.relname::text LIKE $1 AND c.relrowsecurity AND c.relforcerowsecurity`, "action\\_%")
+	if got := pgNames(forced); strings.Join(got, ",") != "action_attempts,action_entries,action_key_index,action_records" {
+		t.Fatalf("row security forced on the owner, after the reruns, on %v", got)
+	}
 }
 
 // pgStoreContent is every row db holds, as the owner reads them, in a
@@ -381,4 +399,45 @@ func TestAPostgresStoreRotationIsRefusedWhileAnUncertainKeyOfOneScopeIsUnresolve
 	if after := pgStoreContent(t, b.db, rows, "start_lease"); !maps2Equal(after, before) {
 		t.Fatalf("a rotation refused for a key pending changed the old database:\nbefore %v\nafter  %v", before, after)
 	}
+}
+
+// The rerun of a rotation cut off before its mark holds the old database's
+// journals to the same check before anything else: a key an instance on the
+// old database left pending after the cut-off refuses the rerun, naming it,
+// and nothing is sealed or written in the old database, which is not marked
+// rotated, or changed in the new one, which holds the continuation alone.
+func TestAPostgresStoreRotationRerunIsRefusedWhileAKeyIsPending(t *testing.T) {
+	s := newPgActStore(t, "")
+	g, _, down := s.up(t, "", nil)
+	s.prepare(t, g)
+	if _, err := s.act(g, "act-1", strings.Repeat("1", 64)); err != nil {
+		t.Fatal(err)
+	}
+	down()
+	target := pgTestDBBeside(t, s.db)
+	setHook(t, &rotateContinued, func() error { return errors.New("cut off before the mark") })
+	if code, _, stderr := rotatePg(t, s.seed, target, s.dir); code != 1 || !strings.Contains(stderr, "cut off before the mark") {
+		t.Fatalf("the rotation cut off before its mark: %d %q", code, stderr)
+	}
+	setHook(t, &rotateContinued, nil)
+
+	g, _, down = s.up(t, "", nil)
+	crashed := strings.Repeat("2", 64)
+	s.crash(t, g, "crashed", crashed)
+	down()
+	rows := []string{pgNoScope}
+	old, made := pgStoreContent(t, s.db, rows, "start_lease"), pgStoreContent(t, target, rows, "start_lease")
+	code, stdout, stderr := rotatePg(t, s.seed, target, s.dir)
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "store rotate: action entry ") ||
+		!strings.Contains(stderr, " is pending in the action journal of no scope identifier: it was dispatched without an answer, or its dispatch record does not read; settle it before the store is rotated\n") ||
+		!strings.HasSuffix(stderr, "store rotate: "+storeRotateActionsPending+"\n") || strings.Count(stderr, "\n") != 2 {
+		t.Fatalf("the rerun with a key pending: %d %q %q", code, stdout, stderr)
+	}
+	if after := pgStoreContent(t, s.db, rows, "start_lease"); !maps2Equal(after, old) {
+		t.Fatalf("a rerun refused for a key pending changed the old database:\nbefore %v\nafter  %v", old, after)
+	}
+	if after := pgStoreContent(t, target, rows, "start_lease"); !maps2Equal(after, made) {
+		t.Fatalf("a rerun refused for a key pending changed the new database:\nbefore %v\nafter  %v", made, after)
+	}
+	wantSent(t, s.root, crashed, 1)
 }

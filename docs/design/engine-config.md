@@ -5148,3 +5148,32 @@ vectors `v3-journal-platform-reread-in-flight*` and
 **Upgrading.** Raise `engineVersion` to `"69"`. A gateway older than this one refuses a
 version-69 file by its version, and a verifier older than this one refuses an entry with the member
 as a forged entry, so verify journals written at 69 with a verifier of this release or later.
+
+## Actions on the PostgreSQL kind (ADR-0086; engine version 69)
+
+Version 69 (`actOnPostgreSQLVersion` in `go/engine.go`; gateway #755, ADR-0086, decision 6) adds
+no member. It lifts two refusals on the PostgreSQL storage kind: a platform's `write: true` loads,
+and `/act` is served there, through the action journal's tables of schema version 16
+(`docs/postgresql-store.md`, "Actions on this kind"). `write: true` stays the opt-in, per platform;
+a file at 69 with none acts on nothing, as before.
+
+A file of version 68 or earlier on that kind refuses `write: true` at the load,
+`storage-kind-unsupported` with the sentence it had, and its instance answers `/act` `501`
+`route_unsupported`, byte for byte as before. The filesystem kind is unchanged at every
+version, and so is a kind that keeps no action journal, which answers `/act` `501` at 69 too.
+
+A request at 69 meets the filesystem kind's ladder, refusals and receipts, in its order: the
+citations are read, each resolved in the store the gateway serves, before the action key is read,
+and an action citing no receipt is refused at `cites`. Where another live instance holds the key's
+dispatch claim the request is answered `409` `action_held_elsewhere` with `Retry-After` (SPEC.md
+§1.2b; the code's row above, answered from this version alone), and sends nothing; once that
+instance has ended, the key is read back.
+
+**Upgrading.** The database must lose no acknowledged commit at a failover before a write platform
+is configured (`docs/postgresql-store.md`, "What a write platform asks of the database"). A start
+does not compare engine versions or platforms beside live instances, so an instance at 68 serves
+beside one at 69 and answers `/act` `501`: move every instance to this release, then to `"69"`
+with no write platform, then give each the same write platform. A gateway older than this one
+refuses a version-69 file by its version; one of v0.54.0 or v0.55.0, which migrates the database
+to schema version 16, reads no action row, so run `gateway store rotate` and
+`gateway store remove-scope` on a database acted on at 69 with this release or later.

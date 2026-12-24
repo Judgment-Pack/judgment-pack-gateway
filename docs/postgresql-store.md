@@ -255,7 +255,7 @@ place:
 | Asked for | Where it is refused | Why |
 |---|---|---|
 | `witness` | the configuration's load | its files are beside the registry on disk |
-| a platform's `write: true`; `/act` | the configuration's load; `/act` answers 501 | an action keeps its journal and evidence on disk; so does a decision policy's take of a record under `singleUse` ([ADR-0085](adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)), which this kind has no table for: engine version 67 adds no schema version, and the policy's `singleUse`, `maxRecordAgeSeconds` and `requireApproval` are reached on this kind only once `/act` is |
+| a platform's `write: true`; `/act`, at engine version 68 or earlier | the configuration's load; `/act` answers 501 | below version 69 an action keeps its journal and evidence on disk alone, and so does a decision policy's take of a record under `singleUse` ([ADR-0085](adr/0085-a-signed-record-is-acted-on-once-within-its-age-and-a-policy-may-require-an-approval.md)); from version 69 both are served on this kind, the policy's `singleUse`, `maxRecordAgeSeconds` and `requireApproval` with them ("Actions on this kind") |
 | `/verify` | answers 501 | it verifies the store on disk: export the store and verify the export |
 | `gateway remove-artifact --config`, `gateway remove-scope --config` | the command | they keep removal records, and remove files, on disk; on this kind `gateway store remove-scope` removes a scope identifier's rows ("Removing one scope identifier's rows"), and `gateway store retain` an acknowledged session's ("Retention by acknowledgment") |
 | `gateway rotate-key` | the start refuses a rotation under way beside the seed | the rotation keeps the registry at a path; on this kind `gateway store rotate-key` rotates the key, every instance stopped ("Rotating the signing key") |
@@ -330,8 +330,8 @@ instances ("Retention by acknowledgment"):
   and every row from before this version names none: no row is backfilled.
 - `gateway.entry_citations`, a row for each session a receipt cites, referencing the receipt
   (checked at the commit) and the cited session's `gateway.series` row, indexed by the cited
-  session. `/act`, the write that cites, is not served on this kind yet, so no row is written
-  until it is.
+  session. `/act`, the write that cites, is served on this kind from engine version 69 ("Actions
+  on this kind"); below it no row is written.
 - `gateway.capture_pins`, a row for each blob of a descriptor capture ("Descriptor captures"),
   referencing it in its scope's rows.
 
@@ -383,13 +383,12 @@ back the database up, then run `gateway store migrate` once before the instances
 start.
 
 Schema version 16 (migration 0016, [ADR-0086](adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md),
-"The tables") makes the action journal's tables. This release writes none of their rows: a write
-platform and `/act` are still refused on this kind ("Not available with this kind yet"), and the
-tables are there for the release that lifts the refusal.
+"The tables") makes the action journal's tables. An instance writes their rows from engine version
+`69`, where a write platform loads and `/act` is served on this kind ("Actions on this kind"); at
+68 or earlier both are refused as before ("Not available with this kind yet"), and no row is
+written.
 
-The `/act` path on this kind is built and tested but not served (ADR-0086, slice 4): it is reached
-only where a test turns it on, and slice 6 serves it from engine version `69`. There, a session an
-action opens is its series, made for the instance at admission; citations are read through the
+At version 69 a session an action opens is its series, made for the instance at admission; citations are read through the
 store's rows; and a key whose dispatch marker another instance holds, while that instance's row of
 the start lease is live and the marker is younger than the write's timeout, the kind's operation
 bound, the wait for the write's process and a margin of five minutes for the instances' clocks
@@ -1030,6 +1029,87 @@ records itself as the session's holder when it admits the call, before the sourc
 
 The filesystem kind stays one instance per store and registry.
 
+## Actions on this kind
+
+From engine version `69` ([ADR-0086](adr/0086-the-action-journal-on-the-postgresql-kind-is-insert-only-tables-behind-a-contract.md), decision 6) a
+platform's `write: true` loads on this kind and `/act` is served, with the filesystem kind's
+ladder, refusals and receipts; `write: true` stays the opt-in, per platform. A configuration of
+version 68 or earlier that gives a platform `write: true` is refused at the load, and its instance
+answers `/act` `501`, byte for byte as before ("Not available with this kind yet"). The filesystem
+kind is unchanged. The rows an action writes, how they grow and how a key is held against the
+other instances are under schema version 16 ("Not available with this kind yet", below the table);
+the store commands over them are in "Removing one scope identifier's rows" and "Rotating the
+store". Every citation resolves in this database, before the key is read: an action cites at least
+one receipt, and the receipts of a database rotated from are not here.
+
+**What a write platform asks of the database** (ADR-0086, decision 7). Give a platform
+`write: true` only where the database loses no acknowledged commit at a failover. Every
+transaction of the gateway commits with `synchronous_commit` `on`, so a commit is acknowledged
+only once the standbys named in `synchronous_standby_names` hold it: name a synchronous standby
+and fail over only to one, or use a service whose failover loses no acknowledged commit. It is
+the duty `handOver` asks ("What `handOver` asks of the database"). Where it is not met, a failover
+that loses acknowledged commits can lose:
+
+- a dispatch claim: the next request under the key finds the attempt unclaimed, claims it and
+  sends the write again, where the design would read it back;
+- a take of a single-use record: another action key acts on the record;
+- an answer, its claim kept: the key reads as dispatched without an answer, and its retry reads
+  it back.
+
+A commit whose wait for the standbys was cancelled after it committed locally is answered by the
+server as done, with a warning. The gateway reads it as a commit whose answer never came, not as
+acknowledged ("What `handOver` asks of the database"). The operation's bound does not end that
+wait: while a synchronous standby does not answer, a commit, and the locks it holds, wait past
+the bound until the standby answers or the backend is cancelled or ended.
+
+An instance finds that the database went back only after the fact ("A database that went back"),
+and from then admits nothing, `/act` among it; a request served between the failover and that
+finding is not held by it. After a failover that may have lost commits, stop every instance and
+seal the open sessions before any serves again, as above.
+
+**Several instances, and the upgrade from version 68.** A start compares, beside live instances,
+the mode, the key id, the authority, the reading of sessions and the key history's version
+("Several instances on one database"). It does not compare the engine version or the platforms,
+so instances at 68 and at 69 serve one database together. The one at 68 refuses a write platform
+at its load and answers `/act` `501`; the one at 69 serves it. A request routed to an instance at
+68 is answered `501`, and a caller that takes that answer as final leaves an uncertain key unread
+back, which keeps `gateway store rotate`, and `gateway store remove-scope` of its scope, refused
+until a retry under the key reaches an instance at 69 and reads it back. To move a database's
+instances to a write platform:
+
+1. move every instance to this release, at the engine version it runs;
+2. move every instance to `engineVersion` `"69"` with no write platform; a re-read does not
+   change `engineVersion`, so each is stopped and started with the new file;
+3. give every instance the same write platform, and only then send `/act` to them.
+
+Run `gateway store rotate` and `gateway store remove-scope` on a database acted on at 69 with this
+release or a later one alone. v0.54.0 and v0.55.0 migrate a database to schema version 16 and read
+none of its action rows: their rotation carries no take and is not refused while a key is
+unsettled, so a record taken before it can be taken again after it, and their removal leaves the
+scope's action rows behind.
+
+**Limits.**
+
+- No action row is signed (gateway #759). Whoever holds the run-time login's password can insert
+  rows the gateway reads as its own: hold a key from ever dispatching, release an attempt in
+  flight so that the next request sends again, or answer a key with a result it never had
+  (SECURITY.md, "Durable action identity"). Hold that password as the filesystem kind's store
+  directory is held: by the gateway's instances alone.
+- Decision and approval records stay directories on each instance's disk (decision 5; approval
+  records in the store are gateway #756). Give every instance the same ones: an instance that
+  lacks a record refuses the action at `decision` or `approvals`, and nothing is sent.
+- A dispatch claim's age is the answering instance's clock against the time the holder's clock
+  wrote, with a margin of five minutes (schema version 16, above). Instances whose clocks differ by
+  more read a key back while its write may still be running, the read-back then preceding the
+  write; nothing is sent twice. Keep the instances' clocks synchronized.
+- A database failure in the steps that hold the key is answered as the filesystem kind answers a
+  disk failure there: `400` at `action-key`, `action-journal-unavailable: …`, not `503`
+  `store_unavailable` with `Retry-After` as at the session step. The same request sent again is
+  answered from what the key's journal holds.
+- A session with an action in flight is not handed over (decision 9), and the sealer reads no
+  action row. An export leaves the action journal out, as the filesystem kind's does, and
+  compaction is deferred: the rows grow as schema version 16 states.
+
 ## Sealing the sessions an instance left open
 
 A session an instance minted into and did not seal before it stopped -- at a hand-over, by a
@@ -1662,7 +1742,12 @@ It is refused, with exit status 1, by name:
   a row there that is not the old database's carried one, or one the old database does not hold,
   refuses the run, nothing changed or marked (*the new database: it holds action rows that are
   not the old database's carried ones: gateway.record_takes of none; nothing was changed in it,
-  and the old one is not marked rotated*).
+  and the old one is not marked rotated*). A row of a scope the new database records no
+  identifier of refuses it too, read across every scope as the owner. Such a refusal holds for
+  every rerun where the old database changed after the run was cut off: a scope identifier
+  removed there (`gateway store remove-scope`) leaves the new database holding first scopes the
+  old one no longer carries. The way out is to drop the new database, make it again empty with the
+  same roles, and rotate again into it; the old database is not marked, and still serves.
 
 The mark (SPEC.md §3d) is the one row of `gateway.rotated` (schema version 7): the hexadecimal
 SHA-256 of the continuation line and the time it was written. The command writes it last, as the
