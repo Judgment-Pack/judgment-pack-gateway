@@ -29,7 +29,7 @@ func pgScopeActionRows(t *testing.T, db *pgTestDB, row string) string {
 // refused and writes nothing, so every scoped action row is of a recorded
 // identifier: what a store rotation and its pending check read, and what
 // gateway store remove-scope removes.
-func TestEveryScopedActionWriteRecordsItsScopeFirst(t *testing.T) {
+func TestThePostgresKindRecordsAScopeBeforeEveryActionWriteOfIt(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
 	a, _ := severalKind(t, db, testSeed, 5*time.Minute)

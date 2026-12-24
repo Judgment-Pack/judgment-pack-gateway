@@ -141,7 +141,7 @@ func pgActionRowCounts(t *testing.T, db *pgTestDB) string {
 // acts: a keyed write is sent once and its action receipt is written in the
 // store; a retry, at this instance or another, is answered from the first
 // result and sends nothing; a dry run sends nothing and touches no key.
-func TestAVersion69PostgresInstanceActsOnceAndAnswersARetryFromItsResult(t *testing.T) {
+func TestAPostgresInstanceAtVersion69ActsOnceAndAnswersARetryFromItsResult(t *testing.T) {
 	bed := newPgVersionBed(t, actOnPostgreSQLVersion)
 	a, b := bed.start(t), bed.start(t)
 	if a.service.actionKind() == nil || b.service.actionKind() == nil {
@@ -187,7 +187,7 @@ func TestAVersion69PostgresInstanceActsOnceAndAnswersARetryFromItsResult(t *test
 // first holds its dispatch marker, the other answers 409
 // action_held_elsewhere and runs nothing; once the first answered, the
 // other answers from its result.
-func TestTwoVersion69PostgresInstancesSendOneKeyOnce(t *testing.T) {
+func TestTwoPostgresInstancesAtVersion69SendOneKeyOnce(t *testing.T) {
 	bed := newPgVersionBed(t, actOnPostgreSQLVersion)
 	a, b := bed.start(t), bed.start(t)
 	c := bed.prepare(t, a.service)
@@ -232,7 +232,7 @@ func TestTwoVersion69PostgresInstancesSendOneKeyOnce(t *testing.T) {
 // its receipt and its answer, is answered to come back later at another
 // instance while the killed one's row is live, and read back there once it
 // has ended: never sent again.
-func TestAKilledVersion69PostgresInstancesKeyIsReadBackByAnother(t *testing.T) {
+func TestAKilledPostgresInstanceAtVersion69LeavesItsKeyToAnother(t *testing.T) {
 	bed := newPgVersionBed(t, actOnPostgreSQLVersion)
 	a, b := bed.start(t), bed.start(t)
 	c := bed.prepare(t, a.service)
@@ -269,7 +269,7 @@ func TestAKilledVersion69PostgresInstancesKeyIsReadBackByAnother(t *testing.T) {
 // refused at the load, and an instance of version 68 on the kind answers
 // /act 501 before its body is read, each byte for byte as before version
 // 69.
-func TestAVersion68PostgresInstanceRefusesWritesAndAnswersAct501AsBefore(t *testing.T) {
+func TestAPostgresInstanceAtVersion68RefusesWritesAndAnswersAct501AsBefore(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
 	dir := tempDirAt(t, 0o700)

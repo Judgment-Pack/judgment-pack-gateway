@@ -27,7 +27,7 @@ func pgActionTrace(t *testing.T, db *pgTestDB) string {
 // series or label. A store rotation rests on both: the new database holds
 // none of the receipts a key's retry cites, so the retry never reaches the
 // key's entry (ADR-0086, "Slice 5, as built").
-func TestAnActionCitesAReceiptAndEachCitationResolvesBeforeItsKey(t *testing.T) {
+func TestAPostgresActionCitesAReceiptAndEachCitationResolvesBeforeItsKey(t *testing.T) {
 	bed := newPgVersionBed(t, actOnPostgreSQLVersion)
 	s := bed.start(t)
 	g := s.service
