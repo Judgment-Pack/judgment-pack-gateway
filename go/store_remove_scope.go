@@ -398,7 +398,7 @@ func beginPgOwnerRemoval(dsn pgDSN, roles pgRoles, timeout time.Duration, priv *
 	r.next, r.removals = next, file
 	// the operator journal, read in the transaction that inserts its entry
 	// with the records (ADR-0056 §5)
-	if r.journal, err = beginPgOperatorJournal(r.tx, engineVersion, priv, r.walk.keys, data, file, stamp); err != nil {
+	if r.journal, err = beginPgOperatorJournal(r.tx, engineVersion, priv, r.walk, data, file, stamp); err != nil {
 		return nil, r.fail(err)
 	}
 	begun = true

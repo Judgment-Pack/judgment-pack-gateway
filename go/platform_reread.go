@@ -1599,7 +1599,7 @@ func (g *gatewayService) appendRereadEntry(body *vObject) error {
 		if err != nil {
 			return fmt.Errorf("registry: %w", err)
 		}
-		j, err := beginOperatorJournal(g.storeRoot, g.regPath, platformRereadVersion, key, walk.keys, nowStamp)
+		j, err := beginOperatorJournal(g.storeRoot, g.regPath, platformRereadVersion, key, walk, nowStamp)
 		if err != nil {
 			return err
 		}
@@ -1645,7 +1645,7 @@ func (g *gatewayService) appendRereadEntry(body *vObject) error {
 			if err != nil {
 				return err
 			}
-			j := beginPgOperatorJournalFrom(journal, platformRereadVersion, key, walk.keys, registry, removal, nowStamp)
+			j := beginPgOperatorJournalFrom(journal, platformRereadVersion, key, walk, registry, removal, nowStamp)
 			return j.insert(tx, body)
 		})
 		if err == nil || (pgCode(err) != pgUniqueViolation && !errors.Is(err, errJournalChanged)) {

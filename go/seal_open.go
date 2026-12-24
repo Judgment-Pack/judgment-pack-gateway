@@ -665,7 +665,7 @@ func sealOpen(o sealOpenOptions, stamp func() string) (sealed []*vObject, refuse
 	}
 	// the operator journal, its staged entry settled before anything is
 	// sealed; the call's entry follows its last seal (ADR-0056 §5)
-	journal, err := beginOperatorJournal(o.store, o.registry, o.engineVersion, newSigningKey(sig), walk.keys, stamp)
+	journal, err := beginOperatorJournal(o.store, o.registry, o.engineVersion, newSigningKey(sig), walk, stamp)
 	if err != nil {
 		return nil, nil, unlocked, err
 	}

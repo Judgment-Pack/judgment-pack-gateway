@@ -53,7 +53,7 @@ func TestJournalResetVectorsAreWritten(t *testing.T) {
 	}
 	removed := readFile(t, filepath.Join(dir, name+".jsonl"))
 	// the command's work once the registry is held (journalReset)
-	journal, err := beginOperatorJournal(root, registryPath, operatorJournalVersion, key, walk.keys, fixedStamp("2026-09-12T00:00:03Z"))
+	journal, err := beginOperatorJournal(root, registryPath, operatorJournalVersion, key, walk, fixedStamp("2026-09-12T00:00:03Z"))
 	if err != nil {
 		t.Fatal(err)
 	}

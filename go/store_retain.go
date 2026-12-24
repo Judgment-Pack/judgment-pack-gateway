@@ -822,7 +822,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// the operator journal, read in phase one's snapshot, from whose end the
 	// entry is signed (retainPlan.sign), and again in the transaction that
 	// inserts it with the records (ADR-0056 §5)
-	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk.keys, data, file, stamp)
+	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk, data, file, stamp)
 	plan = &retainPlan{keys: retainKeyNames(walk.keys), removals: next, removalDigest: journalDigest(file), journaled: journal != nil}
 	if journal != nil {
 		plan.ordinal, plan.previous = journal.ordinal, journal.previous

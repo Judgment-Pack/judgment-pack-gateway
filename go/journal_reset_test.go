@@ -177,7 +177,7 @@ func TestJournalResetCutOffIsCompletedByTheNextStartOrASecondRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			j, err := beginOperatorJournal(g.storeRoot, g.regPath, operatorJournalVersion, key, keys, fixedStamp(removalStamp))
+			j, err := beginOperatorJournal(g.storeRoot, g.regPath, operatorJournalVersion, key, &registryWalk{keys: keys}, fixedStamp(removalStamp))
 			if err != nil {
 				t.Fatal(err)
 			}

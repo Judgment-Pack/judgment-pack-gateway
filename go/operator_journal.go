@@ -963,8 +963,11 @@ func stagedJournalNotice(storeRoot string) string {
 // registry's hold and before its own work: whether the call writes an entry
 // -- its configuration of operatorJournalVersion or later, or a journal the
 // store already holds -- and, if it does, a staged entry settled and the
-// lengths it begins from.
-func beginOperatorJournal(storeRoot, registryPath, version string, key *signingKey, keys []reachedKey, stamp func() string) (*operatorJournalCall, error) {
+// lengths it begins from. walk is the registry's walk to the call's key: the
+// journal is read as a verifier reads it, its removal-key entries and the
+// entries under a stated removal key among them (SPEC.md §3i).
+func beginOperatorJournal(storeRoot, registryPath, version string, key *signingKey, walk *registryWalk, stamp func() string) (*operatorJournalCall, error) {
+	keys := walk.keys
 	data, there, err := readJournalPath(storeRoot, operatorJournal+".jsonl")
 	if err != nil {
 		return nil, err
@@ -993,15 +996,15 @@ func beginOperatorJournal(storeRoot, registryPath, version string, key *signingK
 		data = data[:len(data)-torn]
 	}
 	j := &operatorJournalCall{storeRoot: storeRoot, registry: registryPath, key: key, stamp: stamp}
-	j.follow(data, keys, registry, removal)
+	j.follow(data, walk, registry, removal)
 	if pending {
-		committed, err := j.settle(staged, data, keys, removal)
+		committed, err := j.settle(staged, data, keys, registry, removal)
 		if err != nil {
 			return nil, err
 		}
 		if committed {
 			data = append(data, staged...)
-			j.follow(data, keys, registry, removal)
+			j.follow(data, walk, registry, removal)
 		}
 	}
 	j.registryFrom, j.removalFrom = int64(len(registry)), int64(len(removal))
@@ -1015,24 +1018,31 @@ func beginOperatorJournal(storeRoot, registryPath, version string, key *signingK
 	return j, nil
 }
 
-// follow sets where the next entry goes from the journal's bytes.
-func (j *operatorJournalCall) follow(data []byte, keys []reachedKey, registry, removal []byte) {
+// follow sets where the next entry goes from the journal's bytes, read
+// under walk as a verifier reads them: without it an entry under a removal
+// key is no entry, and the seals it follows would read as named by none.
+func (j *operatorJournalCall) follow(data []byte, walk *registryWalk, registry, removal []byte) {
 	lines, _ := journalLines(data)
 	j.ordinal, j.previous = int64(len(lines)), ""
 	if len(lines) > 0 {
 		j.previous = journalDigest(lines[len(lines)-1])
 	}
-	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true, nil).unnamed
+	j.unnamed = judgeOperatorJournal(data, false, walk.keys, registry, removal, true, walk).unnamed
 }
 
 // settle is a staged entry settled (ADR-0056 §5): left as it is, its
 // pending file removed, where it is already the journal's last line;
 // committed where the removal file's bytes past its removalFrom are exactly
 // the range it names and it follows the journal's last entry; removed where
-// the call appended no line; and otherwise refused, nothing changed.
-func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, removal []byte) (bool, error) {
+// the call appended no line; and otherwise refused, nothing changed. A
+// staged removal-key entry is settled against the registry
+// (settleStatement).
+func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, registry, removal []byte) (bool, error) {
 	line := bytes.TrimSuffix(staged, []byte{'\n'})
 	e, ok := loadJournalEntry(line, operatorJournal, keys)
+	if ok && e.kind == removalKeyKind && len(staged) == len(line)+1 {
+		return j.settleStatement(e, staged, line, data, registry)
+	}
 	if !ok || !e.removal || len(staged) != len(line)+1 || e.removalFrom > int64(len(removal)) {
 		return false, errJournalPending
 	}
@@ -1044,7 +1054,7 @@ func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, rem
 		return false, j.removePending()
 	}
 	past := removal[e.removalFrom:]
-	follows := e.ordinal == j.ordinal && (e.ordinal == 0 && !e.hasPrevious || e.ordinal > 0 && e.hasPrevious && e.previous == j.previous)
+	follows := j.follows(e)
 	switch {
 	case follows && int64(len(past)) == e.removalBytes && journalDigest(past) == e.removalDigest:
 		if err := j.appendEntry(staged); err != nil {
@@ -1052,6 +1062,43 @@ func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, rem
 		}
 		return true, j.removePending()
 	case bytes.IndexByte(past, '\n') < 0:
+		return false, j.removePending()
+	}
+	return false, errJournalPending
+}
+
+// follows is whether a staged entry e takes the journal's next place.
+func (j *operatorJournalCall) follows(e *journalEntry) bool {
+	return e.ordinal == j.ordinal && (e.ordinal == 0 && !e.hasPrevious || e.ordinal > 0 && e.hasPrevious && e.previous == j.previous)
+}
+
+// settleStatement is a staged removal-key entry settled (ADR-0092, point 1;
+// ADR-0056 §5), the statement command's order being the entry staged, the
+// line appended, the entry committed: left, its pending file removed, where
+// it is the journal's last line; committed where the registry holds, from
+// its registryFrom, a whole line beginning there whose SHA-256 is its
+// statementDigest, and it follows the journal's last entry; removed where
+// the registry holds no whole line of kind removal-key there, the call
+// having appended none; and otherwise refused, nothing changed.
+func (j *operatorJournalCall) settleStatement(e *journalEntry, staged, line, data, registry []byte) (bool, error) {
+	if lines, _ := journalLines(data); len(lines) > 0 && bytes.Equal(lines[len(lines)-1], line) {
+		return false, j.removePending()
+	}
+	var text []byte
+	whole := false
+	if from := e.registryFrom; from <= int64(len(registry)) && (from == 0 || registry[from-1] == '\n') {
+		text, _, whole = bytes.Cut(registry[from:], []byte{'\n'})
+	}
+	switch {
+	case whole && journalDigest(text) == e.statementDigest:
+		if !j.follows(e) {
+			return false, errJournalPending
+		}
+		if err := j.appendEntry(staged); err != nil {
+			return false, err
+		}
+		return true, j.removePending()
+	case !whole || removalKeyLine(string(text)) == nil:
 		return false, j.removePending()
 	}
 	return false, errJournalPending

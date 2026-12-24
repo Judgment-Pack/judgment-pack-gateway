@@ -192,7 +192,7 @@ func journalReset(cfg engineConfig, by string, stamp func() string) (out removal
 	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts(), fsAdmissions(cfg.store)); err != nil {
 		return out, unlocked, err
 	}
-	journal, err := beginOperatorJournal(cfg.store, cfg.registry, cfg.version, key, walk.keys, stamp)
+	journal, err := beginOperatorJournal(cfg.store, cfg.registry, cfg.version, key, walk, stamp)
 	if err != nil {
 		return out, unlocked, err
 	}

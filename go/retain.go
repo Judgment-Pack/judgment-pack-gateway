@@ -1006,7 +1006,7 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	}
 	// the operator journal, its staged entry settled before the call's own
 	// work (ADR-0056 §5)
-	if o.journal, err = beginOperatorJournal(cfg.store, cfg.registry, cfg.version, key, walk.keys, stamp); err != nil {
+	if o.journal, err = beginOperatorJournal(cfg.store, cfg.registry, cfg.version, key, walk, stamp); err != nil {
 		return out, unlocked, err
 	}
 	o.ackDigest = strings.TrimPrefix(sum, "sha256:")
