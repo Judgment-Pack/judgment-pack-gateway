@@ -950,6 +950,9 @@ permits file, with a worked example under the synthetic key of its acknowledgmen
   (`removal-key-refused`), `v3-removal-key-admission-of-a-stated-key` (the receipts under it
   `key-mismatch`), `v3-removal-key-run-time-line-stops-retention` (an unsigned line of kind
   `removal-key` after a statement: `removal-key-forged`, and a later statement loads nothing),
+  `v3-removal-key-line-with-a-float-member` (a line of kind `removal-key` whose `statement` is
+  `1.5`, which §1.1's parser does not read: no statement, no finding, and the statement before it
+  stays in force; a run after it holds),
   `v3-removal-key-statement-named-by-no-entry` (`journal-entry-missing`),
   `v3-removal-key-statement-without-a-journal` (`journal-missing`),
   `v3-removal-key-entry-names-another-line` (`journal-entry-mismatch`).

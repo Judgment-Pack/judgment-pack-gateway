@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 381 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 382 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -630,7 +630,7 @@ to carry `scope-a`, in a session sealed by a seal of version 3 for `scope-b`, is
 that passes the signed orders. A verifier written before the
 option refuses it, which disagrees with each of these vectors.
 
-Eighty-nine are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
+Ninety are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
 the registry, signed by the key in force, names a key that signs `session-removal` records alone,
 the keys that acknowledge and permit, and a window; a record under it holds only in the force of
 its statement, in a `retain` range under its key, for a seal of version 3 its scope and salt digest
@@ -642,14 +642,15 @@ third `v3-cut-*` and five of the `v3-scope-export-*`), and its observations name
 the acknowledging keys are made from published seeds, as `TEST-SEED` is: the SHA-256 of the ASCII
 text `judgment-pack-gateway corpus removal key 1`, of `judgment-pack-gateway corpus acknowledging
 key 1`, and of each ending in `2`; one vector lists the P-256 test key to acknowledge and permit.
-They sign nothing real and must never be used by a deployment. The thirty-four `v3-removal-key-*`
+They sign nothing real and must never be used by a deployment. The thirty-five `v3-removal-key-*`
 are the statement's: stated, replaced, withdrawn, restated after a rotation and with another
 window, each `ok`; forged, changed after signing, with a member more, without a window, with a
 window of 0, out of order and replayed (`removal-key-forged`, `removal-key-order`); naming the
 key in force, an earlier signing key or its own acknowledging key, or a key an admission admits,
 and an admission of a stated key (`removal-key-refused`, `key-mismatch`); a rotation to a stated
 removal or acknowledging key (`rotation-key-refused`); a line of the first form a run writes,
-which stops the statements after it; a statement no entry names, one in a store with no journal,
+which stops the statements after it; a line of kind `removal-key` with a float member, which
+§1.1's parser does not read and so is no statement, leaving the statement before it in force; a statement no entry names, one in a store with no journal,
 and an entry naming another line (`journal-entry-missing`, `journal-missing`,
 `journal-entry-mismatch`); and what the removal key may not sign, a receipt, a seal, a rotation,
 a statement, a take-up line, an artifact removal, a scope removal, records in a `remove-scope`

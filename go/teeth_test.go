@@ -2451,6 +2451,7 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 	// session-retained; the two of a verdict by scope are read below.
 	removalKey := []string{
 		"v3-removal-key-admission-of-a-stated-key", "v3-removal-key-entry-names-another-line",
+		"v3-removal-key-line-with-a-float-member",
 		"v3-removal-key-lists-an-admitted-key", "v3-removal-key-names-an-acknowledging-key",
 		"v3-removal-key-names-an-admitted-key", "v3-removal-key-names-an-earlier-signing-key",
 		"v3-removal-key-names-the-signing-key", "v3-removal-key-replaced",
@@ -2581,8 +2582,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 503 {
-				t.Fatalf("%d store vectors read, want 503", count)
+			if count != 504 {
+				t.Fatalf("%d store vectors read, want 504", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2765,7 +2766,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{503, 133, 484, 3, 36, 193, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{504, 134, 484, 3, 36, 194, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

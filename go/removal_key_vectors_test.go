@@ -720,6 +720,22 @@ func removalKeyStoreVectors(t *testing.T) []rkVector {
 		rkFindings(fStatement(statusRemovalKeyForged, 2)), []map[string]any{oStated(1, w.r1, 30)})
 	{
 		s := w.store()
+		line, sig := w.seal(w.k0, "s1", 2, rkSealedAt, false)
+		s.add(line)
+		s.entry(w.k0, s.keyEntry(s.add(stmt(nil)), 1))
+		// statement 2's line with its ordinal written 1.5: a float literal
+		// SPEC.md §1.1's parser refuses, so the line is no JSON object
+		two := w.statement(w.k0, 2, &w.r2, []rkKey{w.a1}, 30, nil)
+		float := strings.Replace(two, `"statement":2,`, `"statement":1.5,`, 1)
+		if float == two {
+			t.Fatal("statement 2's line holds no statement member to change")
+		}
+		s.add(float)
+		s.run(w.r1, []rkKey{w.a1}, 1, w.record(w.r1, "s1", sig, 2, rkScope, w.defaultAck(sig), w.defaultPermit(sig), nil))
+		add(s.vector("v3-removal-key-line-with-a-float-member", "s1 sealed; statement 1 naming removal key 1 and its entry; then a line of kind removal-key whose statement member is 1.5, a float SPEC.md §1.1's parser does not read, so the line is no statement: it is no finding, it does not end statement 1's force, and needs no entry; a run under removal key 1 removing s1 after it holds, s1 session-retained (SPEC.md §1.1, §3i).", nil, w.held(s)))
+	}
+	{
+		s := w.store()
 		s.add(stmt(nil))
 		s.entry(w.k0, s.removeEntry("remove-scope", 0, 0))
 		add(s.vector("v3-removal-key-statement-named-by-no-entry", "Statement 1, and an operator journal whose one entry, a remove-scope naming no record, names no line of kind removal-key: journal-entry-missing (SPEC.md §3f, §3i).",

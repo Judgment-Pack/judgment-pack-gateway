@@ -151,11 +151,15 @@ export function acknowledgingKey(v: Value): ReachedKey | null {
   return keySound("ES256", raw) ? reached(raw, "ES256") : null;
 }
 
-// removalKeyLine is a registry line, read, where it is one JSON object of
-// kind removal-key, and null for any other: such a line is read as a
-// statement and as nothing else, never as a seal.
+// removalKeyLine is a registry line, read, where it is one JSON object in
+// the canonical domain (§1.1: no float or exponent, no integer past
+// ±(2^53-1), no name given twice) of kind removal-key, and null for any
+// other: such a line is read as a statement and as nothing else, never as
+// a seal. A line the strict parser does not read is not a statement.
 export function removalKeyLine(v: Value | null): ObjectValue | null {
-  return v !== null && v.type === "object" && !hasDuplicate(v) && str(member(v, "kind")) === removalKeyKind ? v : null;
+  return v !== null && v.type === "object" && !hasDuplicate(v) && canonical(v) !== null && str(member(v, "kind")) === removalKeyKind
+    ? v
+    : null;
 }
 
 // RemovalKeyLines is what the walk keeps of the registry's lines of kind
