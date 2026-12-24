@@ -519,6 +519,22 @@ What the run does with it:
   of no scope is; it is a standing reason, not a fault, so the call is not refused for it. It goes
   with its scope identifier (`remove-scope`) or its store, or by a run under the signing key before
   the statement (point 5, step 3). A session of no scope identifier is handled as today.
+- A sealed session that holds no receipt (`finalCount` 0) is of this kind at every release: a
+  session that holds no receipt is sealed in §3's form whatever its scope (SPEC.md §3), there
+  being no receipt for a scope digest to be held to. The PostgreSQL kind knows its scope
+  identifier from its row, and today's `retain` removes it where an acknowledgment names it; under
+  a removal key it is kept, as the bullet above says, and nothing more is asked for it: no permit,
+  and the party signs none (an export by scope does not hold such a session, so a party that
+  reads by scope does not see it). It is counted apart, `empty=`, in the summary, beside `scope=`,
+  so an operator counts them from the run's output; it is never counted `operator` and never
+  makes the run exit 4, with an acknowledgment naming it or without, within the permit grace or
+  past it. It holds no receipt and no payload; what the store keeps of it is its row and its seal.
+  `remove-scope` removes it with its scope identifier, by its row, under the signing key, as it
+  removes every session of the scope; what then remains is its seal (the session's id, `sealedAt`,
+  `finalCount` 0, the key id and the signature, and no scope) and the records `remove-scope`
+  writes, which name the scope identifier as they do for every session it removes. Removal under
+  a removal key with no permit, a reader accepting it by the seal's signed count of 0, was
+  weighed and not taken: a second rule in both verifiers for a session that holds nothing.
 - A session whose permit fails the reader's rule alone, or that no permit names, is kept within the
   window (counted `window`) until one day past the window by the job's clock, the permit grace: a
   party that writes permits once a day has written one by then, whichever of the two runs first.
