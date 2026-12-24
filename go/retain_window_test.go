@@ -74,10 +74,10 @@ func TestEngineConfigRetentionWindowFromOneDayAtVersion68(t *testing.T) {
 	walk := &registryWalk{seals: map[string]seal{"a1": {signature: ack.sealSignature, finalCount: 1, sealedAt: stampOf(sealedAt)}}, conflicted: map[string]bool{}}
 	hold := func(string) retentionHold { return retentionHold{held: true, scope: "scope-a"} }
 	none := func(string, seal) (string, bool) { return "", false }
-	if c := chooseRetained([]retentionAck{ack}, walk, cfg, sealedAt.Add(24*time.Hour+time.Minute), "", none, hold); len(c.take) != 1 || len(c.refused) != 0 {
+	if c := chooseRetained([]retentionAck{ack}, walk, cfg, sealedAt.Add(24*time.Hour+time.Minute), "", none, hold, nil); len(c.take) != 1 || len(c.refused) != 0 {
 		t.Fatalf("past a window of 1 day: %+v", c)
 	}
-	if c := chooseRetained([]retentionAck{ack}, walk, cfg, sealedAt.Add(time.Hour), "", none, hold); len(c.take) != 0 || len(c.refused) != 0 {
+	if c := chooseRetained([]retentionAck{ack}, walk, cfg, sealedAt.Add(time.Hour), "", none, hold, nil); len(c.take) != 0 || len(c.refused) != 0 {
 		t.Fatalf("within a window of 1 day: %+v", c)
 	}
 }

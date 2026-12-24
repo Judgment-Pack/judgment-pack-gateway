@@ -1400,6 +1400,12 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 		(r.removalKey.signingPublicKey != cfg.signingPublicKey || r.removalKey.signingKeyAlgorithm != cfg.signingKeyAlgorithm) {
 		return engineConfig{}, errors.New("engine configuration: retention.removalKey.signingPublicKey, with its signingKeyAlgorithm, is the top-level signingPublicKey where the file gives both")
 	}
+	// the removal key is a key of its own (ADR-0092, point 4, "At load")
+	if r := cfg.retention; r != nil && r.removalKey != nil {
+		if err := removalKeyAtLoad(cfg); err != nil {
+			return engineConfig{}, err
+		}
+	}
 	if cfg.signingKeyVersion != "" && cfg.signingPublicKey == "" {
 		if cfg.signingKeyAlgorithm == algES256 {
 			return engineConfig{}, errSigningPublicKeyRequiredP256

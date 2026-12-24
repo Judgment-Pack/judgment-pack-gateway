@@ -95,8 +95,12 @@ func keysSignedWith(seed []byte, own heldKey, history []reachedKey) []heldKey {
 
 // acknowledgingKeysAtStart is, under receiptSink.retentionAcks, a start's
 // refusal of an acknowledging key this gateway signs with (acknowledgedByOwnKey,
-// keysSignedWith). Without the member nothing is refused, as before.
+// keysSignedWith), and of a retention.removalKey naming one (removalKeyAtStart).
+// Without either member nothing is refused, as before.
 func acknowledgingKeysAtStart(cfg engineConfig, seed []byte, own heldKey, history []reachedKey) error {
+	if err := removalKeyAtStart(cfg, seed, own, history); err != nil {
+		return err
+	}
 	if cfg.receiptSink == nil || !cfg.receiptSink.retentionAcks {
 		return nil
 	}

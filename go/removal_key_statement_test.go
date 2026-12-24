@@ -399,7 +399,8 @@ func TestRemovalKeyRefusesAnAdmittedKey(t *testing.T) {
 
 // retention.removalKey is a version-70 member, read in its form; its pin of
 // the signing key is the top-level signingPublicKey where both are given;
-// and gateway retain refuses a file carrying it, signing nothing.
+// and gateway retain refuses a file carrying it without --permits, signing
+// nothing.
 func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 	g, config := statementStore(t)
 	dir := filepath.Dir(config)
@@ -445,7 +446,7 @@ func TestRetentionRemovalKeyIsReadAtVersion70AndRetainRefusesIt(t *testing.T) {
 	removalPath := filepath.Join(g.storeRoot, removalsFile)
 	registry, removal := readFile(t, g.regPath), readOptional(removalPath)
 	run, _ := retainA1(t, g, config)
-	if code, stderr := run(); code != 1 || !strings.Contains(stderr, "names retention.removalKey, and this release signs no record of retain under a removal key") {
+	if code, stderr := run(); code != 1 || !strings.Contains(stderr, "names retention.removalKey, and --permits is required") {
 		t.Fatalf("retain with the member: %d %q", code, stderr)
 	}
 	if readFile(t, g.regPath) != registry || readOptional(removalPath) != removal {
@@ -511,5 +512,101 @@ func TestTheStatementIsReadBackBeforeItIsWritten(t *testing.T) {
 	}
 	if err := readEntryBack(entry(line, 2), walk, after, 0, "", 2); err == nil {
 		t.Error("an entry naming another statement was read back as the one signed")
+	}
+}
+
+// On the filesystem kind the statement reads the first receipt of each of
+// the store's sessions, as gateway retain does: one under a key the walk
+// never reached, and no admission admits, refuses it, writing nothing.
+func TestRemovalKeyRefusesAReceiptUnderAKeyTheWalkDidNotReach(t *testing.T) {
+	g, config := statementStore(t)
+	first := filepath.Join(g.storeRoot, "receipts", "a1", "0.json")
+	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{13}, 32)).Public().(ed25519.PublicKey)
+	receipt := strings.Replace(readFile(t, first), `"keyId":"`+keyIDFor(g.publicKey)+`"`, `"keyId":"`+keyIDFor(other)+`"`, 1)
+	if receipt == readFile(t, first) {
+		t.Fatal("the receipt names no key id")
+	}
+	if err := os.MkdirAll(filepath.Join(g.storeRoot, "receipts", "a0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.storeRoot, "receipts", "a0", "0.json"), []byte(receipt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := readFile(t, g.regPath)
+	if code, stdout, stderr := runStatement(config, "--public-key", statementKey().hex); code != 1 || stdout != "" ||
+		!strings.Contains(stderr, "the store holds a receipt that is under key id "+keyIDFor(other)) {
+		t.Fatalf("the statement beside a receipt under another key: %d %q %q", code, stdout, stderr)
+	}
+	if readFile(t, g.regPath) != registry {
+		t.Fatal("the refused statement wrote")
+	}
+	if _, err := os.Stat(pendingFile(g)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused statement staged an entry: %v", err)
+	}
+}
+
+// A statement line appended in part is torn: written in part it is no
+// statement, and the next run removes the staged entry and states the key;
+// written whole but for its line feed it is read as a statement, so the
+// next run refuses, keeping the entry, until the line is ended (the entry
+// then committed) or cut back (the entry then removed). The store verifies
+// after each.
+func TestRemovalKeyLineTornIsSettledOrRefused(t *testing.T) {
+	r1 := statementKey()
+	for _, c := range []struct {
+		name   string
+		cut    func(line int) int
+		repair string
+		code   int
+		said   string
+	}{
+		{"in part", func(line int) int { return line / 2 }, "", 0, "statement 1 names removal key"},
+		{"ended", func(int) int { return 1 }, "end", 1, "would state nothing"},
+		{"cut back", func(int) int { return 1 }, "cut", 0, "statement 1 names removal key"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, config := statementStore(t)
+			setHook(t, &statementStepCut, func(step string) error {
+				if step == "registry" {
+					return errors.New("cut off")
+				}
+				return nil
+			})
+			if code, _, stderr := runStatement(config, "--public-key", r1.hex); code != 1 || !strings.Contains(stderr, "cut off") {
+				t.Fatalf("the run cut off: %d %q", code, stderr)
+			}
+			statementStepCut = nil
+			registry := readFile(t, g.regPath)
+			start := strings.LastIndex(strings.TrimSuffix(registry, "\n"), "\n") + 1
+			torn := registry[:len(registry)-c.cut(len(registry)-start)]
+			if err := os.WriteFile(g.regPath, []byte(torn), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.repair != "" {
+				code, _, stderr := runStatement(config, "--public-key", r1.hex)
+				if code != 1 || !strings.Contains(stderr, "written whole but for its line feed") || !strings.Contains(stderr, "cut back to the end of its last complete line") {
+					t.Fatalf("the run beside the line whole but for its line feed: %d %q", code, stderr)
+				}
+				if _, err := os.Stat(pendingFile(g)); err != nil || readFile(t, g.regPath) != torn {
+					t.Fatalf("the refused run changed the store: %v", err)
+				}
+				repaired := torn + "\n"
+				if c.repair == "cut" {
+					repaired = registry[:start]
+				}
+				if err := os.WriteFile(g.regPath, []byte(repaired), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, _, stderr := runStatement(config, "--public-key", r1.hex); code != c.code || !strings.Contains(stderr, c.said) {
+				t.Fatalf("the next run: %d %q", code, stderr)
+			}
+			if _, err := os.Stat(pendingFile(g)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the pending file is left: %v", err)
+			}
+			if got := statementVerdict(t, g); fmt.Sprint(got) != fmt.Sprint([]string{"1 " + r1.id + " 30"}) {
+				t.Fatalf("the statements verify reads: %v", got)
+			}
+		})
 	}
 }

@@ -363,21 +363,6 @@ func readEntryBack(entry []byte, walk *registryWalk, registry []byte, ordinal in
 	return nil
 }
 
-// statementRefusesRetain is gateway retain's and gateway store retain's
-// refusal in this release (ADR-0092, point 4), whose retain signs under the
-// signing key alone: a statement finding, or a removal key in force, the
-// signing key signing no record of retain while one is. walk's statements
-// are read with the admission refusal applied. "" where the run goes on.
-func statementRefusesRetain(walk *registryWalk) string {
-	if f := walk.statementFinding(); f != nil {
-		return fmt.Sprintf("the registry's statement %v of a removal key does not hold (%v): retention stops while a statement finding stands, which a store rotation alone ends (ADR-0092, point 4)", f["statement"], f["status"])
-	}
-	if st := statementInForce(walk); st != nil {
-		return fmt.Sprintf("a removal key is in force (statement %d names key id %s), and the signing key signs no record of retain while one is; this release signs none under a removal key (ADR-0092, point 4)", st.ordinal, st.keyID)
-	}
-	return ""
-}
-
 // refuseRotationToStatedKey is a rotation command's refusal, before it signs,
 // of a next key a loaded statement names, as its removal key or among its
 // acknowledging keys (ADR-0092, point 4; SPEC.md §3b, check 4): the
@@ -513,7 +498,10 @@ func removalKeyStatement(o statementOptions, stamp func() string) (out statement
 	if err != nil {
 		return out, unlocked, err
 	}
-	if err := heldUnderAnotherKey(data, walk.keys, key.public, nil, nil); err != nil {
+	// the registry's records and the first receipt of each of the store's
+	// sessions, under a key the walk reached or one a key admission of the
+	// store admits, as the other commands on this kind hold them
+	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: cfg.store}).receipts(), fsAdmissions(cfg.store)); err != nil {
 		return out, unlocked, err
 	}
 	// the operator journal, its staged entry settled before the call's own
@@ -565,7 +553,7 @@ func removalKeyStatement(o statementOptions, stamp func() string) (out statement
 	}
 	if n, err := log.appendRecord(record); err != nil {
 		if n > 0 || committed(err) {
-			return out, unlocked, fmt.Errorf("the statement may be in the registry in part (%v); its entry is staged, and the next journaled command settles it", err)
+			return out, unlocked, fmt.Errorf("the statement may be in the registry in part (%v); its entry is staged. Written in part, the line is no statement, and the next journaled command removes the entry. Written whole but for its line feed, it is read as a statement that gateway verify finds no entry for (journal-entry-missing), and journaled commands refuse, until the line is ended, as a gateway ends a seal line written whole but for its line feed before its next seal (SPEC.md §3), and the next journaled command commits the entry; or until the registry is cut back to the end of its last complete line, and the next journaled command removes the entry", err)
 		}
 		if rmErr := j.removePending(); rmErr != nil {
 			return out, unlocked, fmt.Errorf("%v; the staged entry is left, and the next journaled command settles it: %v", err, rmErr)

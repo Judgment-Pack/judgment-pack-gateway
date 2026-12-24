@@ -3178,10 +3178,12 @@ acknowledgments it acted on.
   nothing because `--limit` is smaller than every citation group (below). These are `retain`'s
   own meanings: another command may answer 3 or 4 for something else (`publishers` answers 3).
 - **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
-  receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> operator=<n>
-  limit=<n> due=<n> deferred=<n> group=<n>`, every field always there, no session named; `due` or
-  `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that removed nothing
-  because of it. Stdout stays the records appended.
+  receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n>
+  operator=<n> limit=<n> due=<n> deferred=<n> group=<n>`, every field always there, no session
+  named; `due` or `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that
+  removed nothing because of it. `empty`, added with engine version 70, counts the sealed sessions
+  holding no receipt that a run under a removal key keeps; it is 0 in every other run, and counted
+  in `kept`. Stdout stays the records appended.
 - **`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: at most so many
   sessions a run, any recorded as removed already whose files are left first, then the oldest by
   the later of the seal's time and the acknowledgment's, then by session id; the rest are left
@@ -5221,12 +5223,19 @@ Below version 70 the member is refused as `engine configuration: retention.remov
 version-70 member; engineVersion <n> has no retention.removalKey`. Where the file also gives the
 top-level `signingPublicKey`, the member's `signingPublicKey` and `signingKeyAlgorithm` are equal to
 it, or the file is refused: `engine configuration: retention.removalKey.signingPublicKey, with its
-signingKeyAlgorithm, is the top-level signingPublicKey where the file gives both`. This release
-signs no record of `retain` under a removal key: `gateway retain` and `gateway store retain` refuse
-a file carrying the member, writing nothing, with `the engine configuration names
-retention.removalKey, and this release signs no record of retain under a removal key, nor under
-the signing key in its place; nothing was removed`. The signing under the removal key, `--permits`,
-and the member's checks against the keys at load and start are not built yet (ADR-0092, point 8).
+signingKeyAlgorithm, is the top-level signingPublicKey where the file gives both`.
+
+The removal key is a key of its own (ADR-0092, point 4). At load, each sentence beginning
+`engine configuration: retention.removalKey`, a file is refused whose member's `publicKey` is the
+signing key it pins or a key `acknowledgedBy` lists, whose `seed` is the top-level seed's path, or
+whose `keyVersion` is `signingKeyVersion`. A seed's key is known once the seed is read, so the run
+holds it so before it signs anything: `retention.removalKey's key, key id <id>, is the signing key
+in force it pins (retention.removalKey.signingPublicKey): a removal key is a key of its own;
+nothing was signed`, or `is retention.acknowledgedBy[<i>]: a removal key is no acknowledging key`.
+At a start, a file carrying the member in its `keyVersion` form is refused where its `publicKey` is
+a key the instance signs with (the key in force, the seed's, or one its walk reached):
+`retention.removalKey.publicKey, key id <id>, is a key this gateway signs with: a removal key is a
+key of its own`. A serving instance never opens the removal key.
 
 **The statement commands.** One run each time the key, its acknowledging keys or its window
 change, with the operator's file at version 70, which names the signing key in force (`seed`, or
@@ -5255,8 +5264,10 @@ It refuses, writing nothing:
 
 - a configuration below version 70, or without `retention`;
 - a rotation under way beside the seed, or a store rotated away from;
-- a registry that does not walk to the key in force, a line under a key the walk did not reach, or
-  a statement that does not hold (a statement finding, which a store rotation alone ends);
+- a registry that does not walk to the key in force, a line under a key the walk did not reach, a
+  first receipt of a session under a key the walk did not reach and no key admission of the store
+  admits (on the filesystem kind, as `gateway retain` reads them), or a statement that does not
+  hold (a statement finding, which a store rotation alone ends);
 - a removal key among `retention.acknowledgedBy`;
 - a removal key or an acknowledging key the walk reached, one this gateway signs with (the key in
   force, the seed's, the walk's), or one a key admission of the store admits (SPEC.md §3g);
@@ -5267,22 +5278,143 @@ It refuses, writing nothing:
 
 On the filesystem kind a run cut off between staging the entry and committing it is settled by
 the next journaled command, as ADR-0056 §5 settles a removal's: the entry committed where its
-line is whole at the place it names, removed where no line is there.
+line is whole at the place it names, removed where no line is there or only part of one. A line
+written whole but for its line feed is read as a statement, by the walk and by `gateway verify`,
+which finds no entry for it (`journal-entry-missing`): journaled commands refuse, keeping the
+entry, until the line is ended, as a gateway ends a seal line written whole but for its line feed
+before its next seal (SPEC.md §3), and the next journaled command commits the entry; or until the
+registry is cut back to the end of its last complete line, and the next journaled command removes
+the entry.
 
-**Beside a statement.** While a removal key is in force, `gateway retain` and `gateway store retain`
-of this release refuse, writing nothing: `a removal key is in force (statement <n> names key id
-<id>), and the signing key signs no record of retain while one is`. While a statement finding
-stands they refuse too: retention stops, serving continues. `gateway rotate-key`, the key service
+**Beside a statement: the run table.** `gateway retain` and `gateway store retain` read the
+statement in force (the registry's last statement, where it names a key) before they choose a
+session, and refuse, writing nothing, exit 1:
+
+- a statement finding: retention stops while one stands, which a store rotation alone ends; serving
+  continues;
+- a key in force and a file without `retention.removalKey`: `a removal key is in force (statement
+  <n> names key id <id>), and the signing key signs no record of retain while one is: the job's
+  configuration names it as retention.removalKey`;
+- the member and no key in force (no statement, or the last a withdrawal): `the configuration names
+  retention.removalKey, and the registry states no removal key`;
+- the member naming another key than the statement's, or the file another `retention.window` or
+  another `retention.acknowledgedBy`, each by name (`another key`, `another window`, `another
+  acknowledging list`);
+- a statement signed by an earlier signing key than the key in force: `state the removal key again
+  under the key in force`.
+
+`gateway rotate-key`, the key service
 rotation and `gateway store rotate-key` refuse, before signing, a next key a statement names as
 its removal key or among its acknowledging keys (SPEC.md §3b, check 4). Everything else signs as
 before.
 
-**Upgrading.** The binary of this release first, on every host that serves, retains, exports or
-verifies the store; the serving files need no change. The statement's write is the step with no
-way back for readers of v0.56.0 and earlier: their `gateway verify` and `gateway export --check`
-fail the store from the statement's entry on, and a withdrawal, one more line and entry of the
-same kinds, does not restore them. From the statement on, run no command of an earlier release
-that writes the store: `seal-open`, the `store` commands, `retain`, `remove-scope`,
-`remove-artifact` and the rotation commands. Within this release a withdrawal (`--none`) lets
-`gateway retain` sign under the signing key again. A gateway older than this one refuses a
-version-70 file by its version.
+**The job under the removal key.** With the member, the job runs
+
+```
+gateway retain --config <job.json> --acknowledgments <file> --permits <permits file> --by retention-job
+```
+
+(or `--acknowledgments-kept`, or both), and `gateway store retain` takes the same `--permits`.
+The run signs its `session-removal` records and its `retain` entry with the removal key alone,
+from the member's seed or its key version held to its `publicKey`, and opens neither the top-level
+seed nor `signingKeyVersion`; it walks the registry to the member's `signingPublicKey`. Each record
+carries the session's acknowledgment and its permit (SPEC.md §3i), and the entry lists the
+statement's acknowledging keys. `--permits` is required with the member and refused without it,
+both exit 1: `the configuration names retention.removalKey, and --permits is required`, `--permits
+is read only where the configuration names retention.removalKey`.
+
+The permits file is read whole, before the registry, with the acknowledgment file's bounds: it
+ends in a line feed, each line under 4096 bytes, at most 10000 lines; each line one canonical
+`retention-permit` line. A fault of its form refuses the call, exit 1, naming each line by its
+number (`permit line <n> is not canonical JSON`, ...). Each session the run would take is then
+judged by the reader's rule (SPEC.md §3i) under the statement in force, its acknowledging keys and
+its window, and its permit's `permittedAt` held to at most 300 seconds past the job's clock:
+
+- a permit that fails anything but the window, one stamped more than 300 seconds past the clock,
+  and a session two lines name: the session is kept, named, and the run exits 4 (counted
+  `operator`);
+- a permit earlier than the window allows, or no line naming the session: the session is kept
+  within the window (counted `window`) until one day past the window by the job's clock, the
+  permit grace, and past it kept, named, with exit 4 (counted `operator`);
+- a permit naming a session the run does not take (none acknowledged, not held, recorded as
+  removed already, of another scope or another store) is passed over, and one note counts them.
+
+A session of a scope identifier whose seal names no scope (a seal made before ADR-0036) is kept,
+named, counted `scope=`; a sealed session holding no receipt (`finalCount` 0) is kept and counted
+`empty=`, never `operator` and never exit 4. No reader accepts a record under a removal key for
+either: they go with their scope identifier (`gateway remove-scope`, under the signing key) or
+their store. With `--scope`, the PostgreSQL kind shows a session holding no receipt of its scope
+identifier by its row, and counts it `empty=` only where it is of the scope `--scope` names; one of
+another is counted as any session of another: `scope=` where an acknowledgment names it,
+`unacknowledged=` where none does. The filesystem kind shows no scope identifier for a session
+holding no receipt, so there every such session is counted `empty=`, whatever `--scope` names.
+Before anything is written the run reads its records and its entry back as `gateway verify` reads
+them. A removal file ending in an unterminated line is refused under the removal key,
+since the run's entry names the key's records and nothing else: cut the file back to the end of
+its last complete line. On the PostgreSQL kind the permits are judged before the lock is taken,
+and under it the statement in force is read again; a change refuses the run, and what it signed is
+discarded (`docs/postgresql-store.md`, "A removal key the registry states").
+
+**The permit line, and what the acknowledging party builds.** A `retention-permit` line has the
+members of a `retention-ack` line, `permittedAt` in place of `acknowledgedAt`: the acknowledging
+party's clock when it signed, `YYYY-MM-DDThh:mm:ssZ`. It is signed under the context
+`judgment-pack-gateway/retention-permit/1:`, under a key `retention.acknowledgedBy` lists (the
+acknowledgment's own may sign it). The party, a receipt sink or a keeper alike (ADR-0092, point 3a):
+
+1. signs a permit for a seal only where it acknowledged that seal; holds, read back when it signs,
+   the seal and every receipt the seal counts, verifying and chained; every receipt carries one
+   scope identifier and the seal names it; its clock is synchronized and reads no earlier than the
+   latest time it has signed; and by that clock at least the window has passed since the later of
+   the seal's `sealedAt` and its first acknowledgment. Where any fails it signs nothing: no permit
+   for a session of no scope identifier, nor one whose seal names no scope;
+2. stamps `permittedAt` with its clock at signing, never a later time: a reader cannot refuse a
+   permit dated ahead;
+3. writes the file the job reads: one permit a line, canonical, each followed by a line feed, at
+   most 10000 lines, written beside and renamed into place so the job never reads half of it, at
+   least once a day; it may keep a permit for a session already removed;
+4. holds the window the operator gives it, the statement's. A shorter one signs permits the job
+   keeps as early; a longer one delays removal.
+
+A party that signs no permits means that `retain` under a removal key removes nothing.
+
+**A worked example, with the synthetic key** of the acknowledgment example above (seed of 32 bytes
+`0x07`, key id `fe812c12f3ab4ce6ac5db69ac352f906`; for testing only): a permit for the same
+session, `example-session-1`, `finalCount` 3, a seal signature of `ab` repeated 64 times, at
+2026-12-20T10:00:00Z, thirty days after its acknowledgment, is signed over these bytes (one line,
+no line feed; SHA-256 `92713dea7dd528e9419fccab198ae2cc72a29106879975b67950861996ce731d`):
+
+```text
+judgment-pack-gateway/retention-permit/1:{"finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-permit","permittedAt":"2026-12-20T10:00:00Z","sealSignature":"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab","sessionId":"example-session-1"}
+```
+
+and the line is (followed by one line feed):
+
+```json
+{"finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-permit","permittedAt":"2026-12-20T10:00:00Z","sealSignature":"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab","sessionId":"example-session-1","signature":"eec10230c41efcb505b195c6ec91ce1eaef0986b11f85e65ed7720ba34a6abfe06efc14f42c5fb6bf633612c77832ce7dc2987f5bec8cd1b57b078ca617cb40b"}
+```
+
+`go/retain_removal_key_test.go` (`TestTheDocumentedPermitLineVerifies`) holds this page to it.
+
+**Upgrading, in this order** (ADR-0092, point 5):
+
+1. The binary of this release on every host that serves, retains, exports or verifies the store;
+   the serving files need no change.
+2. The removal key made on the job's host: a seed file there, or a key version whose permission to
+   sign the job's identity alone holds; and the job's file at 70 with `retention.removalKey`, kept
+   aside: until the statement, a run under it refuses (the run table).
+3. The acknowledging party signing permits and writing the file the job reads, with the window it
+   is given. The job's last run on its earlier file, under the signing key, removes what is due by
+   the earlier rules, sessions whose seal names no scope among them; after the statement those are
+   kept.
+4. The statement command, once, with the operator's file. This is the step with no way back for
+   readers of v0.56.0 and earlier: their `gateway verify` and `gateway export --check` fail the
+   store from the statement's entry on, and a withdrawal, one more line and entry of the same
+   kinds, does not restore them. From the statement on, run no command of an earlier release that
+   writes the store: `seal-open`, the `store` commands, `retain`, `remove-scope`,
+   `remove-artifact` and the rotation commands; nothing in the store refuses them.
+5. The job's next run on its new file, with `--permits`, signs with the removal key. The signing
+   key, and any permission to sign with it, are then taken from the job's host.
+
+Going back within this release: a withdrawal (`--none`), then the job's file without the member and
+the signing key on its host again; records made under the removal key stay valid. A gateway older
+than this one refuses a version-70 file by its version.

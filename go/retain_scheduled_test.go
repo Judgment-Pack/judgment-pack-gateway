@@ -16,7 +16,7 @@ import (
 )
 
 // retainSummaryForm is the summary line's one form, as the guides state it.
-var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ operator=\d+ limit=\d+ due=\d+ deferred=\d+ group=\d+$`)
+var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ empty=\d+ operator=\d+ limit=\d+ due=\d+ deferred=\d+ group=\d+$`)
 
 // lastLine is the last line of what a command said.
 func lastSaid(said string) string {
@@ -56,12 +56,12 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 		t.Fatalf("the removal: %d %q %q", code, stdout, stderr)
 	}
 	// p1, of no scope, is named by no acknowledgment
-	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0", removed[1], removed[2])
+	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0", removed[1], removed[2])
 	if last := lastSaid(stderr); last != want || !retainSummaryForm.MatchString(last) || removed[1] != "4" {
 		t.Fatalf("the summary: %q, want %q", last, want)
 	}
 	code, stdout, stderr = runRetain(config, acks, now)
-	if code != 0 || stdout != "" || lastSaid(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
+	if code != 0 || stdout != "" || lastSaid(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0" {
 		t.Fatalf("a run with nothing left to remove: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -94,7 +94,7 @@ func TestRetainExitStatusOfAnOutcome(t *testing.T) {
 		}
 	}
 	line := retainSummaryLine(5, retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4, limit: 50, due: 6, deferred: 2, group: 0})
-	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 operator=4 limit=50 due=6 deferred=2 group=0" || !retainSummaryForm.MatchString("retain: "+line) {
+	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 empty=0 operator=4 limit=50 due=6 deferred=2 group=0" || !retainSummaryForm.MatchString("retain: "+line) {
 		t.Fatalf("the summary line: %q", line)
 	}
 }
@@ -117,7 +117,7 @@ func TestRetainNotesOfSessionsKeptPastTheCapAreCounted(t *testing.T) {
 	cfg := &retentionConfig{window: 7 * 24 * time.Hour, windowDays: 7}
 	c := chooseRetained(acks, walk, cfg, sealedAt.Add(time.Hour), "",
 		func(string, seal) (string, bool) { return "", false },
-		func(string) retentionHold { return retentionHold{held: true, scope: "scope-a"} })
+		func(string) retentionHold { return retentionHold{held: true, scope: "scope-a"} }, nil)
 	if len(c.refused) != 0 || len(c.take) != 0 || c.kept != (retainCounts{unacknowledged: 25, window: 22}) {
 		t.Fatalf("the choice: %+v", c)
 	}

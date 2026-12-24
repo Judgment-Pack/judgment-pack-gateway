@@ -846,8 +846,9 @@ func startOnStore(cfg engineConfig, seed []byte, seedNames []string, served serv
 		storeHold.Close()
 	}
 	// under receiptSink.retentionAcks, no acknowledging key is one this
-	// gateway signs with, before a seal pending is delivered
-	if cfg.receiptSink != nil && cfg.receiptSink.retentionAcks {
+	// gateway signs with, before a seal pending is delivered; nor is
+	// retention.removalKey's (ADR-0092, point 4)
+	if cfg.receiptSink != nil && cfg.receiptSink.retentionAcks || cfg.retention != nil && cfg.retention.removalKey != nil {
 		history, err := service.reachedKeys()
 		if err == nil {
 			err = acknowledgingKeysAtStart(cfg, seed, service.ownHeld(), history)
@@ -1199,7 +1200,8 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	}
 	if err == nil {
 		// under receiptSink.retentionAcks, no acknowledging key is one this
-		// gateway signs with, before a seal pending is delivered
+		// gateway signs with, before a seal pending is delivered; nor is
+		// retention.removalKey's (ADR-0092, point 4)
 		err = acknowledgingKeysAtStart(cfg, seed, service.ownHeld(), history)
 	}
 	if err == nil {

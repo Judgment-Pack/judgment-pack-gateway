@@ -85,7 +85,7 @@ func TestAPostgresStoreRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) 
 	}
 	print = f.db.fingerprint(t)
 	code, stdout, stderr = run("1")
-	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=0 unacknowledged=0 window=0 scope=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
+	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=0 unacknowledged=0 window=0 scope=0 empty=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
 		!strings.Contains(stderr, "store retain: --limit 1 is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit 2 takes the first group, or --limit 0 every session; nothing was removed\n") {
 		t.Fatalf("a run of --limit 1 on the pair: %d %q %q", code, stdout, stderr)
 	}

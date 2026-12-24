@@ -175,7 +175,7 @@ func TestAPostgresScheduledRunKeepsASessionOfNoScopeUnderItsKeptLineWithoutAWarn
 	code, stdout, stderr := run(now)
 	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || strings.Contains(stderr, "the session is kept") ||
 		!strings.Contains(stderr, "session s-none is of no scope identifier; it goes only with its whole store, and is kept") ||
-		!strings.Contains(lastSaid(stderr), " unacknowledged=1 window=0 scope=1 operator=0 ") {
+		!strings.Contains(lastSaid(stderr), " unacknowledged=1 window=0 scope=1 empty=0 operator=0 ") {
 		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
 	}
 	if got := pgRowSeries(t, db, pgNoScope); !slices.Equal(got, []string{"s-none"}) {

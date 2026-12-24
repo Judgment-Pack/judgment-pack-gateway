@@ -621,6 +621,21 @@ func pieceLoads(piece []byte, keys []reachedKey) bool {
 	return ok
 }
 
+// pieceLoadsUnderStatedKey is whether a torn piece, ended by the next
+// append's 0x0A, would be a record under a removal key the walk's
+// statements state, as keyedRecordsOf reads one (keyedRecordLine): a
+// record a run under that key wrote whole but for its line feed, which no
+// entry names once the run's staged entry is settled, and which a call
+// under the signing key may not take into its own range (ADR-0056,
+// Amendment B; SPEC.md §3f).
+func pieceLoadsUnderStatedKey(piece []byte, walk *registryWalk) bool {
+	if walk == nil || len(piece) == 0 {
+		return false
+	}
+	_, ok := keyedRecordLine(piece, statedRemovalKeys(walk.statements()))
+	return ok
+}
+
 func journalFinding(status, journal string, ordinal int) finding {
 	return finding{"status": status, "journal": journal, "ordinal": int64(ordinal)}
 }
@@ -998,7 +1013,7 @@ func beginOperatorJournal(storeRoot, registryPath, version string, key *signingK
 	j := &operatorJournalCall{storeRoot: storeRoot, registry: registryPath, key: key, stamp: stamp}
 	j.follow(data, walk, registry, removal)
 	if pending {
-		committed, err := j.settle(staged, data, keys, registry, removal)
+		committed, err := j.settle(staged, data, keys, registry, removal, walk)
 		if err != nil {
 			return nil, err
 		}
@@ -1009,7 +1024,7 @@ func beginOperatorJournal(storeRoot, registryPath, version string, key *signingK
 	}
 	j.registryFrom, j.removalFrom = int64(len(registry)), int64(len(removal))
 	if start, piece := tornRemovalPiece(removal); len(piece) > 0 {
-		if pieceLoads(piece, keys) {
+		if pieceLoads(piece, keys) || pieceLoadsUnderStatedKey(piece, walk) {
 			j.pieceLoads = true
 		} else {
 			j.removalFrom, j.tornPiece = start, piece
@@ -1036,10 +1051,18 @@ func (j *operatorJournalCall) follow(data []byte, walk *registryWalk, registry, 
 // the range it names and it follows the journal's last entry; removed where
 // the call appended no line; and otherwise refused, nothing changed. A
 // staged removal-key entry is settled against the registry
-// (settleStatement).
-func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, registry, removal []byte) (bool, error) {
+// (settleStatement). A staged retain entry under a removal key is loaded as
+// a verifier loads it, within the force of the statement the journal's
+// chain stands in (loadEntryUnderRemovalKey), and settled as any other.
+func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, registry, removal []byte, walk *registryWalk) (bool, error) {
 	line := bytes.TrimSuffix(staged, []byte{'\n'})
 	e, ok := loadJournalEntry(line, operatorJournal, keys)
+	if !ok && walk != nil {
+		if stated := statedRemovalKeys(walk.statements()); len(stated) > 0 {
+			starts := registryLineStarts(registry)
+			e, ok = loadEntryUnderRemovalKey(line, operatorJournal, stated, chainForce(data, keys, walk, starts), walk, starts)
+		}
+	}
 	if ok && e.kind == removalKeyKind && len(staged) == len(line)+1 {
 		return j.settleStatement(e, staged, line, data, registry)
 	}
@@ -1067,6 +1090,20 @@ func (j *operatorJournalCall) settle(staged, data []byte, keys []reachedKey, reg
 	return false, errJournalPending
 }
 
+// chainForce is the statement the journal's chain stands in at its end, as
+// judgeOperatorJournal reads it: the one its last removal-key entry names by
+// its place; nil for none.
+func chainForce(data []byte, keys []reachedKey, walk *registryWalk, starts []int64) *removalStatement {
+	var force *removalStatement
+	lines, _ := journalLines(data)
+	for _, line := range lines {
+		if e, ok := loadJournalEntry(line, operatorJournal, keys); ok && e.kind == removalKeyKind {
+			force = statementBeginningAt(walk, starts, e.registryFrom)
+		}
+	}
+	return force
+}
+
 // follows is whether a staged entry e takes the journal's next place.
 func (j *operatorJournalCall) follows(e *journalEntry) bool {
 	return e.ordinal == j.ordinal && (e.ordinal == 0 && !e.hasPrevious || e.ordinal > 0 && e.hasPrevious && e.previous == j.previous)
@@ -1079,7 +1116,11 @@ func (j *operatorJournalCall) follows(e *journalEntry) bool {
 // its registryFrom, a whole line beginning there whose SHA-256 is its
 // statementDigest, and it follows the journal's last entry; removed where
 // the registry holds no whole line of kind removal-key there, the call
-// having appended none; and otherwise refused, nothing changed.
+// having appended none; and otherwise refused, nothing changed. The line
+// written whole but for its line feed is refused and the entry kept: the
+// walk reads an unterminated last line, so it is a statement, and with its
+// entry removed no entry would name it, and a seal ending it would leave it
+// so for good.
 func (j *operatorJournalCall) settleStatement(e *journalEntry, staged, line, data, registry []byte) (bool, error) {
 	if lines, _ := journalLines(data); len(lines) > 0 && bytes.Equal(lines[len(lines)-1], line) {
 		return false, j.removePending()
@@ -1098,6 +1139,8 @@ func (j *operatorJournalCall) settleStatement(e *journalEntry, staged, line, dat
 			return false, err
 		}
 		return true, j.removePending()
+	case !whole && len(text) > 0 && journalDigest(text) == e.statementDigest:
+		return false, fmt.Errorf("journal: the registry ends in the statement the staged entry names, written whole but for its line feed (%s): it is read as a statement that gateway verify finds no entry for (journal-entry-missing) until the line is ended, as a gateway ends a seal line written whole but for its line feed before its next seal (SPEC.md §3), and the next journaled command commits the entry; or until the registry is cut back to the end of its last complete line, and the next journaled command removes the entry; nothing is changed", j.registry)
 	case !whole || removalKeyLine(string(text)) == nil:
 		return false, j.removePending()
 	}
@@ -1227,16 +1270,29 @@ func journaledAppendRemovals(j *operatorJournalCall, storeRoot string, torn bool
 	if j.pieceLoads {
 		return fmt.Errorf("removal records: %s ends in an unterminated line that loads as a removal record, and this call would end it, making it a record no journal entry names (ADR-0056, Amendment B); nothing is changed. The line is no record while it is unterminated, so cut the file back to the end of its last complete line and run the command again", filepath.Join(storeRoot, removalsFile))
 	}
+	line, err := j.removalEntry(torn, lines, body)
+	if err != nil {
+		return err
+	}
+	return commitRemovalEntry(j, storeRoot, torn, lines, line)
+}
+
+// removalEntry is the call's entry naming the bytes it appends: the torn
+// last piece, ended, where torn, then lines; signed, and not yet staged.
+func (j *operatorJournalCall) removalEntry(torn bool, lines []byte, body *vObject) ([]byte, error) {
 	appended := lines
 	if torn {
 		appended = append(append(append([]byte{}, j.tornPiece...), '\n'), lines...)
 	}
 	body.set("removalBytes", vInt(len(appended)))
 	body.set("removalDigest", vString(journalDigest(appended)))
-	line, err := j.entry(body)
-	if err != nil {
-		return err
-	}
+	return j.entry(body)
+}
+
+// commitRemovalEntry is journaledAppendRemovals past its entry's signing:
+// the entry staged, the records appended and synced, and the entry
+// appended and the staged file removed.
+func commitRemovalEntry(j *operatorJournalCall, storeRoot string, torn bool, lines, line []byte) error {
 	if err := j.stage(line); err != nil {
 		return err
 	}

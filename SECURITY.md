@@ -1265,3 +1265,87 @@ What does not hold:
 - **The compute's identity can ask the service to sign.** Whoever controls the compute, or the identity's permissions, can mint receipts the registry's key verifies, as ADR-0043 and ADR-0045 state for their calls. The key service bounds who can sign. It does not bound what is signed.
 - **The key is protected in software (FIPS 140-2 Level 1), not in hardware (Level 3).** The service offers Ed25519 at its software level only. ECDSA P-256 at Level 3 needs a specification change and is left for a later ADR.
 - **The seed file is still on disk and still secret.** It keys the arguments commitment, whose bound is stated above. It signs nothing, and its key is not the registry's.
+
+### A removal key for retention (ADR-0092)
+
+From engine version 70, `retain` and `store retain` sign their session-removal records and their
+journal entry with a removal key that a statement in the registry, signed by the signing key,
+names, beside the acknowledging keys and the retention window
+([ADR-0092](docs/adr/0092-retain-signs-its-session-removal-records-with-a-removal-key-the-registry-states.md)).
+The job holds that key and not the signing key. Each record carries the acknowledging party's
+acknowledgment of the session's seal and its permit, signed at least the stated window later by the
+party's own clock. The acknowledging party is a receipt sink or a keeper of the operator's.
+
+A compromise of the removal key gives: records that make a sealed session read as retained where
+the acknowledging party acknowledged its seal, no earlier than the seal's time, and permitted its
+removal, under keys the statement lists, the permit at least the stated window after the later of
+the seal's time and the acknowledgment's; the seal naming the session's scope, under the signing
+key that stated the removal key or an earlier one, and before the key was replaced or withdrawn;
+and, in a store and its whole export, the run within the key's force in the operator journal. With
+write access to the store, which the job has, that is removing such sessions so that a reader sees
+a retention. These are the sessions an honest run given the same lines would remove, with two
+differences: the holder is not bound by the run's `--scope`, `--limit` and citation checks; and a
+permit the party dated ahead of the time it signed it holds for a reader at once, so the holder can
+use it before its date, where the run refuses a permit dated more than 300 seconds past its own
+clock. A reader holds no clock and cannot refuse such a permit. A session of no scope identifier,
+which no run removes, is not among them: a reader refuses every record under a removal key whose
+seal names no scope, and the party signs no permit for such a session.
+
+It does not give: a receipt, a seal, a rotation, a statement, a hand-over or take-up line, an
+artifact-removal or scope-removal record, or a journal entry other than a `retain` entry; each fails
+or loads nothing under it. Nor a session read as removed that the party did not acknowledge and
+permit, before the party's permit, before the stated window by the party's signed times, whose seal
+names no scope, sealed under a later signing key, or sealed after the key was replaced or withdrawn:
+removing one leaves `sealed-session-missing`, `retention-seal-time-malformed` or a permit finding,
+though another record naming the session holds. Nor, in a store and its whole export, a run
+appended after the key's withdrawal.
+
+A compromise of an acknowledging key gives: acknowledgments and permits, with times its holder
+chooses, for any seal it knows. Alone it signs no record. With the job running, it has the job
+remove sessions past the window by the job's clock that the party does not hold, as a party that
+lies could before this record (ADR-0048); the job still holds the window on its own clock and
+refuses a time more than 300 seconds past it. With the removal key as well, it gives any sealed
+session within that key's reach and force, at once.
+
+A wrong clock: no reader reads the clock of the host that runs `retain`, and the seal's time, signed
+by the signing key, can only lengthen the window. The three times are read by one grammar,
+`YYYY-MM-DDThh:mm:ssZ` naming a calendar instant, in Unix seconds; a seal whose time is outside it
+is `retention-seal-time-malformed`, never read without its time. Where one key's holder signed both
+the acknowledgment and the permit, a constant error of its clock cancels. Where two listed keys
+signed them, it does not: the window is shortened by as much as the permit's clock runs ahead of
+the acknowledgment's. A clock that moved forward between the two lines shortens the window by as
+much, and a permit dated ahead holds for every reader at once. The party is trusted for its clocks
+as for its holdings.
+
+What binds only the job, and no holder of the removal key writing records by hand: `--scope`,
+`--limit`, the citations a run checks, the 300-second bound on an acknowledgment's and a permit's
+time against its clock, the permit grace, and the refusal to sign with the signing key while a
+removal key is in force.
+
+A withdrawal is as durable as the store's tail: one who can rewrite the store can cut it back to
+before the withdrawal, as to before any change, and only a copy kept elsewhere shows it. On the
+filesystem kind the job writes the store's directory. On the PostgreSQL kind `store retain` runs as
+the migration login acting as the owner role, which can change and remove every row: the removal
+key bounds what that login can make a reader accept, not what it can change. The run-time login can
+insert registry lines and journal entries and read the removal records; it cannot sign a statement,
+a record or an entry, change or remove one, or insert a record. A line it appends that claims to be
+a statement is `removal-key-forged`, and a statement it appends again is `removal-key-order`: a
+failure it can cause, as it can append a rotation that does not load today, never a statement or a
+record that loads. No statement after such a line loads, so it stops retention under a removal key
+until a store rotation, and verification fails until then. Serving continues: a statement finding
+stops no start.
+
+A key is not both an admitted receipt key and a stated key: a statement naming a key an admission
+admits is `removal-key-refused`, and an admission of a key a signed statement names admits nothing.
+The removal key is a key of its own. At load, a configuration is refused whose key version's
+`publicKey` is the signing key the member pins (the top-level `signingPublicKey` where given) or an
+acknowledging key, whose `seed` is at the top-level seed's path, or whose `keyVersion` is
+`signingKeyVersion`. At a start, one is refused whose key version's `publicKey` is a key the
+instance signs with: the key in force, the seed's, or a key the walk reached. A seed's key is known
+only once its seed is read, so a start does not check it; at a run of `retain` or `store retain`
+the removal key, of either form, is refused where it is the signing key the member pins or an
+acknowledging key. The run opens neither the top-level seed nor `signingKeyVersion`, so it does not
+compare the removal key with the seed's key or with an earlier signing key.
+
+A verifier of v0.56.0 or earlier fails a store holding a statement, and withdrawing the key does
+not change that. Once a statement is written, no command of an earlier release writes the store.
