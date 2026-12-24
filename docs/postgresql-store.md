@@ -412,9 +412,28 @@ admits once, across the instances of one database; a dispatch claim that takes a
 inserts the key's mark, the take and the marker in one transaction, so a take refused leaves
 neither the mark nor the marker. The run-time login may read and insert the rows, and never update,
 delete or truncate them ("What the run-time login may do"); the migration login, acting as the
-owner, is the one that removes them. An instance does not remove a scope identifier's action rows,
-and `gateway store remove-scope` does not yet either (ADR-0086, slice 5); while this release writes
-none, there are none to remove.
+owner, is the one that removes them. An instance does not remove a scope identifier's action rows;
+`gateway store remove-scope` does, with the scope ("Removing one scope identifier's rows").
+
+How the rows grow, once `/act` is served on this kind (ADR-0086, decision 8; compaction is
+deferred):
+
+| What happens | Rows it leaves |
+|---|---|
+| A key reserved | one `gateway.action_entries` row; with a first scope recorded, one `gateway.action_key_index` row; a delegated subject's first use, one more entry |
+| Each attempt claimed | one `gateway.action_attempts` row, a marker or a close |
+| Each attempt answered not dispatched | one `gateway.action_records` row |
+| A key answered | one `gateway.action_records` row, up to 16 MiB |
+| A single-use record taken | one mark in `gateway.action_records` and one `gateway.record_takes` row |
+| A request refused after its admission | one empty `gateway.series` row, held by the instance that admitted it, and, where its session was a label it minted, the label's `gateway.session_labels` row |
+
+What removes them: `gateway store remove-scope` removes a scope's action rows, empty series and
+labels with its other rows, and leaves the takes. `gateway store retain` removes no action row and
+no empty series, since it takes only sealed sessions and an empty series is never sealed. The action
+rows of no scope, and the takes, stay as long as the database does. `gateway store rotate-key`
+re-signs no action row; `gateway store rotate` carries the takes and every scope's first scopes
+into the new database, leaves the rest in the old one, and is refused while a key is unsettled
+("Rotating the store").
 
 No row changes. Migration 0016 is one-way as 0010 is: a gateway whose migrations end at version 15
 (v0.53.0 and earlier) refuses a database at schema version 16, by its start and by its
@@ -1459,8 +1478,8 @@ gateway store remove-scope (--connection-file <path> | --connection-env <NAME>) 
 
 The command removes every row of one scope identifier, its sessions (`gateway.series`, and their
 take-ups, `gateway.series_holders`), receipts
-(`gateway.entries`), payloads (`gateway.blobs`), documents and shared request rate
-(`gateway.limit_rates`, schema version 11), and its row of
+(`gateway.entries`), payloads (`gateway.blobs`), documents, shared request rate
+(`gateway.limit_rates`, schema version 11) and action journal (schema version 16), and its row of
 `gateway.scope_identifiers`, and records the removal, in one transaction
 ([ADR-0034](adr/0034-removing-one-scope-identifiers-records.md)). It takes the migration login's
 connection string as `gateway store migrate` does, never printed. The records are signed by the
@@ -1498,13 +1517,26 @@ seed's key, and a registry under a key service's key is refused.
   afterwards: one the cut listed and the read finds gone was removed after the snapshot, and the
   export stops with an error and exit status 1, before its manifest, so nothing is left as a
   finished export. Export again once the removal is done.
+- **The action journal.** The scope's entries, records, dispatch claims and first scopes go
+  after its sessions, each `DELETE` held to its count; the takes of single-use records are of no
+  scope and stay. The journal is read in the transaction after the rows are counted, and the
+  call is refused, naming each key, while one is pending: dispatched without an answer, or
+  answered uncertain with no read-back of the scope that resolves it (each such receipt judged as
+  a verifier judges it, in the transaction); nothing is removed. Settle the key first: a request
+  under it again reads it back. stderr says `removed the scope identifier's action journal`; no
+  record names it, as on the filesystem kind. A scope holding a journal and no session loses the
+  journal and its row of `gateway.scope_identifiers`, with no record. An empty series a request
+  refused after its admission left is one of the scope's sessions, counted open in the
+  `scope-removal` record.
 - **All or nothing.** The rows, the identifier's row and the records commit together or not at
   all. A second run finds nothing of the scope and keeps no record; a scope identifier recorded
   with no row is removed from the record, and no record is kept.
 - **What cannot arise here.** A session's receipts are of one scope on this kind, a descriptor
-  capture is in its platform's scope's rows and goes with them, and `/act`, which cites a receipt,
-  is not available with it, so the filesystem kind's refusals of a session of mixed scopes and of a receipt that cites a removed one do not
-  arise.
+  capture is in its platform's scope's rows and goes with them, and an action cites only receipts
+  of its own scope, so the filesystem kind's refusals of a session of mixed scopes and of a receipt
+  that cites a removed one do not arise; a citation row naming a removed session would refuse the
+  removal by its foreign key. A dispatch claim inserted by the run-time login under another
+  scope with one of this scope's namespaces is that scope's row and stays (SECURITY.md).
 - **What remains** is stated in README.md, "What a removal of a scope identifier leaves": on this
   kind, besides, the removed rows' bytes in the database's own files until the server's vacuum
   reuses their space, and in its write-ahead log and the base backups the operator keeps.
@@ -1550,6 +1582,24 @@ name the migration login on the new database, as `gateway store migrate` takes t
   schema change: a row of version `"2"` is answered as version `"2"` by every instance, whatever
   its configuration says, and the rotation writes version `"2"` where its `--config` holds
   `keyHistoryVersion: "2"` or the old row is of version `"2"`. `gateway export --config` does not write it beside the exported registry.
+- **The action journal.** Every take of a single-use record (`gateway.record_takes`) and every
+  scope's first scopes -- each key's first-scope record (`gateway.action_key_index`) and each
+  delegated subject's (an entry of `gateway.action_entries` that records no reservation) -- are
+  carried (ADR-0086, decision 8). They are read from the old database under the lease and the
+  migration's lock, each scope in its own transaction, and written in the transaction that makes
+  the registry, each under its own scope, with the identifier of each scope holding one in
+  `gateway.scope_identifiers`. Every action row the new database then holds is held to them, byte
+  for byte: a row of other bytes, one more or one missing refuses the rotation, nothing committed.
+  A record taken in the old database is refused as taken in the new one, and a key's first scope
+  refuses another there as it did. The command says on stderr how many it carried (*store rotate:
+  the new database holds the old one's N take(s) of single-use records and M first scope(s) of
+  action keys and delegated subjects, of J journal(s); no key's entry, attempt or answer is
+  carried*). A key's entry, its dispatch claims and its records stay in the old database
+  (ADR-0086, decision 8). A retry of a key in the new database cites receipts of the old one,
+  which the new one does not hold, and is refused at its citations before its key is read, nothing
+  sent; a request under the key citing receipts of the new database is a first reservation there.
+  So a key still unsettled could never be read back after the rotation, and the rotation is
+  refused while one is (below).
 - **The grants.** The run-time role holds on the new database what `grants.sql` gives it on every
   migration, and nothing more (a test compares them with the old database's).
 - **The line.** SPEC.md §3d's `store-continuation`, signed by the seed's key, naming the old
@@ -1574,11 +1624,23 @@ It is refused, with exit status 1, by name:
   once with nothing done, and a run after the mark is refused as rotated. Nothing is
   sealed, and the new database is not migrated.
 - when the new database cannot be migrated, or holds a store: a registry (`it holds a registry`),
-  a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded among
-  them (`it holds rows of a store`). The old database itself, or a database a rotation already
+  a key history carried, a row of the start lease, a secret, or a row of no scope, the scope identifiers recorded and
+  the action rows among them (`it holds rows of a store`). The old database itself, or a database a rotation already
   made, is refused so. Nothing is changed. The check reads the scoped tables as rows of no scope
   only, and every store a gateway made holds a registry and rows of the start lease, which are of no
   scope: only a database built by hand, holding scoped rows alone, gets past it.
+- while an action key of the old database is unsettled: dispatched without an answer, as an
+  instance that ended mid-dispatch leaves it, or answered uncertain with no read-back in the store
+  that resolves it, in the journal of no scope or of any scope identifier recorded, read by the
+  rule `gateway store remove-scope` holds a scope to. Each key is named on its own line, with its
+  journal (*store rotate: action key K is pending in the action journal of scope identifier S:
+  it was dispatched without an answer, or its dispatch record does not read; settle it before
+  the store is rotated*), and a last line says why and what to do. The check is made under the
+  lease and the migration's lock, before anything is sealed, so no instance can leave a key
+  unsettled after it. Nothing is sealed or written, and the new database is not migrated. Start
+  an instance on the old database, retry each key named there, under the same key and content,
+  so that it is read back, stop every instance again, and rotate. A rerun of a rotation cut off
+  before its mark is refused alike.
 - when a session left open cannot be sealed, or the old registry is not there. The new database
   is not migrated.
 - when the old registry changed after it was read under the lease, when the lease is lost or is
@@ -1591,7 +1653,11 @@ It is refused, with exit status 1, by name:
   The run into one holding the continuation alone holds its key history first: a row there that
   is not the bytes the continuation names is refused, and nothing is changed or marked; a row
   missing is written, in a transaction of the migration login, only where the history made is the
-  one named.
+  one named. It carries the action rows again in that transaction: a row missing is written, and
+  a row there that is not the old database's carried one, or one the old database does not hold,
+  refuses the run, nothing changed or marked (*the new database: it holds action rows that are
+  not the old database's carried ones: gateway.record_takes of none; nothing was changed in it,
+  and the old one is not marked rotated*).
 
 The mark (SPEC.md §3d) is the one row of `gateway.rotated` (schema version 7): the hexadecimal
 SHA-256 of the continuation line and the time it was written. The command writes it last, as the
@@ -1708,7 +1774,9 @@ from the seed to a key service's key version, or from one key version to the nex
   rows of the start lease are compared only while they are live. `GET /publickey/history` lists
   every key the walk reaches. The store's earlier receipts and seals verify under the key they
   name, from the seed's key, as `gateway verify` follows the rotation. A start under the key
-  rotated from is refused by the registry's walk.
+  rotated from is refused by the registry's walk. No action row carries a signature or is
+  encrypted, and none is changed: an action key answered before the rotation is answered after it
+  as before, and one whose instance ended before its answer is read back under the next key.
 - **A COMMIT that did not answer.** The record commits whole or not at all, so no part of it is
   left in the registry. The command says *the key may have rotated: rerun to check*. Run it again
   with the same keys. Where the record is whole, the walk ending at the next key by a rotation from
@@ -1759,7 +1827,11 @@ writes take them:
   rows, and refuses by name, as before.
 - **Then the rows.** For each session it deletes the session's label (schema version 9), first,
   then its citation rows; once every removed session's citations are gone, its receipts, its
-  holders and its row, so a removed session may cite another removed with it.
+  holders and its row, so a removed session may cite another removed with it. It reads and removes
+  no action row (ADR-0086, decision 8), so every action key of the scope is answered after it as
+  before; a key whose answer cites a receipt it removed is refused on a retry, nothing sent. An
+  empty series a refused request left holds no receipt and is never sealed, so it is never removed
+  here.
 - **The payloads last.** Immediately before its journal entry and its commit, in two passes. The
   first holds nothing, and keeps each payload a removed receipt named whose name the bytes of a
   receipt left in its scope spell. The second, in (scope, name) order, holds the row of each

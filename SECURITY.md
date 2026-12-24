@@ -1198,7 +1198,23 @@ The same party with write access to the filesystem kind's journal directory can
 do each of these there. The run-time login's password is to be held as the
 store's directory is: by the gateway's instances alone. The
 migration login, acting as the owner, can change and remove every action row,
-and so do what the run-time login cannot.
+and so do what the run-time login cannot. Of its commands, `gateway store
+remove-scope` removes a scope's entries, records, dispatch claims and first
+scopes with its sessions, refused while a key of the scope is pending, and
+leaves every take and every row of another scope, a claim inserted there with
+one of the removed scope's namespaces among them; `gateway store retain` and
+`gateway store rotate-key` read and change no action row; `gateway store
+rotate` carries every take and every scope's first scopes into the new
+database, held there to the old database's bytes, so a record taken before the
+rotation stays taken and a key's first scope stays its own. It carries no key's
+entry, dispatch claim or answer, and is refused, naming each key, while one is
+dispatched without an answer or answered uncertain with no read-back in the
+store that resolves it: a retry of a key after the rotation cites receipts the
+new database does not hold and is refused at its citations, so such a key could
+never be read back there. A request under the same key citing the new
+database's receipts is a first reservation there and may dispatch, as on the
+filesystem kind, whose rotation carries the takes alone (ADR-0086, decision 8). While a write platform is
+refused on this kind, no take is written.
 
 Recovery uses only the binding's declared live read tool, source identity,
 credentials, sandbox and descriptor approval. The receipt records what that

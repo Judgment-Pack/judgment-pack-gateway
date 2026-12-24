@@ -22,9 +22,13 @@ package main
 // gateway.entries to gateway.series names both), so no session is of mixed
 // scopes. A citation may cross scopes in the schema -- a receipt of no
 // scope may cite a session of a scope identifier (gateway.entry_citations,
-// schema version 13) -- but the write that cites one (/act) is not served
-// on this kind, so no citation row exists yet: what the filesystem kind's
-// command refuses for a citation cannot be here today. A descriptor capture gateway connect
+// schema version 13) -- but the write that cites one (/act) cites only
+// receipts of its own scope (ADR-0054), so no such row is written: what
+// the filesystem kind's command refuses for a citation cannot be here, and
+// a row that named a removed session would refuse the removal by its
+// foreign key. The scope's action journal goes with its sessions, and the
+// call is refused while a key there is pending (store_remove_scope_actions.go;
+// ADR-0086, slice 5). A descriptor capture gateway connect
 // retained for a platform of the scope is among the scope's blobs and goes
 // with them (ADR-0071); a receipt carries the provenance of its own scope's
 // capture alone, since the gateway reads it from the source's scope's view.
@@ -52,8 +56,8 @@ import (
 const storeRemoveScopeUsage = `usage:
   gateway store remove-scope (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> (--seed <file> | --config <engine.json>) --scope <identifier> --by <label> [--timeout <seconds>]
 Removes one scope identifier's rows from the PostgreSQL storage kind -- its
-sessions, receipts, payloads and documents -- and its row of the scope
-identifiers recorded, as the migration login acting as the owner role, in
+sessions, receipts, payloads, documents and action journal -- and its row of
+the scope identifiers recorded, as the migration login acting as the owner role, in
 one transaction that holds the migration's lock and the start lease: a
 gateway serving the database refuses it. The removal is recorded in the same
 transaction, signed by the key in force: given --config, the key service's
@@ -62,8 +66,10 @@ configuration's seed (ADR-0050); given --seed, that seed's key. A registry
 holding records under a key the walk does not reach is refused. A
 session-removal record for each sealed session and a scope-removal record
 for the call, which an export writes as the store's artifact-removals.jsonl
-(SPEC.md §1.3a, §6). The run-time role's privileges do not change. --by is
-a label, recorded and not checked. Prints each record kept, as its line.`
+(SPEC.md §1.3a, §6). Refused, naming each key, while a key of the scope's
+action journal is pending. The run-time role's privileges do not change.
+--by is a label, recorded and not checked. Prints each record kept, as its
+line.`
 
 // storeRemoveScopeOptions is the command line, the connection apart.
 type storeRemoveScopeOptions struct {
@@ -207,8 +213,14 @@ func cmdStoreRemoveScopeAt(args []string, stdout, stderr io.Writer, stamp func()
 	for _, note := range out.notes {
 		fmt.Fprintln(stderr, command+":", note)
 	}
+	for _, refusal := range out.refused {
+		fmt.Fprintln(stderr, command+":", refusal)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, command+":", err)
+		return 1
+	}
+	if len(out.refused) > 0 {
 		return 1
 	}
 	return 0
@@ -264,12 +276,22 @@ type pgScopeRows struct {
 	// receipts, and pins those of gateway.capture_pins of its captures
 	// (schema version 13, ADR-0072), each removed before the rows it names
 	citations, pins int64
+	// actionEntries, actionRecords, actionAttempts and actionIndex are the
+	// rows of the scope's action journal (schema version 16, ADR-0086):
+	// its entries, their answers, marks and not-dispatched answers, their
+	// dispatch claims, and its keys' first scopes
+	actionEntries, actionRecords, actionAttempts, actionIndex int64
 }
 
 // none is whether the scope holds no session and no row of one; its labels
-// are not counted, and go whether or not it does.
+// and its action journal are not counted, and go whether or not it does.
 func (h pgScopeRows) none() bool {
 	return len(h.series) == 0 && h.entries == 0 && h.blobs == 0 && h.documents == 0
+}
+
+// actions is whether the scope holds a row of its action journal.
+func (h pgScopeRows) actions() bool {
+	return h.actionEntries != 0 || h.actionRecords != 0 || h.actionAttempts != 0 || h.actionIndex != 0
 }
 
 // pgOwnerRemoval is a removal's transaction on this kind, begun: the
@@ -284,6 +306,9 @@ type pgOwnerRemoval struct {
 	walk    *registryWalk
 	journal *pgOperatorJournalCall
 	next    int64
+	// removals is the removal file as read, which a receipt a removal
+	// judges is read beside
+	removals []byte
 }
 
 // beginPgOwnerRemoval begins the transaction; what is the command's verb
@@ -370,7 +395,7 @@ func beginPgOwnerRemoval(dsn pgDSN, roles pgRoles, timeout time.Duration, priv *
 	if err != nil {
 		return nil, r.fail(err)
 	}
-	r.next = next
+	r.next, r.removals = next, file
 	// the operator journal, read in the transaction that inserts its entry
 	// with the records (ADR-0056 §5)
 	if r.journal, err = beginPgOperatorJournal(r.tx, engineVersion, priv, r.walk.keys, data, file, stamp); err != nil {
@@ -387,6 +412,14 @@ func (r *pgOwnerRemoval) fail(err error) error {
 		r.c.exec("ROLLBACK")
 	}
 	return fmt.Errorf("%v; nothing was removed", err)
+}
+
+// abandon rolls the transaction back, where the connection still carries
+// one, for a call refused with nothing removed.
+func (r *pgOwnerRemoval) abandon() {
+	if !r.c.broken {
+		r.c.exec("ROLLBACK")
+	}
 }
 
 // commit runs journalCutOff where a test set it, and commits.
@@ -419,6 +452,12 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		return removalOutcome{}, r.fail(err)
 	}
 
+	// the key admissions of no scope, read while gateway.scope is 'none':
+	// a receipt of the scope's journal is judged under them
+	admitted, err := pgAdmissionLines(tx)
+	if err != nil {
+		return failed(err)
+	}
 	row := pgRowScope(o.scope)
 	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
 		return failed(err)
@@ -426,6 +465,19 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	held, err := pgScopeHeld(tx, row)
 	if err != nil {
 		return failed(err)
+	}
+	// the scope's action journal, read after its rows were counted, so
+	// every row a DELETE below removes was judged here: the call is
+	// refused, naming each key, while one is pending (ADR-0054, "Removal")
+	if held.actions() {
+		pending, err := pgScopeActionsPending(tx, row, walk.keys, r.removals, onceAdmissions(func() []byte { return admitted }), removalPending)
+		if err != nil {
+			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
+		}
+		if len(pending) > 0 {
+			r.abandon()
+			return removalOutcome{refused: append(pending, "nothing was removed")}, nil
+		}
 	}
 	var lines [][]byte
 	var notes []string
@@ -490,6 +542,24 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		}
 		notes = append(notes, fmt.Sprintf("no session of the scope identifier is in the store; its %d session label(s), naming no session, are removed", held.labels))
 	}
+	// the scope's action journal, after its sessions (ADR-0054), each count
+	// held to what was read and judged above; the takes of single-use
+	// records carry no scope and stay (ADR-0085)
+	if held.actions() {
+		for _, d := range []struct {
+			table string
+			want  int64
+		}{{"action_records", held.actionRecords}, {"action_attempts", held.actionAttempts}, {"action_key_index", held.actionIndex}, {"action_entries", held.actionEntries}} {
+			done, err := c.exec(`DELETE FROM gateway.`+d.table+` WHERE scope = $1`, row)
+			if err != nil {
+				return failed(err)
+			}
+			if done.tag != fmt.Sprintf("DELETE %d", d.want) {
+				return failed(errors.New("the scope's rows changed while they were removed"))
+			}
+		}
+		notes = append(notes, "removed the scope identifier's action journal")
+	}
 	// the scope's shared request rate (schema version 11, ADR-0061): a
 	// bucket's time and nothing a record names, so its row goes uncounted
 	if _, err := c.exec(`DELETE FROM gateway.limit_rates WHERE scope = $1`, row); err != nil {
@@ -537,6 +607,10 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	}
 	switch {
 	case held.none() && held.labels > 0:
+	case held.none() && held.actions() && gone.tag == "DELETE 1":
+		notes = append(notes, "no session of the scope identifier is in the store; its record is removed beside its action journal")
+	case held.none() && held.actions():
+		notes = append(notes, "no session of the scope identifier is in the store; nothing else was removed")
 	case held.none() && gone.tag == "DELETE 1" && len(removed) > 0:
 		notes = append(notes, "the scope identifier was recorded and held no row; its record is removed, beside its refusal journal")
 	case held.none() && gone.tag == "DELETE 1":
@@ -596,8 +670,8 @@ func pgSeriesSalt(tx pgTx, row, session string) (string, error) {
 }
 
 // pgScopeHeld reads, with gateway.scope set to row, the scope's series and
-// how many entries, blobs and documents it holds, and the rows of each that
-// go with them.
+// how many entries, blobs and documents it holds, the rows of each that go
+// with them, and the rows of its action journal, in one statement.
 func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 	var h pgScopeRows
 	series, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1 ORDER BY name`, row)
@@ -613,14 +687,19 @@ func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 		(SELECT count(*) FROM gateway.series_holders WHERE scope = $1),
 		(SELECT count(*) FROM gateway.session_labels WHERE scope = $1),
 		(SELECT count(*) FROM gateway.entry_citations WHERE scope = $1),
-		(SELECT count(*) FROM gateway.capture_pins WHERE scope = $1)`, row)
+		(SELECT count(*) FROM gateway.capture_pins WHERE scope = $1),
+		(SELECT count(*) FROM gateway.action_entries WHERE scope = $1),
+		(SELECT count(*) FROM gateway.action_records WHERE scope = $1),
+		(SELECT count(*) FROM gateway.action_attempts WHERE scope = $1),
+		(SELECT count(*) FROM gateway.action_key_index WHERE scope = $1)`, row)
 	if err != nil {
 		return h, err
 	}
 	if len(counts.rows) != 1 {
 		return h, errors.New("store: the scope's rows did not count")
 	}
-	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels, &h.citations, &h.pins} {
+	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels, &h.citations, &h.pins,
+		&h.actionEntries, &h.actionRecords, &h.actionAttempts, &h.actionIndex} {
 		v, ok := pgInt8(counts.rows[0][i])
 		if !ok {
 			return h, errors.New("store: the scope's rows did not count")
