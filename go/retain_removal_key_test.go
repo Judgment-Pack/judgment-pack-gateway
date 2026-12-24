@@ -423,3 +423,32 @@ func TestRetainUnderARemovalKeyRefusesATornRemovalFile(t *testing.T) {
 	}
 	unchanged(t, g, "the refused run", before)
 }
+
+// The permit line docs/design/engine-config.md works through, under the
+// synthetic key of its acknowledgment example: its signing input, its
+// line, signed again, and its reading.
+func TestTheDocumentedPermitLineVerifies(t *testing.T) {
+	const (
+		input = `judgment-pack-gateway/retention-permit/1:{"finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-permit","permittedAt":"2026-12-20T10:00:00Z","sealSignature":"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab","sessionId":"example-session-1"}`
+		line  = `{"finalCount":3,"keyId":"fe812c12f3ab4ce6ac5db69ac352f906","kind":"retention-permit","permittedAt":"2026-12-20T10:00:00Z","sealSignature":"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab","sessionId":"example-session-1","signature":"eec10230c41efcb505b195c6ec91ce1eaef0986b11f85e65ed7720ba34a6abfe06efc14f42c5fb6bf633612c77832ce7dc2987f5bec8cd1b57b078ca617cb40b"}`
+	)
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
+	public := key.Public().(ed25519.PublicKey)
+	obj := mustParse(t, line).(*vObject)
+	if got := string(recordSigningInput(retentionPermitContext, obj)); got != input {
+		t.Fatalf("the signing input is not the documented one:\n%s", got)
+	}
+	if got := string(retentionPermitLine(key, "example-session-1", strings.Repeat("ab", 64), 3, "2026-12-20T10:00:00Z")); got != line+"\n" {
+		t.Fatalf("the line signed again differs:\n%s", got)
+	}
+	keyFor := func(id string) (heldKey, bool) { return edKey(public), id == keyIDFor(public) }
+	if p, why := retentionPermitObjectOf(obj, keyFor, "the list"); why != "" || p.sessionID != "example-session-1" || p.finalCount != 3 {
+		t.Fatalf("the documented line: %q %+v", why, p)
+	}
+	page := readFile(t, filepath.Join("..", "docs", "design", "engine-config.md"))
+	for _, want := range []string{input, line, "92713dea7dd528e9419fccab198ae2cc72a29106879975b67950861996ce731d"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("docs/design/engine-config.md does not carry %q", want)
+		}
+	}
+}

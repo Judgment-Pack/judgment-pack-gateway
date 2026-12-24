@@ -3919,6 +3919,34 @@ together or not at all, and a second run finds nothing and appends nothing
 What remains in and beside the store after a removal is stated in `README.md`, "What a removal
 of a scope identifier leaves".
 
+**`gateway removal-key`** and **`gateway store removal-key`** (ADR-0092; engine configuration
+version 70) state a removal key in the registry (§3i), the first on the filesystem kind with the
+gateway stopped, the second on the PostgreSQL kind beside the serving instances: one `removal-key`
+line, signed by the key in force, naming the key `--public-key` gives and copying the
+configuration's `retention.acknowledgedBy` and `retention.window`, and the operator journal's
+`removal-key` entry naming it (§3f). `--none` writes a withdrawal, which names no key. Each reads
+its line and entry back as §4 reads them before it writes, refuses a key a key admission admits
+(§3g), and refuses while a statement finding stands (`docs/design/engine-config.md`, "A removal
+key the registry states").
+
+**`gateway retain` under a removal key.** From the same version a configuration whose `retention`
+carries `removalKey` has `gateway retain` and `gateway store retain` sign their `session-removal`
+records and the run's `retain` entry with the removal key alone, from a seed of its own or a key
+service's key version held to its public key; the run opens neither the top-level seed nor
+`signingKeyVersion`. Each record carries its session's acknowledgment and its permit (§3i), and the
+entry lists the statement's acknowledging keys. `--permits <file>` is then required, and refused
+without the member: one canonical `retention-permit` line each (§3i), read whole before the
+registry, within the acknowledgment file's bounds. The run signs only within the force of a
+statement, signed by the key in force, naming that key with the configuration's acknowledging keys
+and window, and refuses otherwise; it never signs a record of `retain` with the signing key while
+a removal key is in force. It judges each permit by §3i's rule under the statement in force, and
+refuses one stamped more than 300 seconds past its own clock, which no reader can. It keeps a
+session whose seal names no scope, a sealed session holding no receipt among them, for which no
+reader accepts a record under a removal key. Before it writes, it reads its records and its entry
+back as §4 reads them. On the PostgreSQL kind it judges the permits before the migration's lock,
+and under it reads the statement in force again: a change refuses the run, and what it signed is
+discarded.
+
 ### `/act`: a scope, a dry-run and approvals
 
 ADR-0054 adds three request members to `/act`. This engine reads the first, `scope`, from the

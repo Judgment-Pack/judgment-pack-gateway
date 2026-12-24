@@ -1940,7 +1940,7 @@ instances serve is #537.
 ## Retention by acknowledgment
 
 `gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role>
---runtime <role> --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by
+--runtime <role> --config <engine.json> --acknowledgments <file> [--permits <file>] [--scope <identifier>] --by
 <label> [--limit <sessions>] [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
 "Retention by acknowledgment"). The connection is the migration login's; the configuration
 gives the `retention` member and the seed. It runs as the migration login acting as the owner,
@@ -2196,8 +2196,39 @@ phases -- writes nothing: the run is run again, three times in all, then exits 1
 signed and not written are none; a key service's log may show their signatures. `--timeout`
 bounds the signing too.
 
-While a removal key is in force `gateway store retain` of this release refuses, writing nothing,
-in each of its phases; it removes again after a withdrawal. The run-time login can append a line
+**Retention under the removal key.** `gateway store retain` holds the run table of
+docs/design/engine-config.md ("Beside a statement: the run table") in each of its phases: a key in
+force and a file without `retention.removalKey`, the member and no key in force, a member or a
+file naming another key, window or acknowledging list than the statement's, a statement signed by
+an earlier signing key, and a statement finding each refuse the run, writing nothing. With the
+member, the job runs, as the migration login acting as the owner role, beside the serving
+instances:
+
+```
+gateway store retain --connection-file <migration-login file> --owner gateway_owner \
+  --runtime gateway_runtime --config <job.json> --acknowledgments <file> \
+  --permits <permits file> --by retention-job --limit 1000 --timeout 600
+```
+
+The permits file is read whole, before the connection, as `gateway retain` reads it. The first
+phase reads the statement in force, judges every permit (docs/design/engine-config.md, "The job
+under the removal key"), and, with no transaction open, signs the records and the entry with the
+removal key, reading them back as `gateway verify` reads them against the store it read. The
+second phase, under the migration's lock, reads the statement in force again and judges no
+permit, asks the key service nothing and signs nothing: a statement other than the one the first
+phase signed within -- withdrawn, replaced or stated again -- refuses the run, exit 1, and what it
+signed is discarded, never written and never run again; any other difference is run again, as
+before. The job's file opens neither the top-level seed nor `signingKeyVersion`: its key version,
+where it names one, is the removal key's own, held to the member's `publicKey`.
+
+The upgrade's order is docs/design/engine-config.md's ("Upgrading, in this order"): the binary of
+this release on every host first, on this kind one instance at a time; the removal key and the
+job's file; the acknowledging party writing permits; the statement, once, with the operator's
+file; then the job's next run with `--permits`. From the statement on, no command of an earlier
+release writes the store: an earlier `gateway store retain`, `store remove-scope`, `seal-open` or
+rotation beside it is not refused by anything the store holds, and its readers fail the store.
+
+A withdrawal lets `gateway store retain` sign under the signing key again. The run-time login can append a line
 of kind `removal-key` that does not load: that is a statement finding, which stops retention and
 the statement command, fails `gateway verify`, and stops no start; a store rotation ends it.
 
