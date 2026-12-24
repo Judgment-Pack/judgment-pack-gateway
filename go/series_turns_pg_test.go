@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -423,4 +424,132 @@ func TestAPostgresTurnTheGatewayDidNotWriteInASessionHoldingReceiptsStopsItAtIts
 	if lines := leftOpenLines(t, db); len(lines) != 1 {
 		t.Fatalf("%d take-up lines", len(lines))
 	}
+}
+
+// pgSealSeriesInFlight makes the series name of a with one receipt
+// committed, inserts its turn 1 naming an instance with no row of the start
+// lease, and begins a's write of a second receipt, which passes its fence
+// while a's row is live; the test sends its commit.
+func pgSealSeriesInFlight(t *testing.T, db *pgTestDB, a *pgKind, name string) *pgConn {
+	t.Helper()
+	if got, _, err := a.claimSeries(name, ""); err != nil || got != seriesHeldHere {
+		t.Fatalf("a's claim of %s: %v %v", name, got, err)
+	}
+	if _, err := pgHeldEntry(t, a, name, "0", "{}", false).exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	pgInsertTurn(t, db, pgNoScope, name, 1, pgNoLeaseInstance)
+	return pgHeldEntry(t, a, name, "1", "{}", false)
+}
+
+// pgSealReadsWhole reads the series name by seal-open, of an instance with
+// storage.handOver off, and wants both of its receipts.
+func pgSealReadsWhole(t *testing.T, k *pgKind, name string) {
+	t.Helper()
+	st, err := readPgSealOpenStore(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading, refusal, err := st.reading(name)
+	if err != nil || refusal != "" || strings.Join(reading.names, " ") != "0.json 1.json" {
+		t.Fatalf("seal-open's reading of %s: %v %q %v", name, reading.names, refusal, err)
+	}
+}
+
+// pgWaitedFor runs call, wants it to wait for a lock while write is in
+// flight, then commits write and answers what call answered.
+func pgWaitedFor[T any](t *testing.T, db *pgTestDB, write *pgConn, what string, call func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- call() }()
+	pgAwaitWaitOr(t, db, func() bool {
+		select {
+		case got := <-done:
+			t.Errorf("%s was answered while a's write was in flight: %+v", what, got)
+			return true
+		default:
+			return false
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := write.exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	return <-done
+}
+
+// A write of a, the holder at turn 0 of a series that holds a receipt, is
+// about to commit a second receipt when its row ends; turn 1 names an
+// instance with no row of the start lease. Seal-open's listing waits for
+// a's write before a session is read, and the reading holds both receipts;
+// no turn is taken.
+func TestAPostgresSealOpenListingWaitsForEveryInstanceNamedAtATurn(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	a, _ := severalKind(t, db, testSeed, 5*time.Minute)
+	b, _ := severalKind(t, db, testSeed, 5*time.Minute)
+	write := pgSealSeriesInFlight(t, db, a, "l-seal")
+	pgEndRow(t, db, a.fence)
+	got := pgWaitedFor(t, db, write, "seal-open's listing", func() error {
+		_, err := readPgSealOpenStore(b)
+		return err
+	})
+	if got != nil {
+		t.Fatalf("seal-open's listing once a's write committed: %v", got)
+	}
+	pgSealReadsWhole(t, b, "l-seal")
+	if turns := pgTurnsOf(t, db, pgNoScope, "l-seal"); turns != "1:"+pgNoLeaseInstance {
+		t.Fatalf("the turns of l-seal: %q", turns)
+	}
+}
+
+// As above, but a's row ends once seal-open's listing has read the series:
+// the sealer's turn waits for a's write before it is recorded, and a write
+// of a after it fails at its fence; the session's reading, after the turn,
+// holds both receipts.
+func TestAPostgresSealerTurnWaitsForEveryInstanceNamedAtATurn(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	a, _ := severalKind(t, db, testSeed, 5*time.Minute)
+	b, _ := severalKind(t, db, testSeed, 5*time.Minute)
+	write := pgSealSeriesInFlight(t, db, a, "t-seal")
+	if _, err := readPgSealOpenStore(b); err != nil {
+		t.Fatal(err)
+	}
+	pgEndRow(t, db, a.fence)
+	type answer struct {
+		held bool
+		err  error
+	}
+	got := pgWaitedFor(t, db, write, "the sealer's turn", func() answer {
+		held, err := b.sealerTurn(pgNoScope, "t-seal", true)
+		return answer{held, err}
+	})
+	if got.err != nil || !got.held {
+		t.Fatalf("the sealer's turn once a's write committed: %v %v", got.held, got.err)
+	}
+	if turns := pgTurnsOf(t, db, pgNoScope, "t-seal"); turns != "1:"+pgNoLeaseInstance+" 2:"+b.fence {
+		t.Fatalf("the turns of t-seal: %q", turns)
+	}
+	c, err := a.pool.acquire(time.Now().Add(5 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.broken = true; a.pool.release(c) }()
+	c.conn.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := c.exec(pgWriteCommitted.begin()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.settings(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.holdFence(pgTx{c}); !errors.Is(err, errStartLeaseLost) {
+		t.Fatalf("a's write after the sealer's turn: %v", err)
+	}
+	if _, err := c.exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	pgSealReadsWhole(t, b, "t-seal")
 }

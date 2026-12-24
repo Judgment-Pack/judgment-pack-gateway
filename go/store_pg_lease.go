@@ -255,6 +255,15 @@ const (
 			SELECT t.holder FROM gateway.series_holders t WHERE t.scope = $1 AND t.series = $2
 			UNION ALL SELECT s.holder FROM gateway.series s WHERE s.scope = $1 AND s.name = $2) t
 		WHERE t.holder IS NOT NULL AND t.holder <> $3`
+	// pgScopeNamedEnded lists, in a transaction of the scope $1, the
+	// instances other than $2 named at a turn of any of its series whose
+	// row of the start lease is not live, once each: those seal-open's
+	// listing holds the rows of before a session is read (#761).
+	pgScopeNamedEnded = `SELECT DISTINCT t.holder FROM (
+			SELECT t.holder FROM gateway.series_holders t WHERE t.scope = $1
+			UNION ALL SELECT s.holder FROM gateway.series s WHERE s.scope = $1) t
+		WHERE t.holder IS NOT NULL AND t.holder <> $2
+		AND NOT EXISTS (SELECT 1 FROM gateway.start_lease l WHERE l.holder = t.holder AND l.expires > pg_catalog.clock_timestamp())`
 	// pgStartLeaseSettle holds the row of an instance that is not live FOR
 	// UPDATE, to the transaction's end, waiting for every write of that
 	// instance that holds it; a write of it that comes later fails at its

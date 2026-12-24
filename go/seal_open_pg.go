@@ -216,14 +216,22 @@ func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
 	expired := map[string]bool{}
 	for _, row := range append([]string{pgNoScope}, recorded...) {
 		view := k.ofRow(row)
-		var series pgRows
+		var series, named pgRows
 		err := view.transact(pgRead, func(tx pgTx) error {
 			var err error
-			series, err = tx.exec(pgSeriesHolders, view.row)
+			if series, err = tx.exec(pgSeriesHolders, view.row); err != nil {
+				return err
+			}
+			// every instance named at a turn, not the latest turn's alone,
+			// is settled below (#761)
+			named, err = tx.exec(pgScopeNamedEnded, view.row, k.fence)
 			return err
 		})
 		if err != nil {
 			return nil, pgFailure("list-series", false, err)
+		}
+		for _, holder := range pgNames(named) {
+			expired[holder] = true
 		}
 		for _, r := range series.rows {
 			name := string(r[0])
@@ -248,8 +256,9 @@ func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
 			}
 		}
 	}
-	// every write of an instance whose row has expired has ended, or fails
-	// at its fence, before a session it held is read
+	// every write of an instance named at a turn of a series whose row has
+	// expired has ended, or fails at its fence, before a session it held is
+	// read
 	if len(expired) > 0 {
 		holders := make([]string, 0, len(expired))
 		for holder := range expired {

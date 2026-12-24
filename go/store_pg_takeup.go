@@ -249,7 +249,10 @@ func (k *pgKind) claimTakeUp(name, scope string, h *takeUpHolding, count int64, 
 // taker could take the series up (settleTakeUp): another instance its
 // holder, that instance's row not live, and a receipt held. A series not in
 // the scope, of no holder, or of no receipt is answered held with nothing
-// written, and read as it is without the turn.
+// written, and read as it is without the turn. Before the turn is recorded,
+// the row of every instance named at a turn of the series is held FOR
+// UPDATE in the same transaction (settleNamed) and the series read again,
+// so no write of any of them commits into the series once the turn has.
 func (k *pgKind) sealerTurn(row, name string, takeable bool) (bool, error) {
 	view := k.ofRow(row)
 	me := k.fence
@@ -270,6 +273,20 @@ func (k *pgKind) sealerTurn(row, name string, takeable bool) (bool, error) {
 			return nil
 		case h.holder == me || takeable && (h.holder == "" || !h.receipts):
 			held = true
+			return nil
+		}
+		// every write of each instance named at a turn of the series has
+		// ended, or fails at its fence, before the turn is recorded, and so
+		// before the session is read (#761); one read as live by then, or a
+		// turn taken meanwhile, is not held
+		if err := k.settleNamed(tx, view.row, name); err != nil {
+			return err
+		}
+		again, err := pgReadSeriesHolding(tx, view.row, name, me)
+		switch {
+		case err != nil:
+			return err
+		case again == nil || again.elsewhere != "" || again.turn != h.turn || again.holder != h.holder:
 			return nil
 		}
 		if _, err := tx.exec(`INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ($1, $2, $3, $4)`,
