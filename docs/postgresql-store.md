@@ -1968,11 +1968,13 @@ writes take them:
   change, and every write since that retains a payload names it in `gateway.entries.payload`, so
   the byte scan holds no row while it reads. A receipt write naming a payload a removal took fails
   its key's check, retains the payload again and is written again, twice at most.
-- **A run that lost a race** -- a deadlock, the journal's next ordinal taken, or *the operator
-  journal changed while the call ran* -- rolls back with nothing removed and runs again, three
-  times in all, each run reading the journal, then the registry and the removal records, afresh.
+- **A run that lost a race** -- a deadlock, the journal's next ordinal taken, *the operator
+  journal changed while the call ran*, or *the store changed between the run's choice and its
+  transaction* -- rolls back with nothing removed and runs again, three times in all, each run
+  reading the journal, then the registry and the removal records, afresh, and signing afresh.
 
-It keeps a `session-removal` record for each session in the same transaction. A session is
+It keeps a `session-removal` record for each session in the same transaction, signed before it
+("A scheduled run", *Signing before the lock*). A session is
 removed only where the registry it read holds its seal; one sealed after is open to this run, and
 refused by name. A session of no scope identifier is refused: it goes only with its whole
 database. A database rotated away from is refused by the rotation's sentence, *the store was
@@ -2042,6 +2044,32 @@ past retention in the call (open, unacknowledged, within the window, or outside 
 cites a session the cut takes refuses the run by name, as before. Where every session the cut
 takes is deferred, the run rolls back, removes nothing and exits 4 with `group`, the least
 `--limit` that takes a whole group; give it, or `--limit 0`.
+
+**Signing before the lock** (#809). A run asks for no signature while it holds the migration's
+lock or a row: under a key service each is a call over the network. It runs in two phases. The
+first tries the lock and lets it go at once -- held, the run exits 3, having read and signed
+nothing -- then reads, in one read-only snapshot that holds nothing, all the choice above needs,
+and chooses; where it refuses, finds nothing to remove or stops at a `group`, that is the run's
+answer, and nothing is signed. With no transaction open, it signs a record for each session it
+takes, then the operator journal's entry naming them, at the journal's end it read, each stamped
+as it is signed: the bytes a run signed inside its transaction before, given the same stamps. The
+second phase is the transaction described above: it takes the lock, reads and chooses again,
+holds the sessions' rows, reads the citations under the hold, and writes the signed lines only
+where it chose the same sessions, each of the same scope, seal and salt, under the same keys,
+after the same removal records and journal end, on the same acknowledgments. Any difference
+writes nothing: the run lost a race, *the store changed between the run's choice and its
+transaction*, and is run again, three times in all, then exits 1; no session is dropped from
+what was signed on its own. A refusal, a `group` or nothing to remove in the second phase writes
+nothing, as before. A record signed and not written is no record: it is in no row and on no
+output, stderr says how many were not written, and a key service's log may show their
+signatures. The one value the entry takes from the first phase that a seal between the phases
+moves is the registry's length (`registryFrom`); the first phase's is one a verifier accepts, as
+it accepted a run that read the registry statements before its commit. A record's `removedAt`
+may precede the commit by the time the signing and the second phase take, within `--timeout`;
+nothing compares it with the database's clock. `--timeout` bounds the signing too: a key service
+that does not answer ends the run at it, exit 1, nothing written. A run so reads what it reads
+twice. `gateway retain` on the filesystem kind is unchanged: it signs under the registry's lock,
+which a serving gateway holds, so no instance waits on its signatures.
 
 **The clock and the configuration.** The window is judged by the clock of the host the run is on:
 a host a day ahead, with a 1-day window, removes every acknowledged session at once, so keep its
