@@ -828,6 +828,20 @@ func (w *rkWorld) recordVectors(add func(rkVector), one rkOne, missing []map[str
 			journal("journal-entry-forged", 2), []map[string]any{oStated(1, w.r1, 30), oWithdrawn(2)}))
 	}
 	{
+		// the run's entry stands in the chain before the withdrawal's entry,
+		// but names a registry read past the withdrawal's line: outside the
+		// force of statement 1, whose entry the chain stands in
+		s := w.store()
+		line, sig := w.seal(w.k0, "s1", 2, rkSealedAt, false)
+		s.add(line)
+		s.entry(w.k0, s.keyEntry(s.add(w.statement(w.k0, 1, &w.r1, []rkKey{w.a1}, 30, nil)), 1))
+		withdrawal := s.add(w.statement(w.k0, 2, nil, nil, 0, nil))
+		s.run(w.r1, []rkKey{w.a1}, 1, w.record(w.r1, "s1", sig, 2, rkScope, w.defaultAck(sig), w.defaultPermit(sig), nil))
+		s.entry(w.k0, s.keyEntry(withdrawal, 2))
+		add(s.vector("v3-session-retained-run-past-the-force", "s1 sealed; statement 1 naming removal key 1 and its entry; statement 2, a withdrawal, in the registry; then a run under removal key 1 whose entry comes before the withdrawal's entry in the journal but whose registryFrom is past the withdrawal's line: past the end of statement 1's force, journal-entry-forged at its entry, and s1 is sealed-session-missing (SPEC.md §3i).",
+			journal("journal-entry-forged", 1), []map[string]any{oStated(1, w.r1, 30), oWithdrawn(2)}))
+	}
+	{
 		s := w.store()
 		line, sig := w.seal(w.k0, "s1", 2, rkSealedAt, false)
 		s.add(line)

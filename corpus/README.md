@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 372 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 373 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -630,7 +630,7 @@ to carry `scope-a`, in a session sealed by a seal of version 3 for `scope-b`, is
 that passes the signed orders. A verifier written before the
 option refuses it, which disagrees with each of these vectors.
 
-Eighty are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
+Eighty-one are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
 the registry, signed by the key in force, names a key that signs `session-removal` records alone,
 the keys that acknowledge and permit, and a window; a record under it holds only in the force of
 its statement, in a `retain` range under its key, for a seal of version 3 its scope and salt digest
@@ -653,7 +653,7 @@ and an entry naming another line (`journal-entry-missing`, `journal-missing`,
 `journal-entry-mismatch`); and what the removal key may not sign, a receipt, a seal, a rotation,
 a statement, a take-up line, an artifact removal, a scope removal, records in a `remove-scope`
 range and a `remove-scope` or platform re-read entry, each refused or passed over as a line no
-key the walk reached signed. The forty-four `v3-session-retained-*` and `v3-session-removed-*` are
+key the walk reached signed. The forty-five `v3-session-retained-*` and `v3-session-removed-*` are
 the records': `s1` sealed and absent, observed `session-retained` where its record holds, and
 `sealed-session-missing`, `retention-seal-time-malformed`, `retention-permit-missing`,
 `retention-permit-forged` or `retention-permit-early` where it does not. The two `v3-cut-*` give
