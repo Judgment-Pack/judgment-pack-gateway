@@ -246,6 +246,12 @@ curl -s localhost:8787/publickey           # consistency only: a real verifier u
 curl -s localhost:8787/posture             # which isolation protections this host enforces, as gateway posture --json
 ```
 
+`serve --config` at engine version 69 also answers `POST /head` with `{"session":"s1"}` (and
+`scope` where sources are fixed to one): the count of the session's receipts the store holds, the
+last one's `signature` as `headSignature`, and whether it is open, sealed or held by another
+instance. A caller whose `/acquire` answer was lost reads it to learn whether the call was made
+before sending it again (SPEC.md §6, ADR-0090).
+
 **Listening off loopback.** `serve` listens on `127.0.0.1` at `--port` (8787 unless given).
 `--listen ADDRESS` names another address, the address alone, the port staying `--port`'s. The
 address is an IP address written as the gateway prints it: IPv4 in dotted decimal, or IPv6
