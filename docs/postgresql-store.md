@@ -428,7 +428,12 @@ deferred):
 
 What removes them: `gateway store remove-scope` removes a scope's action rows, empty series and
 labels with its other rows, and leaves the takes. `gateway store retain` removes no action row and
-no empty series, since it takes only sealed sessions and an empty series is never sealed. The action
+no empty series, since it takes only sealed sessions and an empty series is never sealed. An empty
+series stands in no export's way: `gateway export --scope` passes over a series its cut lists with
+no entry that no registry line or removal record of the same snapshot names, and names it in its
+summary's `passedOver` (SPEC.md §5a, "An export by scope"; ADR-0042, decision 10). A first
+`/acquire` whose source fails after its admission leaves one too, in the several-instances mode,
+where the series is made before the source runs. The action
 rows of no scope, and the takes, stay as long as the database does. `gateway store rotate-key`
 re-signs no action row; `gateway store rotate` carries the takes and every scope's first scopes
 into the new database, leaves the rest in the old one, and is refused while a key is unsettled
@@ -1586,7 +1591,9 @@ available with this kind yet").
 - **The export** reads every scope recorded, whichever scopes the configuration names now, and
   writes the layout of SPEC.md §1.3 the filesystem kind writes: a session once, under its name; a
   payload two scopes hold alike once, its bytes read from each and compared, and refused where
-  they differ; documents of no scope alone, since an export writes none.
+  they differ; documents of no scope alone, since an export writes none. An export by scope
+  passes over a series holding no entry that nothing in the registry or the removal records of
+  its snapshot names: one a call refused after its admission left (above, "How the rows grow").
 - Row security keeps apart what the gateway does. It is not a boundary against the run-time login
   itself, which may set `gateway.scope` as it likes in a transaction of its own; a login per scope
   identifier is an open decision (ADR-0031).

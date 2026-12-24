@@ -1,18 +1,61 @@
 package main
 
-// An export by scope of the PostgreSQL kind beside a session whose first
-// call failed at its source (or, for /act, whose write program failed). The
-// operator's expectation: the failed call leaves nothing a cut cannot
-// attribute, so the export of every scope still succeeds. Each test skips
-// without a server.
+// An export by scope of the PostgreSQL kind beside a session that holds
+// nothing (#813): a session whose first call was refused after its
+// admission made its series, which an instance never removes, holds no
+// receipt and nothing signed names it, so it is of no scope's export. The
+// export of every scope passes it over, names it in its summary, and holds
+// what it held before the call; a verdict by scope still names it
+// unattributed (SPEC.md §4, item 3). A series that holds an entry is
+// attributed as every other: one whose bytes show no scope refuses the
+// export. Each test skips without a server.
 
 import (
 	"bytes"
 	"net/http/httptest"
-	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+// pgSeriesEntries is whether the scope's rows hold the series name, and the
+// entries they hold of it.
+func pgSeriesEntries(t *testing.T, db *pgTestDB, scope, name string) (bool, int) {
+	t.Helper()
+	row := pgRowScope(scope)
+	rows := asOwnerIn(t, db, row, `SELECT (SELECT pg_catalog.count(*)::int8 FROM gateway.entries e WHERE e.scope = $1 AND e.series = $2)
+		FROM gateway.series s WHERE s.scope = $1 AND s.name = $2`, row, name)
+	if len(rows.rows) == 0 {
+		return false, 0
+	}
+	n, ok := pgInt8(rows.rows[0][0])
+	if !ok {
+		t.Fatalf("series %s: the count %x is not int8", name, rows.rows[0][0])
+	}
+	return true, int(n)
+}
+
+// requireExportsByScope exports by each scope of want, through config, and
+// requires each written, holding the sessions want gives it and naming
+// passed in its summary's passedOver ("" for no such member).
+func requireExportsByScope(t *testing.T, what, config string, want map[string][]string, passed string) {
+	t.Helper()
+	for scope, sessions := range want {
+		out := filepath.Join(t.TempDir(), "export")
+		summary, err := exportEngine(config, out, nil, scope)
+		if err != nil {
+			t.Fatalf("%s: the export by %s: %v", what, scope, err)
+		}
+		if got := exportedSessions(t, out); !reflect.DeepEqual(got, sessions) {
+			t.Fatalf("%s: the export by %s holds %v, want %v", what, scope, got, sessions)
+		}
+		text := string(canon(summary))
+		if named := strings.Contains(text, `"passedOver":`); named != (passed != "") || (named && !strings.Contains(text, `"passedOver":`+passed+`,`)) {
+			t.Fatalf("%s: the summary of the export by %s: %s, want passedOver %s", what, scope, text, passed)
+		}
+	}
+}
 
 func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 	db := newPgTestDB(t)
@@ -44,65 +87,96 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 			t.Fatalf("acquire %s: %d %v", body, code, out)
 		}
 	}
-	// a first call in a new session of scope-a, the source failing
+	// the store before the call: each scope exports its session
+	want := map[string][]string{"scope-a": {"a1"}, "scope-b": {"b1"}}
+	requireExportsByScope(t, "before the failed call", config, want, "")
+
+	// a first call in a new session of scope-a, its source failing
 	t.Setenv(envSourceFail, "1")
 	code, out := post(t, server, "/acquire", `{"session":"a-failed","source":"screening-a","scope":"scope-a","arguments":{"q":"x"}}`)
 	t.Setenv(envSourceFail, "")
-	t.Logf("the failed first acquire: %d %v", code, out)
 	if code == 200 {
-		t.Fatalf("the source did not fail")
+		t.Fatalf("the source did not fail: %v", out)
 	}
-	for _, row := range []string{pgRowScope("scope-a"), pgRowScope("scope-b"), pgNoScope} {
-		rows := asOwnerIn(t, db, row, `SELECT name FROM gateway.series WHERE scope = $1 ORDER BY name`, row)
-		t.Logf("series rows of row scope %q after the failure: %v", row, rows)
+	held, entries := pgSeriesEntries(t, db, "scope-a", "a-failed")
+	if !severalMode {
+		// one instance makes the series with its first receipt: nothing is
+		// left, and the exports are as before
+		if held {
+			t.Fatalf("one instance left a series for the failed call")
+		}
+		requireExportsByScope(t, "one instance, after the failed call", config, want, "")
+		return
+	}
+	if !held || entries != 0 {
+		t.Fatalf("the failed first call's series: held %v, %d entries; the test tests nothing", held, entries)
+	}
+	requireExportsByScope(t, "beside the empty series", config, want, `["a-failed"]`)
+
+	// the whole export holds it, empty, and a verdict by scope of that copy
+	// names it unattributed: the verifier's rule is unchanged
+	whole := filepath.Join(t.TempDir(), "whole")
+	if _, err := exportEngine(config, whole, nil, ""); err != nil {
+		t.Fatalf("the whole export: %v", err)
+	}
+	if got := exportedSessions(t, whole); !reflect.DeepEqual(got, []string{"a-failed", "a1", "b1"}) {
+		t.Fatalf("the whole export holds %v", got)
+	}
+	rep := cutVerdict(t, filepath.Join(whole, "store"), filepath.Join(whole, "registry"), "gateway:test", "scope-a")
+	if !reflect.DeepEqual(rep.Cut.Sessions, []string{"a1"}) || !reflect.DeepEqual(rep.Cut.Unattributed, []string{"a-failed"}) || rep.OK {
+		t.Fatalf("the verdict by scope-a of the whole export: ok %v, %+v", rep.OK, rep.Cut)
 	}
 
-	var refused []string
-	for _, scope := range []string{"scope-a", "scope-b", ""} {
-		o := t.TempDir() + "/export"
-		if _, err := exportEngine(config, o, nil, scope); err != nil {
-			refused = append(refused, "scope "+scope+": "+err.Error())
-		} else if _, err := os.Lstat(o); err != nil {
-			t.Errorf("scope %q: no export directory: %v", scope, err)
-		}
-	}
-	if len(refused) > 0 {
-		t.Fatalf("exports refused beside the empty series:\n%s", strings.Join(refused, "\n"))
+	// an entry in the series, whose bytes show no scope: the session holds
+	// something, read in the same snapshot as the series, and every export
+	// by scope refuses it by name
+	row := pgRowScope("scope-a")
+	asOwnerIn(t, db, row, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, 'a-failed', '0', pg_catalog.convert_to('{}', 'UTF8'))`, row)
+	for _, scope := range []string{"scope-a", "scope-b"} {
+		o := filepath.Join(t.TempDir(), "refused")
+		_, err := exportEngine(config, o, nil, scope)
+		requireRefused(t, "an export by "+scope+" beside a series holding an entry", o, err,
+			"the store holds sessions an export by scope cannot attribute to the scope or to another: a-failed; gateway verify --scope names what it finds of each, and nothing was written")
 	}
 }
 
+// Several instances: the failed first call leaves the series empty, and
+// every export by scope passes it over.
 func TestAPostgresExportByScopeSucceedsBesideAFailedFirstAcquireSeveral(t *testing.T) {
 	pgEmptySeriesExports(t, true)
 }
 
+// One instance: the failed first call leaves nothing, and the exports are as
+// before.
 func TestAPostgresExportByScopeSucceedsBesideAFailedFirstAcquireSingle(t *testing.T) {
 	pgEmptySeriesExports(t, false)
 }
 
-// The /act variant. A keyless /act is not reachable on this kind (the
-// PostgreSQL kind serves /act from engine version 69, and actionKey is
-// required from 14), so the variant here is a KEYED /act whose write program
-// fails (the target exits after recording the key) in a new session; the
-// series its admission made stays, empty, by design (abandonUnminted).
-func TestAPostgresExportByScopeSucceedsBesideAFailedActSeries(t *testing.T) {
-	bed := newPgActBed(t, nil)
-	a := bed.instance(t)
-	c := actionKeysPrepare(t, a.g, bed.root)
-	key := strings.Repeat("7", 64)
-	// the write ends before its program starts, as a crash there would
-	pgActCrashed(t, a, c, "act-failed", key, "before-dispatch")
-	row := pgNoScope
-	rows := asOwnerIn(t, bed.db, row, `SELECT name FROM gateway.series WHERE scope = $1 ORDER BY name`, row)
-	t.Logf("series rows of no scope after the failure: %v", rows)
-	dir := tempDirAt(t, 0o700)
-	config, _ := instancesPgConfig(t, bed.db, dir, "engine.json", false)
-	var refused []string
-	for _, scope := range []string{"scope-a", ""} {
-		if _, err := exportEngine(config, t.TempDir()+"/export", nil, scope); err != nil {
-			refused = append(refused, "scope "+scope+": "+err.Error())
-		}
+// The /act variant: a keyed write refused after its admission (its program
+// not installed: action-not-dispatched) leaves its new session's series
+// empty, held by the instance (abandonUnminted), in the scope of its
+// source. The read it cites is of the same scope, its receipt salted, so it
+// is attributed and stands in no export's way: the exports by scope succeed
+// before the write, and after it they hold what they held and pass the
+// empty series over.
+func TestAPostgresExportByScopeSucceedsBesideAWriteRefusedAfterItsAdmission(t *testing.T) {
+	s := newPgActStore(t, "scope-a")
+	g, _, down := s.up(t, "", nil)
+	s.prepare(t, g)
+	want := map[string][]string{"scope-a": {"read"}, "scope-b": nil}
+	requireExportsByScope(t, "before the write", s.seed, want, "")
+
+	write := g.sources["tickets/write"]
+	missing := write
+	missing.argv = append([]string{filepath.Join(s.root, "not-installed", "adapter-mcp")}, write.argv[1:]...)
+	g.sources["tickets/write"] = missing
+	if _, err := s.act(g, "left-empty", strings.Repeat("7", 64)); !strings.Contains(keyRefusal(err), "action-not-dispatched") {
+		t.Fatalf("the write was not refused after its admission: %v", err)
 	}
-	if len(refused) > 0 {
-		t.Fatalf("exports refused beside the held series:\n%s", strings.Join(refused, "\n"))
+	g.sources["tickets/write"] = write
+	down()
+	if held, entries := pgSeriesEntries(t, s.db, "scope-a", "left-empty"); !held || entries != 0 {
+		t.Fatalf("the refused write's series: held %v, %d entries; the test tests nothing", held, entries)
 	}
+	requireExportsByScope(t, "beside the refused write's series", s.seed, want, `["left-empty"]`)
 }

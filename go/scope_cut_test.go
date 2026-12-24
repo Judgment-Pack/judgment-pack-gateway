@@ -545,6 +545,121 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 	}
 }
 
+// exportedSessions are the sessions an export holds, by its directories.
+func exportedSessions(t *testing.T, out string) []string {
+	t.Helper()
+	dirs, err := os.ReadDir(filepath.Join(out, "store", "receipts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, d := range dirs {
+		names = append(names, d.Name())
+	}
+	return names
+}
+
+// A session directory holding no receipt that nothing signed names -- one a
+// crash between the directory and its first receipt leaves -- holds nothing
+// of any scope (#813): an export by scope passes it over, names it in its
+// summary, and is the export it was without it, while a verdict by scope of
+// the store names it unattributed (SPEC.md §4, item 3). A directory holding
+// a receipt file whose bytes show no scope, and one holding none that a
+// removal record or a seal names, are attributed as before, and refuse the
+// export by name.
+func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
+	g, seedPath := scopeStore(t)
+	in := exportInputs{authority: g.authority, keyID: keyIDFor(g.publicKey), publicKey: g.publicKey,
+		kind: newFsKind(fsLayout{store: g.storeRoot, registry: g.regPath}), storeRoot: g.storeRoot}
+	manifests := map[string]string{}
+	for _, scope := range []string{testScope, otherScope} {
+		in.scope = scope
+		out := filepath.Join(t.TempDir(), "export")
+		summary, err := writeExport(in, out)
+		if err != nil || strings.Contains(string(canon(summary)), "passedOver") {
+			t.Fatalf("the export by %s: %v %v", scope, summary, err)
+		}
+		manifests[scope] = readFile(t, filepath.Join(out, exportManifestName))
+	}
+	empty := filepath.Join(g.storeRoot, "receipts", "left-empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{testScope, otherScope} {
+		in.scope = scope
+		out := filepath.Join(t.TempDir(), "export")
+		summary, err := writeExport(in, out)
+		if err != nil {
+			t.Fatalf("the export by %s beside a session holding nothing: %v", scope, err)
+		}
+		if text := string(canon(summary)); !strings.Contains(text, `"passedOver":["left-empty"],`) {
+			t.Fatalf("the export by %s does not name the session it passed over: %s", scope, text)
+		}
+		if got := readFile(t, filepath.Join(out, exportManifestName)); got != manifests[scope] || slices.Contains(exportedSessions(t, out), "left-empty") {
+			t.Fatalf("the export by %s differs from the one without the session:\nbefore: %s\nafter:  %s", scope, manifests[scope], got)
+		}
+		if rep := cutVerdict(t, g.storeRoot, g.regPath, g.authority, scope); rep.OK || !slices.Contains(rep.Cut.Unattributed, "left-empty") {
+			t.Fatalf("the verdict by %s of the store: ok %v, %+v", scope, rep.OK, rep.Cut)
+		}
+	}
+
+	refusedBy := func(what, session string) {
+		t.Helper()
+		for _, scope := range []string{testScope, otherScope} {
+			in.scope = scope
+			out := filepath.Join(t.TempDir(), "refused")
+			_, err := writeExport(in, out)
+			if err == nil || !strings.Contains(err.Error(), "cannot attribute to the scope or to another: "+session+";") {
+				t.Fatalf("%s: the export by %s: %v", what, scope, err)
+			}
+			if _, err := os.Lstat(out); !os.IsNotExist(err) {
+				t.Fatalf("%s: the refused export by %s left its directory: %v", what, scope, err)
+			}
+		}
+	}
+	// a receipt file in it, whose bytes show no scope: the session holds
+	// something, and nothing shows whose
+	if err := os.WriteFile(filepath.Join(empty, "0.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refusedBy("a session holding a receipt file of no scope shown", "left-empty")
+	if err := os.RemoveAll(empty); err != nil {
+		t.Fatal(err)
+	}
+	emptied := func(session string) {
+		t.Helper()
+		dir := filepath.Join(g.storeRoot, "receipts", session)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a session left open whose receipts are gone, an artifact-removal
+	// record naming one of them: something signed names it, so it is
+	// attributed as before, and to none
+	var stdout, stderr bytes.Buffer
+	if code := cmdRemoveArtifactAt([]string{"--store", g.storeRoot, "--seed", seedPath, "--registry", g.regPath, "--authority", g.authority, "--receipt", "a2/0", "--by", "operator-1", "--scope", testScope},
+		&stdout, &stderr, fixedStamp(removalStamp)); code != 0 {
+		t.Fatalf("remove-artifact: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	emptied("a2")
+	refusedBy("an open session's directory a removal record names, holding no receipt", "a2")
+	if err := os.RemoveAll(filepath.Join(g.storeRoot, "receipts", "a2")); err != nil {
+		t.Fatal(err)
+	}
+	// a sealed session's directory holding no receipt, a session-removal
+	// record naming it, as a removal cut off before the directory leaves:
+	// its seal names it, and a seal of version 3 no held receipt carries
+	// the salt of is attributed to none, whatever the record says
+	if code, out, errs := removeScopeOn(t, g, seedPath, "--scope", otherScope, "--by", "operator-1"); code != 0 {
+		t.Fatalf("remove-scope: %d %q %q", code, out, errs)
+	}
+	emptied("b1")
+	refusedBy("a sealed session's directory holding no receipt", "b1")
+}
+
 // The command lines: --scope first or not at all on gateway verify, and
 // never with a decision-record directory; on gateway export never with
 // --check or --observations. Each is a usage error before anything is read.

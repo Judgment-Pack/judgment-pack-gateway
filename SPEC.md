@@ -2998,16 +2998,30 @@ names no scope.
 The export is refused before anything is written, naming the sessions in each case:
 
 - where the gateway's own reading of its registry finds anything (§3b);
-- where a session is unattributed;
+- where a session is unattributed, other than one that holds nothing (below);
 - where a session of S holds a receipt past §1.4's first six orders that carries another scope
   or none, which only a release before ADR-0036 mints, and which the export would otherwise
   carry.
 - where a session of S holds a receipt file failing one of §1.4's first six orders.
 
+A session **holds nothing** where the store holds it with no receipt file and no line of the
+registry and no removal record names it: no seal, no hand-over record or take-up line (§3h), no
+record of §1.3a. The store's own listing shows it empty, in the same cut the export reads
+everything else in. Nothing signed is of it, so it is of no scope's export: the export passes it
+over, as it would a session the store does not hold, writes nothing of it, and names it in the
+summary the command prints (`passedOver`), in no file a verifier reads. A gateway leaves such a
+session where a call is refused after its admission made the session (on the PostgreSQL kind
+with several instances, its series, which an instance never removes) or a crash ends a call
+between the session's directory and its first receipt. A verdict by scope passes nothing over:
+such a session is unattributed by §4's item 3, so the store's verdict by S names it in
+`cut.unattributed`, with its findings, and is not `ok`. A session holding a receipt file,
+whatever its bytes, is attributed as above.
+
 Every rotation is kept and the walk found nothing, so the walk of the export's registry from
 the pinned key reaches each line it holds under the key it reached it under in the registry.
 Against its own registry the export therefore verifies by S as the store does by S, and whole
-to the same findings.
+to the same findings, but for a session it passed over: the store's verdict names that session
+unattributed, and the export holds nothing of it.
 That registry shows that each seal it holds is the gateway's. It does not show that the store
 held no other session of S: that rests on the exporter's attribution, which a reader of the
 export alone cannot repeat, since a seal of version 3 names its scope only over a salt carried

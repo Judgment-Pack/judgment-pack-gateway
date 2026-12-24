@@ -2027,7 +2027,10 @@ of one operator's sources can be told apart by the party each serves.
   records, and of the registry the rotations and the scope's lines; it carries nothing of another
   scope. It is refused, by name, where a session is unattributed or a session of the scope holds a
   receipt of another scope or none, as only an earlier release mints. Such a store is verified and
-  exported whole. `/verify` over HTTP stays a verdict of the whole store.
+  exported whole. A session holding no receipt that no registry line or removal record names
+  holds nothing of any scope: the export passes it over and names it in its summary's
+  `passedOver`, and the verdict names it unattributed (ADR-0042, decision 10). `/verify` over
+  HTTP stays a verdict of the whole store.
 - **When the file is loaded** (`serve`, `connect`, `connect --replace`, `posture`), the member is
   refused at a version before 20, on a platform that sets `write: true` (`/act` takes no scope),
   and in a file with `mcp` that names neither `scope` nor `scopeFrom` (such a server forwards a
