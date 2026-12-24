@@ -129,12 +129,13 @@ refuses a registry line whose `keyId` no rotation reached, passes it at every re
 
 **Loading.** A statement loads where it stands, as a line of §3h does: exactly its members, each of
 its form; its `keyId` and `alg` those of the key in force at its place, and its signature verifying
-under that key; its `statement` one more than the last statement that loaded; its `removalKey` not
-a key the walk has reached and not among its own `acknowledgedBy`; no key of its `acknowledgedBy` a
-key the walk has reached. The first line of kind `removal-key` that fails any of these is the
-finding (point 6). It ends the force of the statement before it, and no line of its kind after it
-loads: a withdrawal that did not load must not leave the key it ends in force, and no key is in
-force from it to the registry's end.
+under that key; its `statement` one more than the last statement that loaded; its `removalKey` not a
+key the walk has reached and not among its own `acknowledgedBy`; no key of its `acknowledgedBy` a
+key the walk has reached; and no key it names, as `removalKey` or in `acknowledgedBy`, a key an
+admission admits (point 4, "No admitted key"). The first line of kind `removal-key` that fails any
+of these is the finding (point 6). It ends the force of the statement before it, and no line of its
+kind after it loads: a withdrawal that did not load must not leave the key it ends in force, and no
+key is in force from it to the registry's end.
 
 **Who writes it, and the command.** A statement is written only by its two commands, each run once
 by the operator: never by a serving instance, at its start or at any other time, and never by
@@ -210,7 +211,32 @@ and nowhere else:
    by the same removal key. That entry comes, in the journal's chain, after the `removal-key` entry
    naming σ and before the entry naming the next line of kind `removal-key`; its `registryFrom` is
    past σ's line and at or before the place where σ's force ends; and the seal's line ends at or
-   before its `registryFrom`.
+   before its `registryFrom`. The entry itself is held to its run (point 6, §4 step 9): its
+   `acknowledgedBy` names the key ids of σ's `acknowledgedBy`, in its order; its range holds
+   session-removal records signed by its key and nothing else; and its `sessions` is at least the
+   number of those records.
+5. **The scope.** The session's seal names its scope: a seal of version 2 or 3, of §3's form or
+   §3c's, holding `scopeDigest`; and the record's `scope` (with its `scopeSalt` for version 3)
+   digests to it, as §1.3a holds today. A seal that names no scope (§3's form, or §3c's eight
+   members) seals a session of no scope identifier at every release, and also a session of one
+   that a release before ADR-0036 sealed; a reader cannot tell the two apart, so a record under a
+   removal key loads for neither.
+
+**Several records naming one session.** An honest store holds at most one record under a removal
+key for a seal: `retain` passes a session a record already names (`go/retain.go`, "recorded as
+removed already") and a rerun after an uncertain end finds its own lines. Where a sealed session is
+absent from the store, every record under a removal key whose `sessionId` is the session's and
+whose signature verifies under its key is read, and the session is excused only where at least one
+record names it (under the signing key by §1.3a, or under a removal key by items 1 to 5 and points
+3 and 3a) and every such record under a removal key holds. A line whose signature does not verify
+is no record, as today, and changes nothing. Where one fails, the session's finding is that record's, the first in the removal
+file's order, though another record holds: `sealed-session-missing`, `retention-seal-time-malformed`
+or a permit finding (point 6). The refusing reading is chosen. A record under a removal key that
+fails is that key signing what a reader refuses; a holding record of the signing key or of the same
+removal key must not hide it. The rule costs an honest store nothing, and gives no one a failure
+they could not cause already: a record under a removal key must verify under it, and its holder can
+make the session fail by removing it with no record at all. Records under the signing key are read
+as today: any one that names the session excuses it, and one that names none is nothing.
 
 **The evidence of order.** The registry and the removal file are separate, and neither names a
 place in the other. The operator journal names both: each entry's `registryFrom` and `removalFrom`
@@ -239,16 +265,16 @@ and everything after it, as they can roll back any change, and only a copy kept 
 export, the party's copies of the sessions) shows it.
 
 **An export by scope** carries no journal (§5a; `go/export.go` writes it for a whole export only).
-It reads a record under a removal key by items 1 to 3 alone, with σ any loaded statement naming the
-record's key for which they hold. The exporter holds each such record to the journal before it
-writes it into the cut (`go/scope_cut.go`): a record whose run is not within its key's force, or
-whose permit does not meet the window of the statement in force at its run, is left out, and its
-session is `sealed-session-missing` in the cut. SPEC.md §5a says what such an export does not show:
-that the run lay within the force of the statement naming its key, and so that the window the
-permit met was the one in force at the run, rather than that of another statement naming the same
-key whose reach holds the seal; and a tail cut back. A cut assembled by hand by one who holds the
-removal key, not written by an exporter, can carry a record whose run lay outside its key's force
-where the reach, the acknowledgment and the permit hold. The whole export is not affected.
+It reads a record under a removal key by items 1, 2, 3 and 5 alone, with σ any loaded statement
+naming the record's key for which they hold. The exporter holds each such record to the journal
+before it writes it into the cut (`go/scope_cut.go`): a record whose run is not within its key's
+force, or whose permit does not meet the window of the statement in force at its run, is left out,
+and its session is `sealed-session-missing` in the cut. SPEC.md §5a says what such an export does
+not show: that the run lay within the force of the statement naming its key, and so that the window
+the permit met was the one in force at the run, rather than that of another statement naming the
+same key whose reach holds the seal; and a tail cut back. A cut assembled by hand by one who holds
+the removal key, not written by an exporter, can carry a record whose run lay outside its key's
+force where the reach, the acknowledgment and the permit hold. The whole export is not affected.
 
 ### 3. What the removal key signs, and what a reader refuses under it
 
@@ -261,8 +287,11 @@ The removal key signs, and a reader accepts under it, exactly two things:
     `finalCount`, `acknowledgedAt`, `keyId`, `alg` for a P-256 key, `signature`), from the file or
     from the lines the gateway kept alike. It holds where the line's `sessionId`, `sealSignature`
     and `finalCount` are the record's, its `keyId` is the key id of a key σ's `acknowledgedBy`
-    lists, and its signature verifies under that key over `judgment-pack-gateway/retention-ack/1:`
-    and `canon` of the line without `signature`.
+    lists, its signature verifies under that key over `judgment-pack-gateway/retention-ack/1:`
+    and `canon` of the line without `signature`, and its `acknowledgedAt`, read by point 3a's
+    grammar, is no earlier than the seal's `sealedAt`. The last is the job's rule today (the
+    gateway takes no acknowledgment stamped before its seal, at delivery or from a file), held by
+    every reader so that the holder cannot use a line the job would refuse.
   - `permit`: the permit line the run removed the session under (point 3a), as one JSON object of
     exactly its members, holding as point 3a says.
 
@@ -283,24 +312,45 @@ reached, which a removal key never is:
 | a hand-over record or a take-up line | it loads nothing (§3h) |
 | an artifact-removal record | it loads nothing; the receipt is `artifact-missing` where its bytes are gone |
 | a scope-removal record | it loads nothing; no step reads one (§1.3a) |
-| a session-removal record without `acknowledgment`, outside its reach, or in no `retain` range under its key (a `remove-scope` range among them) | it loads nothing; the session is `sealed-session-missing` where it is gone |
+| a session-removal record without `acknowledgment`, with one stamped before the seal, outside its reach, of a seal that names no scope, or in no `retain` range under its key (a `remove-scope` range among them) | it loads nothing; the session is `sealed-session-missing` where it is gone |
+| a session-removal record that holds in every respect but its seal's time, outside point 3a's grammar | it loads nothing; the session is `retention-seal-time-malformed` where it is gone (point 6) |
 | a session-removal record that holds in every respect but its permit | it loads nothing; the session is `retention-permit-missing`, `retention-permit-forged` or `retention-permit-early` where it is gone (point 6) |
 | a journal entry of any other body, or a `retain` entry outside its key's force | `journal-entry-forged` |
 
 **What the holder of the removal key can do:** append records that make a sealed session read as
-retained where the acknowledging party acknowledged that session's seal and permitted its removal
-under keys σ lists, the permit at least σ's window after the later of the seal's time and the
-acknowledgment's, the seal within the key's reach, and, in a store and its whole export, the run
-within the key's force. With write access to the store, which the job has (point 7), that is:
-remove such sessions with records a reader accepts. A session the party did not acknowledge or did
-not permit, one whose permit is early, one sealed under a later signing key, or one sealed after
-the key was replaced or withdrawn, removed by the holder, is a failure: `sealed-session-missing`,
-or the permit finding.
+retained where the acknowledging party acknowledged that session's seal, no earlier than the seal's
+time, and permitted its removal under keys σ lists, the permit at least σ's window after the later
+of the seal's time and the acknowledgment's; the seal within the key's reach and naming the
+session's scope, the record of that scope; and, in a store and its whole export, the run within
+the key's force. With write access to the store, which the job has (point 7), that is: remove such
+sessions with records a reader accepts. A session the party did not acknowledge or did not permit,
+one whose permit is early, one sealed under a later signing key, one sealed after the key was
+replaced or withdrawn, or one whose seal names no scope, removed by the holder, is a failure:
+`sealed-session-missing`, `retention-seal-time-malformed`, or the permit finding.
 
 The window is a reader's: the holder signs none of the three times the rule reads (point 3a), so it
-cannot remove a session before the party's permit, nor make a permit meet a window it does not.
-The gateway bounds the honest job further, by `--scope`, `--limit`, the citations a run checks, and
-its own clock (point 3a); none of these binds a holder who writes records by hand.
+cannot make a permit meet a window it does not. The gateway bounds the honest job further, by
+`--scope`, `--limit`, the citations a run checks, and its own clock (point 3a); none of these binds
+a holder who writes records by hand.
+
+Against the sessions an honest run given the same lines would remove, the holder differs in these
+cases, and in no other:
+
+- **Sessions of no scope identifier.** `retain` never removes one: it goes only with its whole
+  store (`go/retain.go`, `chooseRetained`). A reader could not check a record's `scope` against a
+  seal that names none, so without item 5 of point 2 a permit for such a session would let the
+  holder remove it under a scope identifier it chose. Item 5 refuses every record under a removal
+  key whose seal names no scope, so no reader accepts the removal of a session of no scope, under
+  any scope identifier. Where the seal names a scope, the reader refuses a record of another, as
+  §1.3a does today. The party signs no permit for a session of no scope identifier (point 3a), so
+  this holds twice.
+- **A permit dated ahead.** A reader holds no clock, so a permit whose `permittedAt` is later than
+  the time it was signed holds for every reader from the moment it exists: a party whose clock ran
+  ahead, or that dated a permit ahead, lets the holder remove the session that much before the
+  window has passed. Only the job's bound refuses such a permit, more than 300 seconds past its
+  own clock (point 3a), and that binds no holder writing records by hand.
+- **The job's own bounds:** `--scope`, `--limit`, the citations a run checks and the sessions it
+  defers.
 
 **Why the acknowledgment and the permit are in the record.** Today the `retain` entry carries only
 the digest of the acknowledgments read and the acknowledging keys' ids (§3f), so a reader cannot
@@ -374,6 +424,37 @@ Today the job judges the window from the later of the seal's time and the acknow
 own clock (`chooseRetained`, `go/retain.go`); the reader's rule keeps that start and puts the
 party's signed time in place of the job's clock.
 
+**The times, and one grammar for them.** The rule reads `sealedAt`, `acknowledgedAt` and
+`permittedAt` by one grammar and no other:
+
+- exactly `YYYY-MM-DDThh:mm:ssZ`: twenty characters, four digits to the year and two to every other
+  field, `T` and `Z` in capitals, no offset but `Z`, no fraction;
+- naming an instant the calendar holds: a month from 01 to 12, a day the month has in that year,
+  an hour from 00 to 23, a minute and a second from 00 to 59 (no `:60`);
+- each time taken as its Unix seconds, the seconds since `1970-01-01T00:00:00Z` with no leap
+  second counted, and the window as 86400 × `window` seconds: the rule is
+  `permittedAt` ≥ max(`sealedAt`, `acknowledgedAt`) + 86400 × `window`, in integers.
+
+Both verifiers and `retain` read the three times by this grammar, never by a general date parser.
+Today `chooseRetained` reads a seal's time with Go's RFC 3339 parser (`go/retain.go:657`), which
+takes an offset and a fraction, and the TypeScript verifier's parser differs from it; two readers
+of one record must not disagree on its window. A time outside the grammar is never passed over:
+- an `acknowledgedAt` outside it makes the acknowledgment not of its form, so the record loads
+  nothing (`sealed-session-missing`), as an acknowledgment line not of its form is refused today;
+- a `permittedAt` outside it makes the permit not of its form (`retention-permit-forged`);
+- a `sealedAt` outside it makes the record fail closed with a finding of its own,
+  `retention-seal-time-malformed` (point 6). A seal of §3's form holds `sealedAt` as a bare string
+  (SPEC.md §3), which `loadSeal` loads without reading it, and the versioned seals check its shape
+  and not the calendar, so a seal can load with a time no reader can hold the window to. The term
+  is never dropped from the maximum, which would let the acknowledgment's time alone decide where
+  the seal's could not be read. A finding of its own, and not `retention-permit-early`, because the
+  fault is the seal's, which the signing key signed, and not the party's.
+
+`retain` under a removal key reads the three times by the grammar as well. A session whose seal's
+time is outside it is handled as a seal that states no time the command reads is today
+(`go/retain.go:657`): a line of the acknowledgment file naming it refuses the call (exit 1), and a
+kept line keeps it, named, exit 4 (counted `operator`).
+
 Why it cannot be shortened by those it must not trust:
 - **The removal key's holder** signs none of the three times. Among genuine lines it can choose
   only an earlier acknowledgment of the same seal, which is the party's own earlier word that it
@@ -382,9 +463,18 @@ Why it cannot be shortened by those it must not trust:
 - **The seal's time**, the signing key's, can only lengthen the window, being one term of a
   maximum. A serving host whose clock was behind gives an early `sealedAt`, and then the
   acknowledgment's time, which the party signed, decides; the gateway takes no acknowledgment
-  stamped earlier than its seal, at delivery (ADR-0048, amendment §1.4) or from a file.
-- The two times that decide in practice, `acknowledgedAt` and `permittedAt`, are on one clock, the
-  party's, so a constant error of that clock cancels.
+  stamped earlier than its seal, at delivery (ADR-0048, amendment §1.4) or from a file, and no
+  reader takes one in a record (point 3).
+- **The two times that decide in practice**, `acknowledgedAt` and `permittedAt`, are both the
+  party's. Where one key's holder signed both lines, they are on one clock, and a constant error of
+  that clock cancels. Where they are not, it does not: σ may list up to four keys, and a permit's
+  key need not be the acknowledgment's (a sink acknowledging and a keeper permitting, or a key
+  rotated between the two), so the two lines may be on two clocks, and the window is shortened by
+  as much as the permit's clock runs ahead of the acknowledgment's. Each listed key's holder is
+  trusted for its clock alike (point 3a, what the party builds, item 2). A rule that the permit be
+  signed by the acknowledgment's key was weighed and not taken: it binds nothing against the holder
+  of a listed key, who can sign both lines, and it would stop a party from rotating its key within
+  a window.
 
 **An acknowledging party with a wrong clock** is the trusted second party, as for acknowledgments
 today (ADR-0048). A clock that moved forward between an acknowledgment and a permit by some amount
@@ -423,6 +513,12 @@ What the run does with it:
   statement in force. Where it holds, the session is due. Where anything but the reader's rule
   fails, or two lines name the session, the session is kept, named, and the run exits 4 (counted
   `operator`), as an unusable kept acknowledgment does today.
+- A session of a scope identifier whose seal names no scope, one a release before ADR-0036 sealed,
+  is not removed under a removal key, since no reader would accept its record (point 2, item 5). It
+  is kept, counted with the scope's (`scope=`) and named in a note, as a kept line naming a session
+  of no scope is; it is a standing reason, not a fault, so the call is not refused for it. It goes
+  with its scope identifier (`remove-scope`) or its store, or by a run under the signing key before
+  the statement (point 5, step 3). A session of no scope identifier is handled as today.
 - A session whose permit fails the reader's rule alone, or that no permit names, is kept within the
   window (counted `window`) until one day past the window by the job's clock, the permit grace: a
   party that writes permits once a day has written one by then, whichever of the two runs first.
@@ -462,11 +558,16 @@ Weighed and refused:
    signing, the seal and every receipt the seal counts, `callIndex` 0 to `finalCount − 1`, each
    verifying under the gateway's key history (ADR-0052) and naming the one before by
    `prevSignature`, which it checked before acknowledging (ADR-0048, amendment §1.7) and checks
-   again; its clock is synchronized to a time source it trusts, and reads no earlier than the
-   latest time it has signed; and by that clock at least the window has passed since the later of
-   the seal's `sealedAt` and its first acknowledgment of the seal. Where any fails it signs
-   nothing for the seal; a seal or a receipt it no longer holds is a loss it reports.
-3. `permittedAt` is its clock at signing.
+   again; every receipt of the session carries one scope identifier, and the seal names it (a seal
+   of version 2 or 3, holding `scopeDigest`); its clock is synchronized to a time source it
+   trusts, as is every clock under which a key σ lists signs, and reads no earlier than the latest
+   time it has signed; and by that clock at least the window has passed since the later of the
+   seal's `sealedAt` and its first acknowledgment of the seal. Where any fails it signs nothing for
+   the seal: in particular no permit for a session of no scope identifier, nor for one whose seal
+   names no scope, which no reader would accept (point 2, item 5). A seal or a receipt it no longer
+   holds is a loss it reports.
+3. `permittedAt` is its clock at signing, never a later time: a reader cannot refuse a permit
+   dated ahead (point 3, "A permit dated ahead").
 4. The file: one permit a line, canonical, each followed by a line feed, at most 10000 lines,
    written beside and renamed into the place the job reads, so the job never reads half of it; at
    least once a day; it may keep a permit for a session already removed, and drops it once the
@@ -510,9 +611,29 @@ are what the party hands over, copied byte for byte and read by the one parser t
 ### 4. Separation
 
 - **No key of the signing history.** A statement naming a key the walk has reached is
-  `removal-key-refused`. A rotation naming a key a loaded statement named is `rotation-key-refused`
-  (§3b check 4, extended), and the rotation commands refuse to make one. A key verifies receipts
-  and seals, or `retain`'s records and entries, never both.
+  `removal-key-refused`. A rotation to a key a loaded statement named, as its `removalKey` or among
+  its `acknowledgedBy`, is `rotation-key-refused` (§3b check 4, extended to both), and the rotation
+  commands refuse to make one: a rotation of the signing key to an acknowledging key would let the
+  party's key sign seals and the gateway's lines, and one to a removal key would let the job's. A
+  key verifies receipts and seals, or `retain`'s records and entries, or acknowledgments and
+  permits, never two of these.
+- **No admitted key** (SPEC.md §3g). An admitted key is not a key the walk reached, so the two
+  rules above do not reach it, and it is refused both ways:
+  - a statement naming, as `removalKey` or in `acknowledgedBy`, the `admittedKey` of an admission
+    that holds §3g's conditions 1 to 6 is `removal-key-refused`;
+  - an admission whose `admittedKey` a line of kind `removal-key` names, as `removalKey` or in
+    `acknowledgedBy`, where that line's signature verifies under a key the walk reached, loaded or
+    not, admits nothing, so a receipt under that key is `key-mismatch`.
+
+  Each side reads only what does not depend on the other: §3g's conditions 1 to 6 depend on the
+  walk's rotations alone, and a statement's signature on the key that signed it, so neither
+  reading waits on the other's result. Refusing one side alone would leave the key verifying in
+  the other role: a removal key admitted would let the job sign receipts that verify, and an
+  admitted key stated would let the serving host that holds it in memory sign records. Both sides
+  need the signing key's signature, so no one without it can make either happen; the run-time
+  login cannot sign a line of kind `removal-key` that verifies. The statement command refuses a
+  key an admission in the store admits; a serving instance makes each admitted key afresh, in
+  memory, and never names one a statement names.
 - **No acknowledging key.** A statement naming a key among its own `acknowledgedBy`, or listing a
   reached key there, is `removal-key-refused`. The statement command refuses the same against its
   file, and also a removal key or an acknowledging key that is one `keysSignedWith` counts (the key
@@ -541,6 +662,19 @@ are what the party hands over, copied byte for byte and read by the one parser t
   removal key signs nothing a serving instance reads (point 5). A file that carries
   `retention.removalKey` is refused at a start where its public key is a key the instance signs
   with, as an acknowledging key is.
+- **A statement finding: serving continues, retention stops.** `ownReading`
+  (`go/rotation.go`) keeps statement findings out of the finding the serving walk returns, as
+  decided here: a start refuses only for a rotation or a store continuation that does not hold.
+  `retain`, `store retain` and the statement commands refuse while a statement finding stands, and
+  `gateway verify` fails the store. Since no line of kind `removal-key` loads after one that fails
+  (point 1), the finding stands until a store rotation (§3d) starts a registry without it. On the
+  PostgreSQL kind the run-time login can insert a registry line, so it can cause this: append a
+  line of kind `removal-key` that does not load, and stop retention until a store rotation, and
+  fail verification. It cannot stop serving by it, and it cannot make a statement, a record or an
+  entry load. Stopping serving for a statement finding was weighed and not taken: a statement
+  finding endangers no line a serving instance signs or reads, so serving has nothing to refuse;
+  and it would add a second line by which the run-time login stops every start, beside the
+  rotation that does not load, which stops one today (`engineWalk`, `ownReading`).
 - **Everything else** signs as before, under the signing key, at every version: `remove-scope`,
   `store remove-scope`, `remove-artifact`, `seal-open`, `store rotate`, the rotation commands and
   every write of a serving instance.
@@ -599,27 +733,57 @@ this release is still needed on every host (step 1), since the reading is the bi
 2. The removal key made on the job's host: a seed file there, or a key version whose permission to
    sign the job's identity alone holds. The job's file at 70 with `retention.removalKey`.
 3. The acknowledging party signing permits and writing the file the job reads (point 3a), with the
-   window it is given.
+   window it is given. The job's last run under the signing key, before step 4, removes what is
+   due by today's rules, sessions whose seal names no scope among them; after step 4 those are
+   kept (point 3a).
 4. The statement command, once, with the operator's file. **This is the step with no way back for
-   readers of an earlier release** (below).
+   readers of an earlier release** (below). From it on, no command of an earlier release writes the
+   store (below, "An availability edge").
 5. The job's next run signs with the removal key, with `--permits`. The signing key, and any
    permission to sign with it, are then taken from the job's host.
+
+Between steps 4 and 5 the job's host still holds the signing key. A `retain` of an earlier release
+run there then would sign records with it, which every reader accepts, beside a statement in force:
+the order alone keeps it out, since step 1 put this release's binary on that host, and nothing in
+the store refuses the earlier binary.
 
 Going back within this release: a statement naming none, then the job's file without the member
 and the signing key on its host again. Records made under the removal key stay valid.
 
-**A binary of an earlier release** (v0.56.0 or earlier) beside a statement is not fenced off, and
-nothing it does passes what this release refuses. It starts and serves: its walk reads the
-statement as it reads every line of a kind it does not know, as a would-be seal (`loadSeal`), which
-loads nothing from a line with no `sessionId`; the line's `keyId` is the key in force, which
-`heldUnderAnotherKey` passes; and its start reads no session-removal record's key. Its `gateway
-verify` and `gateway export --check` fail the store from the statement's entry on
-(`journal-entry-forged`, a body kind it does not know) and each session retained under a removal key
-(`sealed-session-missing`); its `gateway export --scope` leaves the statement out, and the cut fails
-alike. Its `retain` signs with the signing key where its host holds the key, which a reader accepts
-and this record's separation does not; after step 5 that host holds no signing key. A fence of the
-schema on the PostgreSQL kind is not built: this last harm is the only one, and the order prevents
-it.
+**A binary of an earlier release** (v0.56.0 or earlier) beside a statement is not fenced off. The
+line numbers below are of the code this record was written against.
+
+- **It starts and serves.** Its walk finds no rotation kind in the statement
+  (`go/rotation.go:77-91`), so it reads the line as a would-be seal (`go/rotation.go:296-322`),
+  which loads nothing from a line with no `sessionId`, `sealedAt` or `finalCount`
+  (`go/rotation.go:398-405`). The line's `keyId` is the key in force, which `heldUnderAnotherKey`
+  passes (`go/key_service_signer.go:495-509`). Its start reads no session-removal record's key.
+- **A removed session is not reborn there.** A request naming it is refused by its seal, which
+  `retain` leaves in the registry (`go/act.go:1090-1093`, `go/serve.go:3164-3173`). A nonce label
+  is refused by any id a removal line names, loaded or not (`go/session_labels_index.go:22-27`,
+  `go/session_labels_index.go:91-112`), so a record that does not load there still keeps its
+  session's id from being taken again.
+- **Its verifiers fail the store.** Its `gateway verify` and `gateway export --check` fail it from
+  the statement's entry on (`journal-entry-forged`, a body kind it does not know) and at each
+  session retained under a removal key (`sealed-session-missing`); its `gateway export --scope`
+  leaves the statement out, and the cut fails alike.
+- **An availability edge.** There the statement's journal entry is `journal-entry-forged`, and
+  `judgeOperatorJournal` returns at the first such entry, before it finds which command seals the
+  journal leaves unnamed (`go/operator_journal.go:610-614`). An earlier release's command that
+  begins the journal (`go/operator_journal.go:935`) therefore takes the unnamed command seals for
+  none, and one that names command seals in its entry, `seal-open` among them, drops from it a
+  command seal an interrupted run left unnamed (`go/operator_journal.go:1161`); this release's
+  verifier then reports that seal's line `journal-entry-missing`. An earlier release's rotation
+  commands, which lack check 4's extension (point 4), could rotate to a stated key. Operators run
+  no command of an earlier release that writes the store once the statement is written:
+  `seal-open`, the `store` commands, `retain`, `remove-scope`, `remove-artifact` and the rotation
+  commands. The guide says so at step 4.
+- **Its `retain`** signs with the signing key where its host holds the key, which a reader accepts
+  and this record's separation does not; after step 5 that host holds no signing key.
+
+A fence of the schema on the PostgreSQL kind is not built: the last two harms are the only ones;
+the order prevents the last, and the order with the guide's instruction the one before, since a
+host of step 1 holds no earlier binary.
 
 **No way back, from the statement's write.** Installing this release's binary (step 1) and the
 job's file (step 2) write nothing into the store, and going back from them is putting the earlier
@@ -640,18 +804,23 @@ Both verifiers, Go (`go/rotation.go`, `go/retention.go`, `go/operator_journal.go
   `observation`, `statement`, `keyId`, the removal key's id, and `window`, the last two absent for a
   withdrawal.
 - **§4 step 4** reads a record under a removal key by points 2, 3 and 3a, with the operator
-  journal's entries loaded first. A sealed session absent from the store that such a record names
-  is no finding, and carries the observation `session-retained` in place of `session-removed`. A
-  session absent whose record under a removal key holds in every respect but its permit is one of:
+  journal's entries loaded first, and where several records name one session, by point 2's rule
+  for them. A sealed session absent from the store that such a record names is no finding, and
+  carries the observation `session-retained` in place of `session-removed`. A session absent whose
+  record under a removal key holds in every respect but its seal's time or its permit is one of:
+  - `retention-seal-time-malformed`: the seal's `sealedAt` is outside point 3a's grammar;
   - `retention-permit-missing`: the record holds no `permit`;
-  - `retention-permit-forged`: the permit is not of its form, its `keyId` is not of a key σ lists,
-    its signature does not verify over the permit's prefix, or it names another session, seal or
-    count;
+  - `retention-permit-forged`: the permit is not of its form (a `permittedAt` outside the grammar
+    among them), its `keyId` is not of a key σ lists, its signature does not verify over the
+    permit's prefix, or it names another session, seal or count;
   - `retention-permit-early`: it holds but for the rule, `permittedAt` earlier than the later of
     the seal's time and the acknowledgment's by less than σ's window;
 
-  each `{status, sessionId}`, in place of `sealed-session-missing`. A record that fails anything
-  else loads nothing, and the session is `sealed-session-missing`, or the journal finding.
+  each `{status, sessionId}`, in place of `sealed-session-missing`, the first of the four in this
+  order. A record that fails anything else loads nothing, and the session is
+  `sealed-session-missing`, or the journal finding. No finding refuses a permit dated after the
+  reader's own time, since a reader holds no clock: a permit dated ahead holds (point 3, "A permit
+  dated ahead"), and only `retain`'s 300-second bound refuses one.
 - **§4 step 9** reads the body `removal-key`, written by the statement commands: `by`, `statement`,
   and `statementDigest`, the SHA-256 of the statement's line without its `0x0A`; its `registryFrom`
   the place where the line begins, its `removalFrom` the removal file's length. And:
@@ -659,7 +828,13 @@ Both verifiers, Go (`go/rotation.go`, `go/retention.go`, `go/operator_journal.go
     `retain` entry lies outside its key's force;
   - `journal-order`: an entry under a removal key takes the place of the key that stated it;
   - `journal-entry-mismatch` also where a `removal-key` entry's `registryFrom` is not where a line
-    of its digest begins, or its `statement` is not that line's;
+    of its digest begins, or its `statement` is not that line's; and where a `retain` entry under a
+    removal key names in `acknowledgedBy` other than the key ids of σ's `acknowledgedBy`, in its
+    order, holds in its range a line that is not a session-removal record signed by its key, or
+    counts in `sessions` fewer than the records in its range. `sessions` is held to at least the
+    records and not to equal them, because a run also counts each session a record of an earlier
+    run already names whose files it removes now (`go/retain.go`, `go/store_retain.go`), and such
+    a session gets no new record;
   - `journal-entry-missing` also where a line of kind `removal-key`, loaded or not, anywhere in the
     registry, is named by no entry;
   - `journal-missing` where a statement loaded and the store holds no operator journal, as
@@ -673,10 +848,13 @@ session grows by them):
   1 to 36500, among them), or not signed by the key in force at its place;
 - `removal-key-order`: its `statement` is not one more than the last that loaded;
 - `removal-key-refused`: it names a key the walk has reached or one of its own acknowledging keys,
-  or lists a reached key as acknowledging.
+  lists a reached key as acknowledging, or names, either way, a key an admission admits (point 4).
 
-The three permit findings name a session, and join §5a.1's list of findings that withhold one under
-a session-scoped verdict, beside `sealed-session-missing`.
+An admission (§3g) whose `admittedKey` a line of kind `removal-key` that verifies names admits
+nothing (point 4), so a receipt under it is `key-mismatch`, a finding §3g already has.
+
+The three permit findings and `retention-seal-time-malformed` name a session, and join §5a.1's list
+of findings that withhold one under a session-scoped verdict, beside `sealed-session-missing`.
 
 **A verifier of v0.56.0 or earlier**, in Go and in TypeScript alike: the statement loads nothing;
 its entry is `journal-entry-forged`; a record under a removal key loads nothing (its key is not
@@ -686,15 +864,18 @@ reached, and `acknowledgment` and `permit` are members it does not take), so the
 **SPEC.md:** §1.3a ("A removed session": the record's signer, the line that still says "under the
 gateway's signing seed" corrected; `acknowledgment` and `permit`; `session-retained`; a verifier
 written before removal keys); §1.5's table of where `alg` sits (the statement; the permit; records
-under a removal key); §3b check 4; a new §3i, "The removal key" (the statement and its `window`, its
-loading, its force and reach, the record, the permit line and the reader's rule, the findings, what
-it establishes, an earlier verifier); §3e (the key history holds no removal key); §3f (the body
-`removal-key`; entries under a removal key; the four journal findings); §4 steps 2, 4 and 9; §5
-(what the holder of a removal key can do; what an acknowledging key gives); §5a (the findings that
-name no session; the permit findings in §5a.1's list; an export by scope keeps every statement, as
-`registryOfCut` keeps rotations, reads records under a removal key by reach, acknowledgment and
-permit, and does not show the force or which statement's window applied); §6 (the statement
-commands; `retain` under a removal key, `--permits`); §7 (the vectors).
+under a removal key); §3b check 4, extended to the acknowledging keys; §3g (an admitted key and a
+stated key refused both ways); a new §3i, "The removal key" (the statement and its `window`, its
+loading, its force and reach, the record and the scope its seal must name, several records naming
+one session, the permit line, the reader's rule and the grammar of its three times, the findings,
+what it establishes, what its holder can do beyond an honest run, an earlier verifier); §3e (the key
+history holds no removal key); §3f (the body `removal-key`; entries under a removal key; the four
+journal findings); §4 steps 2, 4 and 9; §5 (what the holder of a removal key can do; what an
+acknowledging key gives); §5a (the findings that name no session; the permit findings in §5a.1's
+list; an export by scope keeps every statement, as `registryOfCut` keeps rotations, reads records
+under a removal key by reach, acknowledgment and permit, and does not show the force or which
+statement's window applied); §6 (the statement commands; `retain` under a removal key, `--permits`);
+§7 (the vectors).
 `docs/design/engine-config.md`, "Retention by acknowledgment", gains the permit line and the
 permits file, with a worked example under the synthetic key of its acknowledgment example.
 
@@ -711,7 +892,12 @@ permits file, with a worked example under the synthetic key of its acknowledgmen
   `v3-removal-key-statement-out-of-order` and `v3-removal-key-statement-replayed`
   (`removal-key-order`), `v3-removal-key-names-the-signing-key`,
   `v3-removal-key-names-an-earlier-signing-key` and `v3-removal-key-names-an-acknowledging-key`
-  (`removal-key-refused`), `v3-removal-key-rotation-to-a-stated-key` (`rotation-key-refused`),
+  (`removal-key-refused`), `v3-removal-key-rotation-to-a-stated-key` and
+  `v3-removal-key-rotation-to-an-acknowledging-key` (`rotation-key-refused`),
+  `v3-removal-key-names-an-admitted-key` and `v3-removal-key-lists-an-admitted-key`
+  (`removal-key-refused`), `v3-removal-key-admission-of-a-stated-key` (the receipts under it
+  `key-mismatch`), `v3-removal-key-run-time-line-stops-retention` (an unsigned line of kind
+  `removal-key` after a statement: `removal-key-forged`, and a later statement loads nothing),
   `v3-removal-key-statement-named-by-no-entry` (`journal-entry-missing`),
   `v3-removal-key-statement-without-a-journal` (`journal-missing`),
   `v3-removal-key-entry-names-another-line` (`journal-entry-mismatch`).
@@ -730,8 +916,27 @@ permits file, with a worked example under the synthetic key of its acknowledgmen
   `v3-session-retained-seal-after-the-run`,
   `v3-session-retained-seal-under-a-later-signing-key`,
   `v3-session-retained-record-in-no-retain-range` (`journal-entry-missing`),
+  `v3-session-retained-acknowledgment-before-the-seal`,
+  `v3-session-retained-seal-names-no-scope` (a session of no scope identifier, its record naming a
+  scope), `v3-session-retained-seal-of-section-3-form` (a session of a scope an early release
+  sealed), `v3-session-retained-record-of-another-scope`,
   `v3-session-removed-record-with-an-acknowledgment` and
   `v3-session-removed-record-with-a-permit` (under the signing key).
+- Several records naming one session: `v3-session-retained-two-records-one-early` (one holding and
+  one whose permit is early, under the same removal key: `retention-permit-early`),
+  `v3-session-retained-beside-a-signing-key-record` (a record under the signing key that names the
+  session and one under the removal key without an acknowledgment: `sealed-session-missing`),
+  `v3-session-retained-two-records-both-holding` (holds).
+- The `retain` entry under a removal key, each `journal-entry-mismatch`:
+  `v3-session-retained-entry-names-other-acknowledging-keys`,
+  `v3-session-retained-entry-counts-fewer-sessions`,
+  `v3-session-retained-entry-range-holds-a-signing-key-record`; and
+  `v3-session-retained-entry-counts-a-finished-session` (more sessions than records; holds).
+- The seal's time, on seals of version 3: `v3-session-retained-seal-time-leap-second` and
+  `v3-session-retained-seal-time-not-a-date` (`2026-02-30`; `retention-seal-time-malformed`); a
+  seal of §3's form with an offset or a fraction in `sealedAt` is
+  `v3-session-retained-seal-time-with-offset` (`sealed-session-missing`: its seal names no scope,
+  point 2 item 5, before its time is read).
 - Permits in records: `v3-session-retained-permit-at-the-window` (exactly the window; holds),
   `v3-session-retained-permit-p256` (one P-256 key signs the acknowledgment and the permit; holds),
   `v3-session-retained-permit-under-another-listed-key` (holds),
@@ -741,11 +946,11 @@ permits file, with a worked example under the synthetic key of its acknowledgmen
   `v3-session-retained-permit-of-another-seal`,
   `v3-session-retained-permit-under-the-acknowledgment-prefix` and
   `v3-session-retained-acknowledgment-as-permit` (`retention-permit-forged`),
-  `v3-session-retained-permit-early`,
-  `v3-session-retained-permit-early-from-the-seal` (the acknowledgment stamped before the seal, the
-  window counted from the seal) and `v3-session-retained-window-of-an-earlier-statement` (a run
-  under a 30-day statement whose permit meets the 1 day an earlier statement of the same key
-  stated) (`retention-permit-early`).
+  `v3-session-retained-permit-time-with-offset` (`retention-permit-forged`),
+  `v3-session-retained-permit-early` and `v3-session-retained-window-of-an-earlier-statement` (a
+  run under a 30-day statement whose permit meets the 1 day an earlier statement of the same key
+  stated) (`retention-permit-early`), `v3-session-retained-permit-future-dated` (a permit dated a
+  year after it was signed; holds: what point 3 says a reader cannot refuse).
 - What the removal key may not sign: `v3-removal-key-signs-a-receipt` (`key-mismatch`),
   `v3-removal-key-signs-a-seal` (loads nothing), `v3-removal-key-signs-a-rotation`
   (`rotation-forged`), `v3-removal-key-signs-a-statement` (`removal-key-forged`),
@@ -769,7 +974,13 @@ and P-256 keys are the corpus's test keys (`corpus/TEST-SEED`, `corpus/TEST-P256
 
 - accepted: `ed25519-permit` and `p256-permit` (each under the key that signed the
   acknowledgment), `p256-permit-beside-an-ed25519-acknowledgment`, `permit-at-the-window`;
-- refused as early: `permit-early`, `permit-early-from-the-seal`;
+- refused as early: `permit-early`, `permit-one-second-early` (one second short of 86400 ×
+  `window`);
+- refused for a time outside the grammar of point 3a, each for the reader and for `retain`:
+  `seal-time-with-offset` (`+00:00`), `seal-time-with-fraction` (`.5`), `seal-time-leap-second`
+  (`:60`), `seal-time-not-a-date` (`2026-02-30`), `seal-time-unparseable` (not a time),
+  `acknowledgment-time-with-fraction`, `permit-time-with-offset`, `permit-time-leap-second`;
+- refused for its acknowledgment: `acknowledgment-before-the-seal`;
 - refused as another line: `permit-under-the-acknowledgment-prefix` (does not verify),
   `acknowledgment-offered-as-permit` (not of a permit's form), `permit-extra-member`,
   `permit-changed-after-signing`;
@@ -778,7 +989,10 @@ and P-256 keys are the corpus's test keys (`corpus/TEST-SEED`, `corpus/TEST-P256
 - refused for its seal: `permit-of-another-session`, `permit-of-another-seal`,
   `permit-of-another-count`;
 - `permit-future-dated`: accepted by a reader; kept by `retain`, more than 300 seconds past its
-  clock.
+  clock (point 3, "A permit dated ahead").
+
+The vectors with an offset or a fraction in a time expect a refusal, so a verifier or a `retain`
+that reads the time with a general parser, which takes both, fails them.
 
 ### 7. SECURITY.md
 
@@ -793,21 +1007,28 @@ A section beside "A signer in a key service (ADR-0050)", in substance:
 > operator's.
 >
 > A compromise of the removal key gives: records that make a sealed session read as retained where
-> the acknowledging party acknowledged its seal and permitted its removal, under keys the statement
-> lists, the permit at least the stated window after the later of the seal's time and the
-> acknowledgment's; the seal under the signing key that stated the removal key or an earlier one,
-> and before the key was replaced or withdrawn; and, in a store and its whole export, the run within
-> the key's force in the operator journal. With write access to the store, which the job has, that
-> is removing such sessions so that a reader sees a retention: the sessions an honest run given the
-> same lines would remove, without its `--scope`, `--limit` and citation checks. Nothing else.
+> the acknowledging party acknowledged its seal, no earlier than the seal's time, and permitted its
+> removal, under keys the statement lists, the permit at least the stated window after the later
+> of the seal's time and the acknowledgment's; the seal naming the session's scope, under the
+> signing key that stated the removal key or an earlier one, and before the key was replaced or
+> withdrawn; and, in a store and its whole export, the run within the key's force in the operator
+> journal. With write access to the store, which the job has, that is removing such sessions so
+> that a reader sees a retention. These are the sessions an honest run given the same lines would
+> remove, with two differences: the holder is not bound by the run's `--scope`, `--limit` and
+> citation checks; and a permit the party dated ahead of the time it signed it holds for a reader at
+> once, so the holder can use it before its date, where the run refuses a permit dated more than
+> 300 seconds past its own clock. A reader holds no clock and cannot refuse such a permit. A session
+> of no scope identifier, which no run removes, is not among them: a reader refuses every record
+> under a removal key whose seal names no scope, and the party signs no permit for such a session.
 >
 > It does not give: a receipt, a seal, a rotation, a statement, a hand-over or take-up line, an
 > artifact-removal or scope-removal record, or a journal entry other than a `retain` entry; each
 > fails or loads nothing under it. Nor a session read as removed that the party did not acknowledge
 > and permit, before the party's permit, before the stated window by the party's signed times,
-> sealed under a later signing key, or sealed after the key was replaced or withdrawn: removing
-> one leaves `sealed-session-missing` or a permit finding. Nor, in a store and its whole export, a
-> run appended after the key's withdrawal.
+> whose seal names no scope, sealed under a later signing key, or sealed after the key was replaced
+> or withdrawn: removing one leaves `sealed-session-missing`, `retention-seal-time-malformed` or a
+> permit finding, though another record naming the session holds. Nor, in a store and its whole
+> export, a run appended after the key's withdrawal.
 >
 > A compromise of an acknowledging key gives: acknowledgments and permits, with times its holder
 > chooses, for any seal it knows. Alone it signs no record. With the job running, it has the job
@@ -817,9 +1038,14 @@ A section beside "A signer in a key service (ADR-0050)", in substance:
 > session within that key's reach and force, at once.
 >
 > A wrong clock: no reader reads the clock of the host that runs `retain`, and the seal's time,
-> signed by the signing key, can only lengthen the window. A constant error of the party's clock
-> cancels; a clock of the party's that moved forward between an acknowledgment and a permit shortens
-> the window by as much. The party is trusted for its clock as for its holdings.
+> signed by the signing key, can only lengthen the window. The three times are read by one grammar,
+> `YYYY-MM-DDThh:mm:ssZ` naming a calendar instant, in Unix seconds; a seal whose time is outside
+> it is `retention-seal-time-malformed`, never read without its time. Where one key's holder signed
+> both the acknowledgment and the permit, a constant error of its clock cancels. Where two listed
+> keys signed them, it does not: the window is shortened by as much as the permit's clock runs
+> ahead of the acknowledgment's. A clock that moved forward between the two lines shortens the
+> window by as much, and a permit dated ahead holds for every reader at once. The party is trusted
+> for its clocks as for its holdings.
 >
 > What binds only the job, and no holder of the removal key writing records by hand: `--scope`,
 > `--limit`, the citations a run checks, the 300-second bound on an acknowledgment's and a permit's
@@ -834,10 +1060,17 @@ A section beside "A signer in a key service (ADR-0050)", in substance:
 > run-time login can insert registry lines and journal entries and read the removal records; it
 > cannot sign a statement, a record or an entry, change or remove one, or insert a record. A line
 > it appends that claims to be a statement is `removal-key-forged`, and a statement it appends again
-> is `removal-key-order`: a failure it can cause, and stop retention with, as it can append a
-> rotation that does not load today; never a statement or a record that loads.
+> is `removal-key-order`: a failure it can cause, as it can append a rotation that does not load
+> today, never a statement or a record that loads. No statement after such a line loads, so it
+> stops retention under a removal key until a store rotation, and verification fails until then.
+> Serving continues: a statement finding stops no start.
+>
+> A key is not both an admitted receipt key and a stated key: a statement naming a key an
+> admission admits is `removal-key-refused`, and an admission of a key a signed statement names
+> admits nothing.
+>
 > A verifier of v0.56.0 or earlier fails a store holding a statement, and withdrawing the key does
-> not change that.
+> not change that. Once a statement is written, no command of an earlier release writes the store.
 
 ### 8. Slices
 
@@ -848,22 +1081,28 @@ Each merges on its own, in this order:
    scope keeps every statement (`registryOfCut`) and reads records under a removal key by reach,
    acknowledgment and permit; the exporter holds each to the journal before writing it into the cut
    (`go/scope_cut.go`). `retain`'s reading of records already made (`removedUnder`) and
-   `remove-scope`'s (`removedInScope`) read records under a removal key. This release's walk reads
-   a `removal-key` line as a statement, never as a seal, and a statement finding never stops a
+   `remove-scope`'s (`removedInScope`) read records under a removal key. The readers hold the
+   scope the seal must name, the rule for several records naming one session, the grammar of the
+   three times with `retention-seal-time-malformed`, the `retain` entry held to its run, and an
+   admitted key and a stated key refused both ways (§3g). This release's walk reads a
+   `removal-key` line as a statement, never as a seal, and a statement finding never stops a
    start. No writer: the readers come first, so every verifier of the release reads what a later
    slice writes.
 2. **The statement.** Engine version 70; `gateway removal-key` and `gateway store removal-key` with
-   the body `removal-key`, copying `acknowledgedBy` and `window`; the rotation commands' refusal of
-   a stated key; `retain`'s refusal while a key is in force or a statement finding stands (point 4),
+   the body `removal-key`, copying `acknowledgedBy` and `window`, and refusing a key an admission
+   admits; the rotation commands' refusal of a stated removal or acknowledging key; `retain`'s
+   refusal while a key is in force or a statement finding stands (point 4),
    so no binary on `main` signs a `retain` record with the signing key beside a statement;
    `docs/postgresql-store.md` and `docs/design/engine-config.md`.
 3. **`retain` under the removal key.** `retention.removalKey` and its checks at load and start; the
    signer (a seed of its own, or a key version held to its public key); the window held equal to
    the statement's; `--permits <file>`, read before the registry and judged per session, with the
-   300-second bound and the permit grace; the record with its acknowledgment and its permit and the
+   300-second bound and the permit grace; the three times read by the grammar; a session whose
+   seal names no scope kept; the record with its acknowledgment and its permit and the
    entry under the removal key, on both kinds; the statement read again under the lock, as #809
    needs; SECURITY.md (point 7); the guide: the order of an upgrade, the job with `--permits`, and
-   what the acknowledging party builds (point 3a), with the permit line's worked example.
+   what the acknowledging party builds (point 3a), with the permit line's worked example, and that
+   no command of an earlier release writes the store once the statement is written.
 
 Outside this repository, the acknowledging party builds the permit (point 3a): until it signs
 permits, `retain` under a removal key removes nothing.
@@ -874,7 +1113,9 @@ the removal key; a request from `retain` to the acknowledging party for permits;
 expires; a permit carried on a seal's delivery; one line for the acknowledgment and the permit; a
 removal key in the key history (§3e) or in `/publickey/history`; a statement carried across a store
 rotation; a fence against binaries of an earlier release; a narrower database role for `store
-retain`.
+retain`; a reader's bound on a permit dated ahead, which needs a clock no reader has; a rule that
+a permit be signed by its acknowledgment's key; a record under a removal key for a session whose
+seal names no scope.
 
 ### Decided on 2026-12-24
 
@@ -887,6 +1128,28 @@ The three points this record left open were decided (#808):
 3. **An export by scope:** reads a record under a removal key by reach, acknowledgment and permit,
    the exporter having held each record to the journal before writing it; §5a says what such an
    export does not show (point 2).
+
+An independent security read of this record, the same day, found no high finding; its changes are
+folded in, each taking the refusing option where a choice was needed:
+
+4. **One grammar for the three times**, in Unix seconds; a seal's time outside it is
+   `retention-seal-time-malformed`, never dropped from the maximum (point 3a).
+5. **What the holder can do beyond an honest run**, listed (point 3). A record under a removal key
+   loads only where the seal names the session's scope, so no reader accepts the removal of a
+   session of no scope identifier (point 2, item 5); a permit dated ahead holds for a reader, and
+   only the job refuses it.
+6. **An acknowledgment stamped before its seal** makes the record load nothing, as the job refuses
+   such a line today (point 3).
+7. **Several records naming one session:** a failing record under a removal key names the
+   session's finding though another holds (point 2).
+8. **The `retain` entry under a removal key** names σ's acknowledging keys, holds only records of
+   its key, and counts at least its records (point 6).
+9. **Separation:** a rotation to an acknowledging key is refused; an admitted key and a stated key
+   are refused both ways (point 4).
+10. **A statement finding** lets serving continue and stops retention until a store rotation
+    (point 4).
+11. **An earlier release:** what it does beside a statement, with the code it rests on, and that
+    none of its commands writes the store once the statement is written (point 5).
 
 ### Open points
 
@@ -917,6 +1180,13 @@ None.
   about 1.9 KB a session with its seal.
 - Bad, because a session waits for its permit: up to a day past its window where the party writes
   permits daily.
+- Bad, because a session of a scope identifier whose seal names no scope, one a release before
+  ADR-0036 sealed, is not removed under a removal key: it goes with its scope identifier or its
+  store, or by a run under the signing key before the statement.
+- Bad, because a line of kind `removal-key` that does not load, which the run-time login can
+  append on the PostgreSQL kind, stops retention under a removal key until a store rotation.
+- Bad, because a reader cannot refuse a permit dated ahead: the party's clock bounds the window, and
+  only the job's 300 seconds bound that clock.
 - Revisit when an acknowledging party serves permits on request, when a second job needs a removal
   key, when `store retain` gets a role narrower than the owner's, or when another removal command is
   scheduled.
