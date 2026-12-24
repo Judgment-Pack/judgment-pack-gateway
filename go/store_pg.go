@@ -7,12 +7,13 @@ package main
 //
 // Every operation is one transaction. It sets, for that transaction alone,
 // the scope its view of the kind is of (gateway.scope, in the form its rows
-// hold it: pgRowScope), the search path, a statement timeout and
-// synchronous commit, so nothing a session, a role or a database set before
-// decides what a transaction sees, how long it waits or whether its commit
-// is durable. Row-level security keys on the scope setting; the kind also
-// names its scope in every statement, so a policy and a filter both hold a
-// transaction to it.
+// hold it: pgRowScope), the search path, a statement timeout, synchronous
+// commit and the messages the server sends the client, so nothing a
+// session, a role or a database set before decides what a transaction
+// sees, how long it waits, whether its commit is durable or whether a
+// warning at the commit is heard (pgCommitNoticed). Row-level security
+// keys on the scope setting; the kind also names its scope in every
+// statement, so a policy and a filter both hold a transaction to it.
 //
 // The kind reads no clock of the database: a lease expires by the clock
 // the kind is given (store_leases.go), and receipt times are the gateway's.
@@ -442,7 +443,8 @@ func (m pgMode) begin() string {
 }
 
 // pgCommitUnknown marks a failure after the commit was sent and before its
-// answer came: the transaction may have been made durable or not.
+// answer came, or a commit the server answered with a notice
+// (pgCommitNoticed): the transaction may have been made durable or not.
 type pgCommitUnknown struct{ error }
 
 func (e pgCommitUnknown) Unwrap() error { return e.error }
@@ -450,10 +452,10 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // transact runs fn in one transaction of mode, with this view's scope set
 // for that transaction alone, and commits it. A failure fn returns rolls it
 // back; a commit the server answered other than COMMIT is a failure; a
-// commit whose answer never came is pgCommitUnknown. Its deadline, for the
-// wait for a connection and for every statement and the commit, is the
-// operation's bound from its asking, or a view's endsBy where that comes
-// first (endingBy).
+// commit whose answer never came, or came with a notice, is
+// pgCommitUnknown. Its deadline, for the wait for a connection and for
+// every statement and the commit, is the operation's bound from its
+// asking, or a view's endsBy where that comes first (endingBy).
 //
 // A connection the pool handed out from its idle list may have been ended
 // by the server or by something between, with nothing to tell the client
@@ -526,7 +528,9 @@ func isTransportFailure(err error) bool {
 }
 
 // pgSettings are every transaction's settings: its scope, its search path,
-// its bounds and its synchronous commit. $1 is the scope; $2 the
+// its bounds, its synchronous commit and the least severity the server
+// tells the client of (pgClientMinMessages, which the session's start sets
+// too), so a warning at the commit reaches it. $1 is the scope; $2 the
 // operation's bound in milliseconds, for a statement and a lock wait (and,
 // from PostgreSQL 17, the whole transaction); $3 the idle bound in
 // milliseconds. What a role, a database or the server sets decides none of
@@ -544,7 +548,8 @@ const (
 		pg_catalog.set_config('statement_timeout', $2, true),
 		pg_catalog.set_config('lock_timeout', $2, true),
 		pg_catalog.set_config('idle_in_transaction_session_timeout', $3, true),
-		pg_catalog.set_config('synchronous_commit', 'on', true)`
+		pg_catalog.set_config('synchronous_commit', 'on', true),
+		pg_catalog.set_config('client_min_messages', '` + pgClientMinMessages + `', true)`
 	pgSettingsFrom17 = pgSettings + `,
 		pg_catalog.set_config('transaction_timeout', $2, true)`
 )
@@ -686,8 +691,10 @@ func (k *pgKind) runBegun(c *pgConn, mode pgMode, fn func(pgTx) error) error {
 			return err
 		}
 	}
-	done, err := c.exec("COMMIT")
+	done, err := c.exec(pgCommit)
 	if err != nil {
+		// a connection lost at the commit, or a commit answered with a
+		// notice (pgCommitNoticed), which unwraps to the same
 		var transport *pgTransportError
 		if errors.As(err, &transport) {
 			return pgCommitUnknown{err}

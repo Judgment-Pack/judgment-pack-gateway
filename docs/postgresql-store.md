@@ -866,8 +866,13 @@ records itself as the session's holder when it admits the call, before the sourc
   failover alone can fork a session once records are taken up:
   - **The database loses no acknowledged commit at a failover.** Every transaction of the gateway
     commits with `synchronous_commit` `on`, so a commit is acknowledged only once the standbys
-    named in `synchronous_standby_names` hold it. Name a synchronous standby and fail over only to
-    one, or use a service whose failover loses no acknowledged commit.
+    named in `synchronous_standby_names` hold it. A commit the server answers with a warning --
+    its wait for the standbys cancelled, by `pg_cancel_backend` for one, after it committed
+    locally -- is not taken as acknowledged, on every server version: the gateway reads it as a
+    commit whose answer never came, and sets `client_min_messages` to `warning` on its sessions
+    so that a role's or a database's setting does not hide the warning. Name a synchronous
+    standby and fail over only to one, or use a service whose failover loses no acknowledged
+    commit.
   - **After a failover that may have lost commits, every instance stops, and the open sessions
     are sealed after the interruption** (`gateway seal-open`, or a start with `sealOpenAtStart`)
     before any instance serves again. A restart alone is not enough: a restarted instance could

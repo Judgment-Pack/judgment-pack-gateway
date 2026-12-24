@@ -390,7 +390,7 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 	}
 	done, err := c.exec("COMMIT")
 	if err != nil {
-		return keyRotationOutcome{}, fmt.Errorf("the COMMIT's answer did not arrive, so whether the rotation was made is not known: %v; the key may have rotated: rerun to check (a rerun finds the rotation's record whole and changes nothing, or finds none and rotates)", err)
+		return keyRotationOutcome{}, fmt.Errorf("the COMMIT's answer did not arrive, or came with a warning, so whether the rotation was made is not known: %v; the key may have rotated: rerun to check (a rerun finds the rotation's record whole and changes nothing, or finds none and rotates)", err)
 	}
 	if done.tag != "COMMIT" {
 		return keyRotationOutcome{}, errors.New("the database rolled the rotation back; nothing was changed")

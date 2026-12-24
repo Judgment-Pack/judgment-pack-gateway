@@ -431,7 +431,7 @@ func (r *pgOwnerRemoval) commit() error {
 	}
 	done, err := r.c.exec("COMMIT")
 	if err != nil {
-		return fmt.Errorf("the commit's answer did not arrive, so whether the removal was made is not known: %v; a second run removes what is left", err)
+		return fmt.Errorf("the commit's answer did not arrive, or came with a warning, so whether the removal was made is not known: %v; a second run removes what is left", err)
 	}
 	if done.tag != "COMMIT" {
 		return errors.New("the database rolled the removal back; nothing was removed")

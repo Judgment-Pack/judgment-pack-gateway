@@ -894,7 +894,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	}
 	done, err := c.exec("COMMIT")
 	if err != nil {
-		return removalOutcome{}, nil, fmt.Errorf("the commit's answer did not arrive, so whether the removal was made is not known: %v; a second run removes what is left", err)
+		return removalOutcome{}, nil, fmt.Errorf("the commit's answer did not arrive, or came with a warning, so whether the removal was made is not known: %v; a second run removes what is left", err)
 	}
 	if done.tag != "COMMIT" {
 		return removalOutcome{}, nil, errors.New("the database rolled the removal back; nothing was removed")

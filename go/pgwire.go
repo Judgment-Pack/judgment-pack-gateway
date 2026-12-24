@@ -519,9 +519,13 @@ func (c *pgConn) startup(d pgDSN) error {
 	c.out = append(c.out, 0, 0, 0, 0)
 	c.int32(pgProtocolVersion)
 	// The session's idle bound is set at its start, so even the moment
-	// between a BEGIN and the transaction's own settings is bounded.
+	// between a BEGIN and the transaction's own settings is bounded. So is
+	// client_min_messages, over what a role or a database sets: every
+	// warning reaches the client, and a commit answered with one is read as
+	// uncertain (pgCommitNoticed), on the store commands' and the
+	// migration's connections too, which set no transaction settings.
 	idle := strconv.FormatInt(pgIdleInTransaction.Milliseconds(), 10)
-	for _, kv := range [][2]string{{"user", d.user}, {"database", d.database}, {"client_encoding", "UTF8"}, {"application_name", "gateway"}, {"idle_in_transaction_session_timeout", idle}} {
+	for _, kv := range [][2]string{{"user", d.user}, {"database", d.database}, {"client_encoding", "UTF8"}, {"application_name", "gateway"}, {"idle_in_transaction_session_timeout", idle}, {"client_min_messages", pgClientMinMessages}} {
 		c.cstring(kv[0])
 		c.cstring(kv[1])
 	}
@@ -808,10 +812,69 @@ type pgRows struct {
 	tag  string
 }
 
+// pgCommit is the statement every commit of the gateway sends, a
+// transaction's (pgKind.runBegun), a store command's and the migration's
+// alike; exec reads its answer for a notice (pgCommitNoticed).
+const pgCommit = "COMMIT"
+
+// pgClientMinMessages is the least severity the server sends the client,
+// set at every session's start and in every transaction of the kind: a
+// warning always reaches it, whatever a role or a database sets, and a
+// NOTICE, LOG or DEBUG message does not.
+const pgClientMinMessages = "warning"
+
+// pgCommitNoticed is a commit the server answered with a notice: a warning,
+// or anything else it said between the COMMIT and its ReadyForQuery. That
+// is no acknowledgment. A server whose wait for a synchronous standby was
+// cancelled -- by pg_cancel_backend, say -- answers COMMIT with the warning
+// that the transaction "has already committed locally, but might not have
+// been replicated to the standby" (SQLSTATE 01000); one that ends the
+// session there warns first (57P01) and then closes it. A COMMIT outside a
+// transaction warns too (25P01), the statements before it each committed
+// alone. So the commit is read as uncertain, whatever the notice and
+// whatever the tag after it: to every caller it is a failure of the
+// connection at the commit (it unwraps to a pgTransportError, and the
+// connection is not used again), the path a connection lost there takes --
+// never acknowledged, and never taken as not made. Only the notice's
+// severity, of the protocol's fixed words, and its SQLSTATE are kept; its
+// message is not, as pgError keeps none.
+type pgCommitNoticed struct {
+	severity, code string
+	transport      *pgTransportError
+}
+
+func (e *pgCommitNoticed) Error() string {
+	code := ""
+	if e.code != "" {
+		code = " (SQLSTATE " + e.code + ")"
+	}
+	return "the database answered the commit with a " + e.severity + code + ", which is no acknowledgment: whether the transaction committed, and is durable, is not known"
+}
+
+func (e *pgCommitNoticed) Unwrap() error { return e.transport }
+
+// pgCommitNotice reads a NoticeResponse at a commit.
+func pgCommitNotice(body []byte) *pgCommitNoticed {
+	fields := pgFields(body)
+	severity := strings.ToLower(fields['V'])
+	switch severity {
+	case "warning", "notice", "info", "log", "debug":
+	default:
+		severity = "notice"
+	}
+	code := fields['C']
+	if !pgSQLStateForm(code) {
+		code = ""
+	}
+	return &pgCommitNoticed{severity: severity, code: code, transport: &pgTransportError{"the database answered the commit with a notice"}}
+}
+
 // exec runs one statement with its parameters bound, through the extended
 // query protocol, and reads its result to the server's ReadyForQuery. A
 // parameter is a string (text), a []byte (bytea), an int64 (int8), an int
-// (int4) or a bool; every value travels in the binary format.
+// (int4) or a bool; every value travels in the binary format. A notice is
+// passed over, but at a commit (pgCommit), where it makes the commit
+// uncertain (pgCommitNoticed).
 func (c *pgConn) exec(query string, args ...any) (pgRows, error) {
 	if c.broken {
 		return pgRows{}, &pgTransportError{"the connection is not usable"}
@@ -880,13 +943,18 @@ func (c *pgConn) exec(query string, args ...any) (pgRows, error) {
 	}
 	var result pgRows
 	var failure error
+	var noticed *pgCommitNoticed
 	for {
 		kind, body, err := c.receive()
 		if err != nil {
 			return pgRows{}, err
 		}
 		switch kind {
-		case '1', '2', 'n', 'I', 'N', 'A':
+		case '1', '2', 'n', 'I', 'A':
+		case 'N':
+			if query == pgCommit && noticed == nil {
+				noticed = pgCommitNotice(body)
+			}
 		case 'S':
 			if name, value, ok := pgParameterStatus(body); ok {
 				c.params[name] = value
@@ -909,6 +977,10 @@ func (c *pgConn) exec(query string, args ...any) (pgRows, error) {
 				return pgRows{}, &pgTransportError{"the server sent a ready message out of form"}
 			}
 			c.status = body[0]
+			if noticed != nil {
+				c.broken = true
+				return pgRows{}, noticed
+			}
 			if failure != nil {
 				return pgRows{}, failure
 			}
