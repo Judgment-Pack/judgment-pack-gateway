@@ -4,8 +4,9 @@ package main
 // nothing (#813): a session whose first call was refused after its
 // admission made its series, which an instance never removes, holds no
 // receipt and nothing signed names it, so it is of no scope's export. The
-// export of every scope passes it over, names it in its summary, and holds
-// what it held before the call; a verdict by scope still names it
+// export of every scope passes it over and holds what it held before the
+// call; its summary names the session where the series is of the scope's
+// row, and counts it in every other scope's, which prints no id of it; a verdict by scope still names it
 // unattributed (SPEC.md §4, item 3). A series that holds an entry is
 // attributed as every other: one whose bytes show no scope refuses the
 // export. Each test skips without a server.
@@ -37,10 +38,13 @@ func pgSeriesEntries(t *testing.T, db *pgTestDB, scope, name string) (bool, int)
 }
 
 // requireExportsByScope exports by each scope of want, through config, and
-// requires each written, holding the sessions want gives it and naming
-// passed in its summary's passedOver ("" for no such member).
-func requireExportsByScope(t *testing.T, what, config string, want map[string][]string, passed string) {
+// requires each written, holding the sessions want gives it, with the
+// passed-over members passed gives it in its summary, as canon writes them
+// with the comma after (`"passedOver":["s"],`, `"passedOverUnnamed":1,`, or
+// both; absent or "" for neither). It returns each summary's text.
+func requireExportsByScope(t *testing.T, what, config string, want map[string][]string, passed map[string]string) map[string]string {
 	t.Helper()
+	texts := map[string]string{}
 	for scope, sessions := range want {
 		out := filepath.Join(t.TempDir(), "export")
 		summary, err := exportEngine(config, out, nil, scope)
@@ -51,10 +55,12 @@ func requireExportsByScope(t *testing.T, what, config string, want map[string][]
 			t.Fatalf("%s: the export by %s holds %v, want %v", what, scope, got, sessions)
 		}
 		text := string(canon(summary))
-		if named := strings.Contains(text, `"passedOver":`); named != (passed != "") || (named && !strings.Contains(text, `"passedOver":`+passed+`,`)) {
-			t.Fatalf("%s: the summary of the export by %s: %s, want passedOver %s", what, scope, text, passed)
+		if !strings.Contains(text, passed[scope]) || strings.Contains(strings.Replace(text, passed[scope], "", 1), "passedOver") {
+			t.Fatalf("%s: the summary of the export by %s: %s, want of what it passed over %q", what, scope, text, passed[scope])
 		}
+		texts[scope] = text
 	}
+	return texts
 }
 
 func pgEmptySeriesExports(t *testing.T, severalMode bool) {
@@ -89,7 +95,7 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 	}
 	// the store before the call: each scope exports its session
 	want := map[string][]string{"scope-a": {"a1"}, "scope-b": {"b1"}}
-	requireExportsByScope(t, "before the failed call", config, want, "")
+	requireExportsByScope(t, "before the failed call", config, want, nil)
 
 	// a first call in a new session of scope-a, its source failing
 	t.Setenv(envSourceFail, "1")
@@ -105,13 +111,19 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 		if held {
 			t.Fatalf("one instance left a series for the failed call")
 		}
-		requireExportsByScope(t, "one instance, after the failed call", config, want, "")
+		requireExportsByScope(t, "one instance, after the failed call", config, want, nil)
 		return
 	}
 	if !held || entries != 0 {
 		t.Fatalf("the failed first call's series: held %v, %d entries; the test tests nothing", held, entries)
 	}
-	requireExportsByScope(t, "beside the empty series", config, want, `["a-failed"]`)
+	// the export of scope-a, whose row holds the series, names it; that of
+	// scope-b counts it, and prints its id nowhere
+	texts := requireExportsByScope(t, "beside the empty series", config, want,
+		map[string]string{"scope-a": `"passedOver":["a-failed"],`, "scope-b": `"passedOverUnnamed":1,`})
+	if strings.Contains(texts["scope-b"], "a-failed") {
+		t.Fatalf("the summary of the export by scope-b prints scope-a's session: %s", texts["scope-b"])
+	}
 
 	// the whole export holds it, empty, and a verdict by scope of that copy
 	// names it unattributed: the verifier's rule is unchanged
@@ -158,13 +170,13 @@ func TestAPostgresExportByScopeSucceedsBesideAFailedFirstAcquireSingle(t *testin
 // source. The read it cites is of the same scope, its receipt salted, so it
 // is attributed and stands in no export's way: the exports by scope succeed
 // before the write, and after it they hold what they held and pass the
-// empty series over.
+// empty series over, scope-a's naming it and scope-b's counting it.
 func TestAPostgresExportByScopeSucceedsBesideAWriteRefusedAfterItsAdmission(t *testing.T) {
 	s := newPgActStore(t, "scope-a")
 	g, _, down := s.up(t, "", nil)
 	s.prepare(t, g)
 	want := map[string][]string{"scope-a": {"read"}, "scope-b": nil}
-	requireExportsByScope(t, "before the write", s.seed, want, "")
+	requireExportsByScope(t, "before the write", s.seed, want, nil)
 
 	write := g.sources["tickets/write"]
 	missing := write
@@ -178,5 +190,9 @@ func TestAPostgresExportByScopeSucceedsBesideAWriteRefusedAfterItsAdmission(t *t
 	if held, entries := pgSeriesEntries(t, s.db, "scope-a", "left-empty"); !held || entries != 0 {
 		t.Fatalf("the refused write's series: held %v, %d entries; the test tests nothing", held, entries)
 	}
-	requireExportsByScope(t, "beside the refused write's series", s.seed, want, `["left-empty"]`)
+	texts := requireExportsByScope(t, "beside the refused write's series", s.seed, want,
+		map[string]string{"scope-a": `"passedOver":["left-empty"],`, "scope-b": `"passedOverUnnamed":1,`})
+	if strings.Contains(texts["scope-b"], "left-empty") {
+		t.Fatalf("the summary of the export by scope-b prints scope-a's session: %s", texts["scope-b"])
+	}
 }

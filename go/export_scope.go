@@ -13,7 +13,8 @@ package main
 // holding a receipt file that fails the signed orders, whose scope nothing
 // shows: the export carries nothing of another scope. A session holding
 // nothing -- no entry, and nothing signed naming it -- is of no scope's
-// export, and is passed over, named in the summary (holdingNothing).
+// export, and is passed over: named in the summary where the store shows it
+// of S, and counted there otherwise (holdingNothing).
 
 import (
 	"bytes"
@@ -156,9 +157,18 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	sel.leftOut = func(removal []byte) map[int64]bool {
 		return keyedRecordsLeftOut(keyedReadingOf(walk, log, removal, journal, walk.continuation != nil), walk.seals)
 	}
+	// a session passed over is named only where the store shows it of the
+	// scope (on the PostgreSQL kind, the row of its series), and counted
+	// otherwise: the summary of S's export says each session it passed
+	// over and prints no session id of another scope, which callers choose
 	for _, series := range cut.series {
-		if nothing[series] {
+		if !nothing[series] {
+			continue
+		}
+		if id, shown := cut.scopeOf[series]; shown && id == in.scope {
 			sel.passedOver = append(sel.passedOver, series)
+		} else {
+			sel.passedOverUnnamed++
 		}
 	}
 	sort.Strings(sel.passedOver)

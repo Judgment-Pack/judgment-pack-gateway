@@ -215,9 +215,12 @@ type scopeCut struct {
 	// the removal file given (SPEC.md §3i): records the export leaves out.
 	leftOut func(removal []byte) map[int64]bool
 	// passedOver is, for an export by scope, the sessions it holds for no
-	// scope since they hold nothing (holdingNothing), sorted; a verdict
-	// by scope passes none over.
-	passedOver []string
+	// scope since they hold nothing (holdingNothing) that the store shows to
+	// be of the scope (storeCut.scopeOf), sorted; passedOverUnnamed counts
+	// the others it passed over, whose ids it does not print. A verdict by
+	// scope passes none over.
+	passedOver        []string
+	passedOverUnnamed int
 }
 
 // cutOf attributes every session the store holds (holdings, by id) and

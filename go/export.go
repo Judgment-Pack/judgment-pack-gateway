@@ -44,7 +44,9 @@ it, the registry's rotations and their seals, and the removal records of
 them; it is refused, by name, where a session cannot be attributed or
 holds receipts of another scope or of none. A session holding no receipt
 that nothing in the registry or the removal records names holds nothing of
-any scope: it is passed over, and named in the summary's passedOver.
+any scope: it is passed over, and named in the summary's passedOver where
+the store shows it of the scope (the PostgreSQL kind's row), or else
+counted in its passedOverUnnamed.
 --check holds an export, or a restore of one, to its manifest; with
 --scope-export, also that the manifest names a scope: that it is an export
 by scope, which gateway verify --scope-export reads.`
@@ -720,15 +722,19 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 	summary := newObject()
 	summary.set("files", vInt(len(w.files)))
 	summary.set("keyId", vString(in.keyID))
-	// a cut by scope names the sessions it passed over as holding nothing
-	// (holdingNothing), which a verdict by scope of the store names
-	// unattributed: an export never leaves a session out unsaid
+	// a cut by scope names the sessions of the scope it passed over as
+	// holding nothing (holdingNothing), which a verdict by scope of the
+	// store names unattributed, and counts the others, whose ids are not
+	// the scope's to print: an export never leaves a session out unsaid
 	if sel != nil && len(sel.passedOver) > 0 {
 		passed := vArray{}
 		for _, id := range sel.passedOver {
 			passed = append(passed, vString(id))
 		}
 		summary.set("passedOver", passed)
+	}
+	if sel != nil && sel.passedOverUnnamed > 0 {
+		summary.set("passedOverUnnamed", vInt(sel.passedOverUnnamed))
 	}
 	summary.set("sessions", vInt(len(sessions)))
 	return summary, nil

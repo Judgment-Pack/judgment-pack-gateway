@@ -316,6 +316,12 @@ type storeCut struct {
 	journal []byte
 	// refusalJournals are the refusal journals the kind keeps, by name
 	refusalJournals map[string][]byte
+	// scopeOf is, where the kind keeps each series in the rows of one
+	// scope (the PostgreSQL kind's export cut, exportCut), the scope
+	// identifier of the rows the cut listed each series in; a series of
+	// the rows of no scope has none. nil where the kind shows no series'
+	// scope: a store directory's session directory names none.
+	scopeOf map[string]string
 }
 
 // storeKind is one kind of storage: the spaces the gateway keeps its state

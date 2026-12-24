@@ -2028,8 +2028,10 @@ of one operator's sources can be told apart by the party each serves.
   scope. It is refused, by name, where a session is unattributed or a session of the scope holds a
   receipt of another scope or none, as only an earlier release mints. Such a store is verified and
   exported whole. A session holding no receipt that no registry line or removal record names
-  holds nothing of any scope: the export passes it over and names it in its summary's
-  `passedOver`, and the verdict names it unattributed (ADR-0042, decision 10). `/verify` over
+  holds nothing of any scope: the export passes it over, naming it in its summary's
+  `passedOver` where the store shows it of the scope (the PostgreSQL kind's row) and counting it
+  in `passedOverUnnamed` otherwise (every such session on the filesystem kind), and the verdict
+  names it unattributed (ADR-0042, decision 10). `/verify` over
   HTTP stays a verdict of the whole store.
 - **When the file is loaded** (`serve`, `connect`, `connect --replace`, `posture`), the member is
   refused at a version before 20, on a platform that sets `write: true` (`/act` takes no scope),

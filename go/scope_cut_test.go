@@ -582,8 +582,9 @@ func exportedSessions(t *testing.T, out string) []string {
 
 // A session directory holding no receipt that nothing signed names -- one a
 // crash between the directory and its first receipt leaves -- holds nothing
-// of any scope (#813): an export by scope passes it over, names it in its
-// summary, and is the export it was without it, while a verdict by scope of
+// of any scope (#813): an export by scope passes it over, counts it in its
+// summary without naming it (a directory shows no scope, so none is shown
+// to be of the scope exported), and is the export it was without it, while a verdict by scope of
 // the store names it unattributed (SPEC.md §4, item 3). A directory holding
 // a receipt file whose bytes show no scope, and one holding none that a
 // removal record or a seal names, are attributed as before, and refuse the
@@ -613,8 +614,8 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the export by %s beside a session holding nothing: %v", scope, err)
 		}
-		if text := string(canon(summary)); !strings.Contains(text, `"passedOver":["left-empty"],`) {
-			t.Fatalf("the export by %s does not name the session it passed over: %s", scope, text)
+		if text := string(canon(summary)); !strings.Contains(text, `"passedOverUnnamed":1,`) || strings.Contains(text, `"passedOver":`) || strings.Contains(text, "left-empty") {
+			t.Fatalf("the export by %s does not count, unnamed, the session it passed over: %s", scope, text)
 		}
 		if got := readFile(t, filepath.Join(out, exportManifestName)); got != manifests[scope] || slices.Contains(exportedSessions(t, out), "left-empty") {
 			t.Fatalf("the export by %s differs from the one without the session:\nbefore: %s\nafter:  %s", scope, manifests[scope], got)
