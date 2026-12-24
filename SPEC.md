@@ -1671,7 +1671,10 @@ and every key a followed rotation rotated to. At each line:
   4. `next` is a key the key rule of the algorithm its `nextAlg` names accepts, §8.4's
      for Ed25519 and §1.5's for P-256, and its key id is none of a key reached, of either
      algorithm, nor of a key a statement of a removal key that loaded before it named, as
-     its `removalKey` or among its `acknowledgedBy` (§3i)
+     its `removalKey` or among its `acknowledgedBy` (§3i). The statements consulted are every
+     one the walk loaded before the rotation's place, before §3i's admission condition is
+     applied: a statement later refused because a key it names is one an admission admits
+     still refuses a rotation to that key here
      — otherwise **`rotation-key-refused`**: a key not canonical, of small order or no
      point, a key the walk has held already, the current one included, or a key that
      signs `retain`'s records or a party's acknowledgments and permits;
@@ -2553,7 +2556,10 @@ removal key present together or all absent; its `keyId` and `alg` are those of t
 its place, and its signature verifies under that key; its `statement` is one more than that of the
 last statement that loaded; its `removalKey` is no key the walk has reached and none of its own
 `acknowledgedBy`; no key of its `acknowledgedBy` is a key the walk has reached; and no key it names
-is a key an admission that loads admits (§3g). The first line of kind `removal-key` that fails is
+is a key an admission that loads admits (§3g). The last condition is applied once the walk has
+read the whole registry: §3b check 4, at a rotation's place, reads the statements that loaded before
+it by the other conditions, so a rotation to a key named only by a statement this condition later
+refuses is `rotation-key-refused`. The first line of kind `removal-key` that fails is
 the registry's finding, `{status, statement}`, `statement` the ordinal the line would take:
 
 - **`removal-key-forged`**: not of its form (a `window` missing or outside 1 to 36500 among them),
@@ -2590,8 +2596,10 @@ whose force holds the record's run. The record names the sealed session where al
    before the end of σ's force.
 4. **The run.** Where the store holds the operator journal (§3f), the record lies within the
    removal range of a `retain` entry under σ's removal key that loads (§3f), which the journal's
-   chain places within σ's force and before the first entry that has a finding (an entry that has
-   one places no run); and the seal's line ends at or before that entry's `registryFrom`. Where the
+   chain places within σ's force, and that places a run by its journal's finding (§3f): with
+   `journal-entry-forged` or `journal-order` no entry places a run; with `journal-entry-mismatch`
+   at entry i only the entries before i do; with `journal-entry-missing`, a gap, every entry still
+   places its run; and the seal's line ends at or before that entry's `registryFrom`. Where the
    store holds no operator journal, σ is any statement that loaded naming the record's key for
    which the other items hold; where none does, the record fails as it fails under the first such
    statement in the registry's order.
@@ -2605,7 +2613,9 @@ whose force holds the record's run. The record names the sealed session where al
    `acknowledgedBy` lists, and its signature verifying under that key, by its `alg`, over
    `"judgment-pack-gateway/retention-ack/1:"` and `canon` of the line without `signature`; its
    `sessionId`, `sealSignature` and `finalCount` the seal's; and its `acknowledgedAt` no earlier than
-   the seal's `sealedAt`.
+   the seal's `sealedAt`. The seal's `sealedAt` is read before that comparison: one outside the
+   grammar below is `retention-seal-time-malformed` (below), found before, and in place of, the
+   check that the acknowledgment is not earlier than the seal.
 7. **The permit** holds and meets σ's window (below).
 
 **The permit line.** One canonical JSON object, at most 4095 bytes, of exactly these members:
@@ -3255,8 +3265,15 @@ The export is refused before anything is written, naming the sessions in each ca
 
 An export by scope also holds every line of kind `removal-key` of the registry, as it holds the
 rotations, and the records under a removal key of its sessions that hold when read with the store's
-operator journal (§3i); a record that does not is left out, and its session is
-`sealed-session-missing` in the cut. It carries no journal, so a reader of it holds such a record to
+operator journal (§3i); a record that does not is left out, and in the cut its session is
+`sealed-session-missing` where no other record the cut keeps names it, but `session-removed` where
+a record under a key the walk reached also names it: the cut holds that record alone, where the
+store, reading both, does not excuse the session (§3i, "Several records naming one session"). The
+exporter judges the statements, and so which records hold, under the store's key admissions
+(§3g), before it writes. The cut carries only the admissions of keys its receipts name, so where a
+statement is refused for naming a key an admission admits and no receipt of the cut names that
+key, the cut's own reading does not see the admission and loads the statement the store refuses.
+It carries no journal, so a reader of it holds such a record to
 §3i's items but the run: it does not see that the run lay within the force of the statement naming
 the record's key, and so that the window the permit met was the one in force at the run, nor a tail
 cut back. That is what reading it as an export gives up, and its reader names the choice:

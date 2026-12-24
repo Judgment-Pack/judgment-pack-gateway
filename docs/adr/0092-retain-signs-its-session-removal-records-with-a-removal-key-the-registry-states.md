@@ -270,7 +270,11 @@ It reads a record under a removal key by items 1, 2, 3 and 5 alone, with σ any 
 naming the record's key for which they hold. The exporter holds each such record to the journal
 before it writes it into the cut (`go/scope_cut.go`): a record whose run is not within its key's
 force, or whose permit does not meet the window of the statement in force at its run, is left out,
-and its session is `sealed-session-missing` in the cut. SPEC.md §5a says what such an export does
+and its session is `sealed-session-missing` in the cut, but `session-removed` where a record under a
+key the walk reached also names it, which the cut keeps alone. The exporter judges the statements
+under the store's admissions (point 4) before it writes; the cut carries only the admissions of keys
+its receipts name, so its own reading can load a statement the store refuses for naming an admitted
+key that no receipt of the cut names. SPEC.md §5a says what such an export does
 not show: that the run lay within the force of the statement naming its key, and so that the window
 the permit met was the one in force at the run, rather than that of another statement naming the
 same key whose reach holds the seal; and a tail cut back. A cut assembled by hand by one who holds
@@ -323,7 +327,9 @@ The removal key signs, and a reader accepts under it, exactly two things:
     and `finalCount` are the record's, its `keyId` is the key id of a key σ's `acknowledgedBy`
     lists, its signature verifies under that key over `judgment-pack-gateway/retention-ack/1:`
     and `canon` of the line without `signature`, and its `acknowledgedAt`, read by point 3a's
-    grammar, is no earlier than the seal's `sealedAt`. The last is the job's rule today (the
+    grammar, is no earlier than the seal's `sealedAt`; a seal's `sealedAt` outside that grammar is
+    found first, `retention-seal-time-malformed` (point 6), in place of that comparison. The last
+    is the job's rule today (the
     gateway takes no acknowledgment stamped before its seal, at delivery or from a file), held by
     every reader so that the holder cannot use a line the job would refuse.
   - `permit`: the permit line the run removed the session under (point 3a), as one JSON object of
@@ -662,7 +668,9 @@ are what the party hands over, copied byte for byte and read by the one parser t
 
 - **No key of the signing history.** A statement naming a key the walk has reached is
   `removal-key-refused`. A rotation to a key a loaded statement named, as its `removalKey` or among
-  its `acknowledgedBy`, is `rotation-key-refused` (§3b check 4, extended to both), and the rotation
+  its `acknowledgedBy`, is `rotation-key-refused` (§3b check 4, extended to both; the check reads
+  every statement that loaded before the rotation's place, before the admission refusal below drops
+  any, so a rotation to a key named only by a statement later refused is refused too), and the rotation
   commands refuse to make one: a rotation of the signing key to an acknowledging key would let the
   party's key sign seals and the gateway's lines, and one to a removal key would let the job's. A
   key verifies receipts and seals, or `retain`'s records and entries, or acknowledgments and
