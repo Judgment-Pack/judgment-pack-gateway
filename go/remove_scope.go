@@ -235,7 +235,7 @@ func removeScope(o removeScopeOptions, stamp func() string) (out removalOutcome,
 	if err := heldUnderAnotherKey(data, walk.keys, key.public, newFsKind(fsLayout{store: o.store}).receipts(), fsAdmissions(o.store)); err != nil {
 		return out, unlocked, err
 	}
-	if o.journal, err = beginOperatorJournal(o.store, o.registry, o.engineVersion, key, walk.keys, stamp); err != nil {
+	if o.journal, err = beginOperatorJournal(o.store, o.registry, o.engineVersion, key, walk, stamp); err != nil {
 		return out, unlocked, err
 	}
 	out, err = removeScopeFrom(o.store, o.authority, key, walk, o, stamp)

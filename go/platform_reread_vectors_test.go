@@ -186,7 +186,7 @@ func writeOperatorEntryVectors(t *testing.T, vectors []operatorEntryVector) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		journal, err := beginOperatorJournal(root, registryPath, platformRereadVersion, key, walk.keys, fixedStamp("2026-09-12T00:00:04Z"))
+		journal, err := beginOperatorJournal(root, registryPath, platformRereadVersion, key, walk, fixedStamp("2026-09-12T00:00:04Z"))
 		if err != nil {
 			t.Fatal(err)
 		}

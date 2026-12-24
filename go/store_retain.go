@@ -105,6 +105,9 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	if cfg.storage == nil {
 		return removalOutcome{}, errors.New("the engine configuration names the filesystem kind; gateway retain removes its files")
 	}
+	if err := refuseRemovalKeyMember(cfg); err != nil {
+		return removalOutcome{}, err
+	}
 	var acks []retentionAck
 	var sum string
 	if o.acks != "" {
@@ -822,7 +825,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// the operator journal, read in phase one's snapshot, from whose end the
 	// entry is signed (retainPlan.sign), and again in the transaction that
 	// inserts it with the records (ADR-0056 §5)
-	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk.keys, data, file, stamp)
+	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk, data, file, stamp)
 	plan = &retainPlan{keys: retainKeyNames(walk.keys), removals: next, removalDigest: journalDigest(file), journaled: journal != nil}
 	if journal != nil {
 		plan.ordinal, plan.previous = journal.ordinal, journal.previous
@@ -836,6 +839,12 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		return failed(err)
 	}
 	stated := walk.admitStatements(onceAdmissions(func() []byte { return admitted }))
+	// a removal key in force, or a statement finding, refuses the run, in
+	// each phase: phase two reads the statements again under the lock
+	// (ADR-0092, point 4)
+	if refusal := statementRefusesRetain(walk); refusal != "" {
+		return refuse(nil, []string{refusal})
+	}
 	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions, stated: stated,
 		keyed: keyedReadingOf(walk, data, file, journalRows, true)}
 

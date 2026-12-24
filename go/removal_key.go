@@ -7,8 +7,9 @@ package main
 // permit under, and the window a reader holds the permit to. This file is
 // the reading of it: the statement as the walk loads it, the permit line,
 // the one grammar of the three times the reader's rule reads, and a record
-// under a removal key as step 4 holds it. No command of this release writes
-// any of them.
+// under a removal key as step 4 holds it. gateway removal-key and gateway
+// store removal-key write the statement (removal_key_statement.go); no
+// command of this release writes a permit or a record under a removal key.
 
 import (
 	"bytes"

@@ -396,7 +396,16 @@ const inFlightChangedVersion = takeUpLeftOpenVersion
 // before. The filesystem kind is unchanged.
 const actOnPostgreSQLVersion = takeUpLeftOpenVersion
 
-const engineVersion = actOnPostgreSQLVersion
+// removalKeyVersion is the engine configuration version 70 (ADR-0092,
+// point 5; gateway #808): it adds retention.removalKey, read by retain and
+// store retain alone, and the statement commands, gateway removal-key and
+// gateway store removal-key (removal_key_statement.go), which write the
+// registry's line of kind removal-key and its operator journal entry. A
+// serving instance reads no member of it and needs no file of it: a file
+// of version 69 or earlier serves on this binary as before.
+const removalKeyVersion = "70"
+
+const engineVersion = removalKeyVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -407,7 +416,7 @@ const engineVersion = actOnPostgreSQLVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true, frontResendVersion: true, handOverVersion: true, recordUseVersion: true, shortWindowVersion: true, takeUpLeftOpenVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true, frontResendVersion: true, handOverVersion: true, recordUseVersion: true, shortWindowVersion: true, takeUpLeftOpenVersion: true, removalKeyVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -1384,6 +1393,12 @@ func parseEngineConfig(data []byte) (engineConfig, error) {
 			return engineConfig{}, errors.New("engine configuration: signingPublicKey is the public key of signingKeyVersion's key version, and is not given without it")
 		}
 		cfg.signingPublicKey = string(named)
+	}
+	// retention.removalKey's pin of the signing key in force (ADR-0092,
+	// point 5) is the top-level signingPublicKey where the file gives both
+	if r := cfg.retention; r != nil && r.removalKey != nil && cfg.signingPublicKey != "" &&
+		(r.removalKey.signingPublicKey != cfg.signingPublicKey || r.removalKey.signingKeyAlgorithm != cfg.signingKeyAlgorithm) {
+		return engineConfig{}, errors.New("engine configuration: retention.removalKey.signingPublicKey, with its signingKeyAlgorithm, is the top-level signingPublicKey where the file gives both")
 	}
 	if cfg.signingKeyVersion != "" && cfg.signingPublicKey == "" {
 		if cfg.signingKeyAlgorithm == algES256 {

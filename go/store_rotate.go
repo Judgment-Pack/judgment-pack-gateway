@@ -324,7 +324,7 @@ func storeRotate(o sealOpenOptions, newStore, newRegistry string, stamp func() s
 	// the old store's operator journal, its staged entry settled before
 	// anything is sealed; its store-rotate entry follows the seals and comes
 	// before the new store is made (ADR-0056 §5)
-	journal, err := beginOperatorJournal(o.store, o.registry, o.engineVersion, key, walk.keys, stamp)
+	journal, err := beginOperatorJournal(o.store, o.registry, o.engineVersion, key, walk, stamp)
 	if err != nil {
 		return nil, nil, err
 	}

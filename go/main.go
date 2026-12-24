@@ -51,7 +51,7 @@ func main() {
 		os.Exit(2)
 	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: gateway canon | verify | verify-dry-run | verify-key-history | verify-capture | verify-config-admission | export | conform | adapter-conform | witness | serve | connect | publishers | keygen | rotate-key | seal-open | remove-artifact | remove-scope | retain | sessions | journal | store | mcp | posture | version")
+		fmt.Fprintln(os.Stderr, "usage: gateway canon | verify | verify-dry-run | verify-key-history | verify-capture | verify-config-admission | export | conform | adapter-conform | witness | serve | connect | publishers | keygen | rotate-key | seal-open | remove-artifact | remove-scope | retain | removal-key | sessions | journal | store | mcp | posture | version")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -91,6 +91,8 @@ func main() {
 		os.Exit(cmdRemoveArtifact(os.Args[2:], os.Stdout, os.Stderr))
 	case "retain":
 		os.Exit(cmdRetain(os.Args[2:], os.Stdout, os.Stderr))
+	case "removal-key":
+		os.Exit(cmdRemovalKey(os.Args[2:], os.Stdout, os.Stderr))
 	case "remove-scope":
 		os.Exit(cmdRemoveScope(os.Args[2:], os.Stdout, os.Stderr))
 	case "sessions":

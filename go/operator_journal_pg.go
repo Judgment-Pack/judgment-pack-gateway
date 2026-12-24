@@ -103,12 +103,12 @@ type pgOperatorJournalCall struct {
 // operatorJournalVersion or later, or a journal the database holds already
 // -- and, if it does, the journal's end and the lengths the call begins
 // from.
-func beginPgOperatorJournal(tx pgTx, version string, key *signingKey, keys []reachedKey, registry, removal []byte, stamp func() string) (*pgOperatorJournalCall, error) {
+func beginPgOperatorJournal(tx pgTx, version string, key *signingKey, walk *registryWalk, registry, removal []byte, stamp func() string) (*pgOperatorJournalCall, error) {
 	data, err := pgJournalFile(tx, operatorJournal)
 	if err != nil {
 		return nil, err
 	}
-	return beginPgOperatorJournalFrom(data, version, key, keys, registry, removal, stamp), nil
+	return beginPgOperatorJournalFrom(data, version, key, walk, registry, removal, stamp), nil
 }
 
 // beginPgOperatorJournalFrom is beginPgOperatorJournal of the journal's
@@ -118,8 +118,10 @@ func beginPgOperatorJournal(tx pgTx, version string, key *signingKey, keys []rea
 // so every entry it read names bytes of the registry and of the records
 // it reads after, and its own entry begins where they end (ADR-0072 §4).
 // An entry committed after the journal was read is found at the insert,
-// which refuses (errJournalChanged), and the call runs again.
-func beginPgOperatorJournalFrom(data []byte, version string, key *signingKey, keys []reachedKey, registry, removal []byte, stamp func() string) *pgOperatorJournalCall {
+// which refuses (errJournalChanged), and the call runs again. walk is the
+// registry's walk, under which the journal is read as a verifier reads it
+// (follow).
+func beginPgOperatorJournalFrom(data []byte, version string, key *signingKey, walk *registryWalk, registry, removal []byte, stamp func() string) *pgOperatorJournalCall {
 	if !journaledStore(len(data) > 0, version) {
 		return nil
 	}
@@ -129,7 +131,7 @@ func beginPgOperatorJournalFrom(data []byte, version string, key *signingKey, ke
 	if len(lines) > 0 {
 		j.previous = journalDigest(lines[len(lines)-1])
 	}
-	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true, nil).unnamed
+	j.unnamed = judgeOperatorJournal(data, false, walk.keys, registry, removal, true, walk).unnamed
 	return j
 }
 
@@ -302,7 +304,7 @@ func pgBeginSealJournal(kind *pgKind, version string, key *signingKey, stamp fun
 		if err != nil {
 			return err
 		}
-		j, err = beginPgOperatorJournal(tx, version, key, walk.keys, registry, removal, stamp)
+		j, err = beginPgOperatorJournal(tx, version, key, walk, registry, removal, stamp)
 		return err
 	})
 	if err != nil {

@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"69"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"70"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -3070,6 +3070,10 @@ is refused at every version: with none, a clock ahead removes at once what was a
 moment before. A day absorbs a clock fault of hours and leaves one daily read-back of the
 acknowledging log between a seal and its removal. What it costs: past the window the store's
 copy of the receipts is gone, and they are where the acknowledging log keeps them, or nowhere.
+
+**A removal key (engine version 70).** From version 70 `retention` may carry `removalKey`, read by
+`gateway retain` and `gateway store retain` alone, and the registry may state a removal key, with
+the statement commands ("A removal key the registry states (ADR-0092; engine version 70)", below).
 Recommended: 7 days or more where the acknowledgments come from a file a person assembles; 1 to
 3 days where the log signs its acknowledgments and is read back daily. Version 68 changes
 nothing else, and a file of version 67 or earlier loads as before.
@@ -5188,3 +5192,97 @@ each the same write platform. The platforms are not compared beside live instanc
 older than this one refuses a version-69 file by its version, and v0.54.0 and v0.55.0, which
 read no action row, refuse a database at schema version 17: `gateway store rotate` and
 `gateway store remove-scope` run on a database acted on at 69 with this release or later.
+
+## A removal key the registry states (ADR-0092; engine version 70)
+
+Version 70 (`removalKeyVersion` in `go/engine.go`; gateway #808,
+[ADR-0092](../adr/0092-retain-signs-its-session-removal-records-with-a-removal-key-the-registry-states.md))
+adds one member, `retention.removalKey`, read by `gateway retain` and `gateway store retain` alone,
+and two one-off commands that state a removal key in the registry. A serving instance reads no
+member of it and needs no file of it: the serving files stay at the version they serve at, and a
+file of version 69 or earlier serves on this binary as before. What reads a statement is the
+binary, not the configuration: a verifier, `retain` and the statement commands of this release
+read statements at every engine version.
+
+**The member.** It holds exactly one of `seed`, the path of a seed file of the removal key's own
+(Ed25519), or `keyVersion` and `publicKey`, with `algorithm` `"ES256"` optional, a key service's key
+version and its public key; and always `signingPublicKey`, with `signingKeyAlgorithm` `"ES256"`
+optional, the signing key in force, pinned:
+
+```
+"retention": {
+  "window": 30,
+  "acknowledgedBy": ["<64 lowercase hexadecimal characters>"],
+  "removalKey": {"seed": "<the removal key's seed file>", "signingPublicKey": "<64 lowercase hexadecimal characters>"}
+}
+```
+
+Below version 70 the member is refused as `engine configuration: retention.removalKey is a
+version-70 member; engineVersion <n> has no retention.removalKey`. Where the file also gives the
+top-level `signingPublicKey`, the member's `signingPublicKey` and `signingKeyAlgorithm` are equal to
+it, or the file is refused: `engine configuration: retention.removalKey.signingPublicKey, with its
+signingKeyAlgorithm, is the top-level signingPublicKey where the file gives both`. This release
+signs no record of `retain` under a removal key: `gateway retain` and `gateway store retain` refuse
+a file carrying the member, writing nothing, with `the engine configuration names
+retention.removalKey, and this release signs no record of retain under a removal key, nor under
+the signing key in its place; nothing was removed`. The signing under the removal key, `--permits`,
+and the member's checks against the keys at load and start are not built yet (ADR-0092, point 8).
+
+**The statement commands.** One run each time the key, its acknowledging keys or its window
+change, with the operator's file at version 70, which names the signing key in force (`seed`, or
+`signingKeyVersion` with `signingPublicKey`) and carries `retention`:
+
+```
+gateway removal-key --config <engine.json> (--public-key <hex> [--algorithm ES256] | --none) --by <label>
+gateway store removal-key (--connection-file <path> | --connection-env <NAME>) --owner <role> \
+  --runtime <role> --config <engine.json> (--public-key <hex> [--algorithm ES256] | --none) \
+  --by <label> [--timeout <seconds>]
+```
+
+The first is for the filesystem kind, the gateway stopped, holding the registry as `gateway retain`
+holds it; the second for the PostgreSQL kind, beside the serving instances, run as `gateway store
+retain` is (`docs/postgresql-store.md`, "A removal key the registry states"). Each appends one
+registry line of kind `removal-key` (SPEC.md §3i), signed by the key in force, naming the key
+`--public-key` gives (Ed25519, or a P-256 compressed point under `--algorithm ES256`) and copying
+`retention.acknowledgedBy` and `retention.window`; and the operator journal's `removal-key` entry
+naming it by its place and its digest (SPEC.md §3f), `by` the label. `--none` writes a withdrawal,
+which names no key. The removal key does not co-sign: the command needs its public half alone.
+Each line and entry is read back as `gateway verify` reads it before it is written. The command
+prints the line on stdout, and exits 0 when it wrote, 1 when it refused, 2 on a usage error and 3
+where the registry, or on the PostgreSQL kind the migration's lock, is held.
+
+It refuses, writing nothing:
+
+- a configuration below version 70, or without `retention`;
+- a rotation under way beside the seed, or a store rotated away from;
+- a registry that does not walk to the key in force, a line under a key the walk did not reach, or
+  a statement that does not hold (a statement finding, which a store rotation alone ends);
+- a removal key among `retention.acknowledgedBy`;
+- a removal key or an acknowledging key the walk reached, one this gateway signs with (the key in
+  force, the seed's, the walk's), or one a key admission of the store admits (SPEC.md §3g);
+- a statement naming the key in force with the same acknowledging keys and window, under the key
+  in force, which states nothing; so a rerun after an uncertain end, which finds the line and its
+  entry, changes nothing;
+- `--none` where no key is in force.
+
+On the filesystem kind a run cut off between staging the entry and committing it is settled by
+the next journaled command, as ADR-0056 §5 settles a removal's: the entry committed where its
+line is whole at the place it names, removed where no line is there.
+
+**Beside a statement.** While a removal key is in force, `gateway retain` and `gateway store retain`
+of this release refuse, writing nothing: `a removal key is in force (statement <n> names key id
+<id>), and the signing key signs no record of retain while one is`. While a statement finding
+stands they refuse too: retention stops, serving continues. `gateway rotate-key`, the key service
+rotation and `gateway store rotate-key` refuse, before signing, a next key a statement names as
+its removal key or among its acknowledging keys (SPEC.md §3b, check 4). Everything else signs as
+before.
+
+**Upgrading.** The binary of this release first, on every host that serves, retains, exports or
+verifies the store; the serving files need no change. The statement's write is the step with no
+way back for readers of v0.56.0 and earlier: their `gateway verify` and `gateway export --check`
+fail the store from the statement's entry on, and a withdrawal, one more line and entry of the
+same kinds, does not restore them. From the statement on, run no command of an earlier release
+that writes the store: `seal-open`, the `store` commands, `retain`, `remove-scope`,
+`remove-artifact` and the rotation commands. Within this release a withdrawal (`--none`) lets
+`gateway retain` sign under the signing key again. A gateway older than this one refuses a
+version-70 file by its version.

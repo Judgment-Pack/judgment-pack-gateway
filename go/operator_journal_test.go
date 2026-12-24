@@ -784,9 +784,9 @@ func TestOperatorJournalTornRemovalPiece(t *testing.T) {
 	removal0 := readFile(t, removalPath)
 	trimmed := strings.TrimSuffix(removal0, "\n")
 	lastRecord := trimmed[strings.LastIndex(trimmed, "\n")+1:]
-	keys := walkRegistry([]byte(readFile(t, g.regPath)), g.publicKey).keys
+	walk := walkRegistry([]byte(readFile(t, g.regPath)), g.publicKey)
 	call := func() error {
-		j, err := beginOperatorJournal(g.storeRoot, g.regPath, operatorJournalVersion, key, keys, func() string { return removalStamp })
+		j, err := beginOperatorJournal(g.storeRoot, g.regPath, operatorJournalVersion, key, walk, func() string { return removalStamp })
 		if err != nil {
 			return err
 		}

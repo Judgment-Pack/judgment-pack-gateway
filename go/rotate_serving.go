@@ -110,6 +110,11 @@ func (w *registryWriter) rotateTo(next signer, at string) (*signingKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("registry %s: %w", w.path, err)
 	}
+	// a next key a statement names is refused before anything is signed
+	// (ADR-0092, point 4)
+	if err := refuseRotationToStatedKey(walk, to.keyID); err != nil {
+		return nil, err
+	}
 	record, err := rotationRecordSigned(existing, walk.followed()+1, at, from, to)
 	if err != nil {
 		return nil, err

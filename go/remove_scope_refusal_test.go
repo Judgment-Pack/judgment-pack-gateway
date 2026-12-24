@@ -138,7 +138,7 @@ func TestRemoveScopeCompletesARefusalJournalAloneItWasCutOffIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := removeScopeOptions{scope: refusedOnly, by: "operator-2", engineVersion: operatorJournalVersion}
-	if o.journal, err = beginOperatorJournal(g.storeRoot, g.regPath, o.engineVersion, key, keys, fixedStamp(removalStamp)); err != nil {
+	if o.journal, err = beginOperatorJournal(g.storeRoot, g.regPath, o.engineVersion, key, &registryWalk{keys: keys}, fixedStamp(removalStamp)); err != nil {
 		t.Fatal(err)
 	}
 	r, err := holdRefusalRemoval(g.storeRoot, refusedOnly)

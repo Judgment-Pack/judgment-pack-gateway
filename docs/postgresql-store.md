@@ -2169,6 +2169,41 @@ these short of a store rotation ("Rotating the store"): rotate by size, or yearl
 `retain` reads them whole; a start reads the registry whole, and the removal records too with
 `sealOpenAtStart` ("What a start reads").
 
+### A removal key the registry states
+
+`gateway store removal-key` (ADR-0092; engine version 70) states a removal key in the registry, or
+withdraws it with `--none`: one line of kind `removal-key` and the operator journal's
+`removal-key` entry naming it, both signed by the signing key in force, the line copying the file's
+`retention.acknowledgedBy` and `retention.window` (docs/design/engine-config.md, "A removal key
+the registry states (ADR-0092; engine version 70)"). It runs as `gateway store retain` runs, as the
+migration login acting as the owner role, beside the serving instances, once each time the key,
+its acknowledging keys or its window change:
+
+```
+gateway store removal-key --connection-file <migration-login file> --owner gateway_owner \
+  --runtime gateway_runtime --config <engine.json> --public-key <hex> --by operator-1 --timeout 60
+```
+
+It runs in two phases, as a retention run does (#809, "Signing before the lock", above). The first
+tries the migration's lock and lets it go at once -- held, the run exits 3, having read and signed
+nothing -- then reads, in one read-only snapshot, the operator journal first, the registry, the
+removal records and the key admissions, walks the registry to the key in force and judges the
+statement; a refusal is the run's answer, and nothing is signed. With no transaction open it signs
+the line and then the entry, at the journal's end and the registry's end it read. The second phase
+takes the migration's lock in its transaction, reads the journal, then takes the registry's append
+lock and reads the registry, the removal records and the admissions, and writes only where each is
+byte for byte what the first phase read and the judgment is the same: the line by the log's append
+statement at the end it read, the entry at the journal's end. It reads both back as `gateway verify`
+reads them before the COMMIT. Any difference -- a seal or an entry an instance wrote between the
+phases -- writes nothing: the run is run again, three times in all, then exits 1. A line and entry
+signed and not written are none; a key service's log may show their signatures. `--timeout`
+bounds the signing too.
+
+While a removal key is in force `gateway store retain` of this release refuses, writing nothing,
+in each of its phases; it removes again after a withdrawal. The run-time login can append a line
+of kind `removal-key` that does not load: that is a statement finding, which stops retention and
+the statement command, fails `gateway verify`, and stops no start; a store rotation ends it.
+
 ## Session labels
 
 From engine configuration version 39 the `session` a request names is a label in its scope's
