@@ -46,12 +46,14 @@ export type StoreVector = {
   scope?: string;
   previousRegistry?: string;
   requireJournal?: string[];
+  scopeExport?: boolean;
   expected: {
     ok: boolean;
     findings: Record<string, unknown>[];
     observations?: Record<string, unknown>[];
     witnesses?: Record<string, unknown>[];
     cut?: { scope: string; sessions: string[]; unattributed: string[] };
+    scopeExport?: { operatorJournal: string };
   };
 };
 
@@ -123,8 +125,8 @@ function only(file: string, o: unknown, ...names: string[]): void {
 // not read, at the top or in expected.
 export function readStoreVector(file: string): StoreVector {
   const v = readVector(file) as StoreVector;
-  only(file, v, "name", "note", "authority", "files", "registry", "decisionRecords", "absentRegistry", "emptySessions", "ordinarySealsOnly", "suppliedArtifacts", "scope", "previousRegistry", "requireJournal", "publicKeyAlg", "expected");
-  only(file, v.expected, "ok", "findings", "witnesses", "rotations", "observations", "cut");
+  only(file, v, "name", "note", "authority", "files", "registry", "decisionRecords", "absentRegistry", "emptySessions", "ordinarySealsOnly", "suppliedArtifacts", "scope", "previousRegistry", "requireJournal", "scopeExport", "publicKeyAlg", "expected");
+  only(file, v.expected, "ok", "findings", "witnesses", "rotations", "observations", "cut", "scopeExport");
   return v;
 }
 

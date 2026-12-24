@@ -46,6 +46,8 @@ import { isScopeIdentifier, structureV2, structureV3 } from "./structure.ts";
 import { descriptorStatus } from "./descriptors.ts";
 import { covering, loadAdmissions, noAdmissions } from "./admission.ts";
 import type { Admissions } from "./admission.ts";
+import { RemovalKeyLines, removalKeyLine, judgeCarried, keyedRecordForm, keyedRecordsOf, rangeOfKeyedRecords, removalKeyKind, statementKeys } from "./removal-key.ts";
+import type { KeyedRecord, RemovalStatement, RemovalStatus } from "./removal-key.ts";
 
 export type Status =
   | "ok"
@@ -81,7 +83,16 @@ export type Verdict = {
   // identifier, the sessions of it, and those it could attribute to none,
   // each sorted; absent from a verdict of the whole store.
   readonly cut?: Cut;
+  // A verdict read as an export by scope (§5a, "An export by scope"):
+  // whether the store's operator journal was there to be checked; absent
+  // from a verdict read without the option.
+  readonly scopeExport?: ScopeExport;
 };
+
+// What a verdict read as an export by scope says of the operator journal:
+// "checked" where the store holds it, judged as in any store, and
+// "not-checked" where it holds none.
+export type ScopeExport = { readonly operatorJournal: "checked" | "not-checked" };
 
 // A cut by one scope identifier, as a verdict reports it.
 export type Cut = { readonly scope: string; readonly sessions: readonly string[]; readonly unattributed: readonly string[] };
@@ -812,7 +823,10 @@ function judge(parsed: Value | null, bytesDigest: string, root: string, session:
 // names (sealScopeDigest), or one of version 3 over the session's scope salt
 // (saltedScopeDigest, salted true); undefined for a seal of a form that
 // names none.
-type Seal = { readonly sessionId: string; readonly finalCount: bigint; readonly head?: string; readonly signature: string; readonly keyPos: number; readonly scopeDigest?: string; readonly salted?: boolean };
+// sealedAt is the seal's time as it stands, and line its place in the
+// registry, as the walk counts lines: what a record under a removal key is
+// held to (§3i).
+type Seal = { readonly sessionId: string; readonly finalCount: bigint; readonly head?: string; readonly signature: string; readonly keyPos: number; readonly scopeDigest?: string; readonly salted?: boolean; readonly sealedAt?: string; readonly line?: number };
 
 // sealOf is a registry line, read, as a seal, when it is one whose key id
 // is the current key's at its line (§3b, §4 step 2) and whose signature
@@ -857,7 +871,7 @@ function sealOf(seal: Value | null, current: ReachedKey, keyPos: number): Seal |
   if (!signed(current, alg, sealPrefix, payload, signature)) {
     return null;
   }
-  return { sessionId: own(sessionId.value), finalCount: finalCount.integer, signature: signature.toLowerCase(), keyPos };
+  return { sessionId: own(sessionId.value), finalCount: finalCount.integer, signature: signature.toLowerCase(), keyPos, sealedAt: own(sealedAt.value) };
 }
 
 // isVersioned is whether a registry line is to be read as a seal of the
@@ -912,7 +926,7 @@ function scopedSealOf(v: ObjectValue, current: ReachedKey, keyPos: number): Seal
   if (!signed(current, alg, version === "3" ? saltedSealPrefix : scopedSealPrefix, payload, signature)) {
     return null;
   }
-  return { sessionId: own(sessionId), finalCount: finalCount.integer, signature: own(signature), keyPos, scopeDigest: own(scopeDigest), ...(version === "3" && { salted: true }) };
+  return { sessionId: own(sessionId), finalCount: finalCount.integer, signature: own(signature), keyPos, scopeDigest: own(scopeDigest), ...(version === "3" && { salted: true }), sealedAt: own(sealedAt) };
 }
 
 // isInterruption is whether a registry line is to be read as a seal made
@@ -977,7 +991,7 @@ function interruptionSealOf(v: ObjectValue, current: ReachedKey, keyPos: number)
   if (!signed(current, alg, version === "3" ? interruptionPrefix3 : versioned ? interruptionPrefix2 : interruptionPrefix, payload, signature)) {
     return null;
   }
-  return { sessionId: own(sessionId), finalCount: finalCount.integer, head: own(head), signature: own(signature), keyPos, ...(scopeDigest !== undefined && { scopeDigest: own(scopeDigest) }), ...(version === "3" && { salted: true }) };
+  return { sessionId: own(sessionId), finalCount: finalCount.integer, head: own(head), signature: own(signature), keyPos, ...(scopeDigest !== undefined && { scopeDigest: own(scopeDigest) }), ...(version === "3" && { salted: true }), sealedAt: own(sealedAt) };
 }
 
 // A session's receipt files as a verdict by scope reads them (§4, "A
@@ -1035,10 +1049,14 @@ type Attribution = "of-another" | "of-the-scope" | "unattributed";
 // scope with a scope salt, and of none otherwise.
 // A sealed session the store does not hold is of the scope a record naming
 // it states, of the scope a seal of version 2 names, and otherwise of none.
-function attribute(scope: string, sessionId: string, seal: Seal | undefined, holding: Holding | undefined, removal: SessionRemoval | undefined): Attribution {
+function attribute(scope: string, sessionId: string, seal: Seal | undefined, holding: Holding | undefined, removal: SessionRemoval | undefined, keyedScope?: string): Attribution {
   if (holding === undefined) {
     if (removal !== undefined) {
       return removal.scope === scope ? "of-the-scope" : "of-another";
+    }
+    // a record under a removal key whose scope digests to the seal's (§3i)
+    if (keyedScope !== undefined) {
+      return keyedScope === scope ? "of-the-scope" : "of-another";
     }
     if (seal !== undefined && seal.scopeDigest !== undefined && seal.salted !== true) {
       return namesScope(seal, sessionId, scope, undefined) ? "of-the-scope" : "of-another";
@@ -1074,7 +1092,7 @@ export function verifyStore(
   authority: string,
   decisionRecordsPath: string | undefined,
   publicKey: Uint8Array | Pin,
-  options: { readonly ordinarySealsOnly?: boolean; readonly artifacts?: string; readonly scope?: string; readonly previous?: string; readonly requireJournal?: readonly string[] } = {},
+  options: { readonly ordinarySealsOnly?: boolean; readonly artifacts?: string; readonly scope?: string; readonly previous?: string; readonly requireJournal?: readonly string[]; readonly scopeExport?: boolean } = {},
 ): Verdict {
   const ordinarySealsOnly = options.ordinarySealsOnly === true;
   // A verdict by scope names a scope identifier of its form, and reads no
@@ -1085,6 +1103,16 @@ export function verifyStore(
   }
   if (options.scope !== undefined && decisionRecordsPath !== undefined) {
     throw new NoVerdict("a verdict by scope reads no decision records");
+  }
+  // An export by scope holds no action receipt and no operator journal
+  // (§5a): read as one, the store takes no decision records, and no
+  // requirement of the operator journal.
+  const scopeExport = options.scopeExport === true;
+  if (scopeExport && decisionRecordsPath !== undefined) {
+    throw new NoVerdict("an export by scope reads no decision records: it holds no action receipt");
+  }
+  if (scopeExport && (options.requireJournal ?? []).includes("operator")) {
+    throw new NoVerdict("an export by scope holds no operator journal: it takes no requirement of one");
   }
   refuseUnsupportedPlatform();
   // The key pinned, with its algorithm (ADR-0053 §11): 32 raw bytes of an
@@ -1137,6 +1165,10 @@ export function verifyStore(
   const handovers: HandoverLine[] = [];
   const firstSealAt = new Map<string, number>();
   const walk = new RegistryWalk(pinned.raw, pinned.alg, (k) => budget.charge(entryCost + size(k.keyId) + 64, "the keys the registry's rotations reached"));
+  // §3i: the registry's lines of kind removal-key, each read as a statement
+  // and as nothing else; a rotation to a key one names is refused.
+  const statements = new RemovalKeyLines();
+  walk.stated = statements;
   // §3d: the store continuation, which loads only as the registry's first
   // line, and is never a seal or a rotation statement.
   let lineAt = -1;
@@ -1171,6 +1203,15 @@ export function verifyStore(
       }
       return;
     }
+    const statement = removalKeyLine(read);
+    if (statement !== null) {
+      // §3i: a line of kind removal-key is a statement and nothing else,
+      // never a seal; the line after a key-rotation that is no
+      // continuation of it
+      walk.take(null);
+      statements.read(statement, bytes, lineAt, walk.keys);
+      return;
+    }
     if (walk.take(read)) {
       return;
     }
@@ -1197,7 +1238,7 @@ export function verifyStore(
     const first = seals.get(seal.sessionId);
     if (first === undefined) {
       budget.charge(entryCost + size(seal.sessionId) + size(seal.signature) + (seal.head === undefined ? 0 : size(seal.head)) + (seal.scopeDigest === undefined ? 0 : size(seal.scopeDigest)), "the registry's seals");
-      seals.set(seal.sessionId, seal);
+      seals.set(seal.sessionId, { ...seal, line: lineAt });
       firstSealAt.set(seal.sessionId, lineAt);
     } else if ((first.head !== undefined || seal.head !== undefined) && !conflicted.has(seal.sessionId)) {
       budget.charge(entryCost, "the registry's seals");
@@ -1205,6 +1246,7 @@ export function verifyStore(
     }
   });
   walk.end();
+  statements.lineCount = lineAt + 1;
   // §3d: under --previous, the link to the registry before this one.
   let linkFinding: string | null = null;
   if (options.previous !== undefined) {
@@ -1232,10 +1274,16 @@ export function verifyStore(
   const loaded = loadRemovals(root, keys, budget);
   // §3g: the key admissions, under the keys the walk reached.
   const admissions = loadAdmissions(root, keys, budget);
+  // §3i, §3g: no statement of a removal key names a key an admission that
+  // loads admits; and no admission of a key a line of kind removal-key
+  // names under a reached key's signature admits anything.
+  statements.refuseAdmitted((keyId) => (admissions.byKey.get(keyId)?.length ?? 0) > 0);
+  const stated = statements.keysStatedBySigned(keys);
+  const receiptAdmissions: Admissions = stated.size === 0 ? admissions : { byKey: new Map([...admissions.byKey].filter(([keyId]) => !stated.has(keyId))), conflicted: admissions.conflicted };
   // §4 step 9: the store's journals (ADR-0056 §6), and --require-journal.
   // A verdict by scope reads its scope's refusal journal alone (ADR-0059 §8).
   const onlyJournal = options.scope === undefined ? undefined : refusalJournalName(options.scope);
-  const journals = judgeJournals(root, registryPath, keys, continuation !== null, options.requireJournal ?? [], onlyJournal);
+  const journals = judgeJournals(root, registryPath, keys, continuation !== null, options.requireJournal ?? [], statements, scopeExport, onlyJournal);
   const retention: Retention = { removals: loaded.removals, supplied: options.artifacts };
   // §4 step 4: a sealed session a session-removal record names, by its id,
   // its seal's signature and count, under the seal's key or one the walk
@@ -1253,6 +1301,23 @@ export function verifyStore(
     );
   };
   const removedSession = (sessionId: string): boolean => removalOf(sessionId) !== undefined;
+  // §3i: the records under a removal key, read against the operator journal
+  // step 9 judged, the statements and the registry's line places.
+  const keyed = statements.statements.length === 0 ? null : new KeyedReading(statements, journals.registry, keyedRecordsOf(journals.removal, statements.statements), journals.operator);
+  // §4 step 4 for a sealed session the store does not hold: the observation
+  // where it is excused, or its finding. Where a record under a removal key
+  // names it, every such record is held, the first that fails naming the
+  // finding though another holds; otherwise a session-removal record under
+  // the signing key excuses it.
+  const absentSession = (sessionId: string): readonly ["observation" | "status", string] => {
+    const seal = seals.get(sessionId)!;
+    if (keyed !== null && keyed.names(sessionId)) {
+      const status = keyed.judgeSession(sessionId, seal);
+      return status === null ? ["observation", "session-retained"] : ["status", status];
+    }
+    return removedSession(sessionId) ? ["observation", "session-removed"] : ["status", "sealed-session-missing"];
+  };
+  const excused = (sessionId: string): boolean => absentSession(sessionId)[0] === "observation";
 
   for (const [session, files] of store) {
     const judged: Judged[] = [];
@@ -1263,7 +1328,7 @@ export function verifyStore(
         throw new NoVerdict(`receipt ${session}/${file} holds more than ${maxValues} values`);
       });
       stems.set(file.slice(0, -".json".length), citedSignature(parsed));
-      const j = judge(parsed, sha256Hex(bytes), root, session, file, keys, authority, retention, admissions);
+      const j = judge(parsed, sha256Hex(bytes), root, session, file, keys, authority, retention, receiptAdmissions);
       // A witness named is kept beside the bound receiptCost covers: its
       // origin may be 2048 characters.
       if (j.witness !== undefined) {
@@ -1298,7 +1363,7 @@ export function verifyStore(
     }
     for (const [sessionId, seal] of seals) {
       if (!sessions.has(sessionId)) {
-        take(sessionId, attribute(scope, sessionId, seal, undefined, removalOf(sessionId)));
+        take(sessionId, attribute(scope, sessionId, seal, undefined, removalOf(sessionId), keyed?.scopeOf(sessionId, seal)));
       }
     }
     const order = (a: string, b: string): number => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
@@ -1456,7 +1521,7 @@ export function verifyStore(
       offScope: (sessionId, scopeDigest) =>
         scopeOk(sessionId).some((j) => j.scope === undefined || !namesScope({ sessionId, finalCount: 0n, signature: "", keyPos: 0, scopeDigest, salted: true }, sessionId, j.scope, j.scopeSalt)),
       scoped: (sessionId) => scopeOk(sessionId).some((j) => j.scope !== undefined),
-      removed: (sessionId) => seals.has(sessionId) && removedSession(sessionId),
+      removed: (sessionId) => seals.has(sessionId) && excused(sessionId),
       firstSeal: (sessionId) => {
         const seal = seals.get(sessionId);
         return seal === undefined ? undefined : { at: firstSealAt.get(sessionId)!, interrupted: seal.head !== undefined };
@@ -1588,11 +1653,14 @@ export function verifyStore(
     // §4 step 4: each sealed session the store does not hold, unless a
     // session-removal record names it, which is observed instead.
     for (const sessionId of seals.keys()) {
-      if (!sessions.has(sessionId) && !removedSession(sessionId)) {
-        yield [
-          ["sessionId", sessionId],
-          ["status", "sealed-session-missing"],
-        ];
+      if (!sessions.has(sessionId)) {
+        const [what, status] = absentSession(sessionId);
+        if (what === "status") {
+          yield [
+            ["sessionId", sessionId],
+            ["status", status],
+          ];
+        }
       }
     }
     // §3c: two answers to how a session closed, found once, whether or
@@ -1622,6 +1690,14 @@ export function verifyStore(
         ["rotation", walk.finding.rotation],
       ];
     }
+    // §3i: a line of kind removal-key that does not load, at most one,
+    // naming the statement it would be.
+    if (statements.finding !== null) {
+      yield [
+        ["status", statements.finding.status],
+        ["statement", statements.finding.statement],
+      ];
+    }
     // §3d: a store continuation that does not load where it stands, and
     // under --previous a link that does not hold.
     if (continuationFinding !== null) {
@@ -1637,6 +1713,21 @@ export function verifyStore(
   // evaluation record, which is not compared.
   function* everyObservation(): Generator<Finding> {
     yield* journals.observations;
+    // §3i: each statement of a removal key that loads; a withdrawal names
+    // no key and no window
+    for (const st of statements.statements) {
+      yield st.key === null
+        ? [
+            ["observation", "removal-key"],
+            ["statement", st.ordinal],
+          ]
+        : [
+            ["observation", "removal-key"],
+            ["statement", st.ordinal],
+            ["keyId", st.keyId],
+            ["window", st.window],
+          ];
+    }
     // §3d's, of a registry whose first line is a store continuation that
     // loads.
     const c = continuation as { readonly keyId: string; readonly lines: bigint; readonly digest: string } | null;
@@ -1700,11 +1791,14 @@ export function verifyStore(
     // §4 step 4's: a sealed session the store does not hold that a
     // session-removal record names, of the session and not of a receipt.
     for (const sessionId of seals.keys()) {
-      if (!sessions.has(sessionId) && removedSession(sessionId)) {
-        yield [
-          ["sessionId", sessionId],
-          ["observation", "session-removed"],
-        ];
+      if (!sessions.has(sessionId)) {
+        const [what, observation] = absentSession(sessionId);
+        if (what === "observation") {
+          yield [
+            ["sessionId", sessionId],
+            ["observation", observation],
+          ];
+        }
       }
     }
     for (const [session, judged] of sessions) {
@@ -1766,6 +1860,7 @@ export function verifyStore(
   return {
     ok,
     ...(cut !== undefined && { cut }),
+    ...(scopeExport && { scopeExport: { operatorJournal: journals.operatorHeld ? "checked" : "not-checked" } as const }),
     findings: { [Symbol.iterator]: findings },
     observations: { [Symbol.iterator]: observations },
     witnesses: { [Symbol.iterator]: witnesses },
@@ -1931,7 +2026,8 @@ export function writeVerdict(v: Verdict, write: (text: string) => void): void {
   // The rotations followed close the verdict, with the last array.
   const rotations = v.rotations === null ? "" : `,"rotations":${JSON.stringify({ count: v.rotations.count, keyId: v.rotations.keyId })}`;
   const cut = v.cut === undefined ? "" : `,"cut":${JSON.stringify({ scope: v.cut.scope, sessions: v.cut.sessions, unattributed: v.cut.unattributed })}`;
-  write(`]${rotations}${cut}}\n`);
+  const scopeExport = v.scopeExport === undefined ? "" : `,"scopeExport":${JSON.stringify({ operatorJournal: v.scopeExport.operatorJournal })}`;
+  write(`]${rotations}${cut}${scopeExport}}\n`);
 }
 
 // registryLink is what a store continuation names of a registry (§3d): its
@@ -1961,15 +2057,18 @@ function registryLink(data: Buffer): { readonly lines: bigint; readonly digest: 
 // registry holding no seal is held by its walk's last key alone.
 function lastKeyOf(previous: string, pinned: { readonly raw: Uint8Array; readonly alg: Alg }): string | null {
   const values: (Value | null)[] = [];
+  const texts: Uint8Array[] = [];
   eachRegistryLine({ absent: false, path: previous }, (line) => {
     if (line.bytes === null) {
       if (line.opensObject) {
         throw new NoVerdict(`a line of the previous registry of more than ${documentBound} bytes cannot be read`);
       }
       values.push(null);
+      texts.push(new Uint8Array(0));
       return;
     }
     const bytes = line.bytes;
+    texts.push(bytes);
     values.push(
       parseOr(bytes, () => {
         if (opensObject(bytes)) {
@@ -1994,9 +2093,18 @@ function lastKeyOf(previous: string, pinned: { readonly raw: Uint8Array; readonl
     break;
   }
   const walk = new RegistryWalk(start.raw, start.alg, () => {});
+  // §3i: a line of kind removal-key is a statement and never a seal
+  const statements = new RemovalKeyLines();
+  walk.stated = statements;
   // the last seal: the keyId it states, and the key in force at its line
   let lastSeal: { readonly stated: string; readonly inForce: string } | null = null;
-  for (const v of values) {
+  for (const [i, v] of values.entries()) {
+    const statement = removalKeyLine(v);
+    if (statement !== null) {
+      walk.take(null);
+      statements.read(statement, texts[i]!, i, walk.keys);
+      continue;
+    }
     if (walk.take(isContinuation(v) ? null : v) || isContinuation(v) || rotationKind(v) !== null || v === null || v.type !== "object") {
       continue;
     }
@@ -2052,6 +2160,9 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // the session, its scope, when the instance removed the scope, and the
   // grace in force
   ["removed-scope-seal", new Map([["session", true], ["scope", true], ["removedAt", true], ["graceSeconds", true]])],
+  // a statement of the removal key (ADR-0092, §3i): who wrote it, its
+  // ordinal, and the SHA-256 of its line without its 0x0A
+  ["removal-key", new Map([["by", true], ["statement", true], ["statementDigest", true]])],
 ]);
 
 // The fixed sentences a refused identity key re-read gives as its reason, as
@@ -2285,6 +2396,16 @@ interface JournalEntry {
   readonly seals: number;
   readonly sealDigest: string;
   readonly continuation: string;
+  // a retain entry's acknowledgedBy and sessions
+  readonly acknowledgedBy?: readonly string[];
+  readonly sessions?: number;
+  // a removal-key entry's statement and statementDigest (§3i)
+  readonly statement?: number;
+  readonly statementDigest?: string;
+  // for an entry under a removal key, the statement in whose force the
+  // chain places it, and that removal key's id (§3i)
+  readonly under?: RemovalStatement;
+  readonly underKeyId?: string;
 }
 
 function countOf(v: Value | undefined): number | null {
@@ -2485,7 +2606,7 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
   if (registryFrom === null || removalFrom === null) {
     return null;
   }
-  const e = { kind, registryFrom, removalFrom, removal: false, removalBytes: 0, removalDigest: "", sealing: false, seals: 0, sealDigest: "", continuation: "" };
+  const e = { kind, registryFrom, removalFrom, removal: false, removalBytes: 0, removalDigest: "", sealing: false, seals: 0, sealDigest: "", continuation: "", acknowledgedBy: [] as string[], sessions: 0, statement: 0, statementDigest: "" };
   for (const name of members.keys()) {
     const m = member(body, name);
     if (m === undefined) {
@@ -2515,8 +2636,24 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
         break;
       case "acknowledgedBy":
         holds = m.type === "array" && m.items.length >= 1 && m.items.length <= 4 && m.items.every((id) => hexOf(id, 32) !== undefined);
+        e.acknowledgedBy = m.type === "array" ? m.items.map((id) => hexOf(id, 32) ?? "") : [];
         break;
-      case "sessions":
+      case "sessions": {
+        const n = countOf(m);
+        holds = n !== null;
+        e.sessions = n ?? 0;
+        break;
+      }
+      case "statement": {
+        const n = countOf(m);
+        holds = n !== null && n >= 1;
+        e.statement = n ?? 0;
+        break;
+      }
+      case "statementDigest":
+        e.statementDigest = hexOf(m, 64) ?? "";
+        holds = e.statementDigest !== "";
+        break;
       case "previousJournalBytes":
         holds = countOf(m) !== null;
         break;
@@ -2742,25 +2879,222 @@ function journalFinding(status: string, journal: string, ordinal: number): Findi
   return [["status", status], ["journal", journal], ["ordinal", BigInt(ordinal)]];
 }
 
+// --- §3i: records under a removal key ---------------------------------------
+
+// registryLineStarts is where each of the registry's lines begins, as the
+// walk counts them, and the registry's length last.
+function registryLineStarts(registry: Buffer): number[] {
+  const starts = [0];
+  for (let i = registry.indexOf(0x0a); i >= 0; i = registry.indexOf(0x0a, i + 1)) {
+    starts.push(i + 1);
+  }
+  if (starts[starts.length - 1] !== registry.length) {
+    starts.push(registry.length);
+  }
+  return starts;
+}
+
+// lineEnd is where line place ends, its 0x0A within: the next line's start.
+function lineEnd(starts: readonly number[], place: number): number {
+  return place + 1 < starts.length ? starts[place + 1]! : starts[starts.length - 1]!;
+}
+
+// lineStart is where line place begins, the registry's end past its last.
+function lineStart(starts: readonly number[], place: number): number {
+  return place < starts.length ? starts[place]! : starts[starts.length - 1]!;
+}
+
+// What step 9 holds of the operator journal for step 4: its entries, and
+// how many of them, from the first, it held to every rule without a finding.
+type OperatorJudgment = { readonly entries: readonly JournalEntry[]; readonly checked: number };
+
+// KeyedReading is what step 4 reads records under a removal key by: the
+// statements and their force, the operator journal's entries where the
+// store holds the journal (undefined where it holds none), and the
+// registry's line places.
+class KeyedReading {
+  private readonly starts: readonly number[];
+  private readonly lines: RemovalKeyLines;
+  private readonly records: ReadonlyMap<string, readonly KeyedRecord[]>;
+  private readonly journal: OperatorJudgment | undefined;
+
+  constructor(lines: RemovalKeyLines, registry: Buffer, records: ReadonlyMap<string, readonly KeyedRecord[]>, journal: OperatorJudgment | undefined) {
+    this.lines = lines;
+    this.records = records;
+    this.journal = journal;
+    this.starts = registryLineStarts(registry);
+  }
+
+  names(sessionId: string): boolean {
+    return (this.records.get(sessionId)?.length ?? 0) > 0;
+  }
+
+  // judgeSession holds every record under a removal key naming the session:
+  // null where each holds, otherwise the first failing one's finding, in the
+  // removal file's order.
+  judgeSession(sessionId: string, s: Seal): RemovalStatus | null {
+    for (const rec of this.records.get(sessionId) ?? []) {
+      const status = this.judge(rec, s);
+      if (status !== null) {
+        return status;
+      }
+    }
+    return null;
+  }
+
+  // judge holds one record: with the operator journal, under the statement
+  // the chain places its run in; without it, under any loaded statement
+  // naming its key for which the rest holds, the first such statement's
+  // finding where none does.
+  judge(rec: KeyedRecord, s: Seal): RemovalStatus | null {
+    if (this.journal !== undefined) {
+      const run = this.runOf(rec);
+      if (run === null || lineEnd(this.starts, s.line ?? 0) > run.registryFrom) {
+        return "sealed-session-missing";
+      }
+      return this.judgeUnder(rec, s, run.under!);
+    }
+    let first: RemovalStatus | null = null;
+    for (const st of this.lines.statements) {
+      if (st.keyId !== rec.keyId) {
+        continue;
+      }
+      const status = this.judgeUnder(rec, s, st);
+      if (status === null) {
+        return null;
+      }
+      first ??= status;
+    }
+    return first ?? "sealed-session-missing";
+  }
+
+  // runOf is the retain entry under the record's key whose removal range
+  // holds it, among those step 9 reached without a finding.
+  private runOf(rec: KeyedRecord): JournalEntry | null {
+    const j = this.journal!;
+    for (const [i, e] of j.entries.entries()) {
+      if (i >= j.checked || e.under === undefined || !e.removal) {
+        continue;
+      }
+      if (e.underKeyId === rec.keyId && e.removalFrom <= rec.from && rec.end <= e.removalFrom + e.removalBytes) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  // judgeUnder holds the record to the statement: its form, the seal it
+  // names, the statement's reach, the scope the seal names, and what it
+  // carries.
+  private judgeUnder(rec: KeyedRecord, s: Seal, st: RemovalStatement): RemovalStatus | null {
+    const missing = "sealed-session-missing";
+    const r = keyedRecordForm(rec.v, isRemovalTime);
+    if (r === null || r.keyId !== st.keyId || r.sealSignature !== s.signature || r.finalCount !== s.finalCount) {
+      return missing;
+    }
+    // reach: the seal under the statement's signer or a key before it, its
+    // line before the end of the statement's force
+    if (s.keyPos > st.signerPos || (s.line ?? 0) >= this.lines.forceEnd(st)) {
+      return missing;
+    }
+    // the scope: a seal naming none excuses no record under a removal key
+    if (s.scopeDigest === undefined || !namesScope(s, r.sessionId, r.scope, r.scopeSalt)) {
+      return missing;
+    }
+    const carried = judgeCarried({ sessionId: s.sessionId, signature: s.signature, finalCount: s.finalCount, sealedAt: s.sealedAt ?? "" }, r.ack, r.permit, statementKeys(st), st.window, "the statement's acknowledgedBy");
+    return carried === null ? null : carried.status;
+  }
+
+  // scopeOf is the scope a record under a removal key names the sealed
+  // session of, where its scope digests to the seal's: what a verdict by
+  // scope attributes an absent session by.
+  scopeOf(sessionId: string, s: Seal): string | undefined {
+    for (const rec of this.records.get(sessionId) ?? []) {
+      const r = keyedRecordForm(rec.v, isRemovalTime);
+      if (r !== null && s.scopeDigest !== undefined && namesScope(s, sessionId, r.scope, r.scopeSalt)) {
+        return r.scope;
+      }
+    }
+    return undefined;
+  }
+}
+
+// entryUnderRemovalKey loads an entry signed by a stated removal key (§3i,
+// §3f): a retain entry, within the force of the statement the chain stands
+// in, which names its key: its registryFrom past that statement's line and
+// at or before the end of its force. It takes the place of the key that
+// stated it. Anything else is no entry.
+function entryUnderRemovalKey(line: Buffer, journal: string, stated: readonly ReachedKey[], force: RemovalStatement | null, statements: RemovalKeyLines, starts: readonly number[]): JournalEntry | null {
+  const e = journalEntryOf(line, journal, stated);
+  if (e === null || force === null || e.kind !== "retain" || stated[e.keyPos]!.keyId !== force.keyId) {
+    return null;
+  }
+  if (e.registryFrom < lineEnd(starts, force.line) || e.registryFrom > lineStart(starts, statements.forceEnd(force))) {
+    return null;
+  }
+  return { ...e, keyPos: force.signerPos, under: force, underKeyId: force.keyId };
+}
+
+// namesStatementLine is whether a removal-key entry names a line of kind
+// removal-key: where its registryFrom is, the line's SHA-256 without its
+// 0x0A its statementDigest, and its statement member the entry's.
+function namesStatementLine(e: JournalEntry, statements: RemovalKeyLines, registry: Buffer, starts: readonly number[]): boolean {
+  for (const [k, place] of statements.places.entries()) {
+    if (lineStart(starts, place) !== e.registryFrom) {
+      continue;
+    }
+    let text = registry.subarray(e.registryFrom, lineEnd(starts, place));
+    if (text.length > 0 && text[text.length - 1] === 0x0a) {
+      text = text.subarray(0, text.length - 1);
+    }
+    const n = member(statements.objects[k]!, "statement");
+    return sha256Hex(text) === e.statementDigest && n?.type === "number" && n.integral && n.integer !== null && n.integer === BigInt(e.statement ?? 0);
+  }
+  return false;
+}
+
 // judgeOperatorJournal is §4 step 9 for the operator journal: at most one
 // finding, the first of journal-entry-forged, journal-order,
-// journal-entry-mismatch and journal-entry-missing.
-function judgeOperatorJournal(data: Buffer, pending: boolean, keys: readonly ReachedKey[], registry: Buffer, removal: Buffer, continued: boolean) {
+// journal-entry-mismatch and journal-entry-missing. With the registry's
+// statements of a removal key (§3i): an entry under a removal key is a
+// retain entry within its key's force, at the place of the key that stated
+// it; each removal-key entry names its line; and every line of kind
+// removal-key is named.
+function judgeOperatorJournal(data: Buffer, pending: boolean, keys: readonly ReachedKey[], registry: Buffer, removal: Buffer, continued: boolean, statements: RemovalKeyLines) {
   const name = "operator";
   const entries: JournalEntry[] = [];
   const { lines } = splitLines(data);
+  const starts = registryLineStarts(registry);
+  const stated: ReachedKey[] = [];
+  for (const st of statements.statements) {
+    if (st.key !== null && !stated.some((k) => k.keyId === st.keyId)) {
+      stated.push(st.key);
+    }
+  }
+  // force is the statement the chain stands in: the one the last
+  // removal-key entry names by its place, null for none, for a withdrawal
+  // or for a line that did not load
+  let force: RemovalStatement | null = null;
   for (const [i, line] of lines.entries()) {
-    const e = journalEntryOf(line, name, keys);
+    let e = journalEntryOf(line, name, keys);
+    if (e !== null && e.kind === removalKeyKind) {
+      const from = e.registryFrom;
+      force = statements.statements.find((st) => lineStart(starts, st.line) === from) ?? null;
+    }
+    if (e === null && stated.length > 0) {
+      e = entryUnderRemovalKey(line, name, stated, force, statements, starts);
+    }
     if (e === null) {
-      return { entries, finding: journalFinding("journal-entry-forged", name, i), tornAt: 0, torn: 0 };
+      return { entries, finding: journalFinding("journal-entry-forged", name, i), tornAt: 0, torn: 0, checked: 0 };
     }
     entries.push(e);
   }
   for (const [i, e] of entries.entries()) {
     if (e.ordinal !== i || (i === 0 && e.previous !== undefined) || (i > 0 && (e.previous === undefined || e.previous !== sha256Hex(lines[i - 1]!))) || (i > 0 && e.keyPos < entries[i - 1]!.keyPos)) {
-      return { entries, finding: journalFinding("journal-order", name, i), tornAt: 0, torn: 0 };
+      return { entries, finding: journalFinding("journal-order", name, i), tornAt: 0, torn: 0, checked: 0 };
     }
   }
+  const checked = entries.length;
   const seals = commandSealsOf(registry);
   let gap = false;
   let tornAt = 0;
@@ -2795,10 +3129,26 @@ function judgeOperatorJournal(data: Buffer, pending: boolean, keys: readonly Rea
         const nl = registry.indexOf(0x0a);
         const firstLine = nl < 0 ? registry : registry.subarray(0, nl);
         mismatch = i !== 0 || !continued || sha256Hex(firstLine) !== e.continuation;
+      } else if (!mismatch && e.kind === removalKeyKind) {
+        mismatch = !namesStatementLine(e, statements, registry, starts);
+      }
+      // a retain entry under a removal key, held to its run: the
+      // statement's acknowledging keys in their order, records of its key
+      // alone, and at least as many sessions as records
+      if (!mismatch && e.under !== undefined) {
+        const ids = e.under.ackKeys.map((k) => k.keyId);
+        const listed = e.acknowledgedBy ?? [];
+        mismatch = listed.length !== ids.length || listed.some((id, k) => id !== ids[k]) || !rangeOfKeyedRecords(removal.subarray(e.removalFrom, e.removalFrom + e.removalBytes), e.under.key!, e.sessions ?? 0);
       }
       if (mismatch) {
-        return { entries, finding: journalFinding("journal-entry-mismatch", name, i), tornAt: 0, torn: 0 };
+        return { entries, finding: journalFinding("journal-entry-mismatch", name, i), tornAt: 0, torn: 0, checked: i };
       }
+    }
+    // every line of kind removal-key, loaded or not, is named by a
+    // removal-key entry
+    const named = new Set(entries.filter((e) => e.kind === removalKeyKind).map((e) => e.registryFrom));
+    for (const place of statements.places) {
+      gap ||= !named.has(lineStart(starts, place));
     }
     // the one uncovered piece that is no finding (Amendment B)
     const start = removal.lastIndexOf(0x0a) + 1;
@@ -2812,9 +3162,9 @@ function judgeOperatorJournal(data: Buffer, pending: boolean, keys: readonly Rea
     unnamed = seals.length - taken;
   }
   if (pending || gap || unnamed > 0) {
-    return { entries, finding: journalFinding("journal-entry-missing", name, entries.length), tornAt: 0, torn: 0 };
+    return { entries, finding: journalFinding("journal-entry-missing", name, entries.length), tornAt: 0, torn: 0, checked };
   }
-  return { entries, finding: undefined, tornAt, torn };
+  return { entries, finding: undefined, tornAt, torn, checked };
 }
 
 // readUnder is the bytes of a regular file under root, following no link,
@@ -2840,7 +3190,16 @@ function readUnder(root: string, ...names: string[]): Buffer | "absent" | "other
 // findings and observations it adds to the verdict. A verdict by scope
 // names its scope's refusal journal as only, and reads no other, as it
 // reports no other.
-function judgeJournals(root: string, registryPath: string, keys: readonly ReachedKey[], continued: boolean, required: readonly string[], only?: string): { findings: Finding[]; observations: Finding[] } {
+function judgeJournals(
+  root: string,
+  registryPath: string,
+  keys: readonly ReachedKey[],
+  continued: boolean,
+  required: readonly string[],
+  statements: RemovalKeyLines,
+  scopeExport: boolean,
+  only?: string,
+): { findings: Finding[]; observations: Finding[]; operator: OperatorJudgment | undefined; operatorHeld: boolean; registry: Buffer; removal: Buffer } {
   const findings: Finding[] = [];
   const observations: Finding[] = [];
   // any file of journals/ but the operator journal's two, and a refusal
@@ -2879,9 +3238,11 @@ function judgeJournals(root: string, registryPath: string, keys: readonly Reache
   }
   const evidence = removal.includes(0x0a) || commandSealsOf(registry).length > 0;
   const held = new Set<string>();
+  let operator: OperatorJudgment | undefined;
   if (splitLines(data).lines.length > 0 || pending) {
     held.add("operator");
-    const j = judgeOperatorJournal(data, pending, keys, registry, removal, continued);
+    const j = judgeOperatorJournal(data, pending, keys, registry, removal, continued, statements);
+    operator = j;
     if (j.finding !== undefined) {
       findings.push(j.finding);
     } else {
@@ -2923,12 +3284,20 @@ function judgeJournals(root: string, registryPath: string, keys: readonly Reache
       observations.push([["observation", "journal-torn-tail"], ["journal", name], ["bytes", BigInt(torn)]]);
     }
   }
+  // a statement of a removal key that loaded asks for the journal that
+  // orders it against every run (§3i), but in a store read as an export by
+  // scope, which holds none (§5a)
+  const operatorHeld = held.has("operator");
+  if (!operatorHeld && statements.statements.length > 0 && !scopeExport) {
+    held.add("operator");
+    findings.push([["status", "journal-missing"], ["journal", "operator"]]);
+  }
   for (const name of required) {
     if (!held.has(name) && (evidence || isRefusalJournalName(name))) {
       findings.push([["status", "journal-missing"], ["journal", name]]);
     }
   }
-  return { findings, observations };
+  return { findings, observations, operator, operatorHeld, registry, removal };
 }
 
 // judgeRefusalJournal is §4 step 9 on one refusal journal: at most one

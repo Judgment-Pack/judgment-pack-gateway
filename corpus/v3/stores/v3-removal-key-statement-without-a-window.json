@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-statement-without-a-window",
+  "note": "Statement 1 naming removal key 1 and its acknowledging key but no window, signed without it: a statement naming a key states its window, removal-key-forged (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"d07b27b0da8e239b06200a5578ec054d1d97d66e33a11009bfae9b5502a409ec\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"40c1a9e5d6b92b67a88248c2b9b4072261e2d1f0126442b09c0694894f48ab633357d65f221d39d93cce5e8e6c65a3795732ab91a7b926a8355cb062a7606e05\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"60d493f78c40bd97255f23535cde1ea6011f605214ebb11100a7ebec91ee14024086bd89926e9c3e482ee6684a5296ac298f9b3b093ab2fabda47762eb423f08\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-forged"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

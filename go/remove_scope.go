@@ -290,6 +290,12 @@ func carriesScope(s *storedReceipt, scope string) bool {
 // removedInScope is whether a session-removal record of the scope that
 // loaded names the sealed session (sessionRemoved, its scope besides).
 func removedInScope(ret *retention, sessionID string, s seal, scope string) bool {
+	// records under a removal key, read as a verifier reads them (SPEC.md
+	// §3i): every one naming the session holds, of the scope
+	if ret.keyed.names(sessionID) {
+		got, ok := ret.keyed.scopeOf(sessionID, s)
+		return ok && ret.keyed.judgeSession(sessionID, s) == "" && subtle.ConstantTimeCompare([]byte(got), []byte(scope)) == 1
+	}
 	for _, rec := range ret.sessions[sessionID] {
 		if rec.sealSignature == s.signature && rec.finalCount == s.finalCount && rec.keyPos >= s.keyPos &&
 			subtle.ConstantTimeCompare([]byte(rec.scope), []byte(scope)) == 1 {
@@ -326,7 +332,15 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	if err != nil {
 		return out, fmt.Errorf("%v, and nothing was removed", err)
 	}
-	ret := &retention{removals: records.artifacts, sessions: records.sessions}
+	// the statements as verify loads them, the admission refusal applied
+	ret := &retention{removals: records.artifacts, sessions: records.sessions, stated: walk.admitStatements(fsAdmissions(storeRoot))}
+	registry, _, err := readRegistryBytes(o.registry)
+	if err != nil {
+		return out, fmt.Errorf("registry: %v, and nothing was removed", err)
+	}
+	if ret.keyed, err = storeKeyedReading(storeRoot, registry, walk); err != nil {
+		return out, fmt.Errorf("%v, and nothing was removed", err)
+	}
 	all, err := readStoreReceipts(storeRoot, authority, keys, ret)
 	if err != nil {
 		return out, fmt.Errorf("the store's receipts could not be read, and nothing was removed: %v", err)

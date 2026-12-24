@@ -1,0 +1,27 @@
+{
+  "name": "v3-removal-key-entry-names-another-line",
+  "note": "Statement 1, and its removal-key entry naming its place but the digest of another line, a statement of a 31-day window: journal-entry-mismatch (SPEC.md §3f, §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"02f91f5962f8ba4fa6dbb9610857b44bd56c4d0e8a683f4d00f5907fe5f5eee8\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"de5f41e67085c097c616c584e409d9f0de81119a098042f68b56daaaa5dae14bf6f26b6c9437c9de975bdac7477e543ef213c2b24358ebdfd01153d3bf91200c\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"caf84e81a7f8d27cb8b6d9da3ff09f1404deba55b89e46db5fcaeaa30504de7c0908b87a933ba312a97a2b21c55d1383c28f5d1b3f4535568f124b8a7158230a\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "journal": "operator",
+        "ordinal": 0,
+        "status": "journal-entry-mismatch"
+      }
+    ],
+    "observations": [
+      {
+        "keyId": "04341528e99bcde8927f124f18b059c5",
+        "observation": "removal-key",
+        "statement": 1,
+        "window": 30
+      }
+    ]
+  }
+}

@@ -212,6 +212,10 @@ type registryWalk struct {
 	// (SPEC.md §3h), in the registry's order, each with its place: what
 	// the verdict holds a session's lines to (judgeHandovers).
 	handovers []handoverLine
+	// removal is the registry's lines of kind removal-key (SPEC.md §3i):
+	// each read as a statement and as nothing else, never as a seal; nil
+	// where there is none.
+	removal *removalKeyLines
 	// at is the place of the line the walk is reading.
 	at int
 }
@@ -258,7 +262,7 @@ func walkRegistryFrom(data []byte, pinned heldKey) *registryWalk {
 // that w finds rotation-break, so a walk with a finding is never continued.
 func (w *registryWalk) continued(more []byte) *registryWalk {
 	next := &registryWalk{seals: map[string]seal{}, conflicted: map[string]bool{}, keys: slices.Clone(w.keys), lines: w.lines,
-		continuation: w.continuation, continuationFinding: w.continuationFinding}
+		continuation: w.continuation, continuationFinding: w.continuationFinding, removal: w.removal.clone()}
 	next.walkLines(more)
 	return next
 }
@@ -269,6 +273,7 @@ func (w *registryWalk) absorb(next *registryWalk) {
 	w.keys, w.finding = next.keys, next.finding
 	w.lines, w.continuation, w.continuationFinding = next.lines, next.continuation, next.continuationFinding
 	w.handovers = append(w.handovers, next.handovers...)
+	w.removal = next.removal
 	for _, id := range next.order {
 		w.take(next.seals[id])
 	}
@@ -296,6 +301,13 @@ func (w *registryWalk) walkLines(data []byte) {
 		// and loads only as the registry's first line (SPEC.md §3d)
 		if obj := continuationLine(line); obj != nil {
 			w.readContinuation(obj, base+i)
+			continue
+		}
+		// a line of kind removal-key is read as a statement and as nothing
+		// else, by every walk, the key history's among them: a rotation to
+		// a key a statement named is refused (SPEC.md §3i, §3b check 4)
+		if obj := removalKeyLine(line); obj != nil {
+			w.readStatement(obj, line)
 			continue
 		}
 		kind, obj := rotationKindOf(line)
@@ -363,8 +375,10 @@ func (w *registryWalk) follow(obj *vObject, line, nextLine string) string {
 		return statusRotationOrder
 	}
 	// the key named holds nextAlg's key rule, and its key id is none of a
-	// key reached, of either algorithm (check 4)
-	if !keySoundFor(st.namedAlg, st.named) || w.position(st.namedID) >= 0 {
+	// key reached, of either algorithm, nor of a key a statement that
+	// loaded named, as its removal key or among its acknowledging keys
+	// (check 4; SPEC.md §3i)
+	if !keySoundFor(st.namedAlg, st.named) || w.position(st.namedID) >= 0 || w.statedKey(st.namedID) {
 		return statusRotationKeyRefused
 	}
 	kind, reverseObj := rotationKindOf(nextLine)

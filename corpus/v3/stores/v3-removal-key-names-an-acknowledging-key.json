@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-names-an-acknowledging-key",
+  "note": "Statement 1 naming acknowledging key 1 as its removal key and as its one acknowledging key: removal-key-refused (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"d9f96b776999c79fcebc5d4e028f093ccb4397115db914c7946e01d56c66a8d6\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"72440f7f3d283c7b9ebd7d0b71b7e61300278b6c1b306abda0dd279fcc48169053b4057ae5fb56f75d56a4d760b060446d4867f9b99cc19d509af83a9057ce01\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\",\"removalKeyVersion\":\"1\",\"signature\":\"6c8d0cb1ef69c7e975e03190c02021ac24779f58e3a58cef1b327eaffb6c4541aa509a991cdd2938aaa1406a3007422bd03649ccfce12c835cac151131570300\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-refused"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

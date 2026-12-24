@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-statement-window-zero",
+  "note": "Statement 1 with a window of 0 days, signed: a window is 1 to 36500, removal-key-forged (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"5b138c064b467565550f8f88b87cd1b566b5103f2e1b4c6129607c0872c24ed7\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"e2ac27f66d3c8bd804003825dbba6b41eb2fbc602bab170818158853327b993bc37603f5d4f19d2c75223c9ee0a4d678e23cb26a11f7dfa53b48427a5f0cc80d\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"98fcbec5c45d726281217116e0eb3d149a2305391594ec6228770279295220219b61b05215f4b96f1df822a9ead394e0de02aec8e5cf16a24d9181c594e90903\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":0}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-forged"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

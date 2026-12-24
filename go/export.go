@@ -45,7 +45,9 @@ them; it is refused, by name, where a session cannot be attributed or
 holds receipts of another scope or of none. A session holding no receipt
 that nothing in the registry or the removal records names holds nothing of
 any scope: it is passed over, and named in the summary's passedOver.
---check holds an export, or a restore of one, to its manifest.`
+--check holds an export, or a restore of one, to its manifest; with
+--scope-export, also that the manifest names a scope: that it is an export
+by scope, which gateway verify --scope-export reads.`
 
 const (
 	exportVersion = "1"
@@ -62,7 +64,19 @@ var maxExportManifestBytes = 1 << 30
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	var config, out, check, scope string
 	var observations []string
+	scopeExport := false
 	for rest := args; len(rest) > 0; rest = rest[2:] {
+		if rest[0] == "--scope-export" {
+			// no value: the export is one by scope (SPEC.md §5a)
+			if scopeExport {
+				fmt.Fprintf(stderr, "--scope-export is given twice\n%s\n", exportUsage)
+				return 2
+			}
+			scopeExport = true
+			// the loop steps two: one back for the option's lone place
+			rest = append([]string{""}, rest...)
+			continue
+		}
 		if len(rest) < 2 || rest[1] == "" {
 			fmt.Fprintln(stderr, exportUsage)
 			return 2
@@ -90,18 +104,29 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		}
 		*into = rest[1]
 	}
+	if scopeExport && check == "" {
+		// it says what an export is, which only --check reads
+		fmt.Fprintf(stderr, "--scope-export goes with --check\n%s\n", exportUsage)
+		return 2
+	}
 	if check != "" {
 		if config != "" || out != "" || scope != "" || len(observations) > 0 {
 			fmt.Fprintln(stderr, exportUsage)
 			return 2
 		}
-		report, err := checkExport(check)
+		report, err := checkExportAs(check, scopeExport)
 		if err != nil {
 			// no verdict: the manifest cannot be read as one
 			fmt.Fprintln(stderr, "export check:", err)
 			return 1
 		}
 		stdout.Write(append(canon(report), '\n'))
+		if scopeExport {
+			if s, ok := memberValue(report, "scopeExport").(*vObject); ok {
+				named, _ := memberString(s, "scope")
+				fmt.Fprintf(stderr, "export check: scope export of %s: the files only; its verdict is gateway verify --scope-export's\n", named)
+			}
+		}
 		return 0
 	}
 	if config == "" || out == "" {
@@ -788,6 +813,9 @@ type exportManifest struct {
 	files           map[string]exportFile
 	sessions        map[string]bool
 	decisionRecords bool
+	// scope is the scope identifier an export by scope names, "" for a
+	// whole export
+	scope string
 }
 
 type exportFile struct {
@@ -850,6 +878,9 @@ func readExportManifest(dir string) (*exportManifest, error) {
 		}
 	}
 	m := &exportManifest{files: map[string]exportFile{}, sessions: map[string]bool{}}
+	if named, ok := memberString(obj, "scope"); ok {
+		m.scope = named
+	}
 	flag := func(name string) (bool, error) {
 		raw, _ := obj.get(name)
 		b, ok := raw.(vBool)
@@ -992,6 +1023,15 @@ func exportPathWritten(p string) bool {
 // path and what is wrong with it. No verdict -- a manifest that cannot be
 // read as one -- is an error.
 func checkExport(dir string) (*vObject, error) {
+	return checkExportAs(dir, false)
+}
+
+// checkExportAs is checkExport, holding the export also to being one by
+// scope where scopeExport is set (export --check --scope-export): a
+// manifest naming no scope is the finding not-a-scope-export at the
+// manifest's path, and one naming a scope gives the report scopeExport,
+// {scope}.
+func checkExportAs(dir string, scopeExport bool) (*vObject, error) {
 	if info, err := os.Lstat(dir); err != nil {
 		return nil, err
 	} else if !info.IsDir() {
@@ -1093,6 +1133,9 @@ func checkExport(dir string) (*vObject, error) {
 	if m.decisionRecords && !recordsThere {
 		findings = append(findings, finding{"decision-records", "missing"})
 	}
+	if scopeExport && m.scope == "" {
+		findings = append(findings, finding{exportManifestName, "not-a-scope-export"})
+	}
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].path != findings[j].path {
 			return findings[i].path < findings[j].path
@@ -1109,5 +1152,10 @@ func checkExport(dir string) (*vObject, error) {
 	report := newObject()
 	report.set("findings", list)
 	report.set("ok", vBool(len(findings) == 0))
+	if scopeExport && m.scope != "" {
+		named := newObject()
+		named.set("scope", vString(m.scope))
+		report.set("scopeExport", named)
+	}
 	return report, nil
 }

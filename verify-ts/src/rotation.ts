@@ -145,6 +145,9 @@ export class RegistryWalk {
   // pending is a key-rotation that passed checks 1 to 4, waiting for the
   // line after it.
   private pending: Statement | null = null;
+  // stated is the registry's statements of a removal key read so far
+  // (SPEC.md §3i): a key one names is no key a rotation may name.
+  stated: { statedKey(keyId: string): boolean } | null = null;
   private readonly onKey: (k: ReachedKey) => void;
 
   constructor(pinned: Uint8Array, pinnedAlg: Alg, onKey: (k: ReachedKey) => void) {
@@ -224,8 +227,10 @@ export class RegistryWalk {
       return true;
     }
     // the key named holds nextAlg's key rule, and its key id is none of a
-    // key reached, of either algorithm (check 4)
-    if (!keySound(st.namedAlg, st.named) || this.keys.some((k) => k.keyId === st.namedId)) {
+    // key reached, of either algorithm, nor of a key a statement that
+    // loaded named, as its removal key or among its acknowledging keys
+    // (check 4; SPEC.md §3i)
+    if (!keySound(st.namedAlg, st.named) || this.keys.some((k) => k.keyId === st.namedId) || this.stated?.statedKey(st.namedId) === true) {
       this.stop("rotation-key-refused");
       return true;
     }

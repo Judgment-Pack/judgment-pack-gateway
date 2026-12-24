@@ -62,6 +62,14 @@ type report struct {
 	// scope identifier, the sessions of it and those it could attribute to
 	// none; absent from a verdict of the whole store.
 	Cut *scopeCut `json:"cut,omitempty"`
+	// ScopeExport is a verdict read with --scope-export (SPEC.md §5a, "An
+	// export by scope"): whether the store's operator journal was checked;
+	// absent from a verdict read without the option.
+	ScopeExport *scopeExportReading `json:"scopeExport,omitempty"`
+	// scopeExport is the option: a statement of a removal key that loaded
+	// does not ask for the operator journal where the store holds none
+	// (SPEC.md §3i).
+	scopeExport bool
 	// namedAt is, for each of them, when the receipts naming it were
 	// minted, earliest first; the reader's report says so (witness fetch).
 	namedAt map[witnessTriple][]string
@@ -81,6 +89,17 @@ type report struct {
 	// what --require-journal reads (ADR-0056 §6).
 	journals        map[string]bool
 	journalEvidence bool
+	// operator is step 9's judgment of the operator journal, nil where the
+	// store holds none: what a record under a removal key's run is read
+	// from (SPEC.md §3i)
+	operator *journalJudgment
+}
+
+// scopeExportReading is what a verdict read with --scope-export says of the
+// operator journal: "checked" where the store holds it, which is then
+// judged as in any store, "not-checked" where it holds none.
+type scopeExportReading struct {
+	OperatorJournal string `json:"operatorJournal"`
 }
 
 // rotationsFollowed is a report's rotations: how many the walk followed, and
@@ -747,6 +766,17 @@ func verifySuppliedPin(storeRoot, registryPath, authority, decisionRecords, supp
 	return verifyAgainstPin(storeRoot, registryPath, authority, decisionRecords, supplied, pin, false, ordinarySealsOnly, scope)
 }
 
+// verifyScopeExportPin is verifySuppliedPin reading the store as an export
+// by scope (gateway verify --scope-export; SPEC.md §5a): a statement of a
+// removal key that loaded does not ask for an operator journal the store
+// does not hold, and the verdict says whether it held one.
+func verifyScopeExportPin(storeRoot, registryPath, authority, decisionRecords, supplied string, pin heldKey, ordinarySealsOnly bool, scope string) (*report, error) {
+	if decisionRecords != "" {
+		return nil, errors.New("an export by scope reads no decision records: it holds no action receipt")
+	}
+	return verifyReading(storeRoot, registryPath, authority, decisionRecords, nil, supplied, pin, false, ordinarySealsOnly, scope, true)
+}
+
 // verifyAgainstPin is the verdict under the key pinned, pin, read with the
 // algorithm it was given with.
 func verifyAgainstPin(storeRoot, registryPath, authority, decisionRecords, supplied string, pin heldKey, registryRequired, ordinarySealsOnly bool, scope string) (*report, error) {
@@ -757,6 +787,12 @@ func verifyAgainstPin(storeRoot, registryPath, authority, decisionRecords, suppl
 // decision-record directories, or nil where one directory holds every
 // record (gateway verify --decision-records, whose walk is recursive).
 func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords string, scopeRecords map[string][]string, supplied string, pin heldKey, registryRequired, ordinarySealsOnly bool, scope string) (*report, error) {
+	return verifyReading(storeRoot, registryPath, authority, decisionRecords, scopeRecords, supplied, pin, registryRequired, ordinarySealsOnly, scope, false)
+}
+
+// verifyReading is verifyAgainstPinIn, reading the store as an export by
+// scope where scopeExport is set (verifyScopeExportPin).
+func verifyReading(storeRoot, registryPath, authority, decisionRecords string, scopeRecords map[string][]string, supplied string, pin heldKey, registryRequired, ordinarySealsOnly bool, scope string, scopeExport bool) (*report, error) {
 	// A verdict by scope names a scope identifier of its form, and reads no
 	// decision record: an action receipt carries no scope, and a session of
 	// a scope identifier is refused one (SPEC.md §4, "A verdict by scope").
@@ -792,7 +828,7 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 	if 2*len(pin.key) != publicKeyHexLen(pin.alg) {
 		return nil, fmt.Errorf("public key must be %d bytes", publicKeyHexLen(pin.alg)/2)
 	}
-	rep := &report{OK: true, Findings: []finding{}}
+	rep := &report{OK: true, Findings: []finding{}, scopeExport: scopeExport}
 
 	sessions, err := listSessions(storeRoot)
 	if err != nil {
@@ -816,13 +852,27 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		walk = walkRegistryFrom(registryData, pin)
 	}
 	seals, sealOrder := walk.seals, walk.order
+	// SPEC.md §3i: no statement of a removal key names a key an admission
+	// that loads under the walk's keys admits, and no admission of a key a
+	// line of kind removal-key names under a reached key admits anything.
+	stated := walk.admitStatements(fsAdmissions(storeRoot))
 	// The removal records load under the keys the walk reached (SPEC.md
 	// §1.3a): a file that cannot be read is no verdict.
 	records, err := loadRecords(storeRoot, walk.keys)
 	if err != nil {
 		return nil, err
 	}
-	ret := &retention{removals: records.artifacts, supplied: supplied, sessions: records.sessions}
+	ret := &retention{removals: records.artifacts, supplied: supplied, sessions: records.sessions, stated: stated}
+	// SPEC.md §3i: the records under a removal key, read before a verdict
+	// by scope attributes an absent session by them; step 4 holds them to
+	// the operator journal once step 9 has judged it.
+	if len(walk.statements()) > 0 {
+		removalBytes, err := readRemovalBytes(storeRoot)
+		if err != nil {
+			return nil, err
+		}
+		ret.keyed = newKeyedReading(walk, registryData, removalBytes, nil)
+	}
 	if walk.followed() > 0 {
 		rep.Rotations = &rotationsFollowed{Count: walk.followed(), KeyID: walk.current().keyID}
 	}
@@ -890,6 +940,13 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 	if walk.finding != nil {
 		rep.Findings = append(rep.Findings, walk.finding)
 	}
+	// SPEC.md §3i: a line of kind removal-key that does not load, at most
+	// one, names the statement it would be and no session; each that loads
+	// is observed.
+	if f := walk.statementFinding(); f != nil {
+		rep.Findings = append(rep.Findings, f)
+	}
+	rep.Observations = append(rep.Observations, walk.removalKeyObservations()...)
 	// SPEC.md §3d: a store continuation that does not load where it stands
 	// is the registry's finding; one that loads is observed, and is none.
 	if walk.continuationFinding != nil {
@@ -911,6 +968,11 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 	}
 	if err := rep.judgeJournals(storeRoot, registryData, walk, only); err != nil {
 		return nil, err
+	}
+	// SPEC.md §3i: the records under a removal key are read against the
+	// journal just judged (step 4 reads them).
+	if ret.keyed != nil {
+		ret.keyed.journal = rep.operator
 	}
 
 	// SPEC.md §4 step 3: every session in the store must be anchored.
@@ -984,15 +1046,15 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		if inStore[sessionID] {
 			continue
 		}
-		if ret.sessionRemoved(sessionID, seals[sessionID]) {
+		if observation, status := ret.absentSession(sessionID, seals[sessionID]); status == "" {
 			rep.Observations = append(rep.Observations, finding{
-				"sessionId": sessionID, "observation": observationSessionRemoved,
+				"sessionId": sessionID, "observation": observation,
 			})
-			continue
+		} else {
+			rep.Findings = append(rep.Findings, finding{
+				"sessionId": sessionID, "status": status,
+			})
 		}
-		rep.Findings = append(rep.Findings, finding{
-			"sessionId": sessionID, "status": "sealed-session-missing",
-		})
 	}
 	// SPEC.md §3c: a session for which more than one seal loads, one of
 	// them at least a seal made after an interruption, has two answers to
@@ -1013,7 +1075,8 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		held: inStore, counts: counts, signatures: signatures, results: results,
 		removed: func(sessionID string) bool {
 			s, sealed := seals[sessionID]
-			return sealed && ret.sessionRemoved(sessionID, s)
+			_, status := ret.absentSession(sessionID, s)
+			return sealed && status == ""
 		},
 	}, ordinarySealsOnly)
 	rep.Findings = append(rep.Findings, handoverFindings...)
@@ -1196,6 +1259,14 @@ func verifyAgainstPinIn(storeRoot, registryPath, authority, decisionRecords stri
 		if f["status"] != "ok" {
 			rep.OK = false
 			break
+		}
+	}
+	// read as an export by scope, the verdict says whether the operator
+	// journal was there to be checked (SPEC.md §5a)
+	if scopeExport {
+		rep.ScopeExport = &scopeExportReading{OperatorJournal: "not-checked"}
+		if rep.journals[operatorJournal] {
+			rep.ScopeExport.OperatorJournal = "checked"
 		}
 	}
 	return rep, nil
@@ -1601,7 +1672,7 @@ func checkReceiptProbed(data []byte, probe storeProbe, sessionID, fileName, auth
 	} else if probe.admissions != nil {
 		// A key an admission that loads admits at the receipt's servedAt
 		// (SPEC.md §3g), standing at the place of the key that admitted it.
-		if a, ok := probe.admissions(keys).covering(r.keyID, r.servedAt); ok {
+		if a, ok := probe.admissions(keys).covering(r.keyID, r.servedAt); ok && !ret.statedKey(a.admittedKeyID) {
 			r.keyPos, under = a.admittingPos, a.admitted
 		}
 	}

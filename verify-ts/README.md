@@ -18,7 +18,7 @@ cd go && go build -o gateway . && ./gateway conform --impl ../verify-ts/impl
 
 `impl canon` reads one JSON document on stdin and writes its canonical bytes,
 exiting 1 for a document outside the domain and 2 for one past what it reads;
-`impl verify [--public-key-alg ES256] [--scope <identifier>] [--ordinary-seals-only] <store-root> <registry-path> <authority> [<decision-records-dir>]`
+`impl verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] <store-root> <registry-path> <authority> [<decision-records-dir>]`
 reads the 32-byte public key on stdin (or, under `--public-key-alg ES256`, given first, exactly the 66
 lowercase hexadecimal characters of a P-256 compressed point, ADR-0053; as with `--scope`, an argument
 spelled `--public-key-alg` anywhere later is refused as a misplaced option, so a directory so named is
@@ -28,8 +28,11 @@ with `"observations": […]` after the findings when §4 has any (step 3's
 `decision-record-not-compared`, §1.2b's of an action), and
 `"witnesses": […]` after them when a receipt that passed names a witness (§1.2a,
 §4; ADR-0014), and `"rotations": {…}` at the end when the walk of the registry's
-key rotations followed any (§3b), and `"cut": {…}` last for a verdict by scope (§4, "A
-verdict by scope"), exiting 0 whenever it reached a verdict and 2 when it could not.
+key rotations followed any (§3b), `"cut": {…}` for a verdict by scope (§4, "A
+verdict by scope"), and `"scopeExport": {"operatorJournal": …}` last for a store read with
+`--scope-export`, after `--scope` where both are, as an export by scope (§4, "An export by scope
+read as one"; §5a), which also says on standard error whether the operator journal was checked,
+exiting 0 whenever it reached a verdict and 2 when it could not.
 The `witness` member was added to it by the author of the reference's change, as
 `action.policy` was, and so were the members a remote MCP server adds to an acquisition
 (ADR-0015), `action.tool.transport` (#268) and the walk of a registry's key rotations

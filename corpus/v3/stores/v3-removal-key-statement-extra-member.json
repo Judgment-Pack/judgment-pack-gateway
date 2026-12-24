@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-statement-extra-member",
+  "note": "Statement 1 holding a member beside its own, note, signed with it: not exactly its members, removal-key-forged (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"34d004e55b647154f156b4376a379461597a9d2a22374d3a7560aed5b8877b00\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"1654ef1860a006b28bba63d9f97d7bed713977749c8ea149c2af1278ef8d4492da04517296853cf219b5d21b50b1758e1e118cf283d258a331f2cf8f1468d10b\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"note\":\"one more\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"7372b2e15f7b70676baacac37e7248c6f6f2bdbbf83b1f51879eb0b9afabc5facffdc2c0d64eddaf5494767a73b4ba7f8d837f4945ca7af111cff74dad8bef01\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-forged"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

@@ -167,7 +167,7 @@ func cmdVerify(args []string) int {
 		}
 		pinAlg, args = algES256, args[2:]
 	}
-	const usage = "usage: gateway verify [--public-key-alg ES256] [--scope <identifier>] [--ordinary-seals-only] [--artifacts <dir>] [--require-journal <name>]... [--previous <registry>] <store-root> <registry-path> <authority> [--decision-records <dir> | <dir>]"
+	const usage = "usage: gateway verify [--public-key-alg ES256] [--scope <identifier>] [--scope-export] [--ordinary-seals-only] [--artifacts <dir>] [--require-journal <name>]... [--previous <registry>] <store-root> <registry-path> <authority> [--decision-records <dir> | <dir>]"
 	// --scope <identifier>, first or not at all: the verdict is cut by the
 	// scope identifier (SPEC.md §4, "A verdict by scope"), and takes no
 	// decision-record directory. In any later place it is a usage error,
@@ -184,6 +184,24 @@ func cmdVerify(args []string) int {
 	for _, a := range args {
 		if a == "--scope" {
 			fmt.Fprintln(os.Stderr, "gateway verify: --scope goes first, before every other option; a directory so named is given as ./--scope")
+			fmt.Fprintln(os.Stderr, usage)
+			return 2
+		}
+	}
+	// --scope-export, after --scope and before --ordinary-seals-only, or
+	// not at all: the store is read as an export by scope (SPEC.md §5a),
+	// whole or by its scope, as the reader chooses with --scope apart. A
+	// statement of a removal key that loaded then does not ask for an
+	// operator journal the store does not hold, and the verdict says so
+	// (scopeExport). In any later place it is a usage error; a directory
+	// so named is given as ./--scope-export.
+	scopeExport := false
+	if len(args) > 0 && args[0] == "--scope-export" {
+		scopeExport, args = true, args[1:]
+	}
+	for _, a := range args {
+		if a == "--scope-export" {
+			fmt.Fprintln(os.Stderr, "gateway verify: --scope-export goes after --scope, before every other option; a directory so named is given as ./--scope-export")
 			fmt.Fprintln(os.Stderr, usage)
 			return 2
 		}
@@ -299,6 +317,19 @@ func cmdVerify(args []string) int {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
+	// an export by scope holds no operator journal and no action receipt:
+	// to require the one, or to read decision records for the other, is no
+	// reading of one
+	if scopeExport && contains(requireJournal, operatorJournal) {
+		fmt.Fprintln(os.Stderr, "gateway verify: --scope-export reads an export by scope, which holds no operator journal; it takes no --require-journal operator")
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
+	if scopeExport && decisionRecords != "" {
+		fmt.Fprintln(os.Stderr, "gateway verify: --scope-export reads an export by scope, which holds no action receipt; it takes no decision records")
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
 
 	raw, err := io.ReadAll(os.Stdin)
 	if err != nil {
@@ -314,7 +345,11 @@ func cmdVerify(args []string) int {
 	var verdict *report
 	// a verdict by scope reads no decision records (refused above), so
 	// one call makes either verdict under the key pinned with its algorithm
-	verdict, err = verifySuppliedPin(storeRoot, registryPath, authority, decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey}, ordinarySealsOnly, scope)
+	if scopeExport {
+		verdict, err = verifyScopeExportPin(storeRoot, registryPath, authority, decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey}, ordinarySealsOnly, scope)
+	} else {
+		verdict, err = verifySuppliedPin(storeRoot, registryPath, authority, decisionRecords, supplied, heldKey{alg: pinAlg, key: publicKey}, ordinarySealsOnly, scope)
+	}
 	if err == nil {
 		err = linkPrevious(verdict, previous, heldKey{alg: pinAlg, key: publicKey})
 	}
@@ -333,7 +368,21 @@ func cmdVerify(args []string) int {
 	}
 	os.Stdout.Write(out)
 	os.Stdout.Write([]byte("\n"))
+	if verdict.ScopeExport != nil {
+		// said to the reader too, so a verdict read as an export by scope
+		// is never taken for a full check of the store
+		fmt.Fprintln(os.Stderr, scopeExportSentence("gateway verify", verdict.ScopeExport))
+	}
 	return 0
+}
+
+// scopeExportSentence is what a verdict read with --scope-export says of
+// the operator journal, for a reader.
+func scopeExportSentence(command string, r *scopeExportReading) string {
+	if r.OperatorJournal == "checked" {
+		return command + ": scope export: operator journal checked"
+	}
+	return command + ": scope export: operator journal not checked; a run's place in the force of the statement naming its key is not checked (SPEC.md §5a)"
 }
 
 // readPublicKey accepts the 32 raw bytes CONTRACT.md specifies. It also

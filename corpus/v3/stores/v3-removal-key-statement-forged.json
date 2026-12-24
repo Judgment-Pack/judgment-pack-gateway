@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-statement-forged",
+  "note": "Statement 1 naming the test key's id as its signer, signed by rotation key 1, which the walk has not reached: not signed by the key in force at its place, removal-key-forged (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"ae97f2f7790654cfa7b7e3677b643899425d3500900a1f067d3e80802c2b5cf6\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"00f73263a246c22bcc8af01606e99d91fed25da562a94528e83a59b0367f9703eaa8c39464cedbd35f2bd9b54301b1fead781727ee2f19d3abdbfbf159813701\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"31663eda54c20f30b6d3f115c8174c2be0f019d291be1f53ff387474b7872f5638042969dddf183f2d6ae323fa7c8095c33315855a35411658d278d8d644c208\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-forged"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

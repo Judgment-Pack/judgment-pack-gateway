@@ -356,45 +356,13 @@ func retentionAckOf(line []byte, cfg *retentionConfig) (retentionAck, string) {
 	if !ok || !bytes.Equal(canon(obj), line) {
 		return retentionAck{}, "is not one canonical JSON object"
 	}
-	// alg among them on a line a P-256 key signs (ADR-0053 §9)
-	members := membersWithAlg(retentionAckMembers, obj)
-	if len(obj.byName) != len(members) {
-		return retentionAck{}, "does not hold exactly an acknowledgment's members"
+	// alg among its members on a line a P-256 key signs (ADR-0053 §9); its
+	// time by the one grammar a reader holds it to (ADR-0092 point 3a)
+	a, why := retentionAckObjectOf(obj, cfg.keyFor, "retention.acknowledgedBy")
+	if why != "" {
+		return retentionAck{}, why
 	}
-	for name := range obj.byName {
-		if !members[name] {
-			return retentionAck{}, "does not hold exactly an acknowledgment's members"
-		}
-	}
-	kind, _ := memberString(obj, "kind")
-	session, okS := memberString(obj, "sessionId")
-	sealSig, okSeal := memberString(obj, "sealSignature")
-	at, okAt := memberString(obj, "acknowledgedAt")
-	keyID, okK := memberString(obj, "keyId")
-	sigHex, okSig := memberString(obj, "signature")
-	countV, _ := obj.get("finalCount")
-	count, okC := countV.(vInt)
-	alg, okAlg := recordAlg(obj, "alg")
-	if kind != retentionAckKind || !okAlg || !okS || requireSession(session) != nil || !okSeal || !isLowerHexOfLen(sealSig, 128) ||
-		!okAt || !witnessTimeForm.MatchString(at) || !okK || !isLowerHexOfLen(keyID, 32) || !okSig || !isLowerHexOfLen(sigHex, 128) ||
-		!okC || count < 0 {
-		return retentionAck{}, "is not of an acknowledgment's form"
-	}
-	when, err := time.Parse(time.RFC3339, at)
-	if err != nil {
-		return retentionAck{}, "is not of an acknowledgment's form"
-	}
-	sig, _ := hex.DecodeString(sigHex)
-	key, listed := cfg.keyFor(keyID)
-	if !listed {
-		return retentionAck{}, "names a key that retention.acknowledgedBy does not list"
-	}
-	// the line's alg names the listed key's algorithm, or it does not
-	// verify: a P-256 signature with no alg, and an alg on an Ed25519 key
-	if !verifyByAlgorithm(alg, key, recordSigningInput(retentionAckContext, obj), sig) {
-		return retentionAck{}, fmt.Sprintf("does not verify under retention.acknowledgedBy, key %s", keyID)
-	}
-	return retentionAck{sessionID: session, sealSignature: sealSig, finalCount: int64(count), acknowledgedAt: when}, ""
+	return retentionAck{sessionID: a.sessionID, sealSignature: a.sealSignature, finalCount: a.finalCount, acknowledgedAt: time.Unix(a.at, 0).UTC()}, ""
 }
 
 // retentionHold is what a store says of a session an acknowledgment names:
@@ -747,9 +715,15 @@ func chooseRetained(acks []retentionAck, walk *registryWalk, cfg *retentionConfi
 
 // removedUnder is the scope identifier of the session-removal record, of
 // any scope identifier, that names the seal, and whether one does
-// (removalOf).
+// (removalOf): where records under a removal key name the session, read as
+// a verifier reads them (SPEC.md §3i), the session is recorded as removed
+// only where every one of them holds.
 func removedUnder(ret *retention) func(string, seal) (string, bool) {
 	return func(session string, s seal) (string, bool) {
+		if ret.keyed.names(session) {
+			scope, ok := ret.keyed.scopeOf(session, s)
+			return scope, ok && ret.keyed.judgeSession(session, s) == ""
+		}
 		rec, ok := ret.removalOf(session, s)
 		return rec.scope, ok
 	}
@@ -819,6 +793,9 @@ type retainOptions struct {
 	// the seed's key, keys this gateway signs with that no acknowledging key
 	// may be, beside those the registry's walk reached (keysSignedWith)
 	signsWith []heldKey
+	// registry is the registry's bytes the walk read: what a record under a
+	// removal key is read against (removedUnder; SPEC.md §3i)
+	registry []byte
 }
 
 func parseRetain(args []string) (retainOptions, string) {
@@ -1033,6 +1010,7 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 		return out, unlocked, err
 	}
 	o.ackDigest = strings.TrimPrefix(sum, "sha256:")
+	o.registry = data
 	out, err = retainFrom(cfg.store, cfg.authority, key, walk, acks, cfg.retention, o, stamp, now)
 	if err == nil && len(out.refused) == 0 {
 		out.notes = append(out.notes, retentionSummary(out.removed, sum, cfg.retention.keyIDs))
@@ -1049,7 +1027,11 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	if err != nil {
 		return out, fmt.Errorf("%v, and nothing was removed", err)
 	}
-	ret := &retention{removals: records.artifacts, sessions: records.sessions}
+	// the statements as verify loads them, the admission refusal applied
+	ret := &retention{removals: records.artifacts, sessions: records.sessions, stated: walk.admitStatements(fsAdmissions(storeRoot))}
+	if ret.keyed, err = storeKeyedReading(storeRoot, o.registry, walk); err != nil {
+		return out, fmt.Errorf("%v, and nothing was removed", err)
+	}
 	all, err := readStoreReceipts(storeRoot, authority, walk.keys, ret)
 	if err != nil {
 		return out, fmt.Errorf("the store's receipts could not be read, and nothing was removed: %v", err)

@@ -104,7 +104,7 @@ func TestStoreVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rep, err := verifierByPin(vec.OrdinarySealsOnly, vec.Scope, previousOf(vec, tmp))(root, registryPath, vec.Authority, decisionRecords, suppliedOf(vec, tmp), pin)
+		rep, err := verifierByReading(vec.OrdinarySealsOnly, vec.Scope, vec.ScopeExport, previousOf(vec, tmp))(root, registryPath, vec.Authority, decisionRecords, suppliedOf(vec, tmp), pin)
 		if err != nil {
 			t.Errorf("%s: no verdict: %v", vec.Name, err)
 			continue
@@ -129,6 +129,17 @@ func TestStoreVectors(t *testing.T) {
 		}
 		if want, have := rotationsText(vec.Expected.Cut), rotationsText(cut); want != have {
 			t.Errorf("%s: cut\n got %s\nwant %s", vec.Name, have, want)
+			ok = false
+		}
+		// What a verdict read as an export by scope says of the operator
+		// journal, whole; one read without the option gives none.
+		var scopeExport map[string]any
+		if rep.ScopeExport != nil {
+			encoded, _ := json.Marshal(rep.ScopeExport)
+			_ = json.Unmarshal(encoded, &scopeExport)
+		}
+		if want, have := rotationsText(vec.Expected.ScopeExport), rotationsText(scopeExport); want != have {
+			t.Errorf("%s: scopeExport\n got %s\nwant %s", vec.Name, have, want)
 			ok = false
 		}
 		// The observations, as a multiset, where the vector states them
@@ -737,7 +748,8 @@ func TestREADMEVectorCounts(t *testing.T) {
 	for _, edit := range []struct{ what, from, to string }{
 		{"the canon count", "**`canon.json`** — 30 vectors", "**`canon.json`** — 31 vectors"},
 		{"the store count", "**`stores/*.json`** — 102 vectors", "**`stores/*.json`** — 99 vectors"},
-		{"the version 3 count", "**`v3/stores/*.json`** — 292 vectors", "**`v3/stores/*.json`** — 293 vectors"},
+		{"the version 3 count", "**`v3/stores/*.json`** — 382 vectors", "**`v3/stores/*.json`** — 383 vectors"},
+		{"the permit-line count", "**`retention-permit/*.json`** — 28 vectors", "**`retention-permit/*.json`** — 27 vectors"},
 		{"the dry-run count", "**`dry-run/*.json`** — 12 vectors", "**`dry-run/*.json`** — 11 vectors"},
 		{"the witness count", "**`witness/*.json`** — 54 vectors", "**`witness/*.json`** — 55 vectors"},
 		{"a family's row", "| `chain` | 10 |", "| `chain` | 11 |"},

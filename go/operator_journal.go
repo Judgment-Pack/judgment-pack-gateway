@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -130,6 +131,17 @@ type journalEntry struct {
 	continuation          string
 	previousJournalBytes  int64
 	previousJournalDigest string
+	// a retain entry's acknowledgedBy and sessions
+	acknowledgedBy []string
+	sessions       int64
+	// a removal-key entry's statement and statementDigest (SPEC.md §3i)
+	statement       int64
+	statementDigest string
+	// under is, for an entry under a removal key, the statement in whose
+	// force the chain places it, and underKeyID that removal key's id; nil
+	// for an entry under a key the walk reached
+	under      *removalStatement
+	underKeyID string
 }
 
 // operatorBodies are the operator journal's body kinds, each with exactly
@@ -166,6 +178,9 @@ var operatorBodies = map[string]map[string]bool{
 	// session, its scope, when this instance removed the scope, and the
 	// grace in force
 	removedScopeSealKind: {"session": true, "scope": true, "removedAt": true, "graceSeconds": true},
+	// a statement of the removal key (ADR-0092, SPEC.md §3i): who wrote it,
+	// its ordinal, and the SHA-256 of its line without its 0x0A
+	removalKeyKind: {"by": true, "statement": true, "statementDigest": true},
 }
 
 // rereadPlatforms is whether v is a re-read body's added or removed: an
@@ -355,9 +370,15 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			for _, id := range ids {
 				s, isString := id.(vString)
 				holds = holds && isString && isLowerHexOfLen(string(s), 32)
+				e.acknowledgedBy = append(e.acknowledgedBy, string(s))
 			}
 		case "sessions":
-			_, holds = recordCount(body, name)
+			e.sessions, holds = recordCount(body, name)
+		case "statement":
+			e.statement, holds = recordCount(body, name)
+			holds = holds && e.statement >= 1
+		case "statementDigest":
+			e.statementDigest, holds = hexMember(body, name, 64)
 		case "previousJournalBytes":
 			e.previousJournalBytes, holds = recordCount(body, name)
 		case "removalBytes":
@@ -557,6 +578,10 @@ type journalJudgment struct {
 	// finding (ADR-0056, Amendment B): where it starts and its length, torn
 	// 0 for none
 	tornAt, torn int64
+	// checked is how many entries, from the first, step 9 held to every
+	// rule without a finding: what a record under a removal key's run is
+	// read from (SPEC.md §3i)
+	checked int
 }
 
 // tornRemovalPiece is the removal file's last piece, the bytes after its
@@ -603,12 +628,34 @@ func journalFinding(status, journal string, ordinal int) finding {
 // judgeOperatorJournal is SPEC.md §4 step 9 for the operator journal
 // (ADR-0056 §6): at most one finding, the first of journal-entry-forged,
 // journal-order, journal-entry-mismatch and journal-entry-missing.
-func judgeOperatorJournal(data []byte, pending bool, keys []reachedKey, registry, removal []byte, continued bool) *journalJudgment {
+//
+// walk, where it is given, is the registry's walk, whose statements of a
+// removal key (SPEC.md §3i) the journal names: an entry under a removal key
+// is a retain entry within its key's force, at the place of the key that
+// stated it; each removal-key entry names its line; and every line of kind
+// removal-key is named. A caller that reads no removal key gives nil.
+func judgeOperatorJournal(data []byte, pending bool, keys []reachedKey, registry, removal []byte, continued bool, walk *registryWalk) *journalJudgment {
 	const name = operatorJournal
 	j := &journalJudgment{}
 	lines, _ := journalLines(data)
+	var starts []int64
+	stated := map[string]heldKey{}
+	if walk != nil {
+		starts = registryLineStarts(registry)
+		stated = statedRemovalKeys(walk.statements())
+	}
+	// force is the statement the chain stands in: the one the last
+	// removal-key entry names by its place, nil for none, for a withdrawal
+	// or for a line that did not load
+	var force *removalStatement
 	for i, line := range lines {
 		e, ok := loadJournalEntry(line, name, keys)
+		if ok && e.kind == removalKeyKind && walk != nil {
+			force = statementBeginningAt(walk, starts, e.registryFrom)
+		}
+		if !ok && len(stated) > 0 {
+			e, ok = loadEntryUnderRemovalKey(line, name, stated, force, walk, starts)
+		}
 		if !ok {
 			j.finding = journalFinding("journal-entry-forged", name, i)
 			return j
@@ -625,6 +672,7 @@ func judgeOperatorJournal(data []byte, pending bool, keys []reachedKey, registry
 			return j
 		}
 	}
+	j.checked = len(j.entries)
 	seals := commandSealsOf(registry)
 	gap := false
 	if len(j.entries) > 0 {
@@ -664,10 +712,33 @@ func judgeOperatorJournal(data []byte, pending bool, keys []reachedKey, registry
 			case e.kind == "store-continued":
 				first, _, _ := bytes.Cut(registry, []byte{'\n'})
 				mismatch = i != 0 || !continued || journalDigest(first) != e.continuation
+			case e.kind == removalKeyKind && walk != nil:
+				mismatch = !namesStatementLine(e, walk, registry, starts)
+			}
+			// a retain entry under a removal key, held to its run: σ's
+			// acknowledging keys in their order, records of its key alone,
+			// and at least as many sessions as records
+			if !mismatch && e.under != nil {
+				mismatch = !slices.Equal(e.acknowledgedBy, e.under.ackIDs) ||
+					!rangeOfKeyedRecords(removal[e.removalFrom:e.removalFrom+e.removalBytes], e.underKeyID, stated, e.sessions)
 			}
 			if mismatch {
 				j.finding = journalFinding("journal-entry-mismatch", name, i)
+				j.checked = i
 				return j
+			}
+		}
+		// every line of kind removal-key, loaded or not, is named by a
+		// removal-key entry
+		if walk != nil && walk.removal != nil {
+			named := map[int64]bool{}
+			for _, e := range j.entries {
+				if e.kind == removalKeyKind {
+					named[e.registryFrom] = true
+				}
+			}
+			for _, place := range walk.removal.places {
+				gap = gap || !named[lineStart(starts, place)]
 			}
 		}
 		// the one uncovered piece that is no finding (Amendment B): the
@@ -751,6 +822,13 @@ func (r *report) judgeOperatorJournalOf(storeRoot string, registry []byte, walk 
 	lines, _ := journalLines(data)
 	if !there || len(lines) == 0 {
 		if !pending {
+			// a statement of a removal key that loaded asks for the
+			// journal that orders it against every run (SPEC.md §3i),
+			// but in a store read as an export by scope, which holds
+			// none (§5a)
+			if len(walk.statements()) > 0 && !r.scopeExport {
+				r.Findings = append(r.Findings, finding{"status": "journal-missing", "journal": operatorJournal})
+			}
 			return nil
 		}
 	}
@@ -758,7 +836,8 @@ func (r *report) judgeOperatorJournalOf(storeRoot string, registry []byte, walk 
 		r.journals = map[string]bool{}
 	}
 	r.journals[operatorJournal] = true
-	j := judgeOperatorJournal(data, pending, walk.keys, registry, removal, walk.continuation != nil)
+	j := judgeOperatorJournal(data, pending, walk.keys, registry, removal, walk.continuation != nil, walk)
+	r.operator = j
 	if j.finding != nil {
 		r.Findings = append(r.Findings, j.finding)
 		return nil
@@ -828,12 +907,23 @@ func unknownJournalFiles(storeRoot string) ([]string, error) {
 // journal-missing, and the verdict fails.
 func (r *report) requireJournals(names []string) {
 	for _, name := range names {
-		if r.journals[name] || (!r.journalEvidence && !isRefusalJournalName(name)) {
+		if r.journals[name] || (!r.journalEvidence && !isRefusalJournalName(name)) || r.foundJournalMissing(name) {
 			continue
 		}
 		r.Findings = append(r.Findings, finding{"status": "journal-missing", "journal": name})
 		r.OK = false
 	}
+}
+
+// foundJournalMissing is whether the verdict already finds the journal
+// missing, as a statement of a removal key makes it (SPEC.md §3i): once.
+func (r *report) foundJournalMissing(name string) bool {
+	for _, f := range r.Findings {
+		if f["status"] == "journal-missing" && f["journal"] == name {
+			return true
+		}
+	}
+	return false
 }
 
 // --- writing the operator journal on the filesystem kind (ADR-0056 §5) -------
@@ -932,7 +1022,7 @@ func (j *operatorJournalCall) follow(data []byte, keys []reachedKey, registry, r
 	if len(lines) > 0 {
 		j.previous = journalDigest(lines[len(lines)-1])
 	}
-	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true).unnamed
+	j.unnamed = judgeOperatorJournal(data, false, keys, registry, removal, true, nil).unnamed
 }
 
 // settle is a staged entry settled (ADR-0056 §5): left as it is, its

@@ -56,7 +56,13 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			return nil, fmt.Errorf("removal records: %w", err)
 		}
 	}
-	ret := &retention{removals: records.artifacts, sessions: records.sessions}
+	// the records under a removal key (SPEC.md §3i), held to the operator
+	// journal the store holds: the cut carries none, so the exporter holds
+	// each record to it before it writes the record (removalsOfCut)
+	journal, err := exportOperatorJournal(in, cut)
+	if err != nil {
+		return nil, err
+	}
 	// a receipt a short-lived key signed is attributed through its
 	// admission, as the export's verifier reads it (ADR-0068 §6)
 	admissions, err := exportAdmissions(cut, in.storeRoot)
@@ -65,6 +71,12 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	}
 	probe := attributionProbe
 	probe.admissions = onceAdmissions(func() []byte { return admissions })
+	// the statements as verify loads them, judged under the STORE's
+	// admissions, before anything is written: the cut carries only the
+	// admissions of keys its receipts name (admissionsOfCut, SPEC.md §5a)
+	stated := walk.admitStatements(probe.admissions)
+	ret := &retention{removals: records.artifacts, sessions: records.sessions, stated: stated,
+		keyed: keyedReadingOf(walk, log, removals, journal, walk.continuation != nil)}
 	holdings := map[string]*scopeHolding{}
 	// unproven are each session's receipt files that fail the signed orders
 	unproven := map[string][]string{}
@@ -89,7 +101,9 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			if signature, ok := topLevelSignature(data); ok {
 				signatures[entry] = signature
 			}
-			r, status, err := checkReceiptProbed(data, probe, series, entry+".json", in.authority, walk.keys, nil)
+			// an admission of a key a line of kind removal-key names admits
+			// nothing (SPEC.md §3g, §3i), as verify reads it
+			r, status, err := checkReceiptProbed(data, probe, series, entry+".json", in.authority, walk.keys, &retention{stated: stated})
 			if err != nil {
 				return nil, err
 			}
@@ -139,6 +153,9 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			strings.Join(mixed, ", "))
 	}
 	sel.judged = judged
+	sel.leftOut = func(removal []byte) map[int64]bool {
+		return keyedRecordsLeftOut(keyedReadingOf(walk, log, removal, journal, walk.continuation != nil), walk.seals)
+	}
 	for _, series := range cut.series {
 		if nothing[series] {
 			sel.passedOver = append(sel.passedOver, series)
@@ -218,9 +235,11 @@ func admissionsOfCut(data []byte, sel *scopeCut) []byte {
 
 // registryOfCut is the registry's lines an export by scope keeps, in their
 // order and byte for byte: every rotation statement, which is of the key
-// and of no scope, so the walk from the key pinned reaches what it reached,
-// and every line naming a session of the cut, its seals among them. A line
-// naming another session, or none, is left out.
+// and of no scope, so the walk from the key pinned reaches what it reached;
+// every line of kind removal-key, loaded or not, as rotations are kept, so
+// the cut's statements are the store's (SPEC.md §3i); and every line naming
+// a session of the cut, its seals among them. A line naming another
+// session, or none, is left out.
 func registryOfCut(log []byte, sel *scopeCut) []byte {
 	of := map[string]bool{}
 	for _, id := range sel.Sessions {
@@ -232,7 +251,7 @@ func registryOfCut(log []byte, sel *scopeCut) []byte {
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		if kind, _ := rotationKindOf(text); kind != "" || of[sessionIDOfLine(text)] {
+		if kind, _ := rotationKindOf(text); kind != "" || removalKeyLine(text) != nil || of[sessionIDOfLine(text)] {
 			out = append(out, line...)
 		}
 	}
@@ -242,15 +261,26 @@ func registryOfCut(log []byte, sel *scopeCut) []byte {
 // removalsOfCut is the removal file's lines an export by scope keeps, in
 // their order and byte for byte: an artifact-removal or session-removal
 // record naming a session of the cut, and a scope-removal record of the
-// scope. Every other line, and an unfinished last one, is left out.
+// scope. Every other line, and an unfinished last one, is left out; so is a
+// record under a removal key that does not hold under the store's operator
+// journal (SPEC.md §3i, §5a), whose session is then sealed-session-missing
+// in the cut, or session-removed where a record under a reached key, which
+// the cut keeps, names it too.
 func removalsOfCut(data []byte, sel *scopeCut) []byte {
 	of := map[string]bool{}
 	for _, id := range sel.Sessions {
 		of[id] = true
 	}
+	var leftOut map[int64]bool
+	if sel.leftOut != nil {
+		leftOut = sel.leftOut(data)
+	}
 	var out []byte
+	at := int64(0)
 	for _, line := range strings.SplitAfter(string(data), "\n") {
-		if !strings.HasSuffix(line, "\n") {
+		from := at
+		at += int64(len(line))
+		if !strings.HasSuffix(line, "\n") || leftOut[from] {
 			continue
 		}
 		v, err := parseJSON([]byte(strings.TrimSuffix(line, "\n")))

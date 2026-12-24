@@ -828,7 +828,16 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		plan.ordinal, plan.previous = journal.ordinal, journal.previous
 	}
 	loaded, _, _ := scanRecords(bytes.NewReader(file), walk.keys)
-	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions}
+	// the statements as verify loads them, the admission refusal applied
+	// under the key admissions of no scope, read while gateway.scope is
+	// 'none' (SPEC.md §3i)
+	admitted, err := pgAdmissionLines(tx)
+	if err != nil {
+		return failed(err)
+	}
+	stated := walk.admitStatements(onceAdmissions(func() []byte { return admitted }))
+	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions, stated: stated,
+		keyed: keyedReadingOf(walk, data, file, journalRows, true)}
 
 	// Every row scope there is -- no scope, and each identifier recorded --
 	// and the sessions of each, read under its row security. The receipts

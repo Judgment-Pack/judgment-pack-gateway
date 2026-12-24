@@ -1,0 +1,32 @@
+{
+  "name": "v3-session-retained-permit-under-another-listed-key",
+  "note": "v3-removal-key-stated's store (s1 sealed by a seal of version 3 of scope-a; statement 1 naming removal key 1, acknowledging key 1 and a window of 30 days; its removal-key entry; a run under removal key 1 whose record removes s1, carrying the acknowledgment and the permit acknowledging key 1 signed, and its retain entry), the statement listing acknowledging keys 1 and 2, the acknowledgment signed by key 1 and the permit by key 2: a permit's key need be listed, not the acknowledgment's, session-retained (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "artifact-removals.jsonl": "{\"acknowledgment\":{\"acknowledgedAt\":\"2026-09-12T00:00:05Z\",\"finalCount\":2,\"keyId\":\"9fabf005a009d1087590da42458cd4c1\",\"kind\":\"retention-ack\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"0ecaa23e7c09788743aa7ca0643373cc5188e566ea365429febd98e16c2207e78f9cf89c732c6e7ca75693027ad499caaccc5f15fea07b10489e9c606d322f0b\"},\"finalCount\":2,\"keyId\":\"04341528e99bcde8927f124f18b059c5\",\"kind\":\"session-removal\",\"permit\":{\"finalCount\":2,\"keyId\":\"5147d45cb6ce17409d73e2adbd45e90e\",\"kind\":\"retention-permit\",\"permittedAt\":\"2026-10-12T06:00:00Z\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"3b46cab0fdff4c884bee77c4340bccb996661e3b7d828c6b28481ce1d872181b8ef3e5607a73f29bb72a9333d302a18db2e34886b2c4c95a4096dcc9aac5d80c\"},\"removedAt\":\"2026-10-12T06:00:01Z\",\"removedBy\":\"retention-job\",\"scope\":\"scope-a\",\"scopeSalt\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"969093f65544ff358bbfe1477ecac8476fc458e188f4baf2631def3268ec9a0ff81d054957bf887fd47d680718d491fc19b05de6251b428f348eee54067ca00f\"}\n",
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":360,\"removalFrom\":0,\"statement\":1,\"statementDigest\":\"56d65ec3adc76a2e6534e2ff38c919ec596c02ba24e1ba3f5a8a8e5dd727093f\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"9933543d7fd5e1255b151bd1891251f7c90df2ec14860b8abe327c5868125d1857c8c7df2525cea5705cc8b0b3a8fcf619d691998baf77640bf402744564a60e\"}\n{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"acknowledgedBy\":[\"9fabf005a009d1087590da42458cd4c1\",\"5147d45cb6ce17409d73e2adbd45e90e\"],\"acknowledgments\":\"b794cf6dfd79b53c8a080e063c876de2e898e720c3a55a60d84f8326cf295b53\",\"by\":\"retention-job\",\"kind\":\"retain\",\"registryFrom\":886,\"removalBytes\":1438,\"removalDigest\":\"d4e8c43804c0dc29611645a9d5e8e047c1eb2e26197357f3ce49f30ac37c974f\",\"removalFrom\":0,\"sessions\":1},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"04341528e99bcde8927f124f18b059c5\",\"ordinal\":1,\"previous\":\"cff4f022feefc9533db05481842f4cb764f1dfafdd68472dea6ac31e48c09770\",\"signature\":\"a0be0df53dd21d675d1e28abedb7b32fb9d3bf6fe50939fbc2f96e4c119bd43c9a40b340d6dbbb6bb23a81ad8597ed50ba16e760e2dd8184e467aca5c2b81f01\"}\n"
+  },
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"scopeDigest\":\"sha256:4a561b436a57fc8d2285eaf8ca8c5f1712cde030daf1b54f31ded14752027aea\",\"sealVersion\":\"3\",\"sealedAt\":\"2026-09-12T00:00:01Z\",\"sessionId\":\"s1\",\"signature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\"}\n{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\",\"70a5f5f587e1345c42f76e24482040f5bf324e4395bbae8214469e4476f86d96\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"8517e3355dbff5ea02d73a8c54c628ee85befd858b7e8f46b02a837efff6ab9a1a6a65c3cc914c269e786602e4046c3c0280f45c3dc7c6000dfaebc46bbdc107\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":1,\"window\":30}\n",
+  "expected": {
+    "ok": true,
+    "findings": [],
+    "observations": [
+      {
+        "keyId": "04341528e99bcde8927f124f18b059c5",
+        "observation": "removal-key",
+        "statement": 1,
+        "window": 30
+      },
+      {
+        "observation": "session-retained",
+        "sessionId": "s1"
+      },
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 360,
+        "removalFrom": 0
+      }
+    ]
+  }
+}

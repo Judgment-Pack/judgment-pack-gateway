@@ -1,0 +1,25 @@
+{
+  "name": "p256-permit-no-alg",
+  "note": "TEST-SEED's key and the P-256 test key listed, a window of 30 days, s1's seal at 2026-09-12T00:00:01Z counting 2, the permit signed by the P-256 test key with no alg: read as Ed25519 under a key that is not, it does not verify.",
+  "acknowledgedBy": [
+    "fc9fa9b25640778d85953a5e1b4618cb8223565b6f566f739c73035079d7681b",
+    {
+      "alg": "ES256",
+      "key": "026ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594ca16"
+    }
+  ],
+  "window": 30,
+  "seal": {
+    "finalCount": 2,
+    "sealedAt": "2026-09-12T00:00:01Z",
+    "sessionId": "s1",
+    "signature": "d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09"
+  },
+  "acknowledgment": "{\"acknowledgedAt\":\"2026-09-12T00:00:05Z\",\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"retention-ack\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"d3f691cc0c1fba3e847a1e4a12537cbe5c0cac92be7c3825a6685fed66a71637c9962842907263e9a7cdfcade4c3d3200f95ae1e97a734a9d97f25812f2b510b\"}",
+  "line": "{\"finalCount\":2,\"keyId\":\"dbdb99c64b3d511f72c88fb6c054da73\",\"kind\":\"retention-permit\",\"permittedAt\":\"2026-10-12T06:00:00Z\",\"sealSignature\":\"d52f62c487e136550ac78ab5df2b8754cc4b3317bd71e64ca9c0a366842733b52ebc69078807efaff7bfc4a7b9754b92d8dd393874c2c135d6d75becd86e2a09\",\"sessionId\":\"s1\",\"signature\":\"f86c309afbd2fa5e88b05cbbda0907c8d5232b3ec1e5749867b8ebf848f28b036cad21d8bf4f262d7184329f7c8880da6ad52d747ae955df81015f690e964cf0\"}",
+  "now": "2026-10-12T06:00:01Z",
+  "expected": {
+    "finding": "retention-permit-forged",
+    "refused": "permit does not verify under retention.acknowledgedBy, key dbdb99c64b3d511f72c88fb6c054da73"
+  }
+}

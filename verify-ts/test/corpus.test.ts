@@ -113,7 +113,7 @@ test("every store vector", () => {
   assert.ok(vectors.length >= 39);
   for (const v of vectors) {
     const { root, registry, decisionRecords, artifacts, previous } = materialize(v);
-    const options = { ordinarySealsOnly: v.ordinarySealsOnly === true, ...(artifacts !== undefined && { artifacts }), ...(v.scope !== undefined && { scope: v.scope }), ...(previous !== undefined && { previous }), ...(v.requireJournal !== undefined && { requireJournal: v.requireJournal }) };
+    const options = { ordinarySealsOnly: v.ordinarySealsOnly === true, ...(artifacts !== undefined && { artifacts }), ...(v.scope !== undefined && { scope: v.scope }), ...(previous !== undefined && { previous }), ...(v.requireJournal !== undefined && { requireJournal: v.requireJournal }), ...(v.scopeExport === true && { scopeExport: true }) };
     assert.ok(v.publicKeyAlg === undefined || v.publicKeyAlg === "ES256", v.name);
     const pin = v.publicKeyAlg === "ES256" ? p256Pin : publicKey;
     const verdict = JSON.parse(verdictText(verifyStore(root, registry, v.authority, decisionRecords, pin, options)));
@@ -129,6 +129,10 @@ test("every store vector", () => {
     // a verdict by scope's cut, whole (§4, "A verdict by scope"); absent is
     // a verdict of the whole store
     assert.deepEqual(verdict.cut, v.expected.cut, v.name);
+    // a verdict read as an export by scope says whether the operator
+    // journal was checked, whole (§5a); absent is a verdict without the
+    // option
+    assert.deepEqual(verdict.scopeExport, v.expected.scopeExport, v.name);
   }
 });
 

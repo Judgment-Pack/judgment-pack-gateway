@@ -143,6 +143,14 @@ func attribute(scope, sessionID string, s seal, sealed bool, h *scopeHolding, re
 			}
 			return ofAnother
 		}
+		// a record under a removal key whose scope digests to the seal's
+		// (SPEC.md §3i)
+		if named, ok := ret.keyedScopeOf(sessionID, s); ok {
+			if named == scope {
+				return ofTheScope
+			}
+			return ofAnother
+		}
 		if s.scopeDigest != "" && !s.salted {
 			if s.namesScope(sessionID, scope, "") {
 				return ofTheScope
@@ -202,6 +210,10 @@ type scopeCut struct {
 	// admitted is, for an export by scope, the key ids its sessions'
 	// receipts name: the admissions it carries are of those (ADR-0068 §6).
 	admitted map[string]bool
+	// leftOut is, for an export by scope, where each record under a removal
+	// key that does not hold under the store's operator journal begins in
+	// the removal file given (SPEC.md §3i): records the export leaves out.
+	leftOut func(removal []byte) map[int64]bool
 	// passedOver is, for an export by scope, the sessions it holds for no
 	// scope since they hold nothing (holdingNothing), sorted; a verdict
 	// by scope passes none over.

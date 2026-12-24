@@ -1,0 +1,26 @@
+{
+  "name": "v3-removal-key-statement-out-of-order",
+  "note": "The registry's first statement numbered 2: its ordinal is not one more than the last that loaded, removal-key-order (SPEC.md §3i).",
+  "authority": "gateway:corpus",
+  "files": {
+    "journals/operator.jsonl": "{\"at\":\"2026-10-12T06:00:02Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"removal-key\",\"registryFrom\":0,\"removalFrom\":0,\"statement\":2,\"statementDigest\":\"02c3232a13a616742c4fa4c323909c9c62ed6130684ab17781aa00fb7d075fc6\"},\"journal\":\"operator\",\"journalVersion\":\"1\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"ordinal\":0,\"signature\":\"4f0fcea15138bb87b61e822f3e12c560239c0148b2f56626ee44663f048293fbce372706b6a10703a2787e9f412a8dfb2bc0692dac8d0a896b8aaedb0955b601\"}\n"
+  },
+  "registry": "{\"acknowledgedBy\":[\"6005c0b992b1bd102356005df6654f682e4b19e7ff58bb6c514a8f7864feec80\"],\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"removal-key\",\"removalKey\":\"accc22f264e5fb5d6300c8acaf809d028e0a2bd06019f1f5778d3013b39b25ce\",\"removalKeyVersion\":\"1\",\"signature\":\"b2dc11e427047dd6dc88c3d51544816084a8465a1ca9b034edfd150ad9d89d427817066b003624650e23ef254aeaae87fd356d126b0887584c85e45d3939c505\",\"statedAt\":\"2026-09-01T00:00:00Z\",\"statement\":2,\"window\":30}\n",
+  "expected": {
+    "ok": false,
+    "findings": [
+      {
+        "statement": 1,
+        "status": "removal-key-order"
+      }
+    ],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-from",
+        "registryFrom": 0,
+        "removalFrom": 0
+      }
+    ]
+  }
+}
