@@ -2523,8 +2523,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 409 {
-				t.Fatalf("%d store vectors read, want 409", count)
+			if count != 414 {
+				t.Fatalf("%d store vectors read, want 414", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2707,7 +2707,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{409, 115, 406, 3, 33, 99, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{414, 117, 411, 3, 33, 104, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {
