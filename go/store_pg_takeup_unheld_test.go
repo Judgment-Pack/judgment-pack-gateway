@@ -30,7 +30,7 @@ func TestAPostgresKindHoldingNoLeaseRowTakesNoSeriesUp(t *testing.T) {
 		t.Fatal("the kind holds a row of the start lease")
 	}
 	err := unheld.ofNoScope().transact(pgWriteCommitted, func(tx pgTx) error {
-		h, err := pgReadSeriesHolding(tx, pgNoScope, "s-ended")
+		h, err := pgReadSeriesHolding(tx, pgNoScope, "s-ended", unheld.fence)
 		if err != nil || h == nil || h.holder != held.fence || h.live {
 			t.Fatalf("the holding read: %+v %v", h, err)
 		}

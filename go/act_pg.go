@@ -125,21 +125,37 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 				return true, nil
 			}
 		}
-		h, err := pgReadSeriesHolding(tx, row, name)
+		h, err := pgReadSeriesHolding(tx, row, name, me)
 		if err != nil || h == nil {
 			return false, err
 		}
 		switch {
+		case h.elsewhere != "" && !h.receipts:
+			// another live instance holds it: the latest turn's, or an
+			// earlier turn's past a later row the gateway did not write
+			found, claim, holder = actionSeriesHeld, k.heldElsewhere(h), h.elsewhere
 		case me != "" && h.holder == me && h.turn == 0 && (known || !h.receipts):
 			// made by this instance in this run
 			found = actionSeriesOwn
-		case me != "" && h.holder == me && !h.receipts:
-			// taken up by this instance in this run, holding nothing
+		case me != "" && h.holder == me && !h.receipts && !making:
+			// taken up by this instance in this run, holding nothing: the
+			// look alone
 			found = actionSeriesOwn
+		case me != "" && h.holder == me && !h.receipts:
+			// the same, held once every other instance named at a turn of
+			// it is settled, as a take-up settles them
+			switch took, by, err := k.settleTurns(tx, row, name, h); {
+			case err != nil:
+				return false, err
+			case took == seriesHeldHere:
+				found = actionSeriesOwn
+			case took == seriesLeftOpen:
+				found = actionSeriesOther
+			default:
+				found, claim, holder = actionSeriesHeld, took, by
+			}
 		case h.receipts || h.holder == me:
 			found = actionSeriesOther
-		case h.live:
-			found, claim, holder = actionSeriesHeld, k.heldElsewhere(h), h.holder
 		case !making:
 			found = actionSeriesUnheld
 		default:

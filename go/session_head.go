@@ -368,11 +368,11 @@ func (x pgIndexed) seriesHead(series string) (seriesHead, error) {
 			head.count, head.last = count, rows.rows[0][0]
 		}
 		if x.k.claimsSeries() {
-			h, err := pgReadSeriesHolding(tx, x.k.row, series)
+			h, err := pgReadSeriesHolding(tx, x.k.row, series, x.k.fence)
 			if err != nil {
 				return err
 			}
-			head.elsewhere = h != nil && h.live && h.holder != x.k.fence
+			head.elsewhere = h != nil && h.elsewhere != ""
 		}
 		return nil
 	})

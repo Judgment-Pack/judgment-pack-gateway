@@ -54,10 +54,11 @@ func (k *pgKind) endingBy(by time.Time) *pgKind {
 
 // settleTakeUp is step 1 (takeup.go): in one write transaction of the
 // scope's view, fenced on this instance's row, the series' holding is read;
-// where it holds a receipt and its holder is another instance whose row is
-// not live, that row is held FOR UPDATE (pgStartLeaseSettle) -- every write
-// of the old holder has ended, or fails at its fence from here -- and the
-// holding is read again: the same holder at the same turn, its row not
+// where it holds a receipt, its holder is another instance whose row is not
+// live, and no other instance named at a turn of it is live, the row of
+// each instance named at a turn of it is held FOR UPDATE (settleNamed) --
+// every write of each has ended, or fails at its fence from here -- and the
+// holding is read again: the same holder at the same turn, no other row
 // live, a receipt held. It answers that holding, or nil and what the series
 // is: held by another live instance (with its holder), or left open.
 func (k *pgKind) settleTakeUp(name, scope string) (*takeUpHolding, seriesClaim, string, error) {
@@ -73,7 +74,7 @@ func (k *pgKind) settleTakeUp(name, scope string) (*takeUpHolding, seriesClaim, 
 	claim, holder := seriesLeftOpen, ""
 	err = own.transact(pgWriteCommitted, func(tx pgTx) error {
 		out, claim, holder = nil, seriesLeftOpen, ""
-		h, err := pgReadSeriesHolding(tx, own.row, name)
+		h, err := pgReadSeriesHolding(tx, own.row, name, me)
 		switch {
 		case err != nil:
 			return err
@@ -81,23 +82,23 @@ func (k *pgKind) settleTakeUp(name, scope string) (*takeUpHolding, seriesClaim, 
 			// not of the call's scope
 			claim = seriesOfOtherScope
 			return nil
-		case h.live && h.holder != me:
-			claim, holder = k.heldElsewhere(h), h.holder
+		case h.elsewhere != "":
+			claim, holder = k.heldElsewhere(h), h.elsewhere
 			return nil
 		case h.live || h.holder == "" || h.holder == me || !h.receipts:
 			return nil
 		}
-		if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
+		if err := k.settleNamed(tx, own.row, name); err != nil {
 			return err
 		}
-		again, err := pgReadSeriesHolding(tx, own.row, name)
+		again, err := pgReadSeriesHolding(tx, own.row, name, me)
 		switch {
 		case err != nil:
 			return err
 		case again == nil:
 			return nil
-		case again.live && again.holder != me:
-			claim, holder = k.heldElsewhere(again), again.holder
+		case again.elsewhere != "":
+			claim, holder = k.heldElsewhere(again), again.elsewhere
 			return nil
 		case again.holder != h.holder || again.turn != h.turn || again.live || !again.receipts:
 			return nil
@@ -176,23 +177,25 @@ func (k *pgKind) claimTakeUp(name, scope string, h *takeUpHolding, count int64, 
 	err = own.transact(pgWriteCommitted, func(tx pgTx) error {
 		claim, holder = seriesLeftOpen, ""
 		if k.takeUpLeftOpen {
-			// from engine version 69 (ADR-0088) the ended holder's row is
-			// held FOR UPDATE again first, in a statement of its own: a
-			// chained write of that instance holds its row before it reads
-			// the series' turn (pgSeriesTurnHeld), so it has committed, and
-			// is counted below, or reads this turn once it commits
-			if _, err := tx.exec(pgStartLeaseSettle, h.holder); err != nil {
+			// from engine version 69 (ADR-0088) the row of each instance
+			// named at a turn of the series -- the ended holder's, and any
+			// earlier turn's -- is held FOR UPDATE again first, each in a
+			// statement of its own: a chained write of such an instance
+			// holds its row before it reads the series' turn
+			// (pgSeriesTurnHeld), so it has committed, and is counted below,
+			// or reads this turn once it commits
+			if err := k.settleNamed(tx, own.row, name); err != nil {
 				return err
 			}
 		}
-		again, err := pgReadSeriesHolding(tx, own.row, name)
+		again, err := pgReadSeriesHolding(tx, own.row, name, me)
 		switch {
 		case err != nil:
 			return err
 		case again == nil:
 			return nil
-		case again.live && again.holder != me:
-			claim, holder = k.heldElsewhere(again), again.holder
+		case again.elsewhere != "":
+			claim, holder = k.heldElsewhere(again), again.elsewhere
 			return nil
 		case again.holder != h.holder || again.turn != h.turn || again.live:
 			return nil
@@ -246,7 +249,10 @@ func (k *pgKind) claimTakeUp(name, scope string, h *takeUpHolding, count int64, 
 // taker could take the series up (settleTakeUp): another instance its
 // holder, that instance's row not live, and a receipt held. A series not in
 // the scope, of no holder, or of no receipt is answered held with nothing
-// written, and read as it is without the turn.
+// written, and read as it is without the turn. Before the turn is recorded,
+// the row of every instance named at a turn of the series is held FOR
+// UPDATE in the same transaction (settleNamed) and the series read again,
+// so no write of any of them commits into the series once the turn has.
 func (k *pgKind) sealerTurn(row, name string, takeable bool) (bool, error) {
 	view := k.ofRow(row)
 	me := k.fence
@@ -256,17 +262,31 @@ func (k *pgKind) sealerTurn(row, name string, takeable bool) (bool, error) {
 	held := false
 	err := view.transact(pgWriteCommitted, func(tx pgTx) error {
 		held = false
-		h, err := pgReadSeriesHolding(tx, view.row, name)
+		h, err := pgReadSeriesHolding(tx, view.row, name, me)
 		switch {
 		case err != nil:
 			return err
 		case h == nil && takeable:
 			held = true
 			return nil
-		case h == nil || h.live && h.holder != me:
+		case h == nil || h.elsewhere != "":
 			return nil
 		case h.holder == me || takeable && (h.holder == "" || !h.receipts):
 			held = true
+			return nil
+		}
+		// every write of each instance named at a turn of the series has
+		// ended, or fails at its fence, before the turn is recorded, and so
+		// before the session is read (#761); one read as live by then, or a
+		// turn taken meanwhile, is not held
+		if err := k.settleNamed(tx, view.row, name); err != nil {
+			return err
+		}
+		again, err := pgReadSeriesHolding(tx, view.row, name, me)
+		switch {
+		case err != nil:
+			return err
+		case again == nil || again.elsewhere != "" || again.turn != h.turn || again.holder != h.holder:
 			return nil
 		}
 		if _, err := tx.exec(`INSERT INTO gateway.series_holders (scope, series, turn, holder) VALUES ($1, $2, $3, $4)`,
