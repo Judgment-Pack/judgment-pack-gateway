@@ -3291,8 +3291,14 @@ A session **holds nothing** where the store holds it with no receipt file and no
 registry and no removal record names it: no seal, no hand-over record or take-up line (§3h), no
 record of §1.3a. The store's own listing shows it empty, in the same cut the export reads
 everything else in. Nothing signed is of it, so it is of no scope's export: the export passes it
-over, as it would a session the store does not hold, writes nothing of it, and names it in the
-summary the command prints (`passedOver`), in no file a verifier reads. A gateway leaves such a
+over, as it would a session the store does not hold, writes nothing of it, and says so in the
+summary the command prints, in no file a verifier reads: it names the session in `passedOver`
+where the store shows it of S, and otherwise counts it in `passedOverUnnamed`, printing no session
+id of another scope, since callers choose session ids. On the PostgreSQL kind the store shows a
+session of S by the row of S its series is held in; a series of another scope's row, or of no
+scope, is counted. On the filesystem kind an empty session directory shows no scope, so every
+such session is counted and none named. Each member is absent where it would be empty or 0, and
+an export of the whole store carries neither. A gateway leaves such a
 session where a call is refused after its admission made the session (on the PostgreSQL kind
 with several instances, its series, which an instance never removes) or a crash ends a call
 between the session's directory and its first receipt. A verdict by scope passes nothing over:

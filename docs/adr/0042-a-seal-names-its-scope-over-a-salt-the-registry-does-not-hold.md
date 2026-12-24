@@ -212,7 +212,12 @@ seal closes and no signed receipt shows to none. Nothing cleared it short of rem
 10. **A session that holds nothing is of no scope's export.** A session holds nothing where the
     export's cut lists it with no entry and no line of the registry and no removal record in the
     same cut names it. `gateway export --scope S` passes it over for every S: it writes nothing of
-    it and names it in the command's summary, `passedOver`, in no file a verifier reads. The cut
+    it and says so in the command's summary, in no file a verifier reads. The summary names it in
+    `passedOver` only where the store shows it of S -- on the PostgreSQL kind, a series held in
+    S's row -- and counts every other in `passedOverUnnamed`, so the summary of S's export prints
+    no session id of another scope (callers choose session ids) and still leaves nothing it passed
+    over unsaid. A filesystem store's empty session directory shows no scope: every such session
+    is counted, none named. Each member is absent where empty or 0. The cut
     is the one everything else is read in (on the PostgreSQL kind, one snapshot holding the
     series, their entries, the registry and the removal records), so the session is shown empty
     by the store's own rows, never assumed. Such a session is evidence of nothing a session the
@@ -226,8 +231,8 @@ seal closes and no signed receipt shows to none. Nothing cleared it short of rem
     such a session unattributed (item 3), so the store's verdict by S is not `ok` while the
     export's, which does not hold it, may be. The sentence of decision 8 that the export verifies
     by S as the store does holds but for the sessions passed over. No verifier, corpus vector,
-    receipt, seal, registry line, manifest member or schema changes; the summary gains an
-    optional member.
+    receipt, seal, registry line, manifest member or schema changes; the summary gains two
+    optional members.
 
     Options not taken: removing the empty series when the first call fails (the run-time login
     holds no DELETE on `gateway.series` or `gateway.series_holders`; take-up and labels read the

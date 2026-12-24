@@ -430,8 +430,10 @@ What removes them: `gateway store remove-scope` removes a scope's action rows, e
 labels with its other rows, and leaves the takes. `gateway store retain` removes no action row and
 no empty series, since it takes only sealed sessions and an empty series is never sealed. An empty
 series stands in no export's way: `gateway export --scope` passes over a series its cut lists with
-no entry that no registry line or removal record of the same snapshot names, and names it in its
-summary's `passedOver` (SPEC.md §5a, "An export by scope"; ADR-0042, decision 10). A first
+no entry that no registry line or removal record of the same snapshot names. Its summary names
+the series in `passedOver` where it is held in the row of the scope exported, and counts it in
+`passedOverUnnamed` where it is of another scope's row or of no scope, so no other scope's session
+id is printed (SPEC.md §5a, "An export by scope"; ADR-0042, decision 10). A first
 `/acquire` whose source fails after its admission leaves one too, in the several-instances mode,
 where the series is made before the source runs. The action
 rows of no scope, and the takes, stay as long as the database does. `gateway store rotate-key`
@@ -1593,7 +1595,8 @@ available with this kind yet").
   payload two scopes hold alike once, its bytes read from each and compared, and refused where
   they differ; documents of no scope alone, since an export writes none. An export by scope
   passes over a series holding no entry that nothing in the registry or the removal records of
-  its snapshot names: one a call refused after its admission left (above, "How the rows grow").
+  its snapshot names: one a call refused after its admission left (above, "How the rows grow"),
+  named in its summary where the series is of the scope's row and counted otherwise.
 - Row security keeps apart what the gateway does. It is not a boundary against the run-time login
   itself, which may set `gateway.scope` as it likes in a transaction of its own; a login per scope
   identifier is an open decision (ADR-0031).
