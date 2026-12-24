@@ -40,7 +40,8 @@ func TestAPostgresStoreRetainAtAHigherEngineVersionBesideInstancesWithoutRetenti
 	}
 	text := `{"engineVersion":"64","authority":"gateway:test","seed":"` + abs(t, seedPath) + `","storage":{"kind":"postgresql","connection":{"file":"` + abs(t, connection) + `"},"connections":2,"instances":"several"},` +
 		`"decisionRecords":"` + abs(t, dir, "decisions") + `","listen":"127.0.0.1:8787","catalog":"` + abs(t, dir, "catalog") + `","platforms":{}}`
-	f := &besideFixture{db: db, dir: dir, config: filepath.Join(dir, "engine.json"), retainConfig: filepath.Join(dir, "retain.json"), rowA: pgRowScope("scope-a")}
+	f := &besideFixture{db: db, dir: dir, config: filepath.Join(dir, "engine.json"), retainConfig: filepath.Join(dir, "retain.json"), rowA: pgRowScope("scope-a"),
+		source: sourceSpec{argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"}}
 	if err := os.WriteFile(f.config, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
