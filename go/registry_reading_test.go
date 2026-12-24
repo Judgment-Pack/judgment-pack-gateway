@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -376,5 +377,121 @@ func TestRegistryReadingBoundedQuestionsBehindAHeldReadingAllFailWithinOneBound(
 	}
 	if refusals.Load() != questions || log.reads != 0 {
 		t.Fatalf("%d refusals counted, %d reads of the log", refusals.Load(), log.reads)
+	}
+}
+
+// readingState is what a reading keeps between questions, every part of it
+// a later question reads on from.
+func readingState(r *registryReading) string {
+	if r.walk == nil {
+		return "nothing kept"
+	}
+	return fmt.Sprintf("own %s, offset %d, last %q, keyed %v, walk %s", r.own.keyID(), r.offset, r.last, r.keyed, readingSays(r.walk, nil))
+}
+
+// A reading seeded with the start's walk of the registry is the reading its
+// own first read makes at that place: the same cursor, last line, walk and
+// key-continuation; and read on from there, it answers what the walk of the
+// whole answers, at every later place, with no whole read where the reading
+// that read for itself made none past its first. A walk that refuses, one
+// of fewer lines than the bytes, bytes that end no line, and a reading that
+// has read already seed nothing; and the walk seeded is the reading's own:
+// what the start's walk takes in afterwards is not in it.
+func TestASeededRegistryReadingIsTheReadingItsFirstReadMakes(t *testing.T) {
+	regs, owns := readingRegistries(t)
+	seededHolding := 0
+	for i, registry := range regs {
+		data := []byte(registry)
+		var ends []int
+		for at := 0; at <= len(data); at++ {
+			if at == 0 || data[at-1] == '\n' {
+				ends = append(ends, at)
+			}
+		}
+		for _, own := range owns {
+			for _, from := range ends {
+				walk, err := engineWalk(data[:from], own)
+				if err != nil {
+					// the start refuses, and the walk it answers is none
+					r := &registryReading{}
+					r.seed(data[:from], walkRegistryFrom(data[:from], registryFirstKey(data[:from], own)), own)
+					if r.seeded != 0 || r.walk != nil {
+						t.Fatalf("registry %d, own %s, at %d: a walk that refuses seeded the reading", i, own.keyID(), from)
+					}
+					continue
+				}
+				log := &registryBytes{}
+				log.set(data[:from])
+				read := &registryReading{}
+				_ = read.says(log, own)
+				seeded := &registryReading{}
+				seeded.seed(data[:from], walk, own)
+				if seeded.seeded != 1 || readingState(seeded) != readingState(read) {
+					t.Fatalf("registry %d, own %s, at %d: seeded %d\n%s\nthe reading's own first read:\n%s", i, own.keyID(), from, seeded.seeded, readingState(seeded), readingState(read))
+				}
+				// the start's walk goes on, and the reading's does not
+				walk.absorb(walk.continued([]byte(sealLine(t, rotationKey("zero"), "taken-in-after", 1))))
+				for _, to := range ends[slices.Index(ends, from):] {
+					log.set(data[:to])
+					want := readingSays(engineWalk(data[:to], own))
+					if got := seeded.says(log, own); got != want {
+						t.Fatalf("registry %d, own %s, seeded at %d, asked at %d:\n%s\nwhole:\n%s", i, own.keyID(), from, to, got, want)
+					}
+					if got := read.says(log, own); got != want {
+						t.Fatalf("registry %d, own %s, read at %d, asked at %d:\n%s\nwhole:\n%s", i, own.keyID(), from, to, got, want)
+					}
+					if seeded.wholeReads != read.wholeReads-1 || readingState(seeded) != readingState(read) {
+						t.Fatalf("registry %d, own %s, seeded at %d, asked at %d: %d whole reads, %d for the reading that read for itself\n%s\n%s", i, own.keyID(), from, to, seeded.wholeReads, read.wholeReads, readingState(seeded), readingState(read))
+					}
+					if to > from && !strings.HasPrefix(want, "refused") && seeded.wholeReads == 0 {
+						seededHolding++
+					}
+				}
+				// a walk of one line fewer than the bytes it is given
+				if from > 0 {
+					before := ends[slices.Index(ends, from)-1]
+					short, err := engineWalk(data[:before], own)
+					if err == nil {
+						r := &registryReading{}
+						r.seed(data[:from], short, own)
+						if r.seeded != 0 || r.walk != nil {
+							t.Fatalf("registry %d, own %s, at %d: a walk to %d seeded the reading", i, own.keyID(), from, before)
+						}
+					}
+				}
+			}
+		}
+		// bytes that end no line, and a reading that has read
+		if n := len(data); n > 0 && data[n-1] != '\n' {
+			for _, own := range owns {
+				if walk, err := engineWalk(data, own); err == nil {
+					r := &registryReading{}
+					r.seed(data, walk, own)
+					if r.seeded != 0 || r.walk != nil {
+						t.Fatalf("registry %d, own %s: bytes that end no line seeded the reading", i, own.keyID())
+					}
+				}
+			}
+		}
+	}
+	if seededHolding < 20 {
+		t.Fatalf("a seeded reading read on to a walk that holds with no whole read only %d times", seededHolding)
+	}
+	k0 := rotationKey("zero")
+	own := edKey(publicOf(k0))
+	first := []byte(sealLine(t, k0, "a", 1))
+	log := &registryBytes{}
+	log.set(first)
+	r := &registryReading{}
+	_ = r.says(log, own)
+	again := append(bytes.Clone(first), sealLine(t, k0, "b", 1)...)
+	walk, err := engineWalk(again, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := readingState(r)
+	r.seed(again, walk, own)
+	if r.seeded != 0 || readingState(r) != kept {
+		t.Fatalf("a reading that has read was seeded:\n%s\nkept:\n%s", readingState(r), kept)
 	}
 }

@@ -6,7 +6,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -382,4 +385,159 @@ func abs64(n int64) int64 {
 		return -n
 	}
 	return n
+}
+
+// registryCost is what one start read of the registry and of the removal
+// records: the statements over gateway.log_records' bytes and their
+// bytes, those of them that read the registry whole, and the rows and
+// bytes of gateway.removal_records sent back.
+type registryCost struct {
+	reads, wholeReads, bytes  int64
+	removalRows, removalBytes int64
+}
+
+// registryCostOf reads c's statements against a registry of size bytes.
+func registryCostOf(c startCost, size int64) registryCost {
+	var r registryCost
+	for _, u := range c.units {
+		switch {
+		case strings.HasPrefix(u.query, "SELECT start, data FROM gateway.log_records"):
+			r.reads++
+			r.bytes += u.bytes
+			if u.bytes >= size {
+				r.wholeReads++
+			}
+		case strings.Contains(u.query, "FROM gateway.removal_records"):
+			r.removalRows += u.rows
+			r.removalBytes += u.bytes
+		}
+	}
+	return r
+}
+
+// A start on the PostgreSQL kind reads the registry whole once, at its own
+// check of its key, and past that read only what its questions need (#785):
+// plain, with sealOpenAtStart, with seals forwarded to a sink, and with
+// both, in each mode, the registry's bytes read are one reading's and a
+// little past it, the same whether 30 removal records are held or 300. With
+// sealOpenAtStart and no session that needs a record, the removal records
+// are one row whatever their number; without it, none.
+func TestAPostgresStartSizeReadsTheRegistryOnce(t *testing.T) {
+	for _, several := range []bool{false, true} {
+		for _, mode := range []string{"plain", "sealOpen", "sink", "sealOpen+sink"} {
+			t.Run(fmt.Sprintf("several=%v/%s", several, mode), func(t *testing.T) { pgStartRegistrySize(t, several, mode) })
+		}
+	}
+}
+
+// pgStartRegistrySize starts an instance in mode, through a relay, on a
+// registry of 40 seals and a session left open whose receipt names no
+// payload, at 30 removal records and then at 300, and holds what each start
+// read of the registry and of the removal records.
+func pgStartRegistrySize(t *testing.T, several bool, mode string) {
+	const seals, removals = 40, 30
+	db := newPgTestDB(t)
+	db.migrate(t)
+	tap, via := newPgWireTap(t, db.runtime)
+	relayed := *db
+	relayed.runtime = via
+	extra := ``
+	if strings.Contains(mode, "sealOpen") {
+		extra += `,"sealOpenAtStart":true`
+	}
+	if strings.Contains(mode, "sink") {
+		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+		t.Cleanup(sink.Close)
+		extra += `,"receiptSink":{"url":"` + sink.URL + `","seals":true}`
+	}
+	_, cfg := labelsPgConfig(t, &relayed, t.TempDir(), labelsVersion, several, extra)
+	t.Setenv(envSourceHelper, "1")
+	sources := map[string]sourceSpec{"screening-a": {argv: []string{os.Args[0]}, env: helperEnv, scope: "scope-a"}}
+	start := func(round string) startCost {
+		t.Helper()
+		mark := tap.mark()
+		var said bytes.Buffer
+		started, err := startEngineOnKind(cfg, testSeed, sources, nil, &said)
+		if err != nil {
+			t.Fatalf("%s: the start: %v\n%s", round, err, said.String())
+		}
+		units := tap.since(mark)
+		started.stop(&said)
+		var c startCost
+		for _, u := range units {
+			if u.query == pgStartLeaseRenew {
+				continue
+			}
+			c.units = append(c.units, u)
+			c.statements++
+		}
+		return c
+	}
+	key := ed25519.NewKeyFromSeed(testSeed)
+	start("empty")
+	k, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < seals; i++ {
+		if _, err := k.registry().appendRecord([]byte(sealLine(t, key, fmt.Sprintf("registry-size-%04d", i), 1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.close()
+	// a session left open, labelled, whose one receipt names no payload:
+	// judged at each start, not whole, and left open
+	row := pgRowScope("scope-a")
+	asOwnerIn(t, db, row, `INSERT INTO gateway.series (scope, name) VALUES ($1, $2)`, row, pgStartOpenSeries)
+	asOwnerIn(t, db, row, `INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, 'registry-size-open', $2)`, row, pgStartOpenSeries)
+	asOwnerIn(t, db, row, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, $2, '00000000', pg_catalog.convert_to('{"pad":"x"}', 'UTF8'))`, row, pgStartOpenSeries)
+	size := func() int64 {
+		data, err := pgLog{k: mustPgKind(t, db), name: "registry"}.readLog(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(len(data))
+	}
+	addRemovals := func(from, to int) {
+		t.Helper()
+		asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.removal_records (scope, ordinal, line)
+			SELECT $1, s, pg_catalog.convert_to('{"kind":"session-removal","sessionId":"removed-' || pg_catalog.lpad(s::text, 6, '0') || '","pad":"' || pg_catalog.repeat('x', 160) || '"}', 'UTF8')
+			FROM pg_catalog.generate_series($2::int8, $3::int8 - 1) s`, pgNoScope, from, to)
+	}
+	addRemovals(0, removals)
+	first := start("removals")
+	few := registryCostOf(first, size())
+	addRemovals(removals, 10*removals)
+	tenfold := start("10x removals")
+	many := registryCostOf(tenfold, size())
+	whole := size()
+	t.Logf("registry of %d bytes: at %d removal records %+v, %d statements; at %d %+v, %d statements", whole, removals, few, first.statements, 10*removals, many, tenfold.statements)
+	for _, c := range []registryCost{few, many} {
+		// one whole read, and the tail reads of the questions past it:
+		// the last line read again and what was appended since
+		if c.wholeReads != 1 || c.bytes < whole || c.bytes > whole+whole/4 {
+			t.Fatalf("the start read the registry of %d bytes %d times, %d of them whole, %d bytes in all", whole, c.reads, c.wholeReads, c.bytes)
+		}
+	}
+	rows := int64(0)
+	if strings.Contains(mode, "sealOpen") {
+		rows = 1
+	}
+	if many != few || few.removalRows != rows || first.statements != tenfold.statements {
+		t.Fatalf("at %d removal records the start read %+v in %d statements; at %d, %+v in %d", removals, few, first.statements, 10*removals, many, tenfold.statements)
+	}
+}
+
+// pgStartOpenSeries is the session the start-size tests leave open.
+const pgStartOpenSeries = "0123456789abcdef0123456789abcdef"
+
+// mustPgKind is a kind of its own on db, closed at the test's end.
+func mustPgKind(t *testing.T, db *pgTestDB) *pgKind {
+	t.Helper()
+	k, err := openPgKind(pgOptions{dsn: db.runtime, connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k.close)
+	return k
 }

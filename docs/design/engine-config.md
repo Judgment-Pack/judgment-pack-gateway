@@ -3809,7 +3809,9 @@ can be moved and never set or cleared in place.
   rotation, which needs an otherwise unchanged file.
 - **The record.** The re-read is journaled as every re-read is: a `platform-reread` entry,
   `outcome` `applied`, its `added` and `removed`, and `config`, the SHA-256 of the file whose
-  values are in force; the entry holds no value and is bounded at 4096 bytes as before. stderr's
+  values are in force; the entry holds no value and is bounded at 4096 bytes as before. From
+  version 69 it also says which in-flight limits changed ("The re-read's journal entry names the
+  in-flight limits it changed", below). stderr's
   `reread: applied: ...` line adds `; the request limits' in-flight values changed`, and
   `/posture`'s `limits` member gives the new values.
 - **Under `shared`.** A scope's caps are split by the live instances, ceil(limit/N), and the
@@ -5115,3 +5117,34 @@ refusal journal entry, and is not served on `mcp.signer.listen`. A file of versi
 and `serve` from flags, answer the path as any route the gateway does not serve. The count includes
 a receipt the receipt sink has not acknowledged. With several callers in one session the count
 does not tell whose call made a receipt (ADR-0090, "What it does not tell").
+
+## The re-read's journal entry names the in-flight limits it changed (engine version 69)
+
+Version 69 (`inFlightChangedVersion` in `go/engine.go`; gateway #783) adds one member to the
+`platform-reread` journal entry and none to the configuration. From version 68 a re-read accepts
+changed in-flight limits, and an entry recorded it as applied with nothing added and nothing
+removed, so that only `config`, the digest of the file, showed that something changed.
+
+From version 69 every `platform-reread` entry, applied or refused, has `inFlightChanged`: an array
+of which limits' in-flight values the re-read changed, from the fixed names below, in byte order,
+none twice, and `[]` where it changed none. A refused re-read changed nothing, so its array is
+empty.
+
+- `beforeScope`: `beforeScope.inFlight` given, changed or taken away;
+- `default`: the `inFlight` of `default` given, changed or taken away;
+- `scopes`: the `inFlight` of an entry of `limits.scopes` of a scope that stays given, changed or
+  taken away; the entry of a scope the re-read adds or removes is a change of platforms, not of a
+  limit that was in force, and no scope identifier is named here;
+- `total`: `total.inFlight` given, changed or taken away.
+
+The entry holds no value, so it stays within its bound; `/posture`'s `limits` member gives the new
+values. A file of version 68 or earlier writes the entry exactly as before, without the member. An
+entry carries no engine configuration version of its own, so `gateway verify` and verify-ts read it
+with or without `inFlightChanged`, and refuse the member in any other kind of entry, a name that is
+none of the four, names out of order or repeated, and a value that is not an array (conformance
+vectors `v3-journal-platform-reread-in-flight*` and
+`v3-journal-identity-keys-reread-in-flight`).
+
+**Upgrading.** Raise `engineVersion` to `"69"`. A gateway older than this one refuses a
+version-69 file by its version, and a verifier older than this one refuses an entry with the member
+as a forged entry, so verify journals written at 69 with a verifier of this release or later.

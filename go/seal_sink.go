@@ -277,6 +277,58 @@ func (p pgSealForwarding) pending() ([]string, error) {
 	return marked, nil
 }
 
+// sealRecords answers the registry line, parsed, of the seal a walk loaded
+// for a session (sealRecordIn), nil where it holds none.
+type sealRecords func(sessionID string, loaded seal) (*vObject, error)
+
+// sealRecordsIn looks each line up in data, the registry's bytes the walk
+// walked.
+func sealRecordsIn(data []byte) sealRecords {
+	return func(sessionID string, loaded seal) (*vObject, error) {
+		return sealRecordIn(data, sessionID, loaded), nil
+	}
+}
+
+// startSealRecords looks each line up, on the PostgreSQL kind at a start,
+// in the bytes the start read of the registry (startRegistry), and a line
+// not there -- a seal appended since, which the reading's walk holds -- in
+// the registry read whole, once: what the start forwards is the line the
+// registry holds, as when the start read the registry whole for it.
+func (g *gatewayService) startSealRecords() sealRecords {
+	start := g.startRegistry
+	var whole []byte
+	read := false
+	return func(sessionID string, loaded seal) (*vObject, error) {
+		if record := sealRecordIn(start, sessionID, loaded); record != nil {
+			return record, nil
+		}
+		if !read {
+			data, err := g.registry.log.readLog(0)
+			if err != nil {
+				return nil, fmt.Errorf("registry: %w", err)
+			}
+			whole, read = data, true
+		}
+		return sealRecordIn(whole, sessionID, loaded), nil
+	}
+}
+
+// registryWalkAtStart is, on the PostgreSQL kind, the engine's own reading
+// of the registry (kindRegistryRead), a copy of its own for the caller to
+// keep: at a start, the start's walk read on past its cursor (#785), not
+// the registry read whole once more. A registry the walk refuses is refused
+// in the walk's words, and one that cannot be read as "registry: " and why,
+// as a start that read it whole said.
+func (g *gatewayService) registryWalkAtStart() (*registryWalk, error) {
+	var walk *registryWalk
+	err := g.kindRegistryRead(func(w *registryWalk) { walk = w.clone() })
+	var refused rotationWalkError
+	if err != nil && !errors.As(err, &refused) {
+		return nil, fmt.Errorf("registry: %w", err)
+	}
+	return walk, err
+}
+
 // sealRecordIn is the registry line, parsed, of the seal the walk loaded
 // for the session: the line naming the session and the seal's signature.
 func sealRecordIn(data []byte, sessionID string, loaded seal) *vObject {
@@ -342,8 +394,9 @@ func (s *sealOpenSink) deliverSeal(marks sealForwarding, record *vObject) sealDe
 // the sink declined (sealDeclined) is named, and the seals after it are
 // still asked. The bool is whether the sink was reached for every one. A
 // marker of a session the registry holds no seal of is passed over, as it
-// is. An error is markers that cannot be read.
-func (s *sealOpenSink) deliverPending(marks sealForwarding, data []byte, walk *registryWalk) ([]string, bool, error) {
+// is. Each seal's line is what records answers of it. An error is markers,
+// or a line, that cannot be read.
+func (s *sealOpenSink) deliverPending(marks sealForwarding, records sealRecords, walk *registryWalk) ([]string, bool, error) {
 	marked, err := marks.pending()
 	if err != nil {
 		return nil, false, err
@@ -355,7 +408,10 @@ func (s *sealOpenSink) deliverPending(marks sealForwarding, data []byte, walk *r
 		if !sealed {
 			continue
 		}
-		record := sealRecordIn(data, sessionID, loaded)
+		record, err := records(sessionID, loaded)
+		if err != nil {
+			return held, false, err
+		}
 		if record == nil {
 			continue
 		}
@@ -379,6 +435,8 @@ func (s *sealOpenSink) deliverPending(marks sealForwarding, data []byte, walk *r
 // sealOpenAtStart, which delivers the seals pending forwarding before it
 // seals; with it off and seals forwarded, those seals alone.
 func sealsAtStart(service *gatewayService, stderr io.Writer, stamp func() string, sealOpen bool) error {
+	// the bytes the start read of the registry are kept for this alone
+	defer func() { service.startRegistry = nil }()
 	if sealOpen {
 		return sealOpenAtStart(service, stderr, stamp)
 	}
@@ -394,22 +452,27 @@ func forwardPendingSealsAtStart(service *gatewayService, stderr io.Writer) error
 	if service.forwarder == nil || !service.forwarder.seals {
 		return nil
 	}
-	var data []byte
-	var err error
+	var walk *registryWalk
+	var records sealRecords
 	if _, onKind := service.kind.(*pgKind); onKind {
-		data, err = service.registry.log.readLog(0)
+		// the engine's own reading, read on from the start's walk (#785)
+		var err error
+		if walk, err = service.registryWalkAtStart(); err != nil {
+			return err
+		}
+		records = service.startSealRecords()
 	} else {
-		data, _, err = readRegistryBytes(service.regPath)
-	}
-	if err != nil {
-		return fmt.Errorf("registry: %w", err)
-	}
-	walk, err := engineWalk(data, service.registry.signing.key().held())
-	if err != nil {
-		return err
+		data, _, err := readRegistryBytes(service.regPath)
+		if err != nil {
+			return fmt.Errorf("registry: %w", err)
+		}
+		if walk, err = engineWalk(data, service.registry.signing.key().held()); err != nil {
+			return err
+		}
+		records = sealRecordsIn(data)
 	}
 	sink := &sealOpenSink{forwarder: service.forwarder, ctx: service.forwardingContext()}
-	held, _, err := sink.deliverPending(service.sealForwarding(), data, walk)
+	held, _, err := sink.deliverPending(service.sealForwarding(), records, walk)
 	for _, refusal := range held {
 		fmt.Fprintf(stderr, "start: %s\n", refusal)
 	}
