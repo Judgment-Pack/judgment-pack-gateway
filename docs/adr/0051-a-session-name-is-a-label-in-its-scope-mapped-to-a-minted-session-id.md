@@ -388,6 +388,8 @@ same label. So:
      way, and an instance at 57 answers a new nonce label with a minted id. A caller proving
      freshness refuses that answer, as it would against v0.47.0. So the start lease gains no
      column.
+     *Amended (schema version 17, ADR-0091):* the start lease's row now carries the engine
+     version, and a start beside a live instance at another version is refused.
 
 Consequences of the amendment:
 

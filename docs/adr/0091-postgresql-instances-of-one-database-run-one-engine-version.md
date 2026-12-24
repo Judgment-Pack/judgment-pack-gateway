@@ -106,7 +106,8 @@ where instances already meet under one lock.
 
 ## More information
 
-- Amends ADR-0086 (its "Not built" note) and ADR-0088 §8 ("Instances of versions 68 and 69 on one
+- Amends ADR-0051 (instances at 57 and 58 on one database), ADR-0086 (its "Not built" note) and
+  ADR-0088 §8 ("Instances of versions 68 and 69 on one
   database").
 - `go/store_pg_lease.go` (`admitBeside`, `takeStartLease`),
   `go/store_pg/migrations/0017_lease_engine_version.sql`, `go/store_pg_definitions.go`.
