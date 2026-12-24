@@ -68,6 +68,9 @@ type keyServiceStandIn struct {
 	tokenBody string
 	kms       *httptest.Server
 	metadata  *httptest.Server
+	// onSign, where not nil, is called at each Ed25519 sign the stand-in
+	// answers, before it signs
+	onSign func()
 }
 
 func standInKeyService(t *testing.T) *keyServiceStandIn {
@@ -198,6 +201,9 @@ func (s *keyServiceStandIn) serveKMS(w http.ResponseWriter, r *http.Request) {
 	if err != nil || asked.DataCrc32c != crc32c(data) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	if s.onSign != nil {
+		s.onSign()
 	}
 	if s.signBy != nil {
 		key = s.signBy

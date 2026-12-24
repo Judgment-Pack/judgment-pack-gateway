@@ -11,9 +11,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,9 +26,12 @@ Removes, beside the instances serving the database, the rows of each sealed
 session of a scope identifier whose seal an acknowledgment names exactly, once
 the configuration's retention.window has passed since the later of the seal's
 time and the acknowledgment's, as the migration login acting as the owner role,
-under the migration's lock. A session-removal record for each is kept
-in the same transaction, signed by the key in force (signingKeyVersion, else the seed). It refuses as
-gateway retain does, and nothing is removed. It exits as gateway retain does; 3
+under the migration's lock. A session-removal record for each is signed by
+the key in force (signingKeyVersion, else the seed) before the transaction
+that removes them, holding no lock, and kept in it where the run chooses the
+same sessions there; where it does not, nothing is written and the run is run
+again. It refuses as gateway retain does, and nothing is removed. --timeout
+bounds the signing as well. It exits as gateway retain does; 3
 where the migration's lock is held (store migrate, retain, remove-scope,
 rotate-key or rotate running), tried without waiting, nothing done. --limit
 bounds the sessions a run removes as gateway retain's does.
@@ -276,7 +281,9 @@ func retainUnspelled(tx pgTx, inScope func(row string) error, names [][2]string)
 // retainRuns is how many times gateway store retain runs its transaction in
 // all, where a run lost a race with an instance's write and rolled back
 // with nothing removed (ADR-0072 §3): a deadlock, the operator journal's
-// ordinal taken, or the journal changed while the run read it.
+// ordinal taken, or the journal changed while the run read it; or where
+// what the run signed before its transaction no longer held in it
+// (errRetainChanged, #809).
 const retainRuns = 3
 
 // retainRaced is whether a run's failure is one of those races.
@@ -287,8 +294,18 @@ func retainRaced(err error) bool {
 	case pgCode(err) == pgUniqueViolation && pgConstraint(err) == "journal_records_pkey":
 		return true
 	}
-	return errors.Is(err, errJournalChanged)
+	return errors.Is(err, errJournalChanged) || errors.Is(err, errRetainChanged)
 }
+
+// errRetainChanged is phase two of a run (retainRun) choosing other than
+// phase one chose and signed: the store changed between the two, by
+// another command or an instance's write. Nothing is written, and the run
+// is run again.
+var errRetainChanged = errors.New("the store changed between the run's choice and its transaction")
+
+// errRetainOutOfTime is the call's --timeout passed while a run signed its
+// records, before its transaction.
+var errRetainOutOfTime = errors.New("the call's time (--timeout) ran out while its records were signed")
 
 // retainCapturePins are the descriptor captures the configuration names
 // (operationDescriptors and descriptorStatements), each by its blob's
@@ -329,7 +346,14 @@ func retainCapturePinsOf(pins map[[2]string]bool, p platformConfig, row string) 
 // 13, and the run takes the rows it removes in the order those writes take
 // them. A run that lost a race with a write rolls back with nothing
 // removed and is run again, retainRuns times in all, each run reading the
-// registry, the removal records and the journal afresh.
+// registry, the removal records and the journal afresh, and signing its
+// records afresh (retainRun).
+//
+// timeout bounds the whole call: every statement, by the connection's
+// deadline, and the signing between a run's two phases, which no statement
+// covers, by the same deadline given as the life of a key service's calls
+// and checked before each signature (retainPlan.sign). A key service that
+// does not answer ends the call when the deadline passes, nothing written.
 func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig, pins map[[2]string]bool, acks []retentionAck, priv *signingKey,
 	timeout time.Duration, stamp func() string, now time.Time) (out removalOutcome, err error) {
 	if !pgRoleName(roles.owner) || !pgRoleName(roles.runtime) {
@@ -339,6 +363,11 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 		return out, errors.New("store: the owner role and the run-time role are two roles")
 	}
 	deadline := time.Now().Add(timeout)
+	life, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	if signs, ok := priv.signer.(lifeBinder); ok {
+		signs.bindLife(life)
+	}
 	c, err := pgConnect(dsn, deadline)
 	if err != nil {
 		return out, err
@@ -358,7 +387,7 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 	for run := 1; ; run++ {
 		var cause error
-		out, cause, err = retainRun(c, roles, o, cfg, pins, acks, priv, stamp, now)
+		out, cause, err = retainRun(c, roles, o, cfg, pins, acks, priv, stamp, now, deadline)
 		if run == retainRuns || cause == nil || c.broken || !retainRaced(cause) {
 			return out, err
 		}
@@ -395,15 +424,19 @@ func spellsNoOtherSession(data []byte, series string) bool {
 // after the first, by its number.
 var retainRanAgain func(run int)
 
-// Where a test sets them: retainSeriesHeld runs once the rows of the
-// sessions a run removes are held, before it reads the receipts that may
-// cite them; retainScanned once it has read them, before it removes
-// anything; retainPayloadsSifted once the payloads' first pass, which
-// holds none of them, is done, before the first is held;
-// retainPayloadHeld once a payload's row is held, before it is judged;
-// and retainPayloadJudged once a payload is judged named by nothing,
-// before it is removed.
+// Where a test sets them: retainChosen runs between a run's two phases,
+// once phase one has chosen and signed, with no transaction open and the
+// migration's lock not held, before phase two begins; retainSeriesHeld
+// runs once the rows of the sessions a run removes are held, before it
+// reads the receipts that may cite them; retainScanned once it has read
+// them, before it removes anything; retainPayloadsSifted once the
+// payloads' first pass, which holds none of them, is done, before the
+// first is held; retainPayloadHeld once a payload's row is held, before it
+// is judged; and retainPayloadJudged once a payload is judged named by
+// nothing, before it is removed. Each but retainChosen runs in phase two
+// alone.
 var (
+	retainChosen         func() error
 	retainSeriesHeld     func() error
 	retainScanned        func() error
 	retainPayloadsSifted func() error
@@ -411,52 +444,303 @@ var (
 	retainPayloadJudged  func(row, digest string) error
 )
 
-// retainRun is one run of retainRows' transaction on c. cause is what
-// failed it, before the run's own words were put on it, so that retainRows
-// can tell a race from a refusal.
+// retainRun is one run of retainRows on c, in two phases (#809), so that
+// no signature is asked for while the run holds the migration's lock or a
+// row: under a key service each is a call over the network, one for each
+// record, and the lock and the sessions' rows would be held for all of
+// them.
+//
+//  1. Phase one (retainPhase with no plan) reads, in one read-only
+//     snapshot and with the migration's lock not held -- tried first and
+//     let go at once, so that a run beside another command holding it ends
+//     before it reads or signs anything, exit 3 -- everything the choice
+//     needs: the operator journal, the kept lines, the registry and its
+//     walk, the removal records, the sessions of each scope, the choice and
+//     its --limit cut, the citations and the cut's closure, and each
+//     chosen session's scope, seal and salt. It closes its transaction.
+//     Where nothing is to be written, its outcome is the run's.
+//  2. With no transaction open, the plan's records are signed, one for each
+//     session taken, then the operator journal's entry naming them
+//     (retainPlan.sign), within the call's deadline.
+//  3. Phase two (retainPhase with the plan) is the transaction that
+//     writes, as before #809: it takes the lock, tried, reads and chooses
+//     again as phase one did, holds the sessions' rows and reads the
+//     citations under the hold. It writes the signed lines only where what
+//     it chose is what phase one chose (retainPlan.differs); otherwise it
+//     writes nothing and the run lost a race (errRetainChanged), run again
+//     by retainRows. Where it refuses, finds nothing to remove, or fails,
+//     it writes nothing, as before.
+//
+// A record signed and not written is no record: it is in no row and on no
+// output, and a verifier never reads it; a key service's log may show its
+// signature. cause is what failed the run, before the run's own words were
+// put on it, so that retainRows can tell a race from a refusal.
 func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, pins map[[2]string]bool, acks []retentionAck, priv *signingKey,
-	stamp func() string, now time.Time) (out removalOutcome, cause error, err error) {
-	failed := func(err error) (removalOutcome, error, error) {
-		if !c.broken {
-			c.exec("ROLLBACK")
-		}
-		return removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+	stamp func() string, now, deadline time.Time) (out removalOutcome, cause error, err error) {
+	plan, out, cause, err := retainPhase(c, roles, o, cfg, pins, acks, priv, stamp, now, nil)
+	if plan == nil {
+		return out, cause, err
 	}
-	refuse := func(notes, refused []string) (removalOutcome, error, error) {
+	if err := plan.sign(priv, o, cfg, stamp, deadline); err != nil {
+		return plan.unwritten(removalOutcome{}), err, fmt.Errorf("%v; nothing was removed", err)
+	}
+	if retainChosen != nil {
+		if err := retainChosen(); err != nil {
+			return plan.unwritten(removalOutcome{}), err, fmt.Errorf("%v; nothing was removed", err)
+		}
+	}
+	_, out, cause, err = retainPhase(c, roles, o, cfg, pins, acks, priv, stamp, now, plan)
+	if out.removed == 0 && !plan.committing {
+		out = plan.unwritten(out)
+	}
+	return out, cause, err
+}
+
+// unwritten is out with a note of the records the plan signed, where
+// there are any, that its run did not write.
+func (p *retainPlan) unwritten(out removalOutcome) removalOutcome {
+	if n := len(p.lines); n > 0 {
+		out.notes = append(out.notes, fmt.Sprintf("the %d session-removal record(s) signed before the transaction were not written; a record not written is no record", n))
+	}
+	return out
+}
+
+// retainPlan is what phase one of a run chose (retainRun): every value the
+// records and the operator journal's entry it signs depend on, then what it
+// signed. Phase two writes the signed lines only where it chooses the same
+// (differs).
+type retainPlan struct {
+	// keys are the keys the registry's walk reached, each by its id and
+	// algorithm, in order: the last is what each record names
+	keys []string
+	// removals is how many removal records there are, which the run's
+	// records follow, and removalDigest the SHA-256 of their file
+	removals      int64
+	removalDigest string
+	// journaled is whether the run writes an operator journal entry, and
+	// ordinal and previous the journal's end it takes
+	journaled bool
+	ordinal   int64
+	previous  string
+	// acknowledgments is the digest of the acknowledgments read, which the
+	// entry names
+	acknowledgments string
+	// sessions are those the run removes, in name order
+	sessions []retainPlanned
+
+	// phase one's alone: the walk's keys and the journal's call, which the
+	// signing reads; what was signed, a record and its line for each
+	// session taken, in order, and the entry; and whether phase two sent
+	// its commit, after which whether the lines were written is not known
+	reached    []reachedKey
+	journal    *pgOperatorJournalCall
+	records    []*vObject
+	lines      [][]byte
+	entry      []byte
+	committing bool
+}
+
+// retainPlanned is one session a run removes, with what its record names.
+type retainPlanned struct {
+	session, row string
+	// scope is the scope identifier the record names; finish is a session
+	// recorded as removed already, whose rows alone are removed
+	scope  string
+	finish bool
+	// its seal as the walk read it, and the salt of its first receipt for
+	// a seal of version 3
+	seal seal
+	salt string
+}
+
+// retainKeyNames are keys by their ids and algorithms, in order.
+func retainKeyNames(keys []reachedKey) []string {
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.keyID + " " + k.alg
+	}
+	return names
+}
+
+// differs is why the plan q phase two chose is not p, the plan phase one
+// chose and signed, or "" where it is the same: the same keys, the same
+// removal records, journal's end and acknowledgments, and the same
+// sessions, each of the same scope, recorded or finished alike, with the
+// same seal and salt. Any difference ends the run with nothing written: no
+// session is dropped from the plan alone, as what is left of a cut closed
+// under citation may no longer be. Every value a signed record or the
+// entry depends on is among them, but the registry's length the entry
+// names (registryFrom), which a seal of any session appended between the
+// phases moves: the entry names phase one's, which is at most the
+// registry's length when phase two commits, the registry being only
+// appended to, and at least the length the journal's last entry names,
+// that entry read in phase one's snapshot and the journal's end the same
+// in phase two -- what a verifier holds it to (judgeOperatorJournal). A
+// run before #809 read the registry, too, statements before its commit,
+// beside the same appends.
+func (p *retainPlan) differs(q *retainPlan) string {
+	switch {
+	case !slices.Equal(p.keys, q.keys):
+		return "the registry's walk reached other keys"
+	case p.removals != q.removals || p.removalDigest != q.removalDigest:
+		return "the removal records changed"
+	case p.journaled != q.journaled || p.ordinal != q.ordinal || p.previous != q.previous:
+		return "the operator journal changed"
+	case p.acknowledgments != q.acknowledgments:
+		return "the acknowledgments read changed"
+	case len(p.sessions) != len(q.sessions):
+		return fmt.Sprintf("%d session(s) were chosen, now %d", len(p.sessions), len(q.sessions))
+	}
+	for i, s := range p.sessions {
+		t := q.sessions[i]
+		switch {
+		case s.session != t.session:
+			return fmt.Sprintf("session %s was chosen, now %s", s.session, t.session)
+		case s.row != t.row || s.scope != t.scope || s.finish != t.finish:
+			return fmt.Sprintf("session %s is of another scope or record now", s.session)
+		case s.seal.signature != t.seal.signature || s.seal.finalCount != t.seal.finalCount || s.seal.salted != t.seal.salted ||
+			s.seal.keyPos != t.seal.keyPos || s.salt != t.salt:
+			return fmt.Sprintf("session %s's seal or salt changed", s.session)
+		}
+	}
+	return ""
+}
+
+// sign signs, with no transaction open, the session-removal record of each
+// session the plan takes, in name order, each stamped as it is signed, then
+// the operator journal's entry naming their lines, stamped after them:
+// what the run signed inside its transaction before #809, byte for byte,
+// given the same stamps. A record's removedAt may so precede the commit by
+// the time the signing and phase two take, within the call's --timeout;
+// nothing compares it with a time the transaction reads. No signature is
+// asked for once deadline has passed, and a key service's call ends with
+// it (retainRows).
+func (p *retainPlan) sign(priv *signingKey, o retainOptions, cfg *retentionConfig, stamp func() string, deadline time.Time) error {
+	for _, s := range p.sessions {
+		if s.finish {
+			continue
+		}
+		if !time.Now().Before(deadline) {
+			return errRetainOutOfTime
+		}
+		record, line, err := signedSessionRemoval(priv, p.reached, s.session, s.seal, s.scope, s.salt, o.by, stamp())
+		if err != nil {
+			return err
+		}
+		p.records = append(p.records, record)
+		p.lines = append(p.lines, line)
+	}
+	if len(p.lines) == 0 || p.journal == nil {
+		return nil
+	}
+	if !time.Now().Before(deadline) {
+		return errRetainOutOfTime
+	}
+	// the entry naming the records, the acknowledgments and their keys,
+	// inserted in the records' transaction (ADR-0056 §4, §5)
+	body := removalBody("retain", o.by, o.scope)
+	body.set("acknowledgments", vString(p.acknowledgments))
+	ids := vArray{}
+	for _, id := range cfg.keyIDs {
+		ids = append(ids, vString(id))
+	}
+	body.set("acknowledgedBy", ids)
+	body.set("sessions", vInt(len(p.sessions)))
+	entry, err := p.journal.removalLine(p.lines, body)
+	if err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	p.entry = entry
+	return nil
+}
+
+// retainPhase is one phase of retainRun on c: phase one where signed is
+// nil, answering the plan where something is to be written and nil where
+// its outcome is the run's; phase two otherwise, writing signed's lines
+// where it chooses the same. cause is what failed it, as retainRun's.
+func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, pins map[[2]string]bool, acks []retentionAck, priv *signingKey,
+	stamp func() string, now time.Time, signed *retainPlan) (plan *retainPlan, out removalOutcome, cause error, err error) {
+	one := signed == nil
+	failed := func(err error) (*retainPlan, removalOutcome, error, error) {
 		if !c.broken {
 			c.exec("ROLLBACK")
 		}
-		return removalOutcome{notes: notes, refused: append(refused, "nothing was removed")}, nil, nil
+		return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+	}
+	refuse := func(notes, refused []string) (*retainPlan, removalOutcome, error, error) {
+		if !c.broken {
+			c.exec("ROLLBACK")
+		}
+		return nil, removalOutcome{notes: notes, refused: append(refused, "nothing was removed")}, nil, nil
+	}
+	lockHeld := func() (*retainPlan, removalOutcome, error, error) {
+		return nil, removalOutcome{}, errRetainLockHeld, fmt.Errorf("%w; nothing was removed", errRetainLockHeld)
 	}
 	inScope := func(row string) error {
 		_, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row)
 		return err
 	}
-	if _, err := c.exec("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"); err != nil {
-		return out, err, err
-	}
-	locked, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
+	if one {
+		// Phase one holds no lock. It tries the migration's lock first and
+		// lets it go at once: held by another command, the run ends here,
+		// exit 3, nothing read or signed. A command that takes it after
+		// this is found by phase two's try, or by what it changed.
+		tried, err := c.exec(`SELECT pg_catalog.pg_try_advisory_lock($1)`, int64(pgMigrationLock))
+		if err != nil {
+			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+		}
+		got, ok := false, len(tried.rows) == 1 && len(tried.rows[0]) == 1
+		if ok {
+			got, ok = pgBool(tried.rows[0][0])
+		}
+		if !ok {
+			err := errors.New("store: the migration's lock did not answer")
+			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+		}
+		if !got {
+			return lockHeld()
+		}
+		if _, err := c.exec(`SELECT pg_catalog.pg_advisory_unlock($1)`, int64(pgMigrationLock)); err != nil {
+			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+		}
+		// one snapshot for every read, read-only: the choice is made on
+		// the store as one commit left it
+		if _, err := c.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"); err != nil {
+			return nil, out, err, err
+		}
+		if _, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
+		pg_catalog.set_config('search_path', 'pg_catalog', true),
+		pg_catalog.set_config('gateway.scope', $2, true)`, roles.owner, pgNoScope); err != nil {
+			return failed(err)
+		}
+	} else {
+		if _, err := c.exec("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"); err != nil {
+			return nil, out, err, err
+		}
+		locked, err := c.exec(`SELECT pg_catalog.set_config('role', $1, true),
 		pg_catalog.set_config('search_path', 'pg_catalog', true),
 		pg_catalog.set_config('gateway.scope', $2, true),
 		pg_catalog.pg_try_advisory_xact_lock($3)`, roles.owner, pgNoScope, int64(pgMigrationLock))
-	if err != nil {
-		return failed(err)
-	}
-	// the migration's lock tried, never waited for (ADR-0048, amendment
-	// §3): held by another command -- migrate, another retain,
-	// remove-scope, rotate-key, or a rotation at session level -- the run
-	// ends at once with nothing done, and a scheduler's next run tries
-	// again. What the lock keeps out is what it kept out when waited for.
-	if len(locked.rows) != 1 || len(locked.rows[0]) != 4 {
-		return failed(errors.New("store: the migration's lock did not answer"))
-	}
-	if got, ok := pgBool(locked.rows[0][3]); !ok {
-		return failed(errors.New("store: the migration's lock did not answer"))
-	} else if !got {
-		if !c.broken {
-			c.exec("ROLLBACK")
+		if err != nil {
+			return failed(err)
 		}
-		return removalOutcome{}, errRetainLockHeld, fmt.Errorf("%w; nothing was removed", errRetainLockHeld)
+		// the migration's lock tried, never waited for (ADR-0048, amendment
+		// §3): held by another command -- migrate, another retain,
+		// remove-scope, rotate-key, or a rotation at session level -- the
+		// run ends at once with nothing done, and a scheduler's next run
+		// tries again. What the lock keeps out is what it kept out when
+		// waited for.
+		if len(locked.rows) != 1 || len(locked.rows[0]) != 4 {
+			return failed(errors.New("store: the migration's lock did not answer"))
+		}
+		if got, ok := pgBool(locked.rows[0][3]); !ok {
+			return failed(errors.New("store: the migration's lock did not answer"))
+		} else if !got {
+			if !c.broken {
+				c.exec("ROLLBACK")
+			}
+			return lockHeld()
+		}
 	}
 	set := pgShippedMigrations()
 	recorded, err := pgAppliedMigrations(c, roles.owner)
@@ -535,9 +819,14 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if err != nil {
 		return failed(err)
 	}
-	// the operator journal, read in the transaction that inserts its entry
-	// with the records (ADR-0056 §5)
+	// the operator journal, read in phase one's snapshot, from whose end the
+	// entry is signed (retainPlan.sign), and again in the transaction that
+	// inserts it with the records (ADR-0056 §5)
 	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk.keys, data, file, stamp)
+	plan = &retainPlan{keys: retainKeyNames(walk.keys), removals: next, removalDigest: journalDigest(file), journaled: journal != nil}
+	if journal != nil {
+		plan.ordinal, plan.previous = journal.ordinal, journal.previous
+	}
 	loaded, _, _ := scanRecords(bytes.NewReader(file), walk.keys)
 	ret := &retention{removals: loaded.artifacts, sessions: loaded.sessions}
 
@@ -582,14 +871,24 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// the filesystem kind (retainFrom): one the run-time login kept after
 	// its session was removed, its seal delivered late, would otherwise be
 	// noted at every run
-	if err := pgDeleteKeptAcks(c, choice.stale); err != nil {
-		return failed(err)
+	// (phase two's: phase one writes nothing)
+	if !one {
+		if err := pgDeleteKeptAcks(c, choice.stale); err != nil {
+			return failed(err)
+		}
 	}
 	choice.limitTo(o.limit)
 	due := choice.due()
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		switch {
+		case one && len(choice.stale) > 0:
+			// the stale lines' deletion is phase two's to commit; nothing
+			// is signed for it
+			if _, err := c.exec("ROLLBACK"); err != nil {
+				return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+			}
+			return plan, out, nil, nil
 		case len(choice.stale) > 0:
 			// the stale lines' deletion alone is committed
 			done, err := c.exec("COMMIT")
@@ -597,13 +896,13 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 				err = errors.New("the database rolled it back")
 			}
 			if err != nil {
-				return removalOutcome{}, nil, fmt.Errorf("the kept lines of sessions removed already may not have been removed: %v; nothing else was to be removed, and a second run removes them", err)
+				return nil, removalOutcome{}, nil, fmt.Errorf("the kept lines of sessions removed already may not have been removed: %v; nothing else was to be removed, and a second run removes them", err)
 			}
 		case !c.broken:
 			c.exec("ROLLBACK")
 		}
 		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")
-		return out, nil, nil
+		return nil, out, nil, nil
 	}
 	// gone is every session the call removes: those it records now, and
 	// those recorded already whose rows a run cut off left (finish)
@@ -625,8 +924,13 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// citing several takes them in. A write citing one of them, or a
 	// take-up of one, waits from here and fails once the removal commits;
 	// a write that held one first committed before this hold was granted,
-	// so the scan below reads its receipt and refuses.
+	// so the scan below reads its receipt and refuses. Phase one holds no
+	// row: its snapshot reads the same rows, and phase two holds them
+	// before it reads the citations again.
 	for _, session := range sessions {
+		if one {
+			break
+		}
 		row := seriesRow[session]
 		if err := inScope(row); err != nil {
 			return failed(err)
@@ -639,7 +943,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 			return failed(errors.New("the session's rows changed while they were removed"))
 		}
 	}
-	if retainSeriesHeld != nil {
+	if retainSeriesHeld != nil && !one {
 		if err := retainSeriesHeld(); err != nil {
 			return failed(err)
 		}
@@ -733,7 +1037,7 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 		if !c.broken {
 			c.exec("ROLLBACK")
 		}
-		return out, nil, nil
+		return nil, out, nil, nil
 	}
 	if len(deferred) > 0 {
 		for session := range deferred {
@@ -762,13 +1066,48 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	if len(refused) > 0 {
 		return refuse(out.notes, refused)
 	}
-	if retainScanned != nil {
+	if retainScanned != nil && !one {
 		if err := retainScanned(); err != nil {
 			return failed(err)
 		}
 	}
 
-	var lines [][]byte
+	// What the run removes, and each value its records depend on: a
+	// session recorded as removed already has its rows removed and no
+	// record signed again; one sealed under version 3 names the salt of
+	// its first receipt.
+	plan.acknowledgments = o.ackDigest
+	for _, session := range sessions {
+		_, finish := choice.finish[session]
+		planned := retainPlanned{session: session, row: seriesRow[session], scope: gone[session], finish: finish, seal: walk.seals[session]}
+		if !finish && planned.seal.salted {
+			if err := inScope(planned.row); err != nil {
+				return failed(err)
+			}
+			if planned.salt, err = pgSeriesSalt(tx, planned.row, session); err != nil {
+				return failed(err)
+			}
+		}
+		plan.sessions = append(plan.sessions, planned)
+	}
+	if one {
+		// phase one ends here: its records are signed with no transaction
+		// open (retainRun)
+		plan.reached, plan.journal = walk.keys, journal
+		if _, err := c.exec("ROLLBACK"); err != nil {
+			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+		}
+		return plan, out, nil, nil
+	}
+	// Phase two writes what phase one signed only where it chose the same,
+	// under the lock and the sessions' holds, after the scan: otherwise
+	// the store changed between them, and nothing is written (#809).
+	if why := signed.differs(plan); why != "" {
+		return failed(fmt.Errorf("%w: %s", errRetainChanged, why))
+	}
+	lines := signed.lines
+	out.appended = append(out.appended, signed.records...)
+
 	var receipts, payloads int64
 	// the payloads the removed sessions' receipts name, each in its scope,
 	// judged and removed last
@@ -776,26 +1115,9 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	// the receipts each session holds, as read before its rows are removed
 	heldBy := map[string]int64{}
 	for _, session := range sessions {
-		s := walk.seals[session]
 		row := seriesRow[session]
 		if err := inScope(row); err != nil {
 			return failed(err)
-		}
-		// a session recorded as removed already has its rows removed and no
-		// record signed again
-		if _, finish := choice.finish[session]; !finish {
-			var salt string
-			if s.salted {
-				if salt, err = pgSeriesSalt(tx, row, session); err != nil {
-					return failed(err)
-				}
-			}
-			record, line, err := signedSessionRemoval(priv, walk.keys, session, s, choice.take[session], salt, o.by, stamp())
-			if err != nil {
-				return failed(err)
-			}
-			lines = append(lines, line)
-			out.appended = append(out.appended, record)
 		}
 
 		var held int64
@@ -951,16 +1273,10 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 	}
 	if len(lines) > 0 {
 		// the entry naming the records, the acknowledgments and their keys,
-		// in the records' transaction (ADR-0056 §4, §5)
-		body := removalBody("retain", o.by, o.scope)
-		body.set("acknowledgments", vString(o.ackDigest))
-		ids := vArray{}
-		for _, id := range cfg.keyIDs {
-			ids = append(ids, vString(id))
-		}
-		body.set("acknowledgedBy", ids)
-		body.set("sessions", vInt(len(sessions)))
-		if err := journal.removalEntry(tx, lines, body); err != nil {
+		// signed with them before the transaction (retainPlan.sign) and
+		// inserted in the records' transaction (ADR-0056 §4, §5), by the
+		// call it was signed in: only at the journal's end it was signed for
+		if err := signed.journal.insertLine(tx, signed.entry); err != nil {
 			return failed(err)
 		}
 	}
@@ -969,15 +1285,16 @@ func retainRun(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, 
 			return failed(err)
 		}
 	}
+	signed.committing = true
 	done, err := c.exec("COMMIT")
 	if err != nil {
-		return removalOutcome{}, nil, fmt.Errorf("the commit's answer did not arrive, or came with a warning, so whether the removal was made is not known: %v; a second run removes what is left", err)
+		return nil, removalOutcome{}, nil, fmt.Errorf("the commit's answer did not arrive, or came with a warning, so whether the removal was made is not known: %v; a second run removes what is left", err)
 	}
 	if done.tag != "COMMIT" {
-		return removalOutcome{}, nil, errors.New("the database rolled the removal back; nothing was removed")
+		return nil, removalOutcome{}, nil, errors.New("the database rolled the removal back; nothing was removed")
 	}
 	out.removed = len(sessions)
 	out.counts.receipts, out.counts.payloads = receipts, payloads
 	out.notes = append(out.notes, fmt.Sprintf("removed %d session(s), holding %d receipt(s), and %d payload(s)", out.removed, receipts, payloads))
-	return out, nil, nil
+	return nil, out, nil, nil
 }
