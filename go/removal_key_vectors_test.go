@@ -889,6 +889,19 @@ func (w *rkWorld) recordVectors(add func(rkVector), one rkOne, missing []map[str
 		rkCase{ack: func(sig string) *vObject { return w.ack(w.a1, "s1", sig, 2, "2026-09-12T00:00:00Z") }}, missing)
 	one("v3-session-retained-seal-names-no-scope", rkBase+", s1 sealed by a seal of SPEC.md §3's form, which names no scope, its record naming scope-a and a salt: a record under a removal key holds only for a seal naming its scope, sealed-session-missing (SPEC.md §3i).",
 		rkCase{section3: true}, missing)
+	{
+		// a sealed session that holds no receipt: its seal is of §3's form
+		// whatever its scope, finalCount 0 and no scope digest, so a record
+		// under a removal key, however it carries an acknowledgment and a
+		// permit, excuses nothing (ADR-0092 point 3a)
+		s := w.store()
+		line, sig := w.seal(w.k0, "s1", 0, rkSealedAt, true)
+		s.add(line)
+		s.entry(w.k0, s.keyEntry(s.add(w.statement(w.k0, 1, &w.r1, []rkKey{w.a1}, 30, nil)), 1))
+		s.run(w.r1, []rkKey{w.a1}, 1, w.record(w.r1, "s1", sig, 0, rkScope, w.ack(w.a1, "s1", sig, 0, rkAckAt), w.permit(w.a1, "s1", sig, 0, rkPermitAt), nil))
+		add(s.vector("v3-session-retained-seal-of-no-receipt", "s1, a session that held no receipt, sealed by a seal of SPEC.md §3's form with finalCount 0 and no scope; statement 1 and a run under removal key 1 whose record removes s1, naming scope-a and count 0, with an acknowledgment and a permit naming the seal: a record under a removal key holds only for a seal naming its scope, sealed-session-missing (SPEC.md §3i).",
+			missing, []map[string]any{oStated(1, w.r1, 30), s.from}))
+	}
 	one("v3-session-retained-seal-of-section-3-form", rkBase+", s1, a session of scope-a, sealed by a seal of SPEC.md §3's form as an early release sealed one, its record naming scope-a with no salt: sealed-session-missing (SPEC.md §3i).",
 		rkCase{section3: true, record: r1(func(o *vObject) { rkDel(o, "scopeSalt") })}, missing)
 	one("v3-session-retained-record-of-another-scope", rkBase+", the record naming scope-b, which the seal's digest does not name: sealed-session-missing (SPEC.md §3i).",

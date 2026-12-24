@@ -2480,7 +2480,7 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-session-retained-record-under-another-prefix", "v3-session-retained-record-without-an-acknowledgment",
 		"v3-session-retained-run-after-the-withdrawal", "v3-session-retained-run-before-the-statement",
 		"v3-session-retained-run-under-a-replaced-key", "v3-session-retained-run-written-in-before-the-withdrawal",
-		"v3-session-retained-seal-after-the-run", "v3-session-retained-seal-names-no-scope",
+		"v3-session-retained-seal-after-the-run", "v3-session-retained-seal-names-no-scope", "v3-session-retained-seal-of-no-receipt",
 		"v3-session-retained-seal-of-section-3-form", "v3-session-retained-seal-time-leap-second",
 		"v3-session-retained-seal-time-not-a-date", "v3-session-retained-seal-time-with-offset",
 		"v3-session-retained-seal-under-a-later-signing-key", "v3-session-retained-two-records-both-holding",
@@ -2571,8 +2571,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 493 {
-				t.Fatalf("%d store vectors read, want 493", count)
+			if count != 494 {
+				t.Fatalf("%d store vectors read, want 494", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2755,7 +2755,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{493, 131, 476, 3, 36, 183, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{494, 131, 476, 3, 36, 183, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {
