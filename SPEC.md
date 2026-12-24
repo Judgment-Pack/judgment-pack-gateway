@@ -2562,7 +2562,9 @@ the registry's finding, `{status, statement}`, `statement` the ordinal the line 
 - **`removal-key-refused`**: it names a key the walk has reached or one of its own acknowledging
   keys, lists a reached key as acknowledging, or names a key an admission admits.
 
-No line of the kind after the first that fails loads. A statement that loads is observed,
+No line of the kind after the first that fails loads. A rotation finding (§3b) does not stop this
+reading: after it, a line of this kind is still read as a statement, and the key in force at its
+place is the last key the walk reached. A statement that loads is observed,
 `{observation: "removal-key", statement, keyId, window}`, `keyId` the removal key's id (§1.2,
 §1.5) and `window` its window, both absent for a withdrawal.
 
@@ -2588,9 +2590,11 @@ whose force holds the record's run. The record names the sealed session where al
    before the end of σ's force.
 4. **The run.** Where the store holds the operator journal (§3f), the record lies within the
    removal range of a `retain` entry under σ's removal key that loads (§3f), which the journal's
-   chain places within σ's force, at or before the first entry that has a finding; and the seal's
-   line ends at or before that entry's `registryFrom`. Where the store holds no operator journal,
-   σ is any statement that loaded naming the record's key for which the other items hold.
+   chain places within σ's force and before the first entry that has a finding (an entry that has
+   one places no run); and the seal's line ends at or before that entry's `registryFrom`. Where the
+   store holds no operator journal, σ is any statement that loaded naming the record's key for
+   which the other items hold; where none does, the record fails as it fails under the first such
+   statement in the registry's order.
 5. **The scope.** The seal names a scope (it holds `scopeDigest`), and the record's `scope`, with
    its `scopeSalt` for a seal of version 3, digests to it as §1.3a reads it. A seal that names no
    scope — of §3's form, a session that held no receipt among them, or of §3c's eight members —
@@ -3224,7 +3228,9 @@ operator journal (§3i); a record that does not is left out, and its session is
 `sealed-session-missing` in the cut. It carries no journal, so a reader of it holds such a record to
 §3i's items but the run: it does not see that the run lay within the force of the statement naming
 the record's key, and so that the window the permit met was the one in force at the run, nor a tail
-cut back.
+cut back. A reader is not told that a store is an export by scope (its manifest is read by
+`gateway export --check` alone), so a cut holding a statement that loads is, as a store that holds
+no operator journal, `journal-missing` (§3i).
 
 Every rotation is kept and the walk found nothing, so the walk of the export's registry from
 the pinned key reaches each line it holds under the key it reached it under in the registry.
