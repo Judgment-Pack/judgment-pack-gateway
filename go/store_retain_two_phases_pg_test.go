@@ -47,7 +47,7 @@ func pgLockAndTransactions(db *pgTestDB) (locks, open int64, err error) {
 // under their acknowledgments: the configuration gateway store retain
 // runs on, naming the key version, at the operator journal's version, and
 // the call, with its --timeout, ready to run.
-func ksRetainStore(t *testing.T, sessions ...string) (db *pgTestDB, run func(timeout string) (int, string, string)) {
+func ksRetainStore(t *testing.T, sessions ...string) (db *pgTestDB, run func(timeout string, rest ...string) (int, string, string)) {
 	t.Helper()
 	one := mustKeyServiceSigner(t, ksVersion1)
 	db = newPgTestDB(t)
@@ -92,10 +92,10 @@ func ksRetainStore(t *testing.T, sessions ...string) (db *pgTestDB, run func(tim
 		t.Fatal(err)
 	}
 	connection := writeConnection(t, db.migrator)
-	return db, func(timeout string) (int, string, string) {
+	return db, func(timeout string, rest ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
-		code := cmdStoreRetainAt([]string{"--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
-			"--config", config, "--acknowledgments", acks, "--by", "operator-1", "--timeout", timeout},
+		code := cmdStoreRetainAt(append([]string{"--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
+			"--config", config, "--acknowledgments", acks, "--by", "operator-1", "--timeout", timeout}, rest...),
 			&stdout, &stderr, fixedStamp(removalStamp), func() time.Time { return last.Add(31 * 24 * time.Hour) })
 		return code, stdout.String(), stderr.String()
 	}
