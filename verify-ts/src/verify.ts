@@ -2034,8 +2034,10 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // by both members, which are required here
   ["refusal-journal-reset", new Map([["by", true], ["refusalJournalBytes", true], ["refusalJournalDigest", true]])],
   // a platform re-read (ADR-0064 section 8): its outcome, the platforms it
-  // added and removed, the file's digest, and on a refusal its reason
-  ["platform-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["config", true], ["reason", false]])],
+  // added and removed, the file's digest, and on a refusal its reason; from
+  // engine configuration version 69 also inFlightChanged (gateway #783),
+  // which an entry of an earlier version does not have
+  ["platform-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["config", true], ["reason", false], ["inFlightChanged", false]])],
   // an identity key re-read (ADR-0064's amendment): its outcome, the key ids
   // it added and removed, the key file's digest, and on a refusal its reason
   ["identity-keys-reread", new Map([["outcome", true], ["added", true], ["removed", true], ["keyFile", true], ["reason", false]])],
@@ -2209,6 +2211,24 @@ function rereadPlatformForm(name: string): boolean {
     if (c < 0x20 || c === 0x7f || ch === "/" || ch === "=") {
       return false;
     }
+  }
+  return true;
+}
+
+// rereadInFlightChanged is whether v is a re-read body's inFlightChanged: an
+// array of the fixed names beforeScope, default, scopes and total, in that
+// byte order, none twice, and empty where no in-flight value changed.
+const inFlightChangedNames: readonly string[] = ["beforeScope", "default", "scopes", "total"];
+function rereadInFlightChanged(v: Value): boolean {
+  if (v.type !== "array") {
+    return false;
+  }
+  let previous = "";
+  for (const item of v.items) {
+    if (item.type !== "string" || item.value <= previous || !inFlightChangedNames.includes(item.value)) {
+      return false;
+    }
+    previous = item.value;
   }
   return true;
 }
@@ -2533,6 +2553,9 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
       case "added":
       case "removed":
         holds = kind === "identity-keys-reread" || kind === "front-keys-reread" ? rereadKeyIDs(m) : rereadPlatforms(m);
+        break;
+      case "inFlightChanged":
+        holds = rereadInFlightChanged(m);
         break;
       case "repinned":
         holds = repinnedEntries(m);

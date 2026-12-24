@@ -2422,6 +2422,11 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		// a platform re-read's entry (ADR-0064 §8)
 		"v3-journal-platform-reread", "v3-journal-platform-reread-refused",
 		"v3-journal-platform-reread-reason-applied", "v3-journal-platform-reread-out-of-order",
+		// a re-read of engine configuration version 69, naming the in-flight
+		// limits it changed (gateway #783)
+		"v3-journal-platform-reread-in-flight", "v3-journal-platform-reread-in-flight-none",
+		"v3-journal-platform-reread-in-flight-out-of-order", "v3-journal-platform-reread-in-flight-unknown-name",
+		"v3-journal-identity-keys-reread-in-flight",
 		// a re-read naming two scopes of one platform (ADR-0077 §6, gateway #722)
 		"v3-journal-platform-reread-scopes", "v3-journal-platform-reread-scopes-out-of-order",
 		// a seal within the grace after its scope's removal (ADR-0078 §4)
@@ -2518,8 +2523,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 409 {
-				t.Fatalf("%d store vectors read, want 409", count)
+			if count != 414 {
+				t.Fatalf("%d store vectors read, want 414", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2702,7 +2707,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{409, 115, 406, 3, 33, 99, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{414, 117, 411, 3, 33, 104, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

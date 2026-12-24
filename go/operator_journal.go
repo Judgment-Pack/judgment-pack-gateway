@@ -147,8 +147,10 @@ var operatorBodies = map[string]map[string]bool{
 	// named by both members, which are required here
 	refusalJournalResetKind: {"by": true, "refusalJournalBytes": true, "refusalJournalDigest": true},
 	// a platform re-read (ADR-0064 §8): its outcome, the platforms it added
-	// and removed, the file's digest, and on a refusal its reason
-	platformRereadKind: {"outcome": true, "added": true, "removed": true, "config": true, "reason": false},
+	// and removed, the file's digest, and on a refusal its reason; from
+	// engine configuration version 69 also inFlightChanged (gateway #783),
+	// which an entry of an earlier version does not have
+	platformRereadKind: {"outcome": true, "added": true, "removed": true, "config": true, "reason": false, "inFlightChanged": false},
 	// an identity key re-read (ADR-0064's amendment): its outcome, the key
 	// ids it added and removed, the key file's digest, and on a refusal its
 	// reason
@@ -190,6 +192,26 @@ func rereadPlatforms(v value) bool {
 			return false
 		}
 		previous, previousScope = name, scope
+	}
+	return true
+}
+
+// rereadInFlightChanged is whether v is a re-read body's inFlightChanged:
+// an array of the fixed names beforeScope, default, scopes and total, in
+// that byte order, none twice, and empty where no in-flight value changed.
+func rereadInFlightChanged(v value) bool {
+	items, isArray := v.(vArray)
+	if !isArray {
+		return false
+	}
+	previous := ""
+	for _, item := range items {
+		name, isString := item.(vString)
+		if !isString || string(name) <= previous ||
+			string(name) != inFlightBeforeScope && string(name) != inFlightDefault && string(name) != inFlightScopes && string(name) != inFlightTotal {
+			return false
+		}
+		previous = string(name)
 	}
 	return true
 }
@@ -376,6 +398,8 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 			} else {
 				holds = rereadPlatforms(v)
 			}
+		case "inFlightChanged":
+			holds = kind == platformRereadKind && rereadInFlightChanged(memberValue(body, name))
 		case "reason":
 			reason, _ := memberString(body, name)
 			switch kind {
