@@ -213,15 +213,24 @@ type handoverAppended struct {
 // by deadline, is that bound passing alone, with nothing of the append
 // committed: a durability fault with no byte written and no commit begun --
 // on the PostgreSQL kind, a transaction that never reached its COMMIT, or
-// that was rolled back -- answered at or after deadline, and no lease lost.
-// An answer before deadline, a commit whose outcome is not known, a
-// refusal, the registry not there and a lost lease are each a failure of
-// the append.
+// that was rolled back -- answered at deadline or after it, and no lease
+// lost and no database found gone back. The database ends a statement by a
+// timer of whole milliseconds that it starts itself, so its answer may come
+// a little before deadline by this process's clock: an answer within
+// appendBoundSlack of deadline is at it. An answer earlier than that, a
+// commit whose outcome is not known, a refusal, the registry not there, a
+// lost lease and a database found gone back are each a failure of the
+// append.
 func appendRanOutOfItsBound(err error, deadline time.Time) bool {
 	var e *storeError
 	return errors.As(err, &e) && e.fault == faultDurability && e.written == 0 && !e.committing &&
-		!errors.Is(err, errStartLeaseLost) && !time.Now().Before(deadline)
+		!errors.Is(err, errStartLeaseLost) && !errors.Is(err, errDatabaseWentBack) &&
+		!time.Now().Before(deadline.Add(-appendBoundSlack))
 }
+
+// appendBoundSlack is how long before an append's bound an answer that the
+// bound ended may come (appendRanOutOfItsBound).
+const appendBoundSlack = 50 * time.Millisecond
 
 // appendHandoverBatch is appendHandovers, answering as well the sessions
 // whose records the pass's bound left unsigned, and, where the append ran
