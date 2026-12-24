@@ -884,8 +884,8 @@ records itself as the session's holder when it admits the call, before the sourc
   takes, so its other admissions and seals wait behind the take-up for that time. The read and
   the verification of the session's rows are made with the lock let go (#792): the instance's
   other calls go on meanwhile, and one take-up at a time reads a session. A second call into it
-  waits for that read, then is judged under the lock again from its start, and finds the session
-  held or is refused as the first was. A chain left open (no record) is read and verified within
+  waits for that read, then is judged under the lock again from its start: it finds the session
+  held, or is refused as the first was, or goes on from the chain the first read. A chain left open (no record) is read and verified within
   `operationSeconds`, cut off at that bound. A refusal of
   the session's rows is remembered for the record, by its digest and its line: a call into the
   same record is refused before the rows are read and verified again, while a new record, a
