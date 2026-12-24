@@ -152,82 +152,126 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string
 	if err != nil {
 		return nil, err
 	}
-	type entryOf struct {
-		name     string
-		answered bool
-	}
-	var entries []entryOf
-	keys := map[string]string{} // by reservation, from the first-scope index
-	answers := map[string][]byte{}
-	attempts := map[string]*pgAttempts{}
+	var read *pgJournalRead
 	err = view.transact(pgReadSnapshot, func(tx pgTx) error {
-		index, err := tx.exec(`SELECT record FROM gateway.action_key_index WHERE scope = $1`, view.row)
-		if err != nil {
-			return err
-		}
-		for _, row := range index.rows {
-			if v, err := parseJSON(row[0]); err == nil {
-				if obj, ok := v.(*vObject); ok {
-					key, _ := memberString(obj, "key")
-					reservation, _ := memberString(obj, "reservation")
-					keys[reservation] = key
-				}
-			}
-		}
-		rows, err := tx.exec(`SELECT e.name, EXISTS (SELECT 1 FROM gateway.action_records r
-				WHERE r.scope = e.scope AND r.entry = e.name AND r.name = 'answer')
-			FROM gateway.action_entries e WHERE e.scope = $1 ORDER BY e.name`, view.row)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows.rows {
-			answered, ok := pgBool(row[1])
-			if !ok {
-				return errPgActionColumn
-			}
-			entries = append(entries, entryOf{string(row[0]), answered})
-		}
-		markers, err := tx.exec(`SELECT namespace, attempt::int8, closed FROM gateway.action_attempts WHERE scope = $1`, view.row)
-		if err != nil {
-			return err
-		}
-		for _, row := range markers.rows {
-			n, closed, err := pgMarkerColumns(row[1], row[2])
-			if err != nil {
-				return err
-			}
-			attemptsOf(attempts, string(row[0])).marked(n, closed)
-		}
-		released, err := tx.exec(`SELECT entry, name, data FROM gateway.action_records WHERE scope = $1 AND name <> 'answer' AND name <> 'record-use'`, view.row)
-		if err != nil {
-			return err
-		}
-		for _, row := range released.rows {
-			attemptsOf(attempts, string(row[0])).released(string(row[1]), row[2])
-		}
-		// each answer is read alone, as the filesystem kind reads one file
-		// at a time: an answer is up to 16 MiB
-		for _, e := range entries {
-			if !e.answered {
-				continue
-			}
-			answer, err := tx.exec(`SELECT data FROM gateway.action_records WHERE scope = $1 AND entry = $2 AND name = 'answer'`, view.row, e.name)
-			if err != nil {
-				return err
-			}
-			if len(answer.rows) == 1 {
-				answers[e.name] = answer.rows[0][0]
-			}
-		}
-		return nil
+		var err error
+		read, err = pgReadJournal(tx, view.row)
+		return err
 	})
 	if err != nil {
 		return nil, pgActionReadFailed(err)
 	}
+	return read.pending(all), nil
+}
+
+// pgJournalRead is a scope's journal as read for its pending keys: each
+// entry in name order and whether it holds an answer, each key by its
+// reservation from the first-scope index, each answer's bytes, and each
+// entry's dispatch claims and not-dispatched answers.
+type pgJournalRead struct {
+	entries  []pgJournalEntry
+	keys     map[string]string
+	answers  map[string][]byte
+	attempts map[string]*pgAttempts
+}
+
+type pgJournalEntry struct {
+	name     string
+	answered bool
+}
+
+// pgReadJournal reads the journal of the scope row in tx, whose
+// gateway.scope is row: the instance's snapshot (pendingKeys), or the
+// owner's removal transaction (gateway store remove-scope).
+func pgReadJournal(tx pgTx, row string) (*pgJournalRead, error) {
+	r := &pgJournalRead{keys: map[string]string{}, answers: map[string][]byte{}, attempts: map[string]*pgAttempts{}}
+	index, err := tx.exec(`SELECT record FROM gateway.action_key_index WHERE scope = $1`, row)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range index.rows {
+		if v, err := parseJSON(row[0]); err == nil {
+			if obj, ok := v.(*vObject); ok {
+				key, _ := memberString(obj, "key")
+				reservation, _ := memberString(obj, "reservation")
+				r.keys[reservation] = key
+			}
+		}
+	}
+	rows, err := tx.exec(`SELECT e.name, EXISTS (SELECT 1 FROM gateway.action_records r
+			WHERE r.scope = e.scope AND r.entry = e.name AND r.name = 'answer')
+		FROM gateway.action_entries e WHERE e.scope = $1 ORDER BY e.name`, row)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows.rows {
+		answered, ok := pgBool(row[1])
+		if !ok {
+			return nil, errPgActionColumn
+		}
+		r.entries = append(r.entries, pgJournalEntry{string(row[0]), answered})
+	}
+	markers, err := tx.exec(`SELECT namespace, attempt::int8, closed FROM gateway.action_attempts WHERE scope = $1`, row)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range markers.rows {
+		n, closed, err := pgMarkerColumns(row[1], row[2])
+		if err != nil {
+			return nil, err
+		}
+		attemptsOf(r.attempts, string(row[0])).marked(n, closed)
+	}
+	released, err := tx.exec(`SELECT entry, name, data FROM gateway.action_records WHERE scope = $1 AND name <> 'answer' AND name <> 'record-use'`, row)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range released.rows {
+		attemptsOf(r.attempts, string(row[0])).released(string(row[1]), row[2])
+	}
+	// each answer is read alone, as the filesystem kind reads one file at
+	// a time: an answer is up to 16 MiB
+	for _, e := range r.entries {
+		if !e.answered {
+			continue
+		}
+		answer, err := tx.exec(`SELECT data FROM gateway.action_records WHERE scope = $1 AND entry = $2 AND name = 'answer'`, row, e.name)
+		if err != nil {
+			return nil, err
+		}
+		if len(answer.rows) == 1 {
+			r.answers[e.name] = answer.rows[0][0]
+		}
+	}
+	return r, nil
+}
+
+// uncertain is the action receipt of each answer read that is uncertain,
+// or does not read as certain: what a read-back among the store's receipts
+// must resolve (readBackHeld) for its key not to be pending.
+func (r *pgJournalRead) uncertain() []*vObject {
+	var out []*vObject
+	for _, e := range r.entries {
+		saved, err := pgActionRecord(r.answers[e.name], actionJournalResponseLimit)
+		if !e.answered || err != nil {
+			continue
+		}
+		if _, uncertain, action := savedActionOf(saved); uncertain && action != nil {
+			out = append(out, action)
+		}
+	}
+	return out
+}
+
+// pending is a refusal for each pending key of the journal read, as
+// pendingScopedKeys words it: dispatched without an answer, or answered
+// uncertain with no read-back among all that resolves it; an entry whose
+// record does not read is pending.
+func (r *pgJournalRead) pending(all []*storedReceipt) []string {
 	var refused []string
-	for _, e := range entries {
+	for _, e := range r.entries {
 		named := "entry " + e.name
-		if key := keys[e.name]; key != "" {
+		if key := r.keys[e.name]; key != "" {
 			named = "key " + key
 		}
 		pending := func(why string) {
@@ -235,12 +279,12 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string
 		}
 		if !e.answered {
 			// attempt counts a dispatch record that does not read as begun
-			if _, begun, err := attemptsOf(attempts, e.name).state(); err == nil && begun {
+			if _, begun, err := attemptsOf(r.attempts, e.name).state(); err == nil && begun {
 				pending("it was dispatched without an answer, or its dispatch record does not read")
 			}
 			continue
 		}
-		saved, err := pgActionRecord(answers[e.name], actionJournalResponseLimit)
+		saved, err := pgActionRecord(r.answers[e.name], actionJournalResponseLimit)
 		if err != nil {
 			pending("its record does not read")
 			continue
@@ -253,7 +297,7 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string
 			pending("it is uncertain, and no read-back in the store resolves it")
 		}
 	}
-	return refused, nil
+	return refused
 }
 
 // errPgActionColumn refuses rows of the journal whose integer or boolean
