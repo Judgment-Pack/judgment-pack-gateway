@@ -70,7 +70,7 @@ func boundedWaitGateway(t *testing.T, several bool) (g *gatewayService, kind *pg
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{several: several}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{several: several}, testSeed, "gateway:test", engineVersion)
 	if several {
 		// a renewal far past the test: the lease sends nothing while it runs
 		pgTakeForTest(t, kind, pgStartLeasePeriod, time.Hour)

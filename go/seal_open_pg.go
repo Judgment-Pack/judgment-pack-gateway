@@ -687,7 +687,10 @@ func sealOpenPostgresHeld(o sealOpenOptions, stamp func() string, said io.Writer
 		kind.close()
 		return nil, nil, err
 	}
-	kind.instance = instanceForKey(&spec, sig.publicKey(), o.authority)
+	// the configuration's engine version, as a start of it records: the
+	// command is admitted beside the instances of its version alone
+	// (admitBeside, ADR-0091)
+	kind.instance = instanceForKey(&spec, sig.publicKey(), o.authority, o.engineVersion)
 	kind.instance.labels = o.labels
 	// storage.handOver: the sealer records its turn of each series a taker
 	// could take up, as a start of this configuration does

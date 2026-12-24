@@ -237,8 +237,13 @@ the findings under `--ordinary-seals-only`.
   its seal.
 - **The sink.** The taking instance sends its own receipts from `count` on. Receipts the ended
   instance wrote that the sink never acknowledged are not sent again.
-- **Instances of versions 68 and 69 on one database.** An instance of 68 reads the line as one that
-  loads nothing and writes no turn fence. Run every instance at 69 before relying on this.
+- **Instances of versions 68 and 69 on one database.** They do not serve one database together:
+  from schema version 17 a start is refused, `instance-mismatch`, beside a live instance at another
+  engine version
+  ([ADR-0091](0091-postgresql-instances-of-one-database-run-one-engine-version.md)). Before it, an
+  instance of 68 read the line as one that loads nothing and writes no turn fence, and the guide
+  asked for every instance at 69 before relying on this; the order is now held at the start: stop
+  every instance, set 69 in each file, and start them all.
 - **The filesystem kind.** One instance serves a store. A session a killed instance left open is
   refused `session_left_open` by the next start in the same way (SPEC.md §6, `/acquire`); this record
   builds nothing there.

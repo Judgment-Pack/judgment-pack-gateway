@@ -411,11 +411,13 @@ the owner lifted for that read and restored in the same transaction, so a row of
 database records no identifier of refuses it. `docs/postgresql-store.md` ("Actions on this kind")
 states decision 7's duty, the upgrade from version 68 with several instances, and the limits.
 
-Not built: a start beside live instances compares neither the engine version nor the platforms
-(`admitBeside`, `go/store_pg_lease.go`; the start lease has no column for either), so an instance
-at 68 serves beside one at 69 and answers `/act` `501`. A comparison needs such a column, which is
-a migration, and is left open; the guide gives the upgrade's order instead, as ADR-0088 does for
-its version. The store commands of v0.54.0 and v0.55.0, which migrate to schema version 16, read
+Not built here: a start beside live instances compared neither the engine version nor the
+platforms (`admitBeside`, `go/store_pg_lease.go`; the start lease had no column for either), so an
+instance at 68 served beside one at 69 and answered `/act` `501`, and the guide gave the upgrade's
+order instead. The engine version is compared from schema version 17
+([ADR-0091](0091-postgresql-instances-of-one-database-run-one-engine-version.md)): an instance at
+68 is refused beside a live one at 69, and the other way round. The platforms are still not
+compared. The store commands of v0.54.0 and v0.55.0, which migrate to schema version 16, read
 no action row; the guide says to run them on a database acted on at 69 with this release or later.
 
 What remains: signing of the action rows (#759), approval records in the store (#756), and the

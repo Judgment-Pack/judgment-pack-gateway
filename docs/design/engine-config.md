@@ -2510,8 +2510,9 @@ the operator gives each instance and how a session's calls reach the instance th
 ```
 
 With `"several"`, a start takes a row of the start lease of its own beside the instances serving,
-where each signs under the same key id and names the same authority, and is refused beside an
-instance of the one-instance mode, which is refused beside it in turn. Each session is held by the
+where each signs under the same key id and names the same authority, and, from schema version 17
+of the store, runs at the same `engineVersion` ([ADR-0091](../adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)),
+and is refused beside an instance of the one-instance mode, which is refused beside it in turn. Each session is held by the
 instance that admitted its first call; another instance answers a call into it, or a seal of it,
 `409`, before the source runs. The start says so on standard error:
 
@@ -4540,9 +4541,10 @@ and 64 lowercase hexadecimal digits, and requires the receipt's `sessionId` to b
 - **The PostgreSQL kind.** Stop every instance, back the database up, and run
   `gateway store migrate`, which applies migration 0014 (schema version 14). Then start the
   instances.
-- **Instances at 57 and 58 on one database** are admitted beside one another and agree. An
-  instance at 57 answers a new nonce label with a minted id, which a caller proving freshness
-  refuses.
+- **Instances at 57 and 58 on one database** are refused beside one another from schema version
+  17 of the store, which compares the engine version ([ADR-0091](../adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)). On a database at schema
+  version 14 to 16 they were admitted and agreed: an instance at 57 answers a new nonce label with
+  a minted id, which a caller proving freshness refuses.
 - **Going back.**
   - A v0.47.0 gateway refuses a database at schema version 14.
   - On the filesystem kind at version 39 or later, it refuses to start on a store holding a nonce
@@ -5027,8 +5029,9 @@ that does not follow is (`request_refused`), and the session stops at that insta
 The store verifies `ok`, the receipt at the line's count less one observed `taken-up-left-open`;
 under `--ordinary-seals-only` the line is that finding. A file of version 68 or earlier answers
 such a session `session_left_open`, as before, and reads no turn at a write. Not covered: the
-filesystem kind, `/act`, instances of 68 and 69 on one database, and receipts lost before the
-take-up (ADR-0088, section 8).
+filesystem kind, `/act`, and receipts lost before the take-up (ADR-0088, section 8). Instances of
+68 and 69 do not serve one database together: from schema version 17 a start is refused beside a
+live instance at another engine version ([ADR-0091](../adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)).
 
 ## The idle sessions handed over first at the stop (ADR-0089; engine version 69)
 
@@ -5170,10 +5173,12 @@ dispatch claim the request is answered `409` `action_held_elsewhere` with `Retry
 instance has ended, the key is read back.
 
 **Upgrading.** The database must lose no acknowledged commit at a failover before a write platform
-is configured (`docs/postgresql-store.md`, "What a write platform asks of the database"). A start
-does not compare engine versions or platforms beside live instances, so an instance at 68 serves
-beside one at 69 and answers `/act` `501`: move every instance to this release, then to `"69"`
-with no write platform, then give each the same write platform. A gateway older than this one
-refuses a version-69 file by its version; one of v0.54.0 or v0.55.0, which migrates the database
+is configured (`docs/postgresql-store.md`, "What a write platform asks of the database"). From
+schema version 17 of the store a start is refused beside a live instance at another engine version
+([ADR-0091](../adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)), so an instance at 68 never serves beside one at 69: with every instance
+stopped, migrate the database to schema version 17 and start them all at the version they ran;
+then stop them all, set `"69"` in each file with no write platform, and start them all; then give
+each the same write platform. The platforms are not compared beside live instances. A gateway
+older than this one refuses a version-69 file by its version; one of v0.54.0 or v0.55.0, which migrates the database
 to schema version 16, reads no action row, so run `gateway store rotate` and
 `gateway store remove-scope` on a database acted on at 69 with this release or later.

@@ -40,7 +40,7 @@ func newPgAdmissionCounter(t *testing.T, several bool) *pgAdmissionCounter {
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{several: several}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{several: several}, testSeed, "gateway:test", engineVersion)
 	if several {
 		// a renewal far past the test: no statement of the lease's own is
 		// sent while one is counted

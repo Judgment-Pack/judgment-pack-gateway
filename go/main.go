@@ -1089,11 +1089,13 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	if err != nil {
 		return nil, err
 	}
-	kind.instance = instanceFor(cfg.storage, seed, cfg.authority)
+	// the lease names the instance's engine configuration version: every
+	// instance on one database runs one (admitBeside, ADR-0091)
+	kind.instance = instanceFor(cfg.storage, seed, cfg.authority, cfg.version)
 	if r.signer != nil {
 		// the lease names the key the instance signs under: every instance
 		// on one database signs under one key version (admitBeside)
-		kind.instance = instanceForKey(cfg.storage, r.signer.publicKey(), cfg.authority)
+		kind.instance = instanceForKey(cfg.storage, r.signer.publicKey(), cfg.authority, cfg.version)
 	}
 	// the lease records whether the instance reads sessions by label: the
 	// instances on one database read them one way (admitBeside, ADR-0051)

@@ -9,12 +9,14 @@ package main
 // the row of an instance whose row has expired, or a new one -- and renews
 // it while it runs and expires it when it stops cleanly; a crashed
 // instance's row expires. The row records the instance's mode, the key id
-// it signs under and the authority it names. In the one-instance mode (the
+// it signs under, the authority it names and its engine configuration
+// version (schema version 17, ADR-0091). In the one-instance mode (the
 // default) a start is refused, by name, while any row is live, and while one
 // is, an instance in either mode is refused beside it; in the
 // several-instances mode (storage.instances "several", engineVersion 26) a
 // start is admitted beside live instances of that mode alone, each signing
-// under the same key id for the same authority. The takes run one at a time,
+// under the same key id for the same authority at the same engine
+// configuration version. The takes run one at a time,
 // under a transaction advisory lock (pgStartLeaseLock), which gateway store
 // remove-scope and gateway store migrate hold for their whole transaction.
 //
@@ -96,7 +98,8 @@ const (
 // lease ran out still holds its row, or while a removal or a migration holds
 // the lease's lock; errStartLeaseLost is a lease an instance no longer
 // holds; errInstanceMismatch is a start in the several-instances mode whose
-// key id or authority is not that of the instances serving;
+// key id, authority, reading of sessions, key history or engine
+// configuration version is not that of the instances serving;
 // errDatabaseWentBack is a renewal that found the database lost a commit it
 // acknowledged, which stops the instance as a lost lease does (#740).
 var (
@@ -115,7 +118,9 @@ const pgStartLeaseLock = 0x6761746577617973 // "gateways" in ASCII, a constant o
 // The lease's statements. $1 is the holder; $2 the period as an interval;
 // $3 the mode (several); $4 the key id; $5 the authority; $6 whether the
 // instance reads sessions by label (labels, schema version 9); $7 the
-// version of the key history it answers (key_history, schema version 12).
+// version of the key history it answers (key_history, schema version 12);
+// $8 its engine configuration version (engine_version, schema version 17;
+// ADR-0091), which a take writes in either mode and nothing else changes.
 // The take of a row, over an expired one or new, writes the stopping mark
 // (stopping_since and stopping_seconds, schema version 15; ADR-0084,
 // decision 3) NULL: a mark is its holder's alone, and a row taken over
@@ -123,10 +128,12 @@ const pgStartLeaseLock = 0x6761746577617973 // "gateways" in ASCII, a constant o
 const (
 	// pgStartLeaseRows reads every row and holds nothing: its holder, its
 	// mode, key id and authority, the whole seconds it has left, whether it
-	// is live, whether its instance reads sessions by label, and the version
-	// of the key history it answers.
+	// is live, whether its instance reads sessions by label, the version of
+	// the key history it answers, and its engine configuration version (NULL
+	// on a row from before schema version 17 not taken since).
 	pgStartLeaseRows = `SELECT l.holder, l.several, l.key_id, l.authority,
-			pg_catalog.ceil(pg_catalog.date_part('epoch', l.expires - n.now))::int8, l.expires > n.now, l.labels, l.key_history
+			pg_catalog.ceil(pg_catalog.date_part('epoch', l.expires - n.now))::int8, l.expires > n.now, l.labels, l.key_history,
+			l.engine_version
 		FROM gateway.start_lease l, (SELECT pg_catalog.clock_timestamp() AS now) n ORDER BY l.holder`
 	// pgStartLeaseHoldExpired holds every expired row, NOWAIT: a write of an
 	// instance whose row ran out that still holds it refuses it at once
@@ -134,20 +141,21 @@ const (
 	pgStartLeaseHoldExpired = `SELECT holder FROM gateway.start_lease
 		WHERE expires <= pg_catalog.clock_timestamp() FOR UPDATE NOWAIT`
 	// pgStartLeaseTakeOver takes one expired row that no write holds, and
-	// sets each of its columns: its last holder's stopping mark is cleared.
+	// sets each of its columns: its last holder's stopping mark is cleared,
+	// and its engine configuration version is the taker's.
 	// It answers the row's renewed as whole microseconds since the epoch
 	// (pgMicros), as the take-new and the renewal do.
 	pgStartLeaseTakeOver = `WITH old AS MATERIALIZED (SELECT holder FROM gateway.start_lease
 			WHERE expires <= pg_catalog.clock_timestamp() ORDER BY holder LIMIT 1 FOR UPDATE SKIP LOCKED)
 		UPDATE gateway.start_lease l SET holder = $1, several = $3, key_id = $4, authority = $5, labels = $6, key_history = $7,
-			renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
+			engine_version = $8, renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
 		FROM old, (SELECT pg_catalog.clock_timestamp() AS now) n
 		WHERE l.holder = old.holder
 		RETURNING l.holder, (EXTRACT(EPOCH FROM l.renewed) * 1000000)::int8`
 	// pgStartLeaseTakeNew takes a new row, where no expired one is free,
 	// naming each of its columns: the stopping mark is written NULL.
-	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, renewed, expires, stopping_since, stopping_seconds)
-		SELECT $1, $3, $4, $5, $6, $7, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
+	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, engine_version, renewed, expires, stopping_since, stopping_seconds)
+		SELECT $1, $3, $4, $5, $6, $7, $8, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
 		RETURNING holder, (EXTRACT(EPOCH FROM renewed) * 1000000)::int8`
 	// pgStartLeaseRenew renews the holder's row while it is live. As the
 	// fence, it holds the row first and reads the clock after: a renewal
@@ -298,29 +306,32 @@ func newStartLeaseHolder() (string, error) {
 
 // pgInstance is what an instance's row records of it: its mode, the key id
 // it signs under, the authority it names, and whether it reads the session a
-// request names as a label (labelsVersion, ADR-0051), and the version of
-// the key history it answers (ADR-0062): "1" or "2".
+// request names as a label (labelsVersion, ADR-0051), the version of the key
+// history it answers (ADR-0062): "1" or "2", and the version of its engine
+// configuration (engineVersion, ADR-0091).
 type pgInstance struct {
-	several    bool
-	keyID      string
-	authority  string
-	labels     bool
-	keyHistory string
+	several       bool
+	keyID         string
+	authority     string
+	labels        bool
+	keyHistory    string
+	engineVersion string
 }
 
 // instanceFor is the row an instance under spec, signing with seed for
-// authority, takes: a seed of another length names no key id.
-func instanceFor(spec *storageSpec, seed []byte, authority string) pgInstance {
+// authority at the engine configuration version version, takes: a seed of
+// another length names no key id.
+func instanceFor(spec *storageSpec, seed []byte, authority, version string) pgInstance {
 	if len(seed) != seedBytes {
-		return pgInstance{several: spec.several, authority: authority}
+		return pgInstance{several: spec.several, authority: authority, engineVersion: version}
 	}
-	return instanceForKey(spec, ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), authority)
+	return instanceForKey(spec, ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), authority, version)
 }
 
 // instanceForKey is the row an instance signing under public takes: the
 // signer's key, the seed's or a key service's key version's (ADR-0050).
-func instanceForKey(spec *storageSpec, public ed25519.PublicKey, authority string) pgInstance {
-	return pgInstance{several: spec.several, authority: authority, keyID: keyIDFor(public)}
+func instanceForKey(spec *storageSpec, public ed25519.PublicKey, authority, version string) pgInstance {
+	return pgInstance{several: spec.several, authority: authority, keyID: keyIDFor(public), engineVersion: version}
 }
 
 // pgStartLease is a lease an instance holds.
@@ -377,24 +388,28 @@ func pgHolderLive(tx pgTx, holder string) (bool, error) {
 }
 
 // pgLeaseRow is a row of the lease as pgStartLeaseRows reads it.
+// engineVersion is "" where the row records none (NULL).
 type pgLeaseRow struct {
-	holder, keyID, authority, keyHistory string
-	several, live, labels                bool
-	left                                 int64
+	holder, keyID, authority, keyHistory, engineVersion string
+	several, live, labels                               bool
+	left                                                int64
 }
 
 // takeStartLease takes a row of the lease for holder, as k.instance, or
 // refuses: with errStartLeaseHeld while an instance's row is live in a mode
 // that does not admit this one beside it, and with errInstanceMismatch
-// where the instances serving sign under another key id or name another
-// authority. It is taken before the kind's view writes anything, and from
+// where the instances serving sign under another key id, name another
+// authority or run another engine configuration version (admitBeside). The
+// comparison is made under the lease's lock, after the rows are read and
+// before a row is taken, so of two starts at once the second reads the
+// first's row, committed. It is taken before the kind's view writes anything, and from
 // then on every write transaction of the kind holds it (fence). The take
 // reads the schema's version as well, under the lease's lock: a migration
 // made since the kind was opened refuses the start.
 func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pgStartLease, error) {
 	as := k.instance
-	if as.keyID == "" || as.authority == "" {
-		return nil, errors.New("store: an instance takes the start lease under its key id and authority, and this one names neither")
+	if as.keyID == "" || as.authority == "" || as.engineVersion == "" {
+		return nil, errors.New("store: an instance takes the start lease under its key id, its authority and its engine configuration version, and this one does not name each")
 	}
 	l := &pgStartLease{kind: k, holder: holder, period: period, every: every, bound: every / 2}
 	sent := time.Now()
@@ -441,6 +456,7 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 			r.live, _ = pgBool(row[5])
 			r.labels, _ = pgBool(row[6])
 			r.keyHistory = string(row[7])
+			r.engineVersion = string(row[8])
 			if r.live {
 				live = append(live, r)
 			} else {
@@ -463,7 +479,7 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 		if keyHistory == "" {
 			keyHistory = keyHistoryVersion
 		}
-		args := []any{holder, pgInterval(period), as.several, as.keyID, as.authority, as.labels, keyHistory}
+		args := []any{holder, pgInterval(period), as.several, as.keyID, as.authority, as.labels, keyHistory, as.engineVersion}
 		rows, err := tx.exec(pgStartLeaseTakeOver, args...)
 		if err != nil {
 			return err
@@ -510,9 +526,12 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 // whose rows are live: none, in the one-instance mode; in the
 // several-instances mode, instances of that mode alone, each under as's key
 // id and authority, and each reading sessions by label where as does and by
-// the caller's name where as does not (ADR-0051, point 4). Its refusal names
-// the instance it found, and each answering the key history of as's version
-// (ADR-0062). Rows that ran
+// the caller's name where as does not (ADR-0051, point 4), each answering
+// the key history of as's version (ADR-0062), and each at as's engine
+// configuration version, compared as the configurations spell it
+// (ADR-0091): a live row that records no version (NULL, from before schema
+// version 17) is refused too, since the version it runs is not known. Its
+// refusal names the instance it found. Rows that ran
 // out are not compared (ADR-0035, decision 8): once every instance has
 // stopped, a start is compared with none, as in the one-instance mode, and
 // its key is held by the start's walk of the registry alone, which refuses
@@ -534,6 +553,10 @@ func admitBeside(as pgInstance, live []pgLeaseRow) error {
 			return fmt.Errorf("%w: gateway instance %s serves the database %s, and this instance %s; every instance serving one database at once reads the session a request names one way: the move to engineVersion %s is not made one instance at a time; stop every instance, seal what is open (gateway seal-open --all), and start them all at the one version (ADR-0051)", errInstanceMismatch, r.holder, labelsReading(r.labels), labelsReading(as.labels), labelsVersion)
 		case leaseKeyHistory(r.keyHistory) != leaseKeyHistory(as.keyHistory):
 			return fmt.Errorf("%w: gateway instance %s serves the database answering the key history of version %q, and this instance answers version %q; every instance serving one database at once answers one key history: the move to keyHistoryVersion \"2\" is not made one instance at a time; stop every instance, and start them all with one keyHistoryVersion (ADR-0062)", errInstanceMismatch, r.holder, leaseKeyHistory(r.keyHistory), leaseKeyHistory(as.keyHistory))
+		case r.engineVersion == "":
+			return fmt.Errorf("%w: gateway instance %s serves the database, and its row of the start lease records no engine configuration version, and this instance is at engineVersion %q; an instance is not started beside one whose version is not known: stop every instance, and start them all at one engineVersion (ADR-0091)", errInstanceMismatch, r.holder, as.engineVersion)
+		case r.engineVersion != as.engineVersion:
+			return fmt.Errorf("%w: gateway instance %s serves the database at engineVersion %q, and this instance is at engineVersion %q; every instance serving one database at once runs one engine configuration version: a move to another version is not made one instance at a time; stop every instance, change engineVersion, and start them all at the one version (ADR-0091)", errInstanceMismatch, r.holder, r.engineVersion, as.engineVersion)
 		}
 	}
 	return nil

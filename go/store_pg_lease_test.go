@@ -538,7 +538,7 @@ func TestThePostgresStartLeaseRenewsOnItsOwnConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(kind.close)
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
 	lease := pgTakeForTest(t, kind, pgStartLeasePeriod, pgStartLeaseRenewal)
 	c, err := kind.pool.acquire(time.Now().Add(time.Second))
 	if err != nil {

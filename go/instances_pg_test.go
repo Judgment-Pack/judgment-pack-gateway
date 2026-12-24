@@ -77,7 +77,7 @@ func asOwnerIn(t *testing.T, db *pgTestDB, row, query string, args ...any) pgRow
 func severalKind(t *testing.T, db *pgTestDB, seed []byte, period time.Duration) (*pgKind, *pgStartLease) {
 	t.Helper()
 	kind := db.open(t, nil)
-	kind.instance = instanceFor(&storageSpec{several: true}, seed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{several: true}, seed, "gateway:test", engineVersion)
 	return kind, pgTakeForTest(t, kind, period, pgStartLeaseRenewal)
 }
 
@@ -736,8 +736,8 @@ func TestPostgresInstancesRefuseAnotherModeKeyOrAuthorityAndHoldersOfEveryRow(t 
 		}
 		return kind, lease, err
 	}
-	one := instanceFor(&storageSpec{}, testSeed, "gateway:test")
-	several := instanceFor(&storageSpec{several: true}, testSeed, "gateway:test")
+	one := instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
+	several := instanceFor(&storageSpec{several: true}, testSeed, "gateway:test", engineVersion)
 	otherSeed := bytes.Repeat([]byte{7}, seedBytes)
 
 	_, leaseOne, err := take(one)
@@ -760,10 +760,10 @@ func TestPostgresInstancesRefuseAnotherModeKeyOrAuthorityAndHoldersOfEveryRow(t 
 	if _, _, err := take(one); !errors.Is(err, errStartLeaseHeld) || !strings.Contains(err.Error(), "an instance in the one-instance mode does not start beside it") {
 		t.Fatalf("one beside several: %v", err)
 	}
-	if _, _, err := take(instanceFor(&storageSpec{several: true}, otherSeed, "gateway:test")); !errors.Is(err, errInstanceMismatch) || !strings.Contains(err.Error(), "every instance serving one database at once signs with one key") {
+	if _, _, err := take(instanceFor(&storageSpec{several: true}, otherSeed, "gateway:test", engineVersion)); !errors.Is(err, errInstanceMismatch) || !strings.Contains(err.Error(), "every instance serving one database at once signs with one key") {
 		t.Fatalf("another key id beside several: %v", err)
 	}
-	if _, _, err := take(instanceFor(&storageSpec{several: true}, testSeed, "gateway:other")); !errors.Is(err, errInstanceMismatch) || !strings.Contains(err.Error(), "every instance serving one database at once names one authority") {
+	if _, _, err := take(instanceFor(&storageSpec{several: true}, testSeed, "gateway:other", engineVersion)); !errors.Is(err, errInstanceMismatch) || !strings.Contains(err.Error(), "every instance serving one database at once names one authority") {
 		t.Fatalf("another authority beside several: %v", err)
 	}
 	if _, _, err := take(several); err != nil {

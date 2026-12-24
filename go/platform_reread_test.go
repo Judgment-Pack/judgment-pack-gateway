@@ -503,6 +503,10 @@ func TestAPlatformRereadHoldsTheMembersOutsidePlatforms(t *testing.T) {
 		{"another scope's grant", strings.Replace(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha", "gamma"), `"`+subjectB+`":["`+callerScopeB+`"]`, `"`+subjectB+`":["`+callerScopeB+`","`+callerScopeA+`"]`, 1), "member identity.callerScopes changed"},
 		{"a subject added", strings.Replace(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha", "gamma"), `"caller-of-all":"installation"`, `"caller-of-all":"installation","caller-of-d":["`+limitsScopeC+`"]`, 1), "member identity.callerScopes changed"},
 		{"the listener", strings.Replace(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha", "gamma"), `"listen":"127.0.0.1:8787"`, `"listen":"127.0.0.1:8789"`, 1), "member listen changed"},
+		// the engine configuration version an instance's row of the start
+		// lease records is the one it started at (ADR-0091): a re-read
+		// never changes it
+		{"the engine version", strings.Replace(f.text(t, "53", rereadCallers(), rereadLimits(callerScopeA, limitsScopeC), "alpha", "gamma"), `"engineVersion":"53"`, `"engineVersion":"54"`, 1), "member engineVersion changed"},
 	} {
 		h.write(c.text)
 		rereadRefusedNothingChanged(t, h, h.reread(), c.member, reasonOutside, "alpha/history")

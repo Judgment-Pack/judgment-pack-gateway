@@ -268,7 +268,7 @@ func (db *pgTestDB) open(t testing.TB, clock func() time.Time) *pgKind {
 	}
 	t.Cleanup(kind.close)
 	// a lease a test takes is of the one-instance mode, under the test seed
-	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test")
+	kind.instance = instanceFor(&storageSpec{}, testSeed, "gateway:test", engineVersion)
 	return kind
 }
 

@@ -144,10 +144,10 @@ func TestAnAnswerOutOfBoundsIsNotTaken(t *testing.T) {
 func TestThePostgreSQLKindSignsThroughTheKeyService(t *testing.T) {
 	standInKeyService(t)
 	one, two := mustKeyServiceSigner(t, ksVersion1), mustKeyServiceSigner(t, ksVersion2)
-	if got := instanceForKey(&storageSpec{several: true}, one.publicKey(), "gateway:test"); got.keyID != keyIDFor(one.publicKey()) {
+	if got := instanceForKey(&storageSpec{several: true}, one.publicKey(), "gateway:test", engineVersion); got.keyID != keyIDFor(one.publicKey()) {
 		t.Fatalf("the lease's key id: %s", got.keyID)
 	}
-	err := admitBeside(instanceForKey(&storageSpec{several: true}, two.publicKey(), "gateway:test"),
+	err := admitBeside(instanceForKey(&storageSpec{several: true}, two.publicKey(), "gateway:test", engineVersion),
 		[]pgLeaseRow{{holder: "instance-serving", keyID: keyIDFor(one.publicKey()), authority: "gateway:test", several: true, live: true}})
 	if !errors.Is(err, errInstanceMismatch) || !strings.Contains(err.Error(), "instance-serving") || !strings.Contains(err.Error(), "a rolling deploy that moves the instances to another key version") {
 		t.Fatalf("another key version beside the instances serving: %v", err)

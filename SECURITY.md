@@ -1046,6 +1046,19 @@ count. The same login can write `stopping_since` again, later, and so keep a liv
 counting past that bound for as long as it rewrites it: callers are answered `503`
 `session_handing_over` for longer instead of `409`. Both answers admit nothing.
 
+**The start lease's engine version holds the instances of one database to one configuration
+version; it is a record the instances keep, not a guard against the run-time login.** From schema
+version 17 (ADR-0091) each row of `gateway.start_lease` records the `engineVersion` its instance
+started at, and a start in the several-instances mode, or a `gateway seal-open` of such a
+configuration, is refused `instance-mismatch` beside a live row of another version or of none. The
+rows are read and compared under the lease's lock, so two starts at two versions at once are not
+both admitted. The run-time login holds UPDATE on that table, so any holder of it, or the owner
+role, can rewrite a live row's version: to refuse every start beside the row until it expires, as
+a forged live row already can, or to have a start at another version admitted beside it. Neither
+changes what an instance signs, admits or answers once it serves; the second removes the
+assurance that the instances serving read one configuration version. Hold the run-time login's
+password by the gateway's instances alone.
+
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in
 ADR-0084's order (decision 4): the old holder's row settled; its own registry walk found again,
