@@ -171,9 +171,11 @@ func TestAPostgresTurnsTheGatewayDidNotWriteOnlyRefuseAClaim(t *testing.T) {
 }
 
 // pgHeldEntry is a write of k begun by hand as transactOn begins one, an
-// entry inserted at index 0 of series and its fence held: a receipt's
-// write about to send its commit. The test sends the commit.
-func pgHeldEntry(t *testing.T, k *pgKind, series string) *pgConn {
+// entry of data inserted at index of series and its fence held -- with
+// turn, the series' latest turn read first, as a chained write reads it
+// from engine version 69 (pgSeriesTurnHeld) -- : a receipt's write about
+// to send its commit. The test sends the commit.
+func pgHeldEntry(t *testing.T, k *pgKind, series, index, data string, turn bool) *pgConn {
 	t.Helper()
 	c, err := k.pool.acquire(time.Now().Add(5 * time.Second))
 	if err != nil {
@@ -187,7 +189,13 @@ func pgHeldEntry(t *testing.T, k *pgKind, series string) *pgConn {
 	if err := k.settings(c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.exec(`INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, $2, '0', '\x7b7d'::bytea)`, k.row, series); err != nil {
+	if turn {
+		if err := k.pgSeriesTurnHeld(pgTx{c}, series); err != nil {
+			t.Fatalf("the turn of a write of the series' holder: %v", err)
+		}
+	}
+	if _, err := c.exec(`INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, $2, $3, pg_catalog.convert_to($4, 'UTF8'))`,
+		k.row, series, index, data); err != nil {
 		t.Fatal(err)
 	}
 	if err := k.holdFence(pgTx{c}); err != nil {
@@ -221,7 +229,7 @@ func TestAPostgresTakeUpWaitsForEveryInstanceNamedAtATurnOfTheSeries(t *testing.
 	}{{"w-none", b}, {"w-own", c}} {
 		asOwnerIn(t, db, pgNoScope, `UPDATE gateway.start_lease SET renewed = pg_catalog.clock_timestamp(),
 			expires = pg_catalog.clock_timestamp() + interval '5 minutes' WHERE holder = $1`, a.fence)
-		write := pgHeldEntry(t, a, tc.name)
+		write := pgHeldEntry(t, a, tc.name, "0", "{}", false)
 		pgEndRow(t, db, a.fence)
 		type answer struct {
 			claim  seriesClaim
@@ -233,20 +241,17 @@ func TestAPostgresTakeUpWaitsForEveryInstanceNamedAtATurnOfTheSeries(t *testing.
 			claim, holder, err := tc.k.claimSeries(tc.name, "")
 			done <- answer{claim, holder, err}
 		}()
-		waiting := `SELECT count(*)::int8 FROM pg_catalog.pg_locks l WHERE NOT l.granted
-			AND l.pid IN (SELECT s.pid FROM pg_catalog.pg_stat_activity s WHERE s.datname = $1)`
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		pgAwaitWaitOr(t, db, func() bool {
 			select {
 			case got := <-done:
-				t.Fatalf("%s was answered while a's write was in flight: %v %q %v", tc.name, got.claim, got.holder, got.err)
+				t.Errorf("%s was answered while a's write was in flight: %v %q %v", tc.name, got.claim, got.holder, got.err)
+				return true
 			default:
+				return false
 			}
-			if n, ok := pgInt8(db.adminQuery(t, waiting, db.database).rows[0][0]); ok && n > 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s's claim neither waited nor was answered", tc.name)
-			}
+		})
+		if t.Failed() {
+			t.FailNow()
 		}
 		if _, err := write.exec("COMMIT"); err != nil {
 			t.Fatal(err)
@@ -261,6 +266,79 @@ func TestAPostgresTakeUpWaitsForEveryInstanceNamedAtATurnOfTheSeries(t *testing.
 	}
 	if got := pgTurnsOf(t, db, pgNoScope, "w-own"); got != "1:"+c.fence {
 		t.Fatalf("the turns of w-own: %q", got)
+	}
+}
+
+// pgAwaitWaitOr waits until a connection to the test's database waits for a
+// lock, or answered says the waiting call has been answered instead, for
+// 30 seconds at most.
+func pgAwaitWaitOr(t *testing.T, db *pgTestDB, answered func() bool) {
+	t.Helper()
+	waiting := `SELECT count(*)::int8 FROM pg_catalog.pg_locks l WHERE NOT l.granted
+		AND l.pid IN (SELECT s.pid FROM pg_catalog.pg_stat_activity s WHERE s.datname = $1)`
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if answered() {
+			return
+		}
+		if n, ok := pgInt8(db.adminQuery(t, waiting, db.database).rows[0][0]); ok && n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the call neither waited for a lock nor was answered")
+		}
+	}
+}
+
+// At engine version 69 (ADR-0088), a chained write of a, the holder at
+// turn 0 of a session holding a receipt, has read its turn and is about to
+// commit when a's row ends, and a later turn the gateway did not write
+// names an instance with no row of the start lease. b's turn after its
+// take-up line (step 8, claimTakeUp) waits for a's write, then finds the
+// count changed: the session is left open, and no turn is taken.
+func TestAPostgresTakeUpsTurnWaitsForAWriteOfAnEarlierTurnsInstance(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	a, _ := severalKind(t, db, testSeed, 5*time.Minute)
+	b, _ := severalKind(t, db, testSeed, 5*time.Minute)
+	a.takeUpLeftOpen, b.takeUpLeftOpen = true, true
+	if got, _, err := a.claimSeries("o-1", ""); err != nil || got != seriesHeldHere {
+		t.Fatalf("a's claim: %v %v", got, err)
+	}
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.entries (scope, series, name, data)
+		VALUES ($1, 'o-1', '0', pg_catalog.convert_to('{"signature":"s-0"}', 'UTF8'))`, pgNoScope)
+	write := pgHeldEntry(t, a, "o-1", "1", `{"signature":"s-1"}`, true)
+	pgInsertTurn(t, db, pgNoScope, "o-1", 1, pgNoLeaseInstance)
+	pgEndRow(t, db, a.fence)
+	type answer struct {
+		claim  seriesClaim
+		holder string
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		claim, holder, err := b.claimTakeUp("o-1", "", &takeUpHolding{holder: pgNoLeaseInstance, turn: 1}, 1, "s-0")
+		done <- answer{claim, holder, err}
+	}()
+	pgAwaitWaitOr(t, db, func() bool {
+		select {
+		case got := <-done:
+			t.Errorf("b's turn was answered while a's write was in flight: %v %q %v", got.claim, got.holder, got.err)
+			return true
+		default:
+			return false
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := write.exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.err != nil || got.claim != seriesLeftOpen || got.holder != "" {
+		t.Fatalf("b's turn once a's write committed: %v %q %v", got.claim, got.holder, got.err)
+	}
+	if got := pgTurnsOf(t, db, pgNoScope, "o-1"); got != "1:"+pgNoLeaseInstance {
+		t.Fatalf("the turns of o-1: %q", got)
 	}
 }
 
