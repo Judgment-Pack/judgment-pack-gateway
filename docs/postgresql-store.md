@@ -432,7 +432,8 @@ labels with its other rows, and leaves the takes. `gateway store retain` removes
 no empty series, since it takes only sealed sessions and an empty series is never sealed. The action
 rows of no scope, and the takes, stay as long as the database does. `gateway store rotate-key`
 re-signs no action row; `gateway store rotate` carries the takes and every scope's first scopes
-into the new database, and leaves the rest in the old one ("Rotating the store").
+into the new database, leaves the rest in the old one, and is refused while a key is unsettled
+("Rotating the store").
 
 No row changes. Migration 0016 is one-way as 0010 is: a gateway whose migrations end at version 15
 (v0.53.0 and earlier) refuses a database at schema version 16, by its start and by its
@@ -1594,9 +1595,11 @@ name the migration login on the new database, as `gateway store migrate` takes t
   the new database holds the old one's N take(s) of single-use records and M first scope(s) of
   action keys and delegated subjects, of J journal(s); no key's entry, attempt or answer is
   carried*). A key's entry, its dispatch claims and its records stay in the old database
-  (ADR-0086, "What remains"). A retry of a key in the new database cites receipts of the old one,
+  (ADR-0086, decision 8). A retry of a key in the new database cites receipts of the old one,
   which the new one does not hold, and is refused at its citations before its key is read, nothing
   sent; a request under the key citing receipts of the new database is a first reservation there.
+  So a key still unsettled could never be read back after the rotation, and the rotation is
+  refused while one is (below).
 - **The grants.** The run-time role holds on the new database what `grants.sql` gives it on every
   migration, and nothing more (a test compares them with the old database's).
 - **The line.** SPEC.md §3d's `store-continuation`, signed by the seed's key, naming the old
@@ -1626,6 +1629,18 @@ It is refused, with exit status 1, by name:
   made, is refused so. Nothing is changed. The check reads the scoped tables as rows of no scope
   only, and every store a gateway made holds a registry and rows of the start lease, which are of no
   scope: only a database built by hand, holding scoped rows alone, gets past it.
+- while an action key of the old database is unsettled: dispatched without an answer, as an
+  instance that ended mid-dispatch leaves it, or answered uncertain with no read-back in the store
+  that resolves it, in the journal of no scope or of any scope identifier recorded, read by the
+  rule `gateway store remove-scope` holds a scope to. Each key is named on its own line, with its
+  journal (*store rotate: action key K is pending in the action journal of scope identifier S:
+  it was dispatched without an answer, or its dispatch record does not read; settle it before
+  the store is rotated*), and a last line says why and what to do. The check is made under the
+  lease and the migration's lock, before anything is sealed, so no instance can leave a key
+  unsettled after it. Nothing is sealed or written, and the new database is not migrated. Start
+  an instance on the old database, retry each key named there, under the same key and content,
+  so that it is read back, stop every instance again, and rotate. A rerun of a rotation cut off
+  before its mark is refused alike.
 - when a session left open cannot be sealed, or the old registry is not there. The new database
   is not migrated.
 - when the old registry changed after it was read under the lease, when the lease is lost or is

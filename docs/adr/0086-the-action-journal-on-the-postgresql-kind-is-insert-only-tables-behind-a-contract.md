@@ -19,8 +19,9 @@ deciders: maintainer
 >   unique key. Decision and approval records stay operator-filled directories on each instance's
 >   disk. Engine version `69`, with `write: true` the per-platform opt-in. A write platform needs a
 >   database that loses no acknowledged commit at a failover. An export leaves the journal out; a
->   rotation carries the takes, the first-scope index and the unsettled entries; compaction is
->   deferred; no foreign key ties an action row to its receipt. A session with an action in flight
+>   rotation carries the takes and the first-scope index, and is refused while a key is unsettled
+>   (decision 8, amended); compaction is deferred; no foreign key ties an action row to its
+>   receipt. A session with an action in flight
 >   is not handed over. Migration 0016 is one-way.
 > - **Chosen here:** the journal's operations as one contract in Go, `actionSpace`, with each
 >   operation's atomicity stated and the filesystem kind behind it unchanged (option 11); the
@@ -143,9 +144,16 @@ A key is held to one request at a time in a process by an in-process lock (`acti
 8. **Export, rotation, compaction and the receipts.**
    - An export leaves the action journal out, as the filesystem kind's export does (decided; the
      correction on #755).
-   - `gateway store rotate` carries into the new database the takes, the first-scope index and the
-     unsettled entries (decided). The filesystem kind's rotation carries the takes alone (ADR-0085,
-     decision 10), and this record does not change it.
+   - `gateway store rotate` carries into the new database the takes and the first-scope index, and
+     is refused while a key is unsettled (decided; amended from carrying the unsettled entries).
+     A key is unsettled while it is dispatched without an answer, or answered uncertain with no
+     read-back in the store that resolves it. Its entry is not carried, because a carried entry
+     could not be read back: in a database that holds none of the receipts a retry cites, the
+     retry is refused at its citations before its key is read. A settled key is not carried
+     either: its retry after the rotation is refused at its citations and sends nothing, and a
+     request under the same key citing the new database's receipts is a first reservation there
+     and may dispatch, as on the filesystem kind. The filesystem kind's rotation carries the
+     takes alone (ADR-0085, decision 10), and this record does not change it.
    - Journal compaction on this kind is deferred (decided). The tables grow by one entry per key,
      one row per attempt and per named record, and one per take; `docs/postgresql-store.md` states
      the growth.
@@ -367,7 +375,15 @@ Slice 5, as built: what each store command does with the action rows.
   mark writes a row missing and holds the rest. The old database is read alone. A record taken
   there is refused as taken in the new database, and a key's first scope and a delegated subject's
   refuse another there as they did. The command says on stderr how many it carried. A key's entry,
-  its attempts and its named records are not carried (see "What remains").
+  its attempts and its named records are not carried (decision 8, amended). Before anything is
+  sealed or written, and before the new database is migrated, every journal of the old database,
+  of no scope and of each scope identifier recorded, is read under the lease and the migration's
+  lock by the predicate `gateway store remove-scope` holds a scope to (`pgScopeActionsPending`),
+  and the rotation is refused, naming each unsettled key and its scope: nothing is sealed or
+  written in the old database, and the new one is not migrated. The lease is taken in the
+  one-instance mode, so no instance serves until it is released after the mark, and no key
+  becomes unsettled after the check. The rerun of a rotation cut off before its mark makes the
+  same check, since an instance may have served the unmarked old database in between.
 - **The take-up of an empty series** by a kind that holds no row of the start lease is refused
   before the ended holder's writes are settled or a row is written (`errPgTakeUpUnheld`,
   `go/store_pg_instances.go`); before, the row was sent with an empty holder and the table's check
@@ -375,17 +391,14 @@ Slice 5, as built: what each store command does with the action rows.
 - **The session step** reads the seals from the database's registry (`engineSeals`, `go/serve.go`),
   not a registry file: an action into a session sealed there is refused as sealed.
 
-What remains: decision 8's carry of the unsettled entries, slice 6 (engine version `69`, the switch
-removed), signing of the action rows (#759), and approval records in the store (#756). The
-unsettled entries wait on what their carry is to do. After a rotation no request reaches a key's
-entry under the content it was reserved for: `/act` resolves every citation in the store it serves
-before it reads the key, an action cites at least one receipt, and the new database holds none of
-the old one's. A retry of a key, answered or dispatched without an answer, is refused there at its
-citations, and nothing is sent. A carried unsettled entry would so never be read back, and would
-hold its scope's `gateway store remove-scope` refused with no read-back that could resolve it; a
-request under the same key citing the new database's receipts is other content, refused
-`action-key-conflict` against a carried entry and a first reservation, which dispatches, where none
-was carried, as for a settled key and on the filesystem kind.
+Slice 5 is complete. What remains: slice 6 (engine version `69`, the switch removed), signing of
+the action rows (#759), and approval records in the store (#756). Decision 8's carry of the
+unsettled entries is replaced by the refusal above: after a rotation no request reaches a key's
+entry under the content it was reserved for, since `/act` resolves every citation in the store it
+serves before it reads the key, an action cites at least one receipt, and the new database holds
+none of the old one's. A carried unsettled entry would so never be read back, and would hold its
+scope's `gateway store remove-scope` refused with no read-back that could resolve it. The
+operator retries each key named on the old database, where it is read back, and then rotates.
 
 SECURITY.md is not changed by this record or by slice 2: what it would say of the action rows is
 true only once migration 0016 makes them. Slice 3 states what the run-time login can do to them,
