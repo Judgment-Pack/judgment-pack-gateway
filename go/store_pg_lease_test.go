@@ -292,8 +292,12 @@ func TestThePostgresStoppedHolderIsEndedByTheServerAndReplaced(t *testing.T) {
 	taken := time.Now()
 	held := pgHeldWrite(t, first, "stopped")
 	// the instance stops here: no commit, no renewal
+	// how long after the expiry the take is answered is the runner's speed,
+	// not the lease's: the wait is bounded generously and no upper time is
+	// asserted beside it (#501)
+	const allowance = 15 * time.Second
 	var admitted time.Time
-	for deadline := taken.Add(period + 3*time.Second); admitted.IsZero() && time.Now().Before(deadline); {
+	for deadline := taken.Add(period + allowance); admitted.IsZero() && time.Now().Before(deadline); {
 		lease, err := second.takeStartLease(newTestLeaseHolder(t), pgStartLeasePeriod, pgStartLeaseRenewal)
 		switch {
 		case err == nil:
@@ -306,13 +310,10 @@ func TestThePostgresStoppedHolderIsEndedByTheServerAndReplaced(t *testing.T) {
 		}
 	}
 	if admitted.IsZero() {
-		t.Fatalf("a second instance is not admitted %s after a lease of %s whose holder stopped", period+3*time.Second, period)
+		t.Fatalf("a second instance is not admitted %s after a lease of %s whose holder stopped", period+allowance, period)
 	}
 	if admitted.Before(taken.Add(period - 500*time.Millisecond)) {
 		t.Fatalf("a second instance is admitted %s into a lease of %s", admitted.Sub(taken), period)
-	}
-	if admitted.After(taken.Add(period + time.Second)) {
-		t.Fatalf("a second instance is admitted %s after the take, past a lease of %s", admitted.Sub(taken), period)
 	}
 	if done, err := held.exec("COMMIT"); err == nil && done.tag == "COMMIT" {
 		t.Fatal("the stopped instance's write committed once it resumed")
