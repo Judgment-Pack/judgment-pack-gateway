@@ -705,7 +705,14 @@ take-ups of either kind, an action's admission, a sealer's turn and a seal-open 
 `409` as they answer a live latest holder. Every take-up, ADR-0088's steps 1 and 8 among them,
 and a claim of a series this instance holds at a later turn, holds the row of each instance named
 at a turn `FOR UPDATE`, in byte order, before it reads the series again: an earlier turn's
-in-flight write has ended, or fails at its fence, as the latest's does.
+in-flight write has ended, or fails at its fence, as the latest's does. So does
+`gateway seal-open` before its turn: its listing holds the row of every instance named at a turn
+of a series whose row is not live, before any session is read, and the sealer's turn (decision
+3), in its own transaction, holds the row of each instance named at a turn of the series, reads
+the series again, and records the turn only where the holder and the turn are unchanged and no
+other named instance is live. The session's reading takes its snapshot after that turn has
+committed, so it holds every receipt such a write committed, and no write of those instances
+commits into the series after it while their rows are not live.
 
 - **A row naming no live instance** over a live holder: refused while the holder's row lives; once
   it ends, the series is taken up at the turn after the inserted one. Two turns ahead, or past a
@@ -727,6 +734,14 @@ database, a trigger or a check on the table's inserts that requires a live named
 the previous one ended, would refuse such a row where it is written. It is a schema migration
 under a stopped deployment, it cannot tell which instance inserts (every instance runs as one
 login), and the owner role can still change the table, so it is not taken here.
+
+What remains. The settle makes every write an instance had begun end first, and every later write
+of it fail at its fence while its row is not live. At engine configuration version 68 the
+run-time login can make an ended row of the start lease live again after a take-up or a sealer's
+turn, and a write of that instance then passes its fence into the series; from version 69 that
+write reads a latest turn not its own and is refused (the turn fence, ADR-0088 §4). At any
+version the run-time login can deny a receipt by inserting an entry at its index: a denial, never
+two receipts at one index.
 
 ## More information
 

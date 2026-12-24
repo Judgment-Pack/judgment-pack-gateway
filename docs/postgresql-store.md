@@ -1229,7 +1229,8 @@ session up, moves no session from its live holder. Of the instances named at a t
 one whose row of the start lease is live holds it, whatever a later turn names: every other
 instance answers a call into it or a seal of it `409` and takes it up only once that row has
 ended, `gateway seal-open` refuses it as held elsewhere, and a take-up holds the row of each
-instance named at a turn `FOR UPDATE` before it reads the session again. Such a row
+instance named at a turn `FOR UPDATE` before it reads the session again, as seal-open does before
+its sealer's turn and its reading. Such a row
 can refuse: from engine version 69 the holder's next receipt write in the session reads a latest
 turn not its own and is answered `request_refused`, its next call `session_left_open`, as an
 entry inserted at the session's next index refuses that write at any version. Once the holder's
