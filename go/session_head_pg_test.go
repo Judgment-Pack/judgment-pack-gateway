@@ -112,10 +112,16 @@ func TestAPostgresSessionsHeadIsTheStoresAtAnInstanceThatDoesNotHoldIt(t *testin
 	if _, err := a.service.labels.recordLabel("scope-a", "h-0", empty); err != nil {
 		t.Fatal(err)
 	}
-	wantHeadPg(t, "no receipt", serverB, "h-0", 0, "", headOpen)
+	// a session with no series yet is where a claim would make one
+	rows := headPgRows(t, db)
+	wantHeadPg(t, "no receipt at B", serverB, "h-0", 0, "", headOpen)
+	wantHeadPg(t, "no receipt at A", serverA, "h-0", 0, "", headOpen)
+	if headPgRows(t, db) != rows {
+		t.Fatal("a head's read of a session with no receipt changed the database")
+	}
 
 	id := takeupPgAcquire(t, serverA, leftOpenScoped("h-1", "x"))
-	rows := headPgRows(t, db)
+	rows = headPgRows(t, db)
 	wantHeadPg(t, "one receipt at B", serverB, "h-1", 1, headPgSignature(t, db, id, 0), headHeldElsewhere)
 	wantHeadPg(t, "one receipt at A", serverA, "h-1", 1, headPgSignature(t, db, id, 0), headOpen)
 	if headPgRows(t, db) != rows {

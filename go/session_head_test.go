@@ -467,3 +467,42 @@ func TestAHeadIsNeverAnsweredOutsideANamespaceAcquireServes(t *testing.T) {
 		t.Fatalf("a label of B naming A's session: %d %s", a.status, a.body)
 	}
 }
+
+// headUnreadable is a store whose series' head does not read, failing with
+// err.
+type headUnreadable struct {
+	indexedSpace
+	err error
+}
+
+func (x headUnreadable) seriesHead(string) (seriesHead, error) { return seriesHead{}, x.err }
+
+// A store whose receipts do not read, after the label and the registry
+// have, is refused with its own sentence, never answered a count it did not
+// read: 503 store_unavailable where the database failed, and a plain
+// refusal for any other failure, as every route answers one (storeRefusal).
+func TestAHeadWhoseReceiptsDoNotReadIsRefused(t *testing.T) {
+	f := headSetup(t, nil, true)
+	id := f.acquire(t, "p-1", "plain", "", "")["sessionId"].(string)
+	kept := f.g.store.receipts
+	const sentence = `"session p-1: its receipts could not be read in the store, so its head is not known; it is refused rather than answered"`
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{storeFailure(faultUnreadable, "series-head", &pgTransportError{"the connection broke"}), http.StatusServiceUnavailable, codeStoreUnavailable},
+		{storeFailure(faultUnreadable, "series-head", errors.New("store: a synthetic read failure")), http.StatusBadRequest, codeRequestRefused},
+	} {
+		f.g.store.receipts = headUnreadable{kept, c.err}
+		a := f.head(t, "p-1", "", "")
+		f.g.store.receipts = kept
+		if want := `{"code":"` + c.code + `","error":` + sentence + `}`; a.status != c.status || a.body != want {
+			t.Fatalf("a head whose receipts do not read (%v): %d %s, want %d %s", c.err, a.status, a.body, c.status, want)
+		}
+		if line := f.lines.next(t); !strings.Contains(line, `"route":"/head"`) || !strings.Contains(line, `"code":"`+c.code+`"`) {
+			t.Fatalf("the refusal's line: %s", line)
+		}
+	}
+	wantHead(t, "once the store reads", f.head(t, "p-1", "", ""), 1, f.storedSignature(t, id, 0), headOpen)
+}

@@ -5065,7 +5065,8 @@ The read writes nothing, claims no series, takes no turn and takes nothing up, a
 every other instance. It reads the registry, then the store. On the PostgreSQL kind the store read
 is one read-only transaction at `REPEATABLE READ`, of lookups by primary key, at most about twice
 the logarithm of the count of them, within `storage.operationSeconds`, its wait for a connection
-bounded by `storage.connectionWaitSeconds`. A failure is `503` `store_unavailable`.
+bounded by `storage.connectionWaitSeconds`. A database failure is `503` `store_unavailable`; any other
+read that fails is refused `400` with its sentence, never answered.
 
 A refused head writes the refusal line, route `/head`. The route writes no acquisition line, no
 refusal journal entry, and is not served on `mcp.signer.listen`. A file of version 68 or earlier,
