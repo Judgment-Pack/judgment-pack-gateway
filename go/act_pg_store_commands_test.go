@@ -315,3 +315,50 @@ func TestAPostgresActionKeyReadsBackAfterKeyRotation(t *testing.T) {
 	}
 	wantSent(t, s.root, strings.Repeat("c", 64), 0)
 }
+
+// A write refused after its admission -- its program not installed --
+// leaves its session's series empty (ADR-0086, slice 4), and each command
+// accounts for it: seal-open --all passes it over and seal-open of it is
+// refused, holding no receipt, so no acknowledgment can name a seal of it
+// and retention never takes it; the scope's removal takes it, an open
+// session in its record, with the key's journal, which holds no key
+// pending.
+func TestAPostgresSeriesLeftEmptyByARefusedWriteIsAccountedFor(t *testing.T) {
+	s := newPgActStore(t, "scope-a")
+	g, _, down := s.up(t, "", nil)
+	s.prepare(t, g)
+	write := g.sources["tickets/write"]
+	missing := write
+	missing.argv = append([]string{filepath.Join(s.root, "not-installed", "adapter-mcp")}, write.argv[1:]...)
+	g.sources["tickets/write"] = missing
+	key := strings.Repeat("4", 64)
+	if _, err := s.act(g, "left-empty", key); !strings.Contains(keyRefusal(err), "action-not-dispatched") {
+		t.Fatalf("the write was not refused after its admission: %v", err)
+	}
+	g.sources["tickets/write"] = write
+	down()
+
+	var stdout, stderr bytes.Buffer
+	if code := cmdSealOpenAt([]string{"--config", s.seed, "--all"}, &stdout, &stderr, nowStamp); code != 0 || strings.Contains(stdout.String(), "left-empty") ||
+		!strings.Contains(stdout.String(), `"sessionId":"read"`) {
+		t.Fatalf("seal-open --all: %d %q %q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := cmdSealOpenAt([]string{"--config", s.seed, "--session", "left-empty"}, &stdout, &stderr, nowStamp); code != 1 || stdout.Len() != 0 ||
+		stderr.String() != "seal-open: session left-empty holds no receipt; there is nothing to seal\n" {
+		t.Fatalf("seal-open of the empty session: %d %q %q", code, stdout.String(), stderr.String())
+	}
+
+	code, out, errs := runStoreRemoveScope("--connection-file", s.connection, "--owner", s.db.roles.owner, "--runtime", s.db.roles.runtime,
+		"--config", s.seed, "--scope", "scope-a", "--by", "operator-1", "--timeout", "60")
+	if code != 0 || !strings.Contains(errs, "store remove-scope: removed 2 session(s), 1 sealed,") || !strings.Contains(errs, "removed the scope identifier's action journal") ||
+		!strings.Contains(out, `"openSessions":1`) {
+		t.Fatalf("the removal: %d %q %q", code, out, errs)
+	}
+	for table, held := range pgScopeContent(t, s.db, pgRowScope("scope-a")) {
+		if !strings.HasPrefix(held, "0 ") {
+			t.Errorf("%s holds rows of the removed scope: %s", table, held)
+		}
+	}
+}
