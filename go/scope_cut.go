@@ -202,6 +202,10 @@ type scopeCut struct {
 	// admitted is, for an export by scope, the key ids its sessions'
 	// receipts name: the admissions it carries are of those (ADR-0068 §6).
 	admitted map[string]bool
+	// passedOver is, for an export by scope, the sessions it holds for no
+	// scope since they hold nothing (holdingNothing), sorted; a verdict
+	// by scope passes none over.
+	passedOver []string
 }
 
 // cutOf attributes every session the store holds (holdings, by id) and
