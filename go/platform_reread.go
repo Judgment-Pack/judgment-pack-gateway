@@ -904,7 +904,7 @@ func (r *platformReread) refused(g *gatewayService, said io.Writer, refusal *rer
 	fmt.Fprintf(said, "reread: refused: %v; nothing was changed\n", refusal)
 	at := r.stamp()
 	if refusal.digest != "" && !refusal.journalAttempted {
-		body := rereadBody(rereadRefused, refusal.added, refusal.removed, refusal.digest, refusal.reason)
+		body := withInFlightChanged(rereadBody(rereadRefused, refusal.added, refusal.removed, refusal.digest, refusal.reason), r.version, nil)
 		switch {
 		case refusal.keys:
 			body = identityRereadBody(rereadRefused, nil, nil, refusal.digest, refusal.reason)
@@ -964,6 +964,9 @@ type rereadDiff struct {
 	// inFlight is whether the limits' in-flight values changed, and only
 	// they (inFlightRereadVersion): applied at the swap (setInFlight)
 	inFlight bool
+	// inFlightChanged names which of them, as the journal's entry says
+	// (inFlightChangedNames), in byte order
+	inFlightChanged []string
 }
 
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
@@ -1100,8 +1103,10 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 		// which changes nothing outside platforms
 		if name == "limits" && cfg.limits != nil && len(d.repinned) == 0 && versionAtLeast(cfg.version, inFlightRereadVersion) {
 			raw := outsideDifference(name, ov, nv, d.changing, d.removing)
+			ov0, nv0 := ov, nv
 			ov, nv = limitsInFlightBlind(ov, cfg.limits.shared), limitsInFlightBlind(nv, cfg.limits.shared)
 			d.inFlight = raw != ""
+			d.inFlightChanged = inFlightChangedNames(ov0, nv0, d.changing)
 		}
 		if member := outsideDifference(name, ov, nv, d.changing, d.removing); member != "" {
 			if len(d.repinned) > 0 {
@@ -1293,6 +1298,72 @@ func limitsInFlightBlind(v value, shared bool) value {
 	return out
 }
 
+// the names a platform-reread entry's inFlightChanged holds
+// (inFlightChangedVersion), in byte order.
+const (
+	inFlightBeforeScope = "beforeScope"
+	inFlightDefault     = "default"
+	inFlightScopes      = "scopes"
+	inFlightTotal       = "total"
+)
+
+// inFlightChangedNames is which in-flight values of the limits member
+// differ between the configuration in force (a) and the file read (b), in
+// byte order: beforeScope and total, whole, each given, changed or taken
+// away; default, where its inFlight differs; scopes, where the inFlight of
+// an entry both name, of a scope that stays (not one of changing), differs.
+// An entry of an added or a removed scope is a change of platforms, not of
+// a limit that was in force.
+func inFlightChangedNames(a, b value, changing map[string]bool) []string {
+	ao, bo := asObject(a), asObject(b)
+	member := func(o *vObject, name string) value {
+		if o == nil {
+			return nil
+		}
+		v, _ := o.get(name)
+		return v
+	}
+	differs := func(x, y value) bool {
+		if (x == nil) != (y == nil) {
+			return true
+		}
+		return x != nil && string(canon(x)) != string(canon(y))
+	}
+	inFlightOf := func(e value) value {
+		if o := asObject(e); o != nil {
+			v, _ := o.get("inFlight")
+			return v
+		}
+		return nil
+	}
+	var names []string
+	if differs(member(ao, "beforeScope"), member(bo, "beforeScope")) {
+		names = append(names, inFlightBeforeScope)
+	}
+	if differs(inFlightOf(member(ao, "default")), inFlightOf(member(bo, "default"))) {
+		names = append(names, inFlightDefault)
+	}
+	scopesA, scopesB := asObject(member(ao, "scopes")), asObject(member(bo, "scopes"))
+	if scopesA != nil && scopesB != nil {
+		for _, key := range scopesA.names {
+			if changing[key] {
+				continue
+			}
+			if eb, held := scopesB.get(key); held {
+				ea, _ := scopesA.get(key)
+				if differs(inFlightOf(ea), inFlightOf(eb)) {
+					names = append(names, inFlightScopes)
+					break
+				}
+			}
+		}
+	}
+	if differs(member(ao, "total"), member(bo, "total")) {
+		names = append(names, inFlightTotal)
+	}
+	return names
+}
+
 // callerScopesAlike is whether two callerScopes members are one but for
 // the grants of the scope keys changing (ADR-0064 §4): the same subjects,
 // each entry the same once those grants are taken from its array, and no
@@ -1481,6 +1552,22 @@ func rereadBody(outcome string, added, removed []platformConfig, digest, reason 
 	if reason != "" {
 		body.set("reason", vString(reason))
 	}
+	return body
+}
+
+// withInFlightChanged is a platform-reread body with its inFlightChanged
+// member (inFlightChangedVersion): from that engine configuration version,
+// in every entry, [] where no in-flight value changed; a body of an earlier
+// version is as it was.
+func withInFlightChanged(body *vObject, version string, names []string) *vObject {
+	if !versionAtLeast(version, inFlightChangedVersion) {
+		return body
+	}
+	list := vArray{}
+	for _, name := range names {
+		list = append(list, vString(name))
+	}
+	body.set("inFlightChanged", list)
 	return body
 }
 
@@ -1768,7 +1855,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		}
 	}
 	// the journal's entry, durably, before anything is swapped
-	body := rereadBody(rereadApplied, d.added, d.removed, digest, "")
+	body := withInFlightChanged(rereadBody(rereadApplied, d.added, d.removed, digest, ""), cfg.version, d.inFlightChanged)
 	if err := g.appendRereadEntry(body); err != nil {
 		discard()
 		reason := reasonJournal

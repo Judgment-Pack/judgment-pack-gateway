@@ -2141,7 +2141,9 @@ file's SHA-256; ADR-0064) applies, each from the engine version named:
 - the caller identity key file beside the configuration (53, ADR-0064's amendment);
 - `limits.beforeScope` and `limits.total`, given, changed or taken away, and the `inFlight` of
   `default` and of each `scopes` entry that gives one, raised or lowered, the last two outside
-  `limits.shared` (68).
+  `limits.shared` (68). The re-read's journal entry names which of them changed, in its
+  `inFlightChanged` member (69; engine-config.md, "The re-read's journal entry names the in-flight
+  limits it changed").
 
 Everything else refuses the whole re-read, nothing changed, and needs every instance stopped and
 started with the new file: the signing key (a rotation while serving is not made on this kind:

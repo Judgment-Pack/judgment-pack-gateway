@@ -2422,6 +2422,11 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		// a platform re-read's entry (ADR-0064 §8)
 		"v3-journal-platform-reread", "v3-journal-platform-reread-refused",
 		"v3-journal-platform-reread-reason-applied", "v3-journal-platform-reread-out-of-order",
+		// a re-read of engine configuration version 69, naming the in-flight
+		// limits it changed (gateway #783)
+		"v3-journal-platform-reread-in-flight", "v3-journal-platform-reread-in-flight-none",
+		"v3-journal-platform-reread-in-flight-out-of-order", "v3-journal-platform-reread-in-flight-unknown-name",
+		"v3-journal-identity-keys-reread-in-flight",
 		// a re-read naming two scopes of one platform (ADR-0077 §6, gateway #722)
 		"v3-journal-platform-reread-scopes", "v3-journal-platform-reread-scopes-out-of-order",
 		// a seal within the grace after its scope's removal (ADR-0078 §4)

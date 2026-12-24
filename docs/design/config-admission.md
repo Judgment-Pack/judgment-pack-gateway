@@ -70,7 +70,9 @@ Validate changes in chunks that fit the existing 4096-byte journal entry
 bound. An invalid candidate leaves the current generation in service.
 Check stderr, the configuration line and the signed `platform-reread`
 journal body. Its added and removed arrays can both be empty for a retained
-change. An unreadable file can have no digest, and a failed journal append
+change, or for a change of in-flight limits; from engine version 69 its
+`inFlightChanged` array names those (`beforeScope`, `default`, `scopes`,
+`total`). An unreadable file can have no digest, and a failed journal append
 cannot record itself. The watcher ignores unreadable paths. SIGHUP reports
 a read failure. Never use a journal timestamp to attribute an overlapping call.
 

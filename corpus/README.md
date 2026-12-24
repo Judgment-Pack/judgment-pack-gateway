@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 287 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 292 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -329,7 +329,15 @@ platform byte order, each signed again (`journal-entry-forged`, at ordinal 1). T
 platform re-read's naming two scopes of one platform in `added` and in `removed` (ADR-0077 §6), in
 (platform, scope) byte order (no finding, `journal-from`); and the same entry with `added`'s two
 items of one platform out of scope byte order, signed again (`journal-entry-forged`, at ordinal 1).
-The two `v3-journal-removed-scope-seal*` vectors are `v3-journal-holds` with a second operator
+The five `v3-journal-*-in-flight*` vectors are `v3-journal-holds` with a second operator entry
+(gateway #783): a platform re-read's of engine configuration version 69, whose `inFlightChanged`
+names the in-flight limits it changed (`beforeScope`, `default`, `scopes` and `total`, in byte
+order, none twice), one naming `default` and `total` and one empty (each no finding,
+`journal-from`); the first with its names out of order, and with a name that is none of the four,
+each signed again; and an identity key re-read's entry with the member, which only a platform
+re-read's entry has, signed again (each `journal-entry-forged`, at ordinal 1). The earlier
+`v3-journal-platform-reread*` vectors, which have no such member, are the entry of version 68 and
+earlier, and still load. The two `v3-journal-removed-scope-seal*` vectors are `v3-journal-holds` with a second operator
 entry, a seal's within the grace after its scope's removal (ADR-0078 §4), with `graceSeconds` 60
 (no finding, `journal-from`); and the same entry with `graceSeconds` 0, signed again
 (`journal-entry-forged`, at ordinal 1). The two

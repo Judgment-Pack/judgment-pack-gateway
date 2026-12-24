@@ -368,6 +368,15 @@ const takeUpLeftOpenVersion = "69"
 // writes the records once serving has ended, as before.
 const handOverFirstVersion = takeUpLeftOpenVersion
 
+// Version 69 also (inFlightChangedVersion; platform_reread.go, gateway
+// #783) adds one member to the operator journal's platform-reread entry:
+// inFlightChanged, the sorted fixed names of the limits' in-flight values
+// the re-read changed, from total, beforeScope, default and scopes (a
+// scopes entry of a scope that stays), [] where none changed, written in
+// every platform-reread entry, applied or refused. A file of version 68
+// or earlier writes the entry without it, as before.
+const inFlightChangedVersion = takeUpLeftOpenVersion
+
 const engineVersion = handOverFirstVersion
 
 // actScopeVersion is the engine configuration version from which a platform
