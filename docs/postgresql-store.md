@@ -1051,6 +1051,14 @@ that loses acknowledged commits can lose:
 - an answer, its claim kept: the key reads as dispatched without an answer, and its retry reads
   it back.
 
+One case the standby's name does not cover, on a server before version 17: every statement runs
+under `statement_timeout` at the operation's bound, and a synchronous standby that stalls for
+longer than that bound has the commit's wait for it ended. The server then answers the commit as
+done with a warning that it may not have been replicated, and the gateway takes it as
+acknowledged (#802). There, keep the operation's bound above the standby's worst lag, or run
+server version 17 or later, where the gateway bounds the transaction instead and reads such a
+commit as uncertain.
+
 An instance finds that the database went back only after the fact ("A database that went back"),
 and from then admits nothing, `/act` among it; a request served between the failover and that
 finding is not held by it. After a failover that may have lost commits, stop every instance and
