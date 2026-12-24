@@ -2029,8 +2029,10 @@ stay whole, and the next run takes up where this one stopped: runs together remo
 without the bound removes. It bounds the rows a run holds and removes, and the records it signs.
 **It does not bound what a run reads**, which grows with the store (#762): the registry, the
 removal records and the operator journal, each read whole; the sessions of every scope; the
-receipts of every scope, a page at a time, for citations of the sessions it removes; and, for each
-payload a removed receipt named, a scan of its scope's receipts. A session a run removes must
+receipts of every scope, a page at a time, for citations of the sessions it removes; and, of the
+payloads the removed receipts named, which ones each scope holds, by their names, then one scan of
+the scope's receipts for all it holds, none where it holds none, as with a source that keeps no
+payload. A session a run removes must
 still not be cited by a receipt the run leaves, so the cut is closed under citation: a session it
 takes that a session past retention in the same call cites, where the cut leaves that citer --
 directly, or through another so left -- is left too (`deferred`), for the run that takes its
