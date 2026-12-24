@@ -50,9 +50,10 @@ func pgScopeContent(t *testing.T, db *pgTestDB, row string) map[string]string {
 // each holding a session; then stopped, with a kind holding a row of the
 // start lease that writes action rows through the contract.
 type pgActionBed struct {
-	db     *pgTestDB
-	kind   *pgKind
-	remove func(scope string) (int, string, string)
+	db          *pgTestDB
+	kind        *pgKind
+	remove      func(scope string) (int, string, string)
+	dir, config string // the gateway's configuration, and its directory
 }
 
 // release ends k's row of the start lease by the database's clock, as a
@@ -93,7 +94,7 @@ func newPgActionBed(t *testing.T) *pgActionBed {
 	}
 	connection := writeConnection(t, db.migrator)
 	seed := filepath.Join(dir, "gateway.seed")
-	return &pgActionBed{db: db, kind: kind,
+	return &pgActionBed{db: db, kind: kind, dir: dir, config: filepath.Join(dir, "engine.json"),
 		remove: func(scope string) (int, string, string) {
 			return runStoreRemoveScope("--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
 				"--seed", seed, "--scope", scope, "--by", "operator-1", "--timeout", "60")

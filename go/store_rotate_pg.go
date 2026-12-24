@@ -28,7 +28,9 @@ package main
 // all. The history carried is the old database's answer to the key
 // history: its registry's, with what was carried into it in its turn. The
 // run-time role is given what every migration gives it (grants.sql), and
-// nothing more: it reads the history and cannot change it.
+// nothing more: it reads the history and cannot change it. The takes of
+// single-use records and every scope's first scopes of action keys are
+// carried in that transaction too (store_rotate_actions_pg.go).
 //
 // The old database is held, besides, under the migration's lock, taken at
 // session level on a connection of its own before the registry or the
@@ -156,6 +158,14 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 			if _, err := engineWalk(data, key.held()); err != nil {
 				return err
 			}
+			// the takes and the first scopes of the action journal, read
+			// under the lease and the migration's lock, as the registry is,
+			// and carried in the transaction that makes or holds the new
+			// registry (ADR-0086, decision 8)
+			carried, err := pgActionsToCarry(kind)
+			if err != nil {
+				return fmt.Errorf("%v; the store is not rotated, and the seals appended stay in the old registry", err)
+			}
 			if prior != nil {
 				// the rerun: the new database holds the continuation of
 				// this registry as it ends, and the old one is marked
@@ -179,7 +189,12 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 					}
 					// the store-continued entry, held to the registry's first
 					// line where it is there and written where it is not
-					return pgContinuedEntryOf(tx, journal, key, prior, oldJournal)
+					if err := pgContinuedEntryOf(tx, journal, key, prior, oldJournal); err != nil {
+						return err
+					}
+					// the action rows carried, held where they are there and
+					// carried again where one is lost
+					return pgCarryActions(tx, carried)
 				}, true)
 				if errors.Is(err, errPgCommitUncertain) {
 					return fmt.Errorf("the new database: %v; its key history may have been written; rerun to check", err)
@@ -190,6 +205,7 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 				if err != nil {
 					return fmt.Errorf("the new database: %v; nothing was changed in it, and the old one is not marked rotated", err)
 				}
+				carried.said(said)
 				if err := pgMarkRotated(kind, lock, prior); err != nil {
 					return fmt.Errorf("the new database holds the continuation, and the old one is not marked rotated: %v; rerun to mark it", err)
 				}
@@ -230,6 +246,9 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 				if err := pgContinuedEntryOf(tx, journal, key, made, oldJournal); err != nil {
 					return err
 				}
+				if err := pgCarryActions(tx, carried); err != nil {
+					return err
+				}
 				// last before the commit: the lease is held still, with a
 				// write's margin of it to spare, or nothing is committed
 				return held.holding(kind.fenceMargin())
@@ -240,6 +259,7 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 			if err != nil {
 				return fmt.Errorf("the new database: %v; the store is not rotated, and the seals appended stay in the old registry", err)
 			}
+			carried.said(said)
 			if rotateContinued != nil {
 				if err := rotateContinued(); err != nil {
 					return err
@@ -356,10 +376,14 @@ func pgRegistryUnderLease(k *pgKind) ([]byte, error) {
 // key history carried, no operator journal (which, like the key history,
 // is written only with the registry's first line), no row of the start
 // lease, no secret, and no row of
-// no scope -- the scope identifiers recorded among them. A gateway makes the registry and takes
+// no scope -- the scope identifiers recorded and the action rows among them. A gateway makes the registry and takes
 // the lease before it writes anything else, and a command of the migration
 // login writes nothing in a store with no registry. Row security is put
-// back on for the transaction: the scoped tables are read as 'none'.
+// back on for the transaction: the scoped tables are read as 'none'. A
+// registry beside the key history, the operator journal, scope
+// identifiers and action rows alone is errPgTargetHoldsRegistry: what a
+// rotation cut off before its mark leaves, whose rerun holds the action
+// rows to the ones it carries (pgCarriedHeld).
 func pgRotationTargetEmpty(tx pgTx) error {
 	if _, err := tx.exec(`SELECT pg_catalog.set_config('row_security', 'on', true),
 		pg_catalog.set_config('search_path', 'pg_catalog', true),
@@ -368,10 +392,13 @@ func pgRotationTargetEmpty(tx pgTx) error {
 	}
 	rows, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.logs) OR EXISTS (SELECT 1 FROM gateway.log_records),
 		EXISTS (SELECT 1 FROM gateway.start_lease) OR EXISTS (SELECT 1 FROM gateway.secrets)
-		OR EXISTS (SELECT 1 FROM gateway.scope_identifiers) OR EXISTS (SELECT 1 FROM gateway.series)
+		OR EXISTS (SELECT 1 FROM gateway.series)
 		OR EXISTS (SELECT 1 FROM gateway.blobs) OR EXISTS (SELECT 1 FROM gateway.documents)
 		OR EXISTS (SELECT 1 FROM gateway.removal_records) OR EXISTS (SELECT 1 FROM gateway.rotated),
-		EXISTS (SELECT 1 FROM gateway.key_history) OR EXISTS (SELECT 1 FROM gateway.journal_records)`)
+		EXISTS (SELECT 1 FROM gateway.key_history) OR EXISTS (SELECT 1 FROM gateway.journal_records)
+		OR EXISTS (SELECT 1 FROM gateway.scope_identifiers) OR EXISTS (SELECT 1 FROM gateway.record_takes)
+		OR EXISTS (SELECT 1 FROM gateway.action_entries) OR EXISTS (SELECT 1 FROM gateway.action_records)
+		OR EXISTS (SELECT 1 FROM gateway.action_attempts) OR EXISTS (SELECT 1 FROM gateway.action_key_index)`)
 	if err != nil {
 		return err
 	}
