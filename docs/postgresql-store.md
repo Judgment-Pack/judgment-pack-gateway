@@ -866,9 +866,14 @@ records itself as the session's holder when it admits the call, before the sourc
      each record first waits for the sink's acknowledgment: at most three attempts of 5 seconds
      each, 0.25 and 0.5 seconds apart. The records are signed and acknowledged before the
      registry's append hold is taken, so a seal at the stopping instance waits for the append
-     alone. The pass ends by `operationSeconds` (30 by default) from its start.
+     alone. The pass ends by `operationSeconds` (30 by default) from its start, and by the end of
+     the drain or of the wait for the calls in flight it runs in.
   4. The calls in flight. Every 50 ms, each session whose calls have ended, or whose receipts the
-     sink has acknowledged since, is handed over the same way.
+     sink has acknowledged since, is handed over the same way. A pass with less than 1 second
+     left to the end of the drain or wait chooses nothing; its sessions wait for a later pass, the
+     last one at the latest. A session whose record such a pass had not signed by its end is not
+     left open: the next pass may hand it over. An append that ran out of its pass's time, nothing
+     of it committed, ends nothing either: its sessions are left open, and the later passes go on.
   5. Once serving has ended, a last pass, then the release.
 
   With a grace of 10 seconds, `drainSeconds` 0 and the other defaults, the stop completes:
@@ -883,8 +888,8 @@ records itself as the session's holder when it admits the call, before the sourc
   - a call in flight longer than the grace. Its session is left open and sealed after the
     interruption ("Sealing the sessions an instance left open", below);
   - a session whose receipts the sink has not acknowledged by the kill. It is left open;
-  - a pass that its signer or its sink slows past the grace. The sessions it has not yet
-    appended are left open;
+  - a pass that its signer or its sink slows past the grace. The sessions whose records it
+    signed and has not appended are left open;
   - the release, when the process is killed first. Its row stays live until it expires, within 30
     seconds of its last renewal (the lease renews every 10 seconds). Until then other instances
     answer the sessions it handed over `503` `session_handing_over` with `Retry-After` 10, and

@@ -5055,8 +5055,12 @@ open, so it ends once every session is handed over. Another instance answers as 
 
 The bounds are those of version 66. Each pass ends by its start plus `operationSeconds`, by the
 end of the drain or wait it runs in, and by `drainSeconds` plus twice `operationSeconds` plus 15
-seconds from the signal. The stop writes no record more once an append fails, once the lease's
-renewal has ended, once the database was found gone back, or where the stop did not end cleanly.
+seconds from the signal. A pass before the last chooses nothing with less than 1 second left to
+the end of its drain or wait, and clears the choice of a session whose record it did not sign by
+its end, so a later pass hands it over. The stop writes no record more once an append fails, once
+the lease's renewal has ended, once the database was found gone back, or where the stop did not end
+cleanly. An append of a pass before the last that ran out of that pass's time, nothing of it
+committed, is not a failure: its sessions are left open, and the later passes go on.
 The records written before stay. stderr says how many sessions the first pass handed over, how
 many each later pass did, and, at the end, how many were handed over and how many were left open.
 What a short grace completes: [postgresql-store.md](../postgresql-store.md), "A stop inside a

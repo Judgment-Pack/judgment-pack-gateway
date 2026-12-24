@@ -263,6 +263,82 @@ func answerWithin(t *testing.T, ch <-chan int, what string) int {
 	}
 }
 
+// An early pass whose append waits for the registry's append lock, which
+// another transaction holds, past its own bound commits nothing and does
+// not end the writing: its session, its record signed, stays chosen, is
+// refused, and is never signed again; the session busy meanwhile is handed
+// over by the last pass, once the busy call has ended.
+func TestAPostgresEarlyPassWhoseAppendRanOutOfItsBoundLeavesTheLastPassToRun(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	_, cfg := stopPgConfig(t, db, dir, "engine.json", "")
+	var saidA bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &saidA)
+	stopA := sync.OnceFunc(func() { serverA.Close(); a.stop(&saidA) })
+	t.Cleanup(stopA)
+	t1 := takeupPgAcquire(t, serverA, `{"session":"t-1","source":"plain","arguments":{"q":"x"}}`)
+	t2 := takeupPgAcquire(t, serverA, `{"session":"t-2","source":"plain","arguments":{"q":"x"}}`)
+	arrived := make(chan struct{})
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(release)
+	var hooked atomic.Bool
+	a.service.beforeStamp = func() {
+		if hooked.CompareAndSwap(false, true) {
+			close(arrived)
+			<-proceed
+		}
+	}
+	busy := postAsync(serverA, "/acquire", `{"session":"t-2","source":"plain","arguments":{"q":"y"}}`)
+	<-arrived
+
+	lock := db.runtimeConn(t)
+	if err := lock.script("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lock.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgLogAppendLock)); err != nil {
+		t.Fatal(err)
+	}
+	var said syncBuffer
+	a.handing = a.stopHandOverFor(cfg.storage.operation, &said)
+	a.handing.floor = 0
+	a.handing.begin(a.service, 0)
+	a.handing.first(a.service, time.Now().Add(500*time.Millisecond))
+	if err := lock.script("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if got := handedOverIn(t, []byte(pgRegistryText(t, db))); len(got) != 0 {
+		t.Fatalf("an append past its bound: %+v", got)
+	}
+	if strings.Contains(said.String(), "no more hand-over records") ||
+		!strings.Contains(said.String(), "stop: session "+t1+" is left open, to be sealed after the interruption: its hand-over record was signed and not appended within its pass's bound") {
+		t.Fatalf("the early pass said: %s", said.String())
+	}
+	if code, answer := post(t, serverA, "/acquire", `{"session":"t-1","source":"plain","arguments":{"q":"y"}}`); code == http.StatusOK {
+		t.Fatalf("a call into the session whose record was signed: %d %v", code, answer)
+	}
+	if rows := asOwnerIn(t, db, pgNoScope, `SELECT name FROM gateway.entries WHERE scope = 'none' AND series = $1`, t1); len(rows.rows) != 1 {
+		t.Fatalf("the store holds %d receipts of the session chosen", len(rows.rows))
+	}
+	release()
+	if code := <-busy; code != http.StatusOK {
+		t.Fatalf("the busy call: %d", code)
+	}
+	serverA.Close()
+	stopped, signal := context.WithCancel(context.Background())
+	signal()
+	a.afterServing(true, 0, stopped, cfg.storage.operation, &said)
+	got := handedOverIn(t, []byte(pgRegistryText(t, db)))
+	if len(got) != 1 || got[t2].count != 2 {
+		t.Fatalf("the last pass: %+v\n%s", got, said.String())
+	}
+	if !strings.HasSuffix(said.String(), "stop: 1 sessions handed over by a hand-over record; 1 left open, to be sealed after the interruption\n") {
+		t.Fatalf("a's stop: %s", said.String())
+	}
+	stopA()
+}
+
 // While an early pass signs its records -- held here before a record is
 // signed -- the instance's own seal of another session it holds, and a
 // call into a new session, are served: the pass holds the registry

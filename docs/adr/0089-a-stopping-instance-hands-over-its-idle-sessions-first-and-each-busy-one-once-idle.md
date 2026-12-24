@@ -68,7 +68,10 @@ admission and `/seal` read the flag under that same lock, before a call is count
 call is counted in flight from its admission to the end of its receipt step, the durable part
 included, and is let go under that lock (`release`). So a session is chosen only while no receipt
 of it is being made at this instance. After it is chosen, none is made and no seal is appended,
-whether its record's append succeeds or not.
+whether its record's append succeeds or not. One exception: where an early pass's bound passes
+before a chosen session's record is signed, no record of it exists and no append carries it, and
+the pass clears its flag again under that same lock. Nothing was admitted into it or sealed
+meanwhile, so it is as it was: served as the stop serves, and handed over by a later pass.
 
 ### 3. The answers
 
@@ -85,7 +88,11 @@ whether its record's append succeeds or not.
   drain or wait it runs in, which a pass does not prolong; and the stop's records' bound. That bound
   is `drainSeconds` plus twice `operationSeconds` plus serving's grace (15 seconds) from the signal,
   the bound the records had before.
-- A record not signed by its pass's end is not written, and its session is left open.
+- An early pass (the first, and those of the drain and of the wait) chooses nothing where less than
+  1 second is left to the end of the drain or wait it runs in. Its sessions wait for a later pass,
+  the last one at the latest, which is where version 68 would have handed them over.
+- A record not signed by its pass's end is not written. At an early pass its session's flag is
+  cleared again (section 2); at the last pass its session is left open.
 - A batch's records are signed, and delivered to the sink, before the registry writer's hold that a
   seal takes is taken. That hold covers the judged append alone, so a seal at the stopping instance,
   which takes it under the service's lock, never waits for a signer or the sink. The key is read
@@ -98,6 +105,12 @@ whether its record's append succeeds or not.
   ended; the database was found gone back; the stop did not end cleanly. The sessions not handed
   over are left open. Records written earlier stay written: each was final when it was appended,
   and its take-up still waits for the row to end.
+- An early pass's append that ran out of that pass's own bound is not such a failure where its
+  transaction never reached its commit or was rolled back, no lease was lost and the answer came at
+  or after the bound. Its sessions, their records signed, stay chosen and are left open; they are
+  never signed again, and the later passes go on. An append whose commit is not known is such a
+  failure: its sessions stay chosen, refused as the stop refuses, and the stop writes no more
+  records. At the last pass every append failure is one.
 
 ### 5. What it amends
 

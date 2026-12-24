@@ -39,15 +39,25 @@ package main
 // Every pass ends by its start plus operationSeconds and by the stop's
 // records' bound, drainSeconds plus twice operationSeconds plus the
 // requests' grace at the end of serving (serveOn) from the signal: the
-// bound the records had before this version. A session not chosen by its
-// pass's end is left to a later pass, or open. A record not signed by its
-// pass's end is not written. A key service that signs seals keeps the
-// service's lifetime while serving lasts, as the receipts it signs do, and
-// is given a lifetime of its own for the last pass alone, as before. From an
-// append that fails, a renewal of the lease that ended, a stop that did not
-// end cleanly, or a database found gone back, the stop writes no more
-// records; the sessions not handed over are left open, to be sealed after
-// the interruption.
+// bound the records had before this version. An early pass -- the first,
+// and those of the drain and of the wait -- ends by the end of the drain or
+// wait it runs in as well, and chooses nothing where less than
+// earlyPassFloor of it is left: its sessions are left to a later pass, the
+// last one at the latest. A session not chosen by its pass's end is left to
+// a later pass, or open. A record not signed by its pass's end is not
+// written; at an early pass its session's flag is cleared again, under the
+// gateway's lock, and a later pass may hand it over. A key service that
+// signs seals keeps the service's lifetime while serving lasts, as the
+// receipts it signs do, and is given a lifetime of its own for the last
+// pass alone, as before. From an append that fails, a renewal of the lease
+// that ended, a stop that did not end cleanly, or a database found gone
+// back, the stop writes no more records; the sessions not handed over are
+// left open, to be sealed after the interruption. An early pass's append
+// that ran out of that pass's own bound, nothing of it committed
+// (appendRanOutOfItsBound), is not such a failure: its sessions, their
+// records signed, stay chosen and are left open, and the passes after it
+// go on. An append whose commit is not known is: its sessions stay chosen,
+// and the stop writes no more records.
 
 import (
 	"cmp"
@@ -63,6 +73,14 @@ import (
 // errHandoverPassEnded is why a session chosen for a record is left open
 // where its pass's bound passed before its record was signed.
 var errHandoverPassEnded = errors.New("the stop's bound for its hand-over records passed before the record was signed")
+
+// earlyPassFloor is the least time an early pass must have left to the end
+// of the drain or wait it runs in to choose any session: one second, a
+// round trip of a batch's append many times over, and the least
+// operationSeconds admits. With less left, the sessions are left to a
+// later pass, the last one at the latest, which a version 68 stop would
+// have handed them over in.
+const earlyPassFloor = time.Second
 
 // stopHandOver is a stop's hand-over from engine version 69: the
 // instance's name, each pass's bound, whether the lease's renewal has
@@ -85,6 +103,9 @@ type stopHandOver struct {
 	// ended is set once the stop writes no more records; last once the
 	// last pass ran
 	ended, last bool
+	// floor is the least time an early pass must have left to its end
+	// (earlyPassFloor)
+	floor time.Duration
 }
 
 // handsOverAtTheSignal is whether cfg's stop hands over from its signal on:
@@ -97,7 +118,7 @@ func handsOverAtTheSignal(cfg engineConfig) bool {
 // stopHandOverFor is s's hand-over at its stop from engine version 69,
 // each pass bounded by operation, said on said.
 func (s *kindStart) stopHandOverFor(operation time.Duration, said io.Writer) *stopHandOver {
-	return &stopHandOver{holder: s.kind.instanceName(), operation: operation, stamp: nowStamp, said: said,
+	return &stopHandOver{holder: s.kind.instanceName(), operation: operation, stamp: nowStamp, said: said, floor: earlyPassFloor,
 		leaseEnded: func() bool {
 			select {
 			case <-s.renewed:
@@ -134,15 +155,19 @@ func (h *stopHandOver) endWriting(why string) {
 // pass is one pass of the stop's hand-over over g, under h.mu, where the
 // stop still writes records, ending by until where it is not zero: the end
 // of the drain or of the wait for the calls in flight it runs in, which a
-// pass does not prolong. bind gives a key service that signs seals a
-// lifetime of its own, which only the last pass may. It answers how many
-// records it appended.
+// pass does not prolong, and which leaves an early pass less than h.floor
+// of it choosing nothing. bind is the last pass, which gives a key service
+// that signs seals a lifetime of its own; no other pass may. It answers how
+// many records it appended.
 func (h *stopHandOver) pass(g *gatewayService, bind bool, until time.Time) int {
 	if h.ended || h.end.IsZero() {
 		return 0
 	}
 	if h.leaseEnded() {
 		h.endWriting("the start lease's renewal has ended")
+		return 0
+	}
+	if !bind && !until.IsZero() && time.Until(until) < h.floor {
 		return 0
 	}
 	deadline := time.Now().Add(h.operation)
@@ -152,6 +177,8 @@ func (h *stopHandOver) pass(g *gatewayService, bind bool, until time.Time) int {
 	if !until.IsZero() && until.Before(deadline) {
 		deadline = until
 	}
+	// chosen counts the sessions the pass still holds chosen: not those
+	// whose flags it cleared again
 	chosen, handed, ended := g.handOverPass(h.holder, deadline, h.stamp, h.said, bind)
 	h.chosen += chosen
 	h.handed += handed
@@ -247,13 +274,38 @@ func (g *gatewayService) chooseForHandOver(holder string, n int) (outs []handove
 	return outs, false
 }
 
+// unchoose clears again, under the gateway's lock, the flag of each
+// session of outs that an early pass chose and signed no record of, which
+// no append included: from its choice to here nothing was admitted into it
+// nor sealed, so it is as it was, and a later pass may hand it over. A
+// session that is not as it was chosen -- not held, sealed, not flagged, or
+// at another count or head -- keeps its flag, and is answered in kept.
+func (g *gatewayService) unchoose(outs []handoverOut) (cleared int, kept []handoverOut) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, out := range outs {
+		state := g.sessions[out.sessionID]
+		if state == nil || !state.handedOver || state.sealed || state.index != out.count || state.prev != out.head {
+			kept = append(kept, out)
+			continue
+		}
+		state.handedOver = false
+		cleared++
+	}
+	return cleared, kept
+}
+
 // handOverPass writes, as holder and by deadline, the hand-over records of
 // the sessions g holds that handoverEligible admits, one batch chosen at a
-// time (chooseForHandOver) and appended (appendHandovers) before the next
-// is chosen, each record stamped by stamp. bind gives a key service that
-// signs seals a lifetime of its own, ending at deadline. It answers how
-// many sessions it chose and how many it handed over, and, where the stop
-// must write no more records, why.
+// time (chooseForHandOver) and appended (appendHandoverBatch) before the
+// next is chosen, each record stamped by stamp. bind is the last pass,
+// which gives a key service that signs seals a lifetime of its own, ending
+// at deadline. An early pass clears the flags of the sessions whose records
+// its bound left unsigned (unchoose), and goes on past an append that ran
+// out of its bound with nothing committed (errHandoverAppendBound); the
+// last pass leaves both open, and ends at the latter. It answers how many
+// sessions it still holds chosen and how many it handed over, and, where
+// the stop must write no more records, why.
 func (g *gatewayService) handOverPass(holder string, deadline time.Time, stamp func() string, said io.Writer, bind bool) (chosen, handed int, ended string) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
@@ -283,10 +335,25 @@ func (g *gatewayService) handOverPass(holder string, deadline time.Time, stamp f
 			}
 			bound = true
 		}
-		ids, err := g.registry.appendHandovers(outs, signBy, deliver, leave, deadline)
-		handed += len(ids)
-		if err != nil {
-			return chosen, handed, fmt.Sprintf("the hand-over records could not be appended: %v", err)
+		got := g.registry.appendHandoverBatch(outs, signBy, deliver, leave, deadline)
+		handed += len(got.appended)
+		kept := got.unsigned
+		if !bind {
+			var cleared int
+			cleared, kept = g.unchoose(got.unsigned)
+			chosen -= cleared
+		}
+		for _, out := range kept {
+			leave(out.sessionID, fmt.Errorf("its hand-over record could not be signed: %w", errHandoverPassEnded))
+		}
+		if !bind && errors.Is(got.err, errHandoverAppendBound) {
+			for _, id := range got.unappended {
+				leave(id, fmt.Errorf("its hand-over record was signed and not appended within its pass's bound, and is not signed again: %w", got.err))
+			}
+			break
+		}
+		if got.err != nil {
+			return chosen, handed, fmt.Sprintf("the hand-over records could not be appended: %v", got.err)
 		}
 	}
 	return chosen, handed, ""

@@ -14,7 +14,7 @@ import (
 // stopHolder, each pass bounded by a minute, its lease held while held says
 // so, said on said.
 func stopHandOverForTest(said *syncBuffer, held func() bool) *stopHandOver {
-	return &stopHandOver{holder: stopHolder, operation: time.Minute, stamp: func() string { return stopStamp }, said: said,
+	return &stopHandOver{holder: stopHolder, operation: time.Minute, stamp: func() string { return stopStamp }, said: said, floor: earlyPassFloor,
 		leaseEnded: func() bool { return !held() }}
 }
 
@@ -239,6 +239,131 @@ func TestTheStopHandsOverFromItsSignalFromVersion69Alone(t *testing.T) {
 		if got := handsOverAtTheSignal(cfg); got != tc.want {
 			t.Fatalf("version %s, handOver %v: %v", tc.version, tc.handOver, got)
 		}
+	}
+}
+
+// untilPassed waits for the instant until to have passed: a pass bounded by
+// it finds its bound passed from then.
+func untilPassed(until time.Time) {
+	<-time.After(time.Until(until) + time.Millisecond)
+}
+
+// chosenIn is whether g holds the session chosen for a hand-over record.
+func chosenIn(g *gatewayService, sessionID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sessions[sessionID].handedOver
+}
+
+// An early pass with less than its floor left to the end of the drain or
+// wait it runs in chooses nothing: no session is flagged, and the last pass
+// hands the sessions over, as a version 68 stop would have.
+func TestAnEarlyPassInsideItsFloorChoosesNothingAndTheLastPassHandsOver(t *testing.T) {
+	g, log := stoppingSessions(t)
+	var said syncBuffer
+	h := stopHandOverForTest(&said, heldAlways)
+	h.begin(g, 0)
+	h.first(g, time.Now().Add(h.floor/2))
+	h.more(g, time.Now().Add(h.floor/2))
+	if log.appends != 0 || chosenIn(g, "s-whole") || chosenIn(g, "s-scoped") {
+		t.Fatalf("an early pass inside its floor: %d appends\n%s", log.appends, said.String())
+	}
+	h.finish(g, true)
+	if got := handedOverIn(t, log.bytes()); len(got) != 2 || got["s-whole"].count != 2 || got["s-scoped"].count != 1 || log.appends != 1 {
+		t.Fatalf("the last pass: %+v in %d appends\n%s", got, log.appends, said.String())
+	}
+	if !strings.HasSuffix(said.String(), "stop: 2 sessions handed over by a hand-over record; 6 left open, to be sealed after the interruption\n") {
+		t.Fatalf("the stop said: %s", said.String())
+	}
+}
+
+// An early pass whose bound passes while it signs its batch clears the flag
+// of each session whose record it never signed, which the last pass then
+// hands over; a session whose record it signed and could not append by its
+// bound stays chosen, refused, and is never signed again. Neither ends the
+// writing.
+func TestAnEarlyPassPastItsBoundClearsWhatItDidNotSignAndTheLastPassRuns(t *testing.T) {
+	g, log := stoppingSessions(t)
+	var said syncBuffer
+	h := stopHandOverForTest(&said, heldAlways)
+	h.floor = 0
+	h.begin(g, 0)
+	until := time.Now().Add(500 * time.Millisecond)
+	signed := map[string]int{}
+	g.beforeHandoverSigned = func(sessionID string) {
+		signed[sessionID]++
+		if sessionID == "s-whole" {
+			untilPassed(until)
+		}
+	}
+	h.first(g, until)
+	if log.appends != 0 || chosenIn(g, "s-whole") || !chosenIn(g, "s-scoped") {
+		t.Fatalf("the early pass: %d appends, s-whole chosen %v, s-scoped chosen %v\n%s", log.appends, chosenIn(g, "s-whole"), chosenIn(g, "s-scoped"), said.String())
+	}
+	if strings.Contains(said.String(), "no more hand-over records") ||
+		!strings.Contains(said.String(), "stop: session s-scoped is left open, to be sealed after the interruption: its hand-over record was signed and not appended within its pass's bound") ||
+		strings.Contains(said.String(), "session s-whole") {
+		t.Fatalf("the early pass said: %s", said.String())
+	}
+	h.finish(g, true)
+	if got := handedOverIn(t, log.bytes()); len(got) != 1 || got["s-whole"].count != 2 || log.appends != 1 {
+		t.Fatalf("the last pass: %+v in %d appends\n%s", got, log.appends, said.String())
+	}
+	if signed["s-scoped"] != 1 || signed["s-whole"] != 2 {
+		t.Fatalf("records signed: %v", signed)
+	}
+	g.mu.Lock()
+	refused := g.handedOverRefusal(g.sessions["s-scoped"])
+	g.mu.Unlock()
+	if refused == nil {
+		t.Fatal("the session whose record was signed and not appended is served again")
+	}
+	if !strings.HasSuffix(said.String(), "stop: 1 sessions handed over by a hand-over record; 7 left open, to be sealed after the interruption\n") {
+		t.Fatalf("the stop said: %s", said.String())
+	}
+}
+
+// An early pass's append whose commit is not known, answered once its bound
+// has passed, ends the writing as before: its sessions stay chosen and
+// refused, each with the one record the append may have made, and the last
+// pass appends nothing.
+func TestAnEarlyPassWhoseCommitIsNotKnownEndsTheWriting(t *testing.T) {
+	g, log := stoppingSessions(t)
+	var said syncBuffer
+	h := stopHandOverForTest(&said, heldAlways)
+	h.floor = 0
+	h.begin(g, 0)
+	until := time.Now().Add(500 * time.Millisecond)
+	log.hold = func() { untilPassed(until) }
+	log.failAfter = &storeError{fault: faultDurability, op: "append", written: 1, committing: true, err: errors.New("the commit's answer was lost")}
+	h.first(g, until)
+	log.hold, log.failAfter = nil, nil
+	if !strings.Contains(said.String(), "stop: no more hand-over records are written: the hand-over records could not be appended: the commit's answer was lost") {
+		t.Fatalf("the early pass said: %s", said.String())
+	}
+	g.mu.Lock()
+	g.sessions["s-in-flight"].inFlight = 0
+	g.mu.Unlock()
+	h.finish(g, true)
+	if got := handedOverIn(t, log.bytes()); len(got) != 2 || log.appends != 1 || !chosenIn(g, "s-whole") || !chosenIn(g, "s-scoped") || chosenIn(g, "s-in-flight") {
+		t.Fatalf("after a commit not known: %+v in %d appends\n%s", got, log.appends, said.String())
+	}
+}
+
+// An early pass's append that fails before its bound has passed ends the
+// writing as before, though its fault is the one a bound passing gives: the
+// last pass appends nothing.
+func TestAnEarlyPassWhoseAppendFailsWithinItsBoundEndsTheWriting(t *testing.T) {
+	g, log := stoppingSessions(t)
+	var said syncBuffer
+	h := stopHandOverForTest(&said, heldAlways)
+	h.begin(g, 0)
+	log.fail = storeFailure(faultDurability, "append", errors.New("the database connection failed: the server closed the connection"))
+	h.first(g, time.Now().Add(time.Minute))
+	log.fail = nil
+	h.finish(g, true)
+	if log.appends != 0 || !strings.Contains(said.String(), "stop: no more hand-over records are written: the hand-over records could not be appended: the database connection failed") {
+		t.Fatalf("a failed append: %d appends\n%s", log.appends, said.String())
 	}
 }
 
