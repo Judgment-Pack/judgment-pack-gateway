@@ -494,8 +494,10 @@ holds `gateway.entries` against writes while it builds, so the migration takes l
 table: a read of the whole table and a sort of its keys. Migration 0018 is one-way as 0010 is: a
 gateway whose migrations end at version 17 (v0.57.0 and earlier) refuses a database at schema
 version 18, by its start and by its `gateway store migrate` alike, and going back means restoring a
-backup. Stop every instance and back the database up, then run `gateway store migrate` once
-(`"schemaVersion":18`) before the instances of this release start.
+backup. Stop every instance and back the database up, then run `gateway store migrate` once before
+the instances of this release start: one run applies every version the database lacks, 18 and 19
+from a store of v0.57.0, and answers `"schemaVersion":19` (the order is under schema version 19,
+below).
 
 Schema version 19 (migration 0019, #829,
 [ADR-0094](adr/0094-store-retain-reads-only-what-it-removes-where-the-store-records-its-references.md))
@@ -514,8 +516,11 @@ record-references` ("Recording the references") records what its receipts name a
 it. No receipt row changes and nothing is backfilled by the migration. From 19 a read-back
 acquired in another session than the action it reads back records the action's session as a
 citation, in `gateway.entry_citations`, as an action's write records its cites, and its write
-holds the action's series until it commits: a read-back whose action's session was removed while
-it ran fails its write. No engine configuration version goes with it: no receipt, seal, registry
+holds the action's series until it commits: a read-back whose action's session was removed,
+while it ran or before it, fails its write. `gateway store retain` does not look for an action
+key still uncertain in a session it removes, so a retry by that key after its session was removed
+is answered `action-reconciliation-unavailable` each time and writes no receipt; before 19 it
+wrote a read-back that `gateway verify` reported `action-reconciliation-unresolved`. No engine configuration version goes with it: no receipt, seal, registry
 line or configuration member changes. Migration 0019 is one-way: a gateway whose migrations end
 at version 18 refuses a database at schema version 19, by its start and by its `gateway store
 migrate` alike, and going back means restoring a backup. In this order:
@@ -2588,7 +2593,9 @@ connection's deadline, set for each of the export's transactions alone. The kind
 checks of the server, the logins and the schema, stays under `operationSeconds`: those reads grow
 with nothing the store holds. A statement that runs past the bound ends the export, saying `the
 operation's deadline passed while a statement ran (storage.operationSeconds, or the command's
---timeout)`, or with the server's refusal where its own bound came first. On the filesystem kind
+--timeout)`, or with the server's refusal where its own bound came first. An export that ends so
+has made `--out` and may have written files into it with no manifest: remove the directory before
+the export is run again. On the filesystem kind
 the flag is refused, exit 2: that kind's export reads files and runs no store operation it bounds.
 `go/export_timeout_pg_test.go` holds the cut, its table held by another session, past
 `operationSeconds` 1 under `--timeout 30`, and refused without it.

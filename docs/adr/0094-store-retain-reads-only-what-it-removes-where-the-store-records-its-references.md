@@ -115,8 +115,11 @@ Migration 0019 (migration 0018, the index on `gateway.entries` of #826, is anoth
    `reconciliation` holds the action's session among its citations (`receiptHolds.cites`) where
    it is not the receipt's own session. Its write inserts the `entry_citations` row with the
    receipt, as an action's write does, and its key holds the action's series until the write
-   commits (ADR-0072 §2): a read-back whose action's session was removed while it ran fails its
-   write. An instance starts only on the schema its binary carries, so every writer at version 19
+   commits (ADR-0072 §2): a read-back whose action's session was removed, while it ran or
+   before it, fails its write. Retain looks for no action key still uncertain in a session it
+   removes, so a retry by such a key after the removal is answered
+   `action-reconciliation-unavailable` and writes no receipt, where before version 19 it wrote a
+   read-back a verifier reports `action-reconciliation-unresolved`. An instance starts only on the schema its binary carries, so every writer at version 19
    records it.
 
 No engine version is added: no receipt, seal, registry line or configuration member changes.
