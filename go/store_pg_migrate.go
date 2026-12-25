@@ -483,10 +483,12 @@ var pgPrivileges = map[string][]string{
 	"action_attempts":   {"SELECT", "INSERT"},
 	"action_key_index":  {"SELECT", "INSERT"},
 	"record_takes":      {"SELECT", "INSERT"},
+	// the mark that the references are recorded complete (schema version
+	// 19): nothing, the owner's alone
 }
 
 // pgTables are the schema's tables, in the order the start reads them.
-var pgTables = []string{"action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
+var pgTables = []string{"action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "references_recorded", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
 
 // pgScopedTables are the tables whose rows carry a scope identifier: row
 // security is enabled and forced on each. The scope identifiers' rows

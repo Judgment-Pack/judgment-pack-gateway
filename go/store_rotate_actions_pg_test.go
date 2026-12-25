@@ -21,30 +21,31 @@ import (
 // TestAPostgresStoreRotationCarriesTheTakesAndTheFirstScopesOfEveryScope
 // until it is decided here.
 var pgRotationTables = map[string]string{
-	"record_takes":      "carried: every take, so a record taken stays taken (ADR-0085, decision 10; ADR-0086, decision 8)",
-	"action_key_index":  "carried: every key's first-scope record, in its scope (ADR-0086, decision 8)",
-	"action_entries":    "carried: each delegated subject's first scope, with the first-scope index; a key's reservation is not",
-	"scope_identifiers": "carried: the identifier of each scope whose first scopes are carried, recorded before its rows",
-	"action_records":    "not carried: a key's answer, mark and not-dispatched answers stay with its entry in the old database",
-	"action_attempts":   "not carried: a key's dispatch claims stay with its entry in the old database",
-	"logs":              "made: the registry, holding the store continuation alone (SPEC.md §3d)",
-	"log_records":       "made: the registry's one record, the store continuation (SPEC.md §3d)",
-	"key_history":       "made: the key history the continuation names (SPEC.md §3e)",
-	"journal_records":   "made: the operator journal's store-continued entry (ADR-0056)",
-	"schema_migrations": "made: the migrations the new database is given",
-	"blobs":             "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"capture_pins":      "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"documents":         "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"entries":           "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"entry_citations":   "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"limit_rates":       "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"removal_records":   "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"rotated":           "not carried: the mark is the old database's",
-	"secrets":           "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"series":            "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"series_holders":    "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"session_labels":    "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"start_lease":       "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"record_takes":        "carried: every take, so a record taken stays taken (ADR-0085, decision 10; ADR-0086, decision 8)",
+	"action_key_index":    "carried: every key's first-scope record, in its scope (ADR-0086, decision 8)",
+	"action_entries":      "carried: each delegated subject's first scope, with the first-scope index; a key's reservation is not",
+	"scope_identifiers":   "carried: the identifier of each scope whose first scopes are carried, recorded before its rows",
+	"action_records":      "not carried: a key's answer, mark and not-dispatched answers stay with its entry in the old database",
+	"action_attempts":     "not carried: a key's dispatch claims stay with its entry in the old database",
+	"logs":                "made: the registry, holding the store continuation alone (SPEC.md §3d)",
+	"log_records":         "made: the registry's one record, the store continuation (SPEC.md §3d)",
+	"key_history":         "made: the key history the continuation names (SPEC.md §3e)",
+	"journal_records":     "made: the operator journal's store-continued entry (ADR-0056)",
+	"schema_migrations":   "made: the migrations the new database is given",
+	"references_recorded": "made: the mark of the references recorded complete, which the new database's migration sets, the database holding no receipt (ADR-0094 §6)",
+	"blobs":               "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"capture_pins":        "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"documents":           "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"entries":             "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"entry_citations":     "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"limit_rates":         "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"removal_records":     "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"rotated":             "not carried: the mark is the old database's",
+	"secrets":             "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"series":              "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"series_holders":      "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"session_labels":      "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"start_lease":         "not carried: a rotation begins an empty store (SPEC.md §3d)",
 }
 
 // pgCatalogTables is every table of the gateway schema, from the catalog.
@@ -141,6 +142,9 @@ func TestAPostgresStoreRotationCarriesTheTakesAndTheFirstScopesOfEveryScope(t *t
 		t.Fatalf("the old database's answers: %q", before)
 	}
 	b.release(t, b.kind)
+	// the old database as one holding receipts from before version 13
+	// stands: no mark of the recorded references
+	pgUnrecorded(t, b.db)
 
 	target := pgTestDBBeside(t, b.db)
 	code, stdout, stderr := rotatePg(t, b.config, target, b.dir)
@@ -170,6 +174,15 @@ func TestAPostgresStoreRotationCarriesTheTakesAndTheFirstScopesOfEveryScope(t *t
 				t.Errorf("gateway.%s holds %d row(s) of %s in the new database: %s", table, n, row, why)
 			}
 		}
+	}
+
+	// the new database records its references complete, as its migration
+	// set it, though the old one does not: no step of a rotation writes a
+	// receipt, and nothing of the old one's mark is read (ADR-0094 §6)
+	if mark := asOwnerIn(t, target, pgNoScope, `SELECT complete FROM gateway.references_recorded`); len(mark.rows) != 1 {
+		t.Fatalf("the new database holds %d mark(s) of the recorded references", len(mark.rows))
+	} else if complete, _ := pgBool(mark.rows[0][0]); !complete {
+		t.Fatal("the new database does not record its references complete")
 	}
 
 	kind := target.open(t, nil)

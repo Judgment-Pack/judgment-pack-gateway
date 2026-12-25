@@ -89,6 +89,10 @@ func TestAPostgresStoreRetainReadsTheReceiptsAPageAtATime(t *testing.T) {
 		VALUES ('none', 's-none', 'zz-cites-s-a2', pg_catalog.convert_to('{"cites":[{"sessionId":"s-a2"}]}', 'UTF8'))`)
 	asOwnerIn(t, db, pgRowScope("scope-b"), `INSERT INTO gateway.entries (scope, series, name, data)
 		VALUES ($1, 's-b', 'zz-cites-s-a', pg_catalog.convert_to('{"cites":[{"sessionId":"s-a"},{"sessionId":"s-a2"}]}', 'UTF8'))`, pgRowScope("scope-b"))
+	// of the form before version 13, recording no citation: the store
+	// does not record its references complete, and the run reads every
+	// receipt's bytes a page at a time (ADR-0094 §5)
+	pgUnrecorded(t, db)
 	print := db.fingerprint(t)
 	code, stdout, stderr := run()
 	want := "store retain: a receipt of session s-none names session s-a2, which the call would remove; its citation would no longer resolve\n" +

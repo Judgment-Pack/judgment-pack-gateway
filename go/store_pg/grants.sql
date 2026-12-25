@@ -35,7 +35,10 @@
 -- action journal's tables (schema version 16) are SELECT and INSERT: an
 -- instance writes each entry, record, dispatch claim, first scope and take
 -- once and never changes or removes it; the migration login, acting as the
--- owner, removes them. Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
+-- owner, removes them. The mark that the references are recorded complete
+-- (schema version 19) is granted nothing: the migration login, acting as
+-- the owner, writes it, and an instance neither reads nor writes it.
+-- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
 DECLARE

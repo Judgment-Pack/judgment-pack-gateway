@@ -218,8 +218,8 @@ gateway's group.
 
 ### The store commands
 
-`gateway store migrate`, `retain`, `remove-scope`, `journal-reset`, `rotate-key` and `rotate` take
-their login by `--connection-file` or `--connection-env`. That login is held to the engine
+`gateway store migrate`, `retain`, `record-references`, `remove-scope`, `journal-reset`, `rotate-key`
+and `rotate` take their login by `--connection-file` or `--connection-env`. That login is held to the engine
 configuration `--config` names, as the start holds the run-time login (from v0.44.1). Its
 `engineVersion` decides whether the socket form is admitted, and its `connectorUser` and the users it
 holds apart decide who may own the socket, so each connect makes the checks above. A store whose
@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 18 (below) is the last of this release.
+0010. Schema version 19 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -496,6 +496,38 @@ gateway whose migrations end at version 17 (v0.57.0 and earlier) refuses a datab
 version 18, by its start and by its `gateway store migrate` alike, and going back means restoring a
 backup. Stop every instance and back the database up, then run `gateway store migrate` once
 (`"schemaVersion":18`) before the instances of this release start.
+
+Schema version 19 (migration 0019, #829,
+[ADR-0094](adr/0094-store-retain-reads-only-what-it-removes-where-the-store-records-its-references.md))
+adds the mark that the store records its references complete:
+
+- `gateway.references_recorded`, of no scope and one row at most: whether the references are
+  complete, the key of the next receipt `gateway store record-references` reads (row scope,
+  series, name), and when it completed, by the command host's clock. The owner owns it, and the
+  grants give the run-time role nothing on it: an instance neither reads nor writes it. No command
+  removes its row or sets it back to incomplete.
+
+The migration inserts the row, complete and with no time, only where `gateway.entries` holds no
+row of any scope, read with the forcing of row security lifted for that statement and restored in
+its transaction, as migration 0013 reads. A store holding receipts gets no row: `gateway store
+record-references` ("Recording the references") records what its receipts name and then writes
+it. No receipt row changes and nothing is backfilled by the migration. From 19 a read-back
+acquired in another session than the action it reads back records the action's session as a
+citation, in `gateway.entry_citations`, as an action's write records its cites, and its write
+holds the action's series until it commits: a read-back whose action's session was removed while
+it ran fails its write. No engine configuration version goes with it: no receipt, seal, registry
+line or configuration member changes. Migration 0019 is one-way: a gateway whose migrations end
+at version 18 refuses a database at schema version 19, by its start and by its `gateway store
+migrate` alike, and going back means restoring a backup. In this order:
+
+1. Stop every instance and back the database up, then run `gateway store migrate` once
+   (`"schemaVersion":19`).
+2. Start the instances of this release; the next step runs beside them.
+3. Run `gateway store record-references` once, as the migration login. A store the migration
+   marked (it held no receipt) says so and reads nothing.
+4. From then on `gateway store retain` reads only what it removes (`read=bounded` in its summary).
+   Until the command completes, retain reads as before, every receipt of every scope, and says so
+   (`read=whole`).
 
 ## One instance per database
 
@@ -1342,6 +1374,7 @@ start refuses a table it was not restored on.
 | `gateway.capture_pins` (schema version 13: the blobs of each descriptor capture, ADR-0072) | SELECT, INSERT | its scope's |
 | `gateway.action_entries`, `gateway.action_records`, `gateway.action_attempts`, `gateway.action_key_index` (schema version 16: the action journal, ADR-0086) | SELECT, INSERT | its scope's |
 | `gateway.record_takes` (schema version 16: a single-use record's take, ADR-0085) | SELECT, INSERT | every one: it carries no scope |
+| `gateway.references_recorded` (schema version 19: the mark that the store records its references complete, ADR-0094) | none | none: the migration login, acting as the owner, writes it |
 
 Append-only by privilege: nothing but a document, the start lease's rows and a scope's shared rate are changed once written,
 and nothing but a document is removed; a scope identifier, once recorded, stays, and a removal
@@ -1787,7 +1820,8 @@ It is refused, with exit status 1, by name:
   gateway, then rotate`). Nothing is sealed, and the new database is not migrated.
 - while another command holds the migration's lock on the old database (*the migration's lock on
   the database is held: gateway store migrate, retain, remove-scope or rotate-key is running
-  there; wait for it to end, then rotate*). `gateway store retain` runs beside the instances and
+  there; wait for it to end, then rotate*; `gateway store record-references` takes it too).
+  `gateway store retain` runs beside the instances and
   holds no lease, so the rotation takes that lock, at session level on a connection of its own,
   before it reads the old registry and journal, and holds it until its mark is committed on that
   connection: a removal then commits before the rotation reads, and the continuation and the
@@ -2009,8 +2043,9 @@ writes take them:
   empty series a refused request left holds no receipt and is never sealed, so it is never removed
   here.
 - **The payloads last.** Immediately before its journal entry and its commit, in two passes. The
-  first holds nothing, and keeps each payload a removed receipt named whose name the bytes of a
-  receipt left in its scope spell. The second, in (scope, name) order, holds the row of each
+  first, run only where the store does not record its references complete (below), holds nothing,
+  and keeps each payload a removed receipt named whose name the bytes of a receipt left in its
+  scope spell. The second, in (scope, name) order, holds the row of each
   payload left and removes it only where nothing names it still: no receipt left in its scope by
   `gateway.entries.payload`, no `gateway.capture_pins` row, no document of its scope, and, for a
   capture from before version 13, neither `operationDescriptors` nor `descriptorStatements` of the
@@ -2034,6 +2069,85 @@ run, so a removal commits before the rotation reads the old database, or exits 3
 rotation runs and is refused as rotated after it ("Rotating the store"). The run-time role's
 privileges do not change.
 
+**What a run reads** (ADR-0094). Each of its two phases reads the mark of schema version 19,
+`gateway.references_recorded`:
+
+- **Where the store records its references complete** (`read=bounded` in the summary), it reads,
+  for the sessions it would remove, the `gateway.entry_citations` rows that cite them, in every
+  row scope, by the index on the cited session: that read alone refuses a receipt left that cites
+  one, by name, and gives the citations that close the cut among the sessions due. It reads the
+  removed sessions' own receipts, for their records and the payload names they hold in
+  `gateway.entries.payload`, and skips the payloads' first pass. Phase two reads the citations
+  only after it holds the removed sessions' series rows, so a write citing one that committed
+  first is read there and refuses the run, and one after fails at its key. It reads the bytes of
+  no receipt it does not remove; the registry, the removal records and the journals are still read
+  whole. A receipt's bytes that spell another payload of its scope no longer keep it: `gateway
+  store record-references` counts such receipts.
+- **Where it does not**, a store holding receipts from before schema version 19 that the command
+  has not completed on, the run reads as before, the bytes of every receipt of every scope, in
+  both phases, and says so on stderr before its summary: *store retain: the store does not record
+  its references complete; this run read the receipts of every scope; gateway store
+  record-references records them*. The summary carries `read=whole`. That read is what keeps, on
+  such a store, a read-back's reference to its action, which no row held before version 19: a
+  receipt left that names a removed session in its `reconciliation.action` refuses the run.
+
+### Recording the references
+
+`gateway store record-references (--connection-file <path> | --connection-env <NAME>) --owner
+<role> --runtime <role> [--config <engine.json>] [--timeout <seconds>]` records, in the rows that
+hold them, the references the receipts of a store written before schema version 19 make, then
+marks the store as recording its references complete (ADR-0094 §3). It runs as the migration
+login acting as the owner, as `gateway store retain` does, and beside the instances serving the
+database. `--config` holds the login to the configuration's storage member, as for `store
+migrate`. For each receipt it reads it writes:
+
+- a `gateway.entry_citations` row, on conflict nothing, for each session the receipt names in a
+  member `sessionId` at any depth, other than its own, that a series of the store holds: the
+  cites of an action and the action a read-back reconciles alike, the set retain's read of the
+  bytes matches. A name no series holds needs no hold; it is counted on stderr;
+- its payload in `gateway.entries.payload`, only where none is recorded, the receipt does not say
+  `artifact` `not-retained`, and its scope's `gateway.blobs` holds the name its `resultDigest`
+  gives;
+- a `gateway.capture_pins` row, on conflict nothing, for each capture its `descriptorProvenance`
+  names that its scope's blobs hold.
+
+It reads the row of no scope and then each recorded scope identifier, each under its own row
+security, in pages of 256 receipts in `(scope, series, name)` order, the order of the index of
+schema version 18. Each page is one transaction, `READ COMMITTED`, in which the migration's lock
+is tried, never waited for, and which advances the mark's key to the page's last receipt; the
+transaction after the last page sets the mark complete. A page that loses a deadlock is run again.
+A run starts from the mark's key, so a run cut off is started again and reads on from the last
+page it committed; every change is conditional, so a page run twice changes nothing the second
+time. A receipt an instance writes at schema version 19 records its references itself, so one
+written after the key passed its place needs nothing from the command. Setting a payload changes
+no key column, so it does not conflict with the lock a citation's foreign-key check takes on the
+receipt; inserting a citation holds the cited series as a write does; and retain, remove-scope,
+rotate-key, a rotation and migrate take the same lock, so none runs between a page's reads and its
+commit. The run-time login cannot run it: it holds no
+`UPDATE` on `gateway.entries` and nothing on the mark.
+
+A store created at schema version 13 or later that holds receipts runs it once too, since its rows
+do not say when they were written: there it sets no payload and records no action's citation,
+which every write since 13 recorded, and records the read-backs' citations of their actions. A
+store whose receipts are all of no scope never needs it, since retain removes no session of no
+scope.
+
+**Exit status and output.** Everything is said on stderr, prefixed `store record-references:`;
+stdout stays empty.
+
+| Status | When |
+|---|---|
+| 0 | the mark completed: *the store records its references complete*; or it was complete already: *the store records its references complete already; nothing was read* |
+| 1 | refused or failed, and the store not marked: the schema below version 19 (*gateway store migrate raises it first*); a database rotated away from (*the store was rotated away from*); a receipt that does not read as a receipt object, named by its session and index (*gateway verify names what it is*), its page rolled back. The pages committed before stay, and the next run starts after them |
+| 2 | a usage error |
+| 3 | another command holds the migration's lock: `gateway store migrate`, `retain`, `remove-scope`, `rotate-key`, a rotation, or another `record-references`. Nothing more is done; the next run starts from the last page committed |
+
+A run that read receipts says how many, in how many pages committed, and how many citations,
+payloads and capture pins it recorded. It counts, by scope, the receipts whose bytes spell another
+payload of their scope than the one they retain and the captures they pin: such a payload is kept
+by retain's read of the bytes, and not by the read of the rows the mark turns on. They are
+counted, not refused.
+
 ### A scheduled run
 
 `gateway store retain` is made to be run by a scheduler
@@ -2049,7 +2163,7 @@ something else (`publishers` answers 3).
 | 0 | the run removed what it chose, or found nothing to remove; also a run `--limit` stopped | healthy |
 | 1 | refused, with nothing removed; or failed, the reason on stderr. A failure before the commit removed nothing; one whose commit answer was lost may have committed, and says so. A second run with the same acknowledgments finishes it: a session recorded as removed whose rows are left is removed with no record signed again, and one not recorded is judged anew | an alert |
 | 2 | a usage error | an alert: the job is wrong |
-| 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
+| 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `record-references`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
 | 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary) | a warning. The first comes only with `--acknowledgments-kept`: a session whose kept line cannot be used is kept and named, and the run removes the rest; with a file, every fault of the file refuses the whole call (1). The second asks for a run with `--limit` at least `group`, or `--limit 0` |
 
 **Output.** Stdout is the records appended, one canonical line each, as before: keep it. Stderr
@@ -2060,8 +2174,11 @@ says last, on stderr, one line of this fixed form, every field always there and 
 named:
 
 ```
-store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n>
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=<bounded|whole>
 ```
+
+`read` is the read the run made ("What a run reads", above): `bounded` where the store records its
+references complete, `whole` where it read every receipt.
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
 another scope identifier than `--scope` names or, under a kept line, of none (`scope`), and kept for
@@ -2080,16 +2197,18 @@ the oldest by the later of the seal's time and the acknowledgment's, then by ses
 stay whole, and the next run takes up where this one stopped: runs together remove what one run
 without the bound removes. It bounds the rows a run holds and removes, and the records it signs.
 **It does not bound what a run reads**, which grows with the store (#762): the registry, the
-removal records and the operator journal, each read whole; the sessions of every scope; the
-receipts of every scope, a page at a time, for citations of the sessions it removes; and, of the
-payloads the removed receipts named, which ones each scope holds, by their names, then one scan of
-the scope's receipts for all it holds, none where it holds none, as with a source that keeps no
-payload. A session a run removes must
+removal records and the operator journal, each read whole; the sessions of every scope; and, where
+the store does not record its references complete (`read=whole`), the receipts of every scope, a
+page at a time, for citations of the sessions it removes, and, of the payloads the removed
+receipts named, which ones each scope holds, by their names, then one scan of the scope's receipts
+for all it holds, none where it holds none, as with a source that keeps no payload. Where it does
+(`read=bounded`), the receipts read are the removed sessions' alone, and the citations those of
+the sessions it removes, by their rows. A session a run removes must
 still not be cited by a receipt the run leaves, so the cut is closed under citation: a session it
 takes that a session past retention in the same call cites, where the cut leaves that citer --
 directly, or through another so left -- is left too (`deferred`), for the run that takes its
 citer, and the two go together, as in one run without the bound. The citations are the ones the
-check reads: the bytes of every entry and `gateway.entry_citations`. A receipt of a session not
+check reads: `gateway.entry_citations`, and, under `read=whole`, the bytes of every entry. A receipt of a session not
 past retention in the call (open, unacknowledged, within the window, or outside `--scope`) that
 cites a session the cut takes refuses the run by name, as before. Where every session the cut
 takes is deferred, the run rolls back, removes nothing and exits 4 with `group`, the least
@@ -2432,9 +2551,10 @@ read in the statement that turns them off): what it answers is the same, and onl
 | An export by scope, of each other scope recorded: whether its rows hold the series of a session the registry seals that the scope's rows and the rows of no scope do not | one a scope, with sequential scans off, until every such session is found; none where there is none | an index of `gateway.series` that starts with the name or the scope, a probe a name | the sessions other scopes hold sealed, one name each, and not their receipts |
 | An export's read of the receipts' bytes | one a page: the receipts the cut lists next in one series, up to 256 a page and up to 32 MiB of their bytes (a receipt larger than that is read in a page of its own), a transaction a page (before #826, a transaction a receipt) | one probe of a key a receipt | the receipts exported; the transactions with the series and the receipts / 256, or their bytes / 32 MiB where they are large |
 | An export by scope, its attribution and then its write | as the export's read, for each series it attributes, then again for each it writes: a page read for the attribution is never what is written, so a receipt changed since is refused | as above | the receipts of the scope and of no scope, and the scope's receipts again (before ADR-0093, the receipts of every scope) |
-| `gateway store retain`, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
+| `gateway store retain`, under `read=bounded` (schema version 19, the references recorded), the citations of the sessions it would remove | one a scope, naming every session the run chose, with sequential scans off | the index on the cited session (`entry_citations_cited_idx`) | the receipts that cite those sessions |
+| `gateway store retain`, under `read=whole` only, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
 | `gateway store retain`, its walk of one session's receipts | one a page of 256, with bitmap scans and sorts off | a scan of an index from the session's first row, which stops at the page's end | the session's receipts |
-| `gateway store retain`, which payloads a receipt of the scope spells | one a scope, with sequential scans off | the scope's index, or a bitmap of it | that scope's receipts |
+| `gateway store retain`, under `read=whole` only, which payloads a receipt of the scope spells | one a scope, with sequential scans off | the scope's index, or a bitmap of it | that scope's receipts |
 | A request's read of a receipt, of a session's receipts, or whether one is there | one | a key | the session's receipts at most |
 
 `go/entries_scope_index_pg_test.go` reads the server's own counts of what three of these read (the

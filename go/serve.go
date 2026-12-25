@@ -2478,6 +2478,17 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 	if !spec.notRetained {
 		holds = receiptHolds{payload: resultDigest, retain: retainPayload}
 	}
+	// A read-back's receipt names the action it reconciles
+	// (reconciliation.action), which SPEC.md §1.2b requires to resolve:
+	// from schema version 19 its write holds the action's session as a
+	// citation where it is not the receipt's own (ADR-0094 §2.3), so a
+	// read-back whose action's session was removed while it ran fails its
+	// write, and gateway store retain reads the reference by its row.
+	if reconciliation != nil {
+		if action, _ := memberString(reconciliation.action, "sessionId"); action != "" && action != sessionID {
+			holds.cites = []string{action}
+		}
+	}
 	stored, signature, made, err := g.writeReceipt(st, sessionID, state, core, retainPayload, holds, func() {
 		if !locked {
 			g.lockFor(times)

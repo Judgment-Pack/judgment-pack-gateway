@@ -79,13 +79,13 @@ func TestAPostgresStoreRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) 
 
 	code, stdout, stderr = run("2")
 	union := removedSessions(stdout)
-	if code != 0 || !slices.Equal(union, []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=1 group=0") ||
+	if code != 0 || !slices.Equal(union, []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), "limit=2 due=1 deferred=1 group=0 read=bounded") ||
 		!strings.Contains(stderr, "store retain: 1 session(s) --limit 2 took are cited by a session past retention it left, directly or through another; they are left with it for a later run\n") {
 		t.Fatalf("the first run, --limit 2: %d %q %q", code, stdout, stderr)
 	}
 	print = f.db.fingerprint(t)
 	code, stdout, stderr = run("1")
-	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=0 unacknowledged=0 window=0 scope=0 empty=0 operator=0 limit=1 due=1 deferred=1 group=2") ||
+	if code != retainExitKept || stdout != "" || !strings.HasSuffix(lastSaid(stderr), "removed=0 receipts=0 payloads=0 kept=0 unacknowledged=0 window=0 scope=0 empty=0 operator=0 limit=1 due=1 deferred=1 group=2 read=bounded") ||
 		!strings.Contains(stderr, "store retain: --limit 1 is smaller than every group of sessions past retention that cite one another: each session it took is cited by one it left, directly or through another; --limit 2 takes the first group, or --limit 0 every session; nothing was removed\n") {
 		t.Fatalf("a run of --limit 1 on the pair: %d %q %q", code, stdout, stderr)
 	}
@@ -93,7 +93,7 @@ func TestAPostgresStoreRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) 
 		t.Fatal("a run that removed nothing changed the database")
 	}
 	code, stdout, stderr = run("0")
-	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=0 due=0 deferred=0 group=0") {
+	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=0 due=0 deferred=0 group=0 read=bounded") {
 		t.Fatalf("--limit 0 on the pair: %d %q %q", code, stdout, stderr)
 	}
 	union = append(union, removedSessions(stdout)...)
@@ -106,7 +106,7 @@ func TestAPostgresStoreRetainLimitDefersACitedSessionWithItsCiter(t *testing.T) 
 	_, whole := closurePg(t)
 	code, stdout, stderr = whole()
 	unlimited := removedSessions(stdout)
-	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=1000 due=0 deferred=0 group=0") {
+	if code != 0 || !strings.HasSuffix(lastSaid(stderr), "limit=1000 due=0 deferred=0 group=0 read=bounded") {
 		t.Fatalf("a run with no --limit: %d %q %q", code, stdout, stderr)
 	}
 	slices.Sort(union)
@@ -146,9 +146,9 @@ func TestAPostgresStoreRetainLimitTakesARemovalLeftFirst(t *testing.T) {
 	asOwnerIn(t, f.db, pgNoScope, `INSERT INTO gateway.removal_records (scope, ordinal, line) VALUES ('none', 0, $1)`, bytes.TrimSuffix(line, []byte{'\n'}))
 	records := pgRowsFile(t, f.db, "removal_records")
 	for i, want := range []struct{ session, tail string }{
-		{"", "limit=1 due=2 deferred=0 group=0"},
-		{"s-a", "limit=1 due=1 deferred=0 group=0"},
-		{"s-b", "limit=1 due=0 deferred=0 group=0"},
+		{"", "limit=1 due=2 deferred=0 group=0 read=bounded"},
+		{"s-a", "limit=1 due=1 deferred=0 group=0 read=bounded"},
+		{"s-b", "limit=1 due=0 deferred=0 group=0 read=bounded"},
 	} {
 		code, stdout, stderr := run("1")
 		got := removedSessions(stdout)
