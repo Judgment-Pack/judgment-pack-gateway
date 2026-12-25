@@ -13,7 +13,9 @@ package main
 // directory and the kind's directory to the filesystem the start probed
 // (their device), and it looks for the kind's directory and the record
 // under their names with the case of each letter swapped: one found as the
-// same file is a directory that folds case. A directory that fails either
+// same file is a directory that folds case. That look serves a name of
+// ASCII characters alone; a name with any other character is found in its
+// directory's listing, as below version 71. A directory that fails either
 // is refused with its own sentence, approvalUnprobed; the look by name is
 // never trusted there. Where the start cannot make its file (the gateway's
 // user may not write the directory, among other causes), the directory
@@ -270,8 +272,10 @@ func (r *approvalRoot) onProbedDevice(level string, info os.FileInfo) bool {
 // foldsCase is whether the root finds the level dirname/segment, looked at
 // as info, under segment with the case of each letter swapped, as the same
 // file: a directory that folds case. A look that does not answer that
-// nothing is there counts as one that folds. A segment with no letter to
-// swap cannot be confused by case, and is not looked at again.
+// nothing is there counts as one that folds. named asks it of a segment of
+// ASCII characters alone, whose case folding is the swap of each letter's
+// case. A segment with no letter to swap (digits alone) cannot be confused
+// by case, and is not looked at again.
 func (r *approvalRoot) foldsCase(dirname, segment string, info os.FileInfo) bool {
 	other := swappedCase(segment)
 	if other == segment {
@@ -291,16 +295,36 @@ func (r *approvalRoot) foldsCase(dirname, segment string, info os.FileInfo) bool
 // name, can be taken for the one the citation names byte for byte. Below
 // approvalLookupVersion, or where the start's probe could not make its
 // file, dirname lists segment exactly. Otherwise a kind's directory is on
-// the filesystem the start probed, and neither it nor the record is found
-// under its name with the case swapped; a level that fails sets unprobed,
-// and the citation is refused with approvalUnprobed.
+// the filesystem the start probed, and a segment of ASCII characters alone
+// is not found under its name with the case swapped; a level that fails
+// sets unprobed, and the citation is refused with approvalUnprobed. A
+// segment with any other character is held to dirname's listing, as below
+// approvalLookupVersion: a filesystem that folds case folds such a name in
+// full (ß as ss), which no swap of one letter's case shows.
 func (r *approvalRoot) named(dirname, segment string, info os.FileInfo) bool {
 	if r.lookup == nil {
 		return r.listed(dirname, segment)
 	}
-	if dirname == "." && !r.onProbedDevice(segment, info) || r.foldsCase(dirname, segment, info) {
+	if dirname == "." && !r.onProbedDevice(segment, info) {
 		r.unprobed = true
 		return false
+	}
+	if !asciiOnly(segment) {
+		return r.listed(dirname, segment)
+	}
+	if r.foldsCase(dirname, segment, info) {
+		r.unprobed = true
+		return false
+	}
+	return true
+}
+
+// asciiOnly is whether every character of s is ASCII.
+func asciiOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
 	}
 	return true
 }

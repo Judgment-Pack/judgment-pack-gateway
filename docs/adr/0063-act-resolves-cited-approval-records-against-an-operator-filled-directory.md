@@ -238,12 +238,17 @@ maintainer chose a start check. From engine configuration version 71 (`approvalL
    stderr. This is safe: the listing is the check of every version below 71, and it holds a name
    byte for byte on any filesystem. Refusing instead would make a read-only directory, which
    section 3 serves today, stop a start at 71 that has no other reason to stop.
-4. **The look by name.** In a probed directory a request lists nothing. It looks the kind's
-   directory and the record up by the name cited, as before, without following a link. Before it
-   trusts a look:
+4. **The look by name.** In a probed directory a request lists nothing for a name of ASCII
+   characters alone. It looks the kind's directory and the record up by the name cited, as before,
+   without following a link. Before it trusts a look:
    - the directory and the kind's directory must be on the device the start read;
    - neither the kind's directory nor the record may be found as the same file under its name with
      the case of each letter swapped.
+
+   A kind or an id with any code point outside ASCII is found by the listing of its directory
+   instead, as below version 71. A filesystem that folds case folds such a name in full (`ß` as
+   `ss`), and no swap of one letter's case shows that: the swap of `ß` is `ß` itself, and that of
+   `İ` is `i`, which is not its fold.
 
    Where either fails, the citation is refused `400` at `approvals` with a sentence of its own,
    `approvalUnprobed`. It names no directory or path. Nothing falls back to the look by name. The
@@ -272,16 +277,21 @@ is added, and no receipt or answer changes but the new refusal.
 A filesystem that ignores case or normalization for the whole volume, as some desktop systems do by
 default, is refused at 71. Such a directory serves at 70, through the listing.
 
-**What is not established.** A directory that, after the start, ignores normalization alone, on
-the probed device, is not found by the swapped-case look for an id whose characters have no case.
-Only a case-folding flag set on one directory gives such a directory, and such a flag also folds
-case, which the look finds for any id with a letter. A filesystem that folds names in some of its
+**What is not established.** The look by name serves ASCII-only names. A name with any other code
+point is found by listing, as before version 71, so its request still lists the directory that
+holds it. An ASCII name with no letter (digits alone) gets no swapped-case look and needs none,
+since nothing in it folds, by case or by normalization. A filesystem that folds names in some of its
 directories by another means than a flag (a userspace filesystem, for example) is caught at start
-only for the top directory, and at a request only by the swapped-case look.
+only for the top directory, and at a request only by the swapped-case look or the listing. On a
+directory found to fold after the start, the refusal `approvalUnprobed` is given only once a file
+answers to the cited name, so it tells the requester that some record exists under a case variant
+of that name in their own directory.
 
 Tests: a folding directory refused at start, named, with nothing left (an injected answer to the
 probe's looks); the probe at 70 not run; a kind's directory on another device refused at start;
 a request that lists no level, by a count of the listings, where 70 lists two; a directory the
 probe cannot write kept on the listing, with its statement; a directory or a kind's directory on
 another device refused with `approvalUnprobed` and nothing sent, and resolving again once back; a
-name that differs only in case never matched, and a hard link in the other case refused.
+name that differs only in case never matched, and a hard link in the other case refused; a
+name with `ß` or `İ` held to the listing, never resolved by a record stored under its folded
+spelling, and a name of digits alone and one with ASCII letters looked up with no listing.

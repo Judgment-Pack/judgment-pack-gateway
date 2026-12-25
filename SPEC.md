@@ -4034,11 +4034,15 @@ for a write fixed to a scope identifier, never another's), every citation is res
    configuration version 71 each is held to its directory's listing, read once per request. From
    version 71 (ADR-0063, amendment of 2026-12-25) the start probes each approval-record directory
    with one scratch file it makes and removes, and refuses to start where the directory finds that
-   file under another case or another normalization of its name. A request then looks each name up
-   with no listing. Before it trusts a look, the directory and the kind's directory must be on the
-   filesystem the start probed (their device), and neither the kind's directory nor the record may
-   be found as the same file under its name with the case of each letter swapped. Where the start
-   could not make its file, the requests list the directory as below 71.
+   file under another case or another normalization of its name. A request then looks each name of
+   ASCII characters alone up with no listing. Before it trusts a look, the directory and the kind's
+   directory must be on the filesystem the start probed (their device), and neither the kind's
+   directory nor the record may be found as the same file under its name with the case of each
+   letter swapped; an ASCII name with no letter (digits alone) gets no such look and needs none,
+   since nothing in it folds. A name with any other code point is found by listing its directory, as
+   below 71, since a filesystem that folds case folds it in full (`ß` as `ss`), which no swap of a
+   letter's case shows. Where the start could not make its file, the requests list the directory as
+   below 71.
 3. A citation for which step 2 fails, for whatever reason, refuses the action `400` at `approvals`
    with one sentence: "a cited approval record does not resolve: every citation names a record this
    gateway holds, by its kind, its id and the digest of its bytes, before anything is sent". It names

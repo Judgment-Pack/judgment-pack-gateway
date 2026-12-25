@@ -334,6 +334,78 @@ func TestANameDifferingOnlyInCaseIsNeverMatched(t *testing.T) {
 	}
 }
 
+// A name with a character outside ASCII is held to its directory's listing
+// at version 71, as below it: a directory that folds case folds such a name
+// in full (ß as ss, İ as i and U+0307), which no swap of one letter's case
+// shows. A second name of the record's file under the cited spelling (a
+// hard link) is what a look in such a directory finds; it is removed when
+// the kind's directory is listed, so the listing names the record as such
+// a directory stores it. The citation is then unresolved, the kind's
+// directory listed once, and nothing sent. A record stored under its own
+// such name resolves through the listing.
+func TestANonASCIINameIsHeldToTheListingFrom71(t *testing.T) {
+	h := probedHarness(t)
+	kindDir := filepath.Join(h.gateway, approvalSingle)
+	var cited string
+	listed := map[string]int{}
+	approvalListed = func(level string) {
+		listed[level]++
+		if level == approvalSingle && cited != "" {
+			if err := os.Remove(filepath.Join(kindDir, cited)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { approvalListed = nil })
+	for i, pair := range [][2]string{{"change-ß", "change-ss"}, {"change-İ", "change-i\u0307"}} {
+		cited = pair[0]
+		clear(listed)
+		stored := putRecord(t, h.gateway, approvalSingle, pair[1], []byte("folded"))
+		if err := os.Link(filepath.Join(kindDir, pair[1]), filepath.Join(kindDir, cited)); err != nil {
+			t.Fatal(err)
+		}
+		citation := strings.Replace(stored, `"`+pair[1]+`"`, `"`+cited+`"`, 1)
+		key := strings.Repeat(string(rune('1'+i)), 64)
+		if code, data := rawAct(t, h, h.unscoped(key, citation), h.tokenA); code != http.StatusBadRequest || !bytes.Equal(bytes.TrimSpace(data), unresolvedBody) {
+			t.Fatalf("%s, stored as %q: %d %s", cited, pair[1], code, data)
+		}
+		if len(listed) != 1 || listed[approvalSingle] != 1 {
+			t.Fatalf("%s: not held to the listing: %v", cited, listed)
+		}
+		if n := actionKeysSent(h.root, key); n != 0 {
+			t.Fatalf("%s: the target received %d writes", cited, n)
+		}
+	}
+	cited = ""
+	clear(listed)
+	own := putRecord(t, h.gateway, approvalSingle, "change-ß", []byte("its own name"))
+	if code, data := rawAct(t, h, h.unscoped(strings.Repeat("3", 64), own), h.tokenA); code != http.StatusOK || receiptAction(t, data)["approvalsResolved"] != true {
+		t.Fatalf("its own name: %d %s", code, data)
+	}
+	if len(listed) != 1 || listed[approvalSingle] != 1 {
+		t.Fatalf("its own name: not held to the listing: %v", listed)
+	}
+}
+
+// A name of ASCII characters alone is looked up by name at version 71 and
+// lists no level: digits alone, which no case swap changes and nothing
+// folds, and a name with letters, which the swapped-case look holds.
+func TestAnASCIINameIsLookedUpByNameFrom71(t *testing.T) {
+	h := probedHarness(t)
+	listed := map[string]int{}
+	approvalListed = func(level string) { listed[level]++ }
+	t.Cleanup(func() { approvalListed = nil })
+	for i, id := range []string{"12345", "change-1"} {
+		cite := putRecord(t, h.gateway, approvalSingle, id, []byte(id))
+		if code, data := rawAct(t, h, h.unscoped(strings.Repeat(string(rune('1'+i)), 64), cite), h.tokenA); code != http.StatusOK || receiptAction(t, data)["approvalsResolved"] != true {
+			t.Fatalf("%s: %d %s", id, code, data)
+		}
+		if len(listed) != 0 {
+			t.Fatalf("%s: listed %v", id, listed)
+		}
+	}
+}
+
 // swappedCase swaps each letter's case, ASCII and other, and leaves the
 // rest; asciiUpper raises ASCII letters alone.
 func TestTheProbeSpellingsChangeWhatTheyName(t *testing.T) {

@@ -5428,7 +5428,8 @@ than this one refuses a version-70 file by its version.
 Version 71 (`approvalLookupVersion` in `go/approval_lookup.go`; gateway #626) adds no member. It
 changes how `/act` finds a cited record in an approval-record directory. Below 71 each request
 lists the directory and the cited kind's directory, so its cost grows with the number of records of
-a kind. From 71 the start checks the directory once, and a request looks the record up by name.
+a kind. From 71 the start checks the directory once, and a request looks the record up by name
+where the name is ASCII alone.
 
 **At start**, after the ownership checks, each approval-record directory, the gateway's and each
 scope's, is probed once:
@@ -5454,12 +5455,18 @@ Otherwise the directory keeps the listing of version 70, and the start says so o
 `start: approvalRecords: the start could not make its probe file in <dir> (...) ...`. This is safe
 because the listing is the check every version below 71 makes: a name is still held byte for byte.
 
-**At each request**, in a probed directory, no level is listed. Before a look is trusted:
+**At each request**, in a probed directory, a name of ASCII characters alone is looked up by name,
+and no level is listed for it. Before a look is trusted:
 
 - the directory and the kind's directory must be on the filesystem the start probed (their device
   number);
 - neither the kind's directory nor the record may be found as the same file under its name with the
-  case of each letter swapped.
+  case of each letter swapped. An ASCII name with no letter (digits alone) gets no such look and
+  needs none, since nothing in it folds.
+
+A kind or an id with any code point outside ASCII is found by listing its directory, as below
+version 71: a filesystem that folds case folds such a name in full (`ß` as `ss`), which no swap of a
+letter's case shows.
 
 Where either fails, the citation is refused `400` at `approvals` with its own sentence (SPEC.md,
 "Resolved approvals"), and nothing falls back to the look by name. The directory's inode is not

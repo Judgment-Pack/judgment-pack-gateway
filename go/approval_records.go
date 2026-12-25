@@ -196,9 +196,10 @@ func (r *approvalRoot) close() { r.root.Close() }
 // and the file opened must be the file looked at, so a record replaced
 // between the look and the read does not resolve. The kind's directory and
 // the record must each be named by the name cited, byte for byte (named:
-// listed there, or, from approvalLookupVersion, looked up in a directory
-// the start probed), so a file system that folds case does not resolve a
-// citation of ABC by a record stored as abc.
+// listed there, or, from approvalLookupVersion, a name of ASCII characters
+// alone looked up in a directory the start probed), so a file system that
+// folds case does not resolve a citation of ABC by a record stored as abc,
+// nor one of ß by a record stored as ss.
 func (r *approvalRoot) resolves(c approvalCitation) bool {
 	info, err := r.root.Lstat(c.kind)
 	if err != nil || !info.IsDir() || !r.named(".", c.kind, info) {
