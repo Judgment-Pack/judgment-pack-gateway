@@ -220,6 +220,11 @@ func (g *gatewayService) actStoreRefusal(refusal actRefusal, err error) error {
 // (heldElsewhere).
 var pgActStepFault func(step string) error
 
+// pgActBeforeClaim, where a test sets it, runs once an action is admitted
+// and its dispatch is about to be claimed, just before the went-back check
+// that precedes the claim (actionWentBackRefusal).
+var pgActBeforeClaim func()
+
 // sessionInStore is sessionMintedHere's look at this kind's rows, for a
 // session this process did not make in this run: nil where no series of
 // the name is there, the series is this instance's own, or it is one its
@@ -422,6 +427,9 @@ func (g *gatewayService) admitActionSeries(k *pgKind, sessionID, scope string, k
 func (g *gatewayService) actionWentBackRefusal() error {
 	if g.actionKind() == nil {
 		return nil
+	}
+	if pgActBeforeClaim != nil {
+		pgActBeforeClaim()
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
