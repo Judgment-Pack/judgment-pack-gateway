@@ -277,16 +277,36 @@ type pgTransportError struct{ what string }
 
 func (e *pgTransportError) Error() string { return "the database connection failed: " + e.what }
 
+// pgStatementDeadline is the sentence of a deadline that passed while a
+// statement ran, on a connection that had logged in: the operation's time
+// ran out, which is no failure of the connection, though the connection is
+// not used again and what the statement did is not known.
+const pgStatementDeadline = "the operation's deadline passed while a statement ran (storage.operationSeconds, or the command's --timeout)"
+
+// pgDeadlinePassed is a deadline that passed while a statement ran
+// (pgStatementDeadline), worded apart from a failed connection. It unwraps
+// to a pgTransportError, so every caller takes it as it takes a connection
+// that failed there: the connection is not used again, and nothing it was
+// sending is known to have been done or not done.
+type pgDeadlinePassed struct{ transport *pgTransportError }
+
+func (e *pgDeadlinePassed) Error() string { return pgStatementDeadline }
+
+func (e *pgDeadlinePassed) Unwrap() error { return e.transport }
+
+// pgTimedOut is whether an I/O failure is its deadline passing.
+func pgTimedOut(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout() || errors.Is(err, os.ErrDeadlineExceeded)
+}
+
 // pgTransport turns an I/O failure into a sentence that names its class and
 // nothing of the address it was to.
 func pgTransport(err error) error {
-	var netErr net.Error
 	switch {
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return &pgTransportError{"the server closed the connection"}
-	case errors.As(err, &netErr) && netErr.Timeout():
-		return &pgTransportError{"the operation's deadline passed"}
-	case errors.Is(err, os.ErrDeadlineExceeded):
+	case pgTimedOut(err):
 		return &pgTransportError{"the operation's deadline passed"}
 	}
 	var dnsErr *net.DNSError
@@ -329,6 +349,23 @@ type pgConn struct {
 	// connection fails (pgKind.transact)
 	idleSince  time.Time
 	idleHanded bool
+	// loggedIn is whether the connection's start is behind it (pgConnect):
+	// a deadline that passes after that passed while a statement ran
+	// (pgConn.transport)
+	loggedIn bool
+}
+
+// transport is pgTransport for an I/O failure on c: a deadline that passed
+// once c had logged in passed while a statement ran, and is worded as that
+// (pgDeadlinePassed); one that passed in the connection's start, as every
+// other failure, is the connection's.
+func (c *pgConn) transport(err error) error {
+	failed := pgTransport(err)
+	var transport *pgTransportError
+	if c.loggedIn && pgTimedOut(err) && errors.As(failed, &transport) {
+		return &pgDeadlinePassed{transport: transport}
+	}
+	return failed
 }
 
 // pgDial opens the TCP connection; a test replaces it.
@@ -382,6 +419,7 @@ func pgConnect(d pgDSN, deadline time.Time) (*pgConn, error) {
 		c.conn.Close()
 		return nil, pgTransport(err)
 	}
+	c.loggedIn = true
 	return c, nil
 }
 
@@ -442,7 +480,7 @@ func (c *pgConn) flush() error {
 	c.out = c.out[:0]
 	if err != nil {
 		c.broken = true
-		return pgTransport(err)
+		return c.transport(err)
 	}
 	return nil
 }
@@ -452,7 +490,7 @@ func (c *pgConn) receive() (byte, []byte, error) {
 	var header [5]byte
 	if _, err := io.ReadFull(c.r, header[:]); err != nil {
 		c.broken = true
-		return 0, nil, pgTransport(err)
+		return 0, nil, c.transport(err)
 	}
 	length := binary.BigEndian.Uint32(header[1:])
 	if length < 4 || length-4 > pgMaxMessage {
@@ -462,7 +500,7 @@ func (c *pgConn) receive() (byte, []byte, error) {
 	body := make([]byte, length-4)
 	if _, err := io.ReadFull(c.r, body); err != nil {
 		c.broken = true
-		return 0, nil, pgTransport(err)
+		return 0, nil, c.transport(err)
 	}
 	return header[0], body, nil
 }
