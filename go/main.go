@@ -572,6 +572,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	service.ready = opts.ready
 	service.headRead = opts.headRead
 	service.actOnKind = opts.actOnKind
+	service.approvalLookup = opts.approvalLookup
 	service.scopeAnswers = opts.scopeAnswers
 	service.sealGrace = time.Duration(opts.removedScopeSealGrace) * time.Second
 	service.frontReach = opts.frontReach
@@ -634,6 +635,17 @@ func engineStart(cfg *engineConfig, bindings map[string]binding, host engineHost
 	if err != nil {
 		return nil, nil, err
 	}
+	// From approvalLookupVersion each approval-record directory, once held
+	// by engineRefusals, is probed (approval_lookup.go): one that folds
+	// names refuses the start, and one whose probe could not make its file
+	// keeps the listing, which the start states. A re-read probes again,
+	// so a platform it adds or reloads takes its directory's probe.
+	lookups, probed, err := probeApprovalDirectories(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.approvalLookups = lookups
+	statements = append(statements, probed...)
 	sources := deriveSources(*cfg, bindings)
 	if err := callReferenceRefusal(sources); err != nil {
 		return nil, nil, err
@@ -1342,6 +1354,9 @@ type serveOptions struct {
 	// approvalRecords is the gateway's approval-record directory
 	// (ADR-0063), empty where the configuration names none.
 	approvalRecords string
+	// approvalLookup is what the start's probe found of approvalRecords
+	// (approval_lookup.go), nil below approvalLookupVersion.
+	approvalLookup *approvalLookup
 	// witnessedBy is the witness named for each trail (ADR-0014), from the
 	// configuration's witnessedBy or --witnessed-by.
 	witnessedBy map[string]namedWitness

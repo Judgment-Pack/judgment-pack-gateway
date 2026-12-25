@@ -62,7 +62,7 @@ entry is `{"file": …}`, and a live one's may carry `tokenStep` beside `file`. 
 absolute.
 
 - `engineVersion` moves on any member change, as `receiptVersion` does. The engine reads
-  `"1"` to `"70"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
+  `"1"` to `"71"`. Version 2 added `mcp`, version 3 a platform's `descriptors`, version 4 a
   platform's `decisionPolicy`, version 5 a decision policy's `requireSignedRecord`, version
   6 `witness`, version 7 `witnessedBy`, version 8 a platform's `parameters`, version 9 a
   decision policy's `fix` and `closed`, version 10 a decision policy's `shape`, version 11
@@ -3629,7 +3629,9 @@ chooses. The gateway only reads it; nothing is synchronized or fetched.
 - **What `/act` does** (SPEC.md §6, "Resolved approvals"): every citation of an action of the
   directory's scope resolves there before anything is sent, or the action is refused `400` at
   `approvals` with one sentence that names no directory and no path. The receipt marks a resolved
-  action `approvalsResolved: true`.
+  action `approvalsResolved: true`. Below version 71 each request lists the directory and the cited
+  kind's directory to hold the names byte for byte; from version 71 the start probes the directory
+  and a request looks the record up by name ("Approval records looked up by name", below).
 
 Below version 52 either member is refused by name (`approvalRecords is a version-52 member;
 engineVersion <m> has no approvalRecords`). Without it, at any version, a citation is the
@@ -5420,3 +5422,71 @@ and the line is (followed by one line feed):
 Going back within this release: a withdrawal (`--none`), then the job's file without the member and
 the signing key on its host again; records made under the removal key stay valid. A gateway older
 than this one refuses a version-70 file by its version.
+
+## Approval records looked up by name (ADR-0063, amendment of 2026-12-25; engine version 71)
+
+Version 71 (`approvalLookupVersion` in `go/approval_lookup.go`; gateway #626) adds no member. It
+changes how `/act` finds a cited record in an approval-record directory. Below 71 each request
+lists the directory and the cited kind's directory, so its cost grows with the number of records of
+a kind. From 71 the start checks the directory once, and a request looks the record up by name.
+
+**At start**, after the ownership checks, each approval-record directory, the gateway's and each
+scope's, is probed once:
+
+- the start makes one empty file in it, `.gateway-name-probe-` and 32 random hexadecimal
+  characters and `-é`, exclusively, at mode 0600;
+- it looks for that file under its name in upper case, and under its name with `é` decomposed;
+- it removes the file.
+
+Where either look finds the file, the directory folds names, and the start is refused:
+`approvalRecords: <dir> looks a name up by another case or another normalization of it; ...`, or
+`platform <name>: approvalRecords: ...` for a scope's. So a case-insensitive volume, and one that
+normalizes names, as some desktop systems' default volumes do, is refused at 71: keep the
+directory on a filesystem that does not fold names, or stay at 70. The start is refused too where a
+kind's directory there is on another filesystem than the directory, as a mount point is. Only a
+start stopped between the make and the remove can leave the file; it is not a kind's directory, so
+it resolves nothing, and it can be removed.
+
+**A directory the gateway's user may not write** (read-only to it, or on a read-only mount): the
+probe cannot make its file. The start then looks for each kind's directory there under its name in
+upper case, which writes nothing, and is refused where one is found as the same directory.
+Otherwise the directory keeps the listing of version 70, and the start says so on stderr:
+`start: approvalRecords: the start could not make its probe file in <dir> (...) ...`. This is safe
+because the listing is the check every version below 71 makes: a name is still held byte for byte.
+
+**At each request**, in a probed directory, no level is listed. Before a look is trusted:
+
+- the directory and the kind's directory must be on the filesystem the start probed (their device
+  number);
+- neither the kind's directory nor the record may be found as the same file under its name with the
+  case of each letter swapped.
+
+Where either fails, the citation is refused `400` at `approvals` with its own sentence (SPEC.md,
+"Resolved approvals"), and nothing falls back to the look by name. The directory's inode is not
+compared, so a directory replaced by a rename on the same filesystem, as a sync does, still
+serves.
+
+**Edges.**
+
+- *Scoped directories.* Each one is named at start and must exist then, so each is probed at
+  start. None is made later.
+- *A re-read.* A configuration re-read (ADR-0064) runs the start's checks again, so it probes every
+  directory again and is refused where a start would be. A platform it adds or reloads takes the
+  new probe; a platform it keeps keeps the probe in force.
+- *Links on the way.* The directory itself is never a link. A link on the way to it is followed
+  at each request, as before; one changed to lead to another filesystem is refused by the device
+  check.
+- *A mount at a kind's directory.* Refused at start, and refused at a request where it appears
+  later.
+- *Windows.* The engine configuration does not start there. The device of a filesystem is read on a
+  Unix system alone, so a version-71 start with an approval-record directory is refused there too.
+
+A file of version 70 or earlier probes nothing and lists each request's levels, as before, byte for
+byte.
+
+**Upgrading.** Stop the gateway, set `"71"`, and start it. On the PostgreSQL kind with several
+instances, stop every instance, set `"71"` in each file, and start them all at the one version
+([ADR-0091](../adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)). A gateway
+older than this one refuses a version-71 file by its version. To keep the look by name, let the
+gateway's user write each approval-record directory; the operator's records may stay read-only.
+

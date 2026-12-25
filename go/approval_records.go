@@ -80,19 +80,25 @@ var approvalRecordStatted = func(string) {}
 // (ADR-0063, decision 5): a write fixed to a scope identifier resolves in
 // its platform's directory and nowhere else, every other write in the
 // gateway's. "" where none is named: the citations are then claims.
-func (g *gatewayService) approvalRecordsFor(spec sourceSpec) string {
+// The lookup is what the start's probe found of it (approval_lookup.go),
+// nil below approvalLookupVersion.
+func (g *gatewayService) approvalRecordsFor(spec sourceSpec) (string, *approvalLookup) {
 	if spec.scope != "" {
-		return spec.approvalRecords
+		return spec.approvalRecords, spec.approvalLookup
 	}
-	return g.approvalRecords
+	return g.approvalRecords, g.approvalLookup
 }
 
 // resolveApprovals resolves every citation of approvals, the request's
 // action.approvals member, in dir, or refuses at the approvals step. Each
 // citation's kind and id are held to approvalRecordSegment first, by the
 // request alone; then each record is resolved, and one that does not
-// resolve is answered with approvalUnresolved.
-func resolveApprovals(dir string, approvals value) error {
+// resolve is answered with approvalUnresolved. Where lookup is a probed
+// directory's (from approvalLookupVersion), a record is looked up by its
+// name with no listing, and a directory not as the start probed it is
+// answered with approvalUnprobed; where it is nil, or the probe could not
+// make its file, each level is listed, as below that version.
+func resolveApprovals(dir string, lookup *approvalLookup, approvals value) error {
 	list := approvalList(approvals)
 	for i, c := range list {
 		if !approvalRecordSegment(c.kind) || !approvalRecordSegment(c.id) {
@@ -104,8 +110,17 @@ func resolveApprovals(dir string, approvals value) error {
 		return actRefusal{"approvals", approvalUnresolved}
 	}
 	defer r.close()
+	if lookup != nil && !lookup.lists {
+		r.lookup = lookup
+		if !r.onProbedDevice(".", r.seen) {
+			return actRefusal{"approvals", approvalUnprobed}
+		}
+	}
 	for _, c := range list {
 		if !r.resolves(c) {
+			if r.unprobed {
+				return actRefusal{"approvals", approvalUnprobed}
+			}
 			return actRefusal{"approvals", approvalUnresolved}
 		}
 	}
@@ -133,11 +148,21 @@ func approvalList(v value) []approvalCitation {
 // directory opened as an os.Root, so that nothing it resolves leads outside
 // it, even where a level is swapped for a link after it was looked at, and
 // the listings it read, each read once for the request whatever the number
-// of its citations.
+// of its citations. From approvalLookupVersion, where the start probed the
+// directory, it holds the probe's lookup in place of the listings, and the
+// device checks it made.
 type approvalRoot struct {
 	dir      string
 	root     *os.Root
+	seen     os.FileInfo
 	listings map[string]map[string]bool
+	// lookup is the start's probe of the directory, nil where each level is
+	// listed
+	lookup *approvalLookup
+	// probed is each level's device check, made once for the request
+	probed map[string]bool
+	// unprobed is whether a level was found not as the start probed it
+	unprobed bool
 }
 
 // openApprovalRoot opens dir as the request's approval root. dir must be a
@@ -157,7 +182,7 @@ func openApprovalRoot(dir string) (*approvalRoot, error) {
 		root.Close()
 		return nil, errors.New("the approval-record directory was replaced")
 	}
-	return &approvalRoot{dir: dir, root: root, listings: map[string]map[string]bool{}}, nil
+	return &approvalRoot{dir: dir, root: root, seen: opened, listings: map[string]map[string]bool{}, probed: map[string]bool{}}, nil
 }
 
 func (r *approvalRoot) close() { r.root.Close() }
@@ -170,17 +195,18 @@ func (r *approvalRoot) close() { r.root.Close() }
 // (approvalOpenFlags), which refuses any path leading outside the root,
 // and the file opened must be the file looked at, so a record replaced
 // between the look and the read does not resolve. The kind's directory and
-// the record must each be listed under the name cited, byte for byte, so a
-// file system that folds case does not resolve a citation of ABC by a
-// record stored as abc.
+// the record must each be named by the name cited, byte for byte (named:
+// listed there, or, from approvalLookupVersion, looked up in a directory
+// the start probed), so a file system that folds case does not resolve a
+// citation of ABC by a record stored as abc.
 func (r *approvalRoot) resolves(c approvalCitation) bool {
 	info, err := r.root.Lstat(c.kind)
-	if err != nil || !info.IsDir() || !r.listed(".", c.kind) {
+	if err != nil || !info.IsDir() || !r.named(".", c.kind, info) {
 		return false
 	}
 	name := c.kind + "/" + c.id
 	seen, err := r.root.Lstat(name)
-	if err != nil || !seen.Mode().IsRegular() || !r.listed(c.kind, c.id) {
+	if err != nil || !seen.Mode().IsRegular() || !r.named(c.kind, c.id, seen) {
 		return false
 	}
 	approvalRecordStatted(filepath.Join(r.dir, c.kind, c.id))
@@ -208,6 +234,9 @@ func (r *approvalRoot) resolves(c approvalCitation) bool {
 func (r *approvalRoot) listed(level, name string) bool {
 	names, read := r.listings[level]
 	if !read {
+		if approvalListed != nil {
+			approvalListed(level)
+		}
 		names = approvalListing(r.root, level)
 		r.listings[level] = names
 	}

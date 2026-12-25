@@ -4025,12 +4025,27 @@ for a write fixed to a scope identifier, never another's), every citation is res
    each looked at without following a link; the record is a regular file, opened without following a
    link, and the file opened is the file looked at. At most 1 MiB + 1 byte is read, and the
    SHA-256 of the bytes, `"sha256:"` and 64 lowercase hexadecimal characters, is the citation's
-   `digest`, the record at most 1 MiB long.
+   `digest`, the record at most 1 MiB long. The kind's directory and the record are each found under
+   the name cited, byte for byte, never under another case or normalization of it. Below engine
+   configuration version 71 each is held to its directory's listing, read once per request. From
+   version 71 (ADR-0063, amendment of 2026-12-25) the start probes each approval-record directory
+   with one scratch file it makes and removes, and refuses to start where the directory finds that
+   file under another case or another normalization of its name. A request then looks each name up
+   with no listing. Before it trusts a look, the directory and the kind's directory must be on the
+   filesystem the start probed (their device), and neither the kind's directory nor the record may
+   be found as the same file under its name with the case of each letter swapped. Where the start
+   could not make its file, the requests list the directory as below 71.
 3. A citation for which step 2 fails, for whatever reason, refuses the action `400` at `approvals`
    with one sentence: "a cited approval record does not resolve: every citation names a record this
    gateway holds, by its kind, its id and the digest of its bytes, before anything is sent". It names
    no directory, path, check or citation, and is the same whether or not another scope holds the
-   record. Nothing is locked, reserved, dispatched or minted.
+   record. Nothing is locked, reserved, dispatched or minted. From version 71 one case has a sentence
+   of its own: where a probed directory, or a kind's directory in it, is on another filesystem than
+   the start probed, or finds a name under the swapped case as the same file, the action is refused
+   `400` at `approvals` with "the approval-record directory is not as this gateway found it at its
+   start: it, or a kind's directory in it, is on another filesystem or looks a name up by another
+   case of it, so no citation is resolved in it; nothing is sent". It names no directory or path,
+   and nothing falls back to the look by name.
 
 Every citation resolves or the action is refused. The receipt then carries `action.approvalsResolved:
 true`. A dry-run resolves alike and its receipt carries the member too. `approvals` itself is

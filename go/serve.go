@@ -246,8 +246,11 @@ type sourceSpec struct {
 	// approvalRecords is a scoped write source's approval-record directory
 	// (ADR-0063), "" for every other source and where none is named.
 	approvalRecords string
-	actionRecovery  map[string]*actionRecovery
-	sandbox         *sourceSandbox
+	// approvalLookup is what the start's probe found of approvalRecords
+	// (approval_lookup.go), nil below approvalLookupVersion.
+	approvalLookup *approvalLookup
+	actionRecovery map[string]*actionRecovery
+	sandbox        *sourceSandbox
 	// Descriptor provenance is selected by the operator's configuration. A
 	// source's own envelope cannot introduce or replace this reference.
 	descriptorProvenance *descriptorProvenance
@@ -683,6 +686,9 @@ type gatewayService struct {
 	// ADR-0090); a gateway that does not serve it answers the path as any
 	// other it does not serve
 	headRead bool
+	// approvalLookup is what the start's probe found of approvalRecords
+	// (approval_lookup.go), nil below approvalLookupVersion
+	approvalLookup *approvalLookup
 	// actOnKind is whether /act is served on the PostgreSQL kind, through
 	// its action rows (actOnPostgreSQLVersion; act_pg.go, ADR-0086): set
 	// from the configuration's version alone; below it, and on any other

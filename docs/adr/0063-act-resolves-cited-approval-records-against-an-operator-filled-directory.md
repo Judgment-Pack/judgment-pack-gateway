@@ -166,7 +166,8 @@ and is never `action-key-conflict`.
   the contract (amendment of 2026-12-25, gateway #624).
 - **Bad:** a request lists the directory and each cited kind's directory, once each, whatever the
   number of its citations (at most 8), so its cost grows with the number of records of a kind. A
-  listing kept between requests is not built.
+  listing kept between requests is not built. From engine version 71 a request lists nothing in a
+  directory the start probed (amendment of 2026-12-25, gateway #626).
 
 ## What is not established
 
@@ -212,3 +213,75 @@ instead: U+02FF is accepted alone and beside other characters, and U+0300 is ref
 last and between (`TestTheApprovalSegmentBoundIsBelowU0300`); at `/act` a record whose id ends in
 U+02FF resolves, and a citation whose id holds U+0300 is refused with the rule's sentence
 (`TestAnApprovalIDAtTheBoundResolvesAndOnePastItIsRefused`).
+
+## Amendment (2026-12-25): a start check in place of the listing (gateway #626)
+
+Section 3 holds a name byte for byte by listing the directory and the kind's directory at each
+request. Its cost grows with the records of a kind. Gateway #626 weighed the choices, and the
+maintainer chose a start check. From engine configuration version 71 (`approvalLookupVersion`):
+
+1. **The probe.** At start, after the ownership checks, each approval-record directory, the
+   gateway's and each scope's, is opened as an `os.Root`. Its device is read. One empty file is
+   made in it, exclusively, at mode 0600, named `.gateway-name-probe-`, 32 random hexadecimal
+   characters and `-é` (U+00E9). It is looked for under its name with its ASCII letters in upper
+   case, and under its name with `é` decomposed (e and U+0301). Then it is removed. A look that
+   finds it, or one that answers neither found nor absent, refuses the start, naming the member.
+   So does a removal that fails, naming the file. Each kind's directory there at start must be on
+   the directory's device, or the start is refused.
+2. **Nothing left behind.** The file is removed before the start goes on. Only a start stopped
+   between the make and the remove leaves it. It is a dot-file at the top level and not a kind's
+   directory, so it resolves nothing. Its name is random, so a later start never meets it.
+3. **A directory the gateway's user may not write.** The make fails (no write permission, a
+   read-only mount, or any other cause). Then the start looks for each kind's directory there
+   under its name in upper case, which writes nothing, and refuses where one is found as the same
+   directory. Otherwise the directory keeps the listing of section 3, and the start says so on
+   stderr. This is safe: the listing is the check of every version below 71, and it holds a name
+   byte for byte on any filesystem. Refusing instead would make a read-only directory, which
+   section 3 serves today, stop a start at 71 that has no other reason to stop.
+4. **The look by name.** In a probed directory a request lists nothing. It looks the kind's
+   directory and the record up by the name cited, as before, without following a link. Before it
+   trusts a look:
+   - the directory and the kind's directory must be on the device the start read;
+   - neither the kind's directory nor the record may be found as the same file under its name with
+     the case of each letter swapped.
+
+   Where either fails, the citation is refused `400` at `approvals` with a sentence of its own,
+   `approvalUnprobed`. It names no directory or path. Nothing falls back to the look by name. The
+   swapped-case look catches a directory that folds case on its own, which a device does not show:
+   one created with a case-folding flag on a filesystem that offers it, moved in on the same
+   device. Two names of one file that differ only in case (hard links) are refused the same way.
+   The directory's inode is not compared, so a directory replaced by a rename on the same
+   filesystem still serves.
+5. **Scoped directories.** Each is named in the configuration and must exist at start, so each is
+   probed at start. None is created later.
+6. **Links on the way.** The directory itself is never a link (section 2). A link on the way to it
+   is followed, as before. One changed after start to lead to another filesystem is refused by the
+   device check. One changed to lead elsewhere on the same filesystem meets the swapped-case look.
+7. **A kind's directory that is a mount point.** Refused at start. One mounted after start is on
+   another device, and its citations are refused.
+8. **A configuration re-read** (ADR-0064) runs the start's checks again, so it probes every
+   directory again and is refused where a start would be. A platform it adds or reloads takes the
+   new probe. A platform it keeps keeps the probe in force.
+9. **Windows.** The engine configuration does not start there (section 3). A device number is
+   read on a Unix system alone, so a version-71 start with an approval-record directory is refused
+   there too.
+
+Below version 71 nothing is probed, and each request lists as in section 3, byte for byte. No member
+is added, and no receipt or answer changes but the new refusal.
+
+A filesystem that ignores case or normalization for the whole volume, as some desktop systems do by
+default, is refused at 71. Such a directory serves at 70, through the listing.
+
+**What is not established.** A directory that, after the start, ignores normalization alone, on
+the probed device, is not found by the swapped-case look for an id whose characters have no case.
+Only a case-folding flag set on one directory gives such a directory, and such a flag also folds
+case, which the look finds for any id with a letter. A filesystem that folds names in some of its
+directories by another means than a flag (a userspace filesystem, for example) is caught at start
+only for the top directory, and at a request only by the swapped-case look.
+
+Tests: a folding directory refused at start, named, with nothing left (an injected answer to the
+probe's looks); the probe at 70 not run; a kind's directory on another device refused at start;
+a request that lists no level, by a count of the listings, where 70 lists two; a directory the
+probe cannot write kept on the listing, with its statement; a directory or a kind's directory on
+another device refused with `approvalUnprobed` and nothing sent, and resolving again once back; a
+name that differs only in case never matched, and a hard link in the other case refused.

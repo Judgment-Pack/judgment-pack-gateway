@@ -393,7 +393,7 @@ func TestTheActionKeyAndIdentityDoNotChangeWithResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := canon(approvals)
-	if err := resolveApprovals(h.gateway, approvals); err != nil {
+	if err := resolveApprovals(h.gateway, nil, approvals); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(canon(approvals), before) {
