@@ -30,10 +30,23 @@ type scopeHolding struct {
 	// last is the signature of the receipt at count-1, "" for none.
 	last    string
 	indexes map[int64]bool
+	// inOtherRows is a sealed session whose series the rows of another
+	// scope hold, which an export by scope on the PostgreSQL kind does not
+	// read (storeCut.otherRows; docs/adr/0093, §2): nothing else of the
+	// holding is known.
+	inOtherRows bool
 }
 
 func newScopeHolding() *scopeHolding {
 	return &scopeHolding{scopes: map[scopeNaming]bool{}, signedAll: true, indexes: map[int64]bool{}}
+}
+
+// heldInOtherRows is the holding of a sealed session another scope's rows
+// hold, its receipts not read.
+func heldInOtherRows() *scopeHolding {
+	h := newScopeHolding()
+	h.inOtherRows = true
+	return h
 }
 
 // pastSignedOrders is whether a receipt's ladder status is past order 6
@@ -108,6 +121,11 @@ const (
 	// unattributed is a session shown to be neither: a cut names it, keeps
 	// its findings, and is incomplete.
 	unattributed
+	// ofTheScopeInOtherRows is a session whose seal names the scope by an
+	// unsalted digest and whose series another scope's rows hold: an
+	// export by scope that reads its own rows alone cannot read it, and
+	// refuses (docs/adr/0093, §2). A verdict never meets one.
+	ofTheScopeInOtherRows
 )
 
 // attribute is the attribution of the session sessionID to scope (SPEC.md
@@ -135,7 +153,20 @@ const (
 // A sealed session the store does not hold is of the scope a
 // session-removal record naming it states, of the scope a seal of version 2
 // names, and otherwise unattributed.
+//
+// A session held in another scope's rows, which an export by scope on the
+// PostgreSQL kind does not read (heldInOtherRows), is of another scope by
+// the rows that hold it, except where its seal names the scope by an
+// unsalted digest: that one is of the scope and cannot be read from its
+// rows (ofTheScopeInOtherRows). No receipt of it is read, so no salted
+// digest is tested and no removal record is asked (docs/adr/0093, §2).
 func attribute(scope, sessionID string, s seal, sealed bool, h *scopeHolding, ret *retention) attribution {
+	if h != nil && h.inOtherRows {
+		if sealed && s.scopeDigest != "" && !s.salted && s.namesScope(sessionID, scope, "") {
+			return ofTheScopeInOtherRows
+		}
+		return ofAnother
+	}
 	if h == nil {
 		if rec, named := ret.removalOf(sessionID, s); named {
 			if rec.scope == scope {
@@ -226,10 +257,16 @@ type scopeCut struct {
 	// the others it passed over. A verdict by scope names none: a store
 	// directory shows no scope of a session that holds nothing.
 	passedOver []string
+	// inOtherRows are, for an export by scope on the PostgreSQL kind, the
+	// sessions of the scope by their seals that another scope's rows hold
+	// (ofTheScopeInOtherRows), sorted: the export refuses them.
+	inOtherRows []string
 }
 
-// cutOf attributes every session the store holds (holdings, by id) and
-// every sealed session it does not (seals) to scope.
+// cutOf attributes every session the store holds (holdings, by id; of an
+// export by scope on the PostgreSQL kind, a sealed session of another
+// scope's rows by heldInOtherRows) and every sealed session it does not
+// (seals) to scope.
 func cutOf(scope string, holdings map[string]*scopeHolding, seals map[string]seal, ret *retention) *scopeCut {
 	cut := &scopeCut{Scope: scope, Sessions: []string{}, Unattributed: []string{}, kept: map[string]bool{}}
 	judge := func(sessionID string, a attribution) {
@@ -238,6 +275,9 @@ func cutOf(scope string, holdings map[string]*scopeHolding, seals map[string]sea
 			cut.Sessions = append(cut.Sessions, sessionID)
 		case unattributed:
 			cut.Unattributed = append(cut.Unattributed, sessionID)
+		case ofTheScopeInOtherRows:
+			cut.inOtherRows = append(cut.inOtherRows, sessionID)
+			return
 		default:
 			return
 		}
@@ -254,6 +294,7 @@ func cutOf(scope string, holdings map[string]*scopeHolding, seals map[string]sea
 	}
 	sort.Strings(cut.Sessions)
 	sort.Strings(cut.Unattributed)
+	sort.Strings(cut.inOtherRows)
 	return cut
 }
 

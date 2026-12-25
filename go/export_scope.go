@@ -120,10 +120,26 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		h.done(signatures)
 		holdings[series] = h
 	}
+	// a sealed session whose series another scope's rows hold, which the
+	// PostgreSQL kind's cut by scope does not read (docs/adr/0093, §2), is
+	// attributed by those rows, not by receipts the cut does not hold
+	for series := range cut.otherRows {
+		if _, held := holdings[series]; !held {
+			holdings[series] = heldInOtherRows()
+		}
+	}
 	sel := cutOf(in.scope, holdings, walk.seals, ret)
 	if len(sel.Unattributed) > 0 {
 		return nil, fmt.Errorf("the store holds sessions an export by scope cannot attribute to the scope or to another: %s; gateway verify --scope names what it finds of each, and nothing was written",
 			strings.Join(sel.Unattributed, ", "))
+	}
+	// A session whose seal names the scope, by a digest of version 2, and
+	// whose series another scope's rows hold refuses the export: it is of
+	// the scope, and an export by scope reads the scope's rows and none of
+	// another's, so it cannot carry the session's receipts.
+	if len(sel.inOtherRows) > 0 {
+		return nil, fmt.Errorf("the store holds sessions whose seals name the scope and whose series are held in another scope's rows, which an export by scope does not read: %s; the whole store exports them, and nothing was written",
+			strings.Join(sel.inOtherRows, ", "))
 	}
 	// A session of the scope holding a receipt file that fails the signed
 	// orders (SPEC.md §1.4, orders 1 to 6) -- one copied into it from another
@@ -160,7 +176,10 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// a session passed over is named only where the store shows it of the
 	// scope (on the PostgreSQL kind, the row of its series), and counted
 	// otherwise: the summary of S's export says each session it passed
-	// over and prints no session id of another scope, which callers choose
+	// over and prints no session id of another scope, which callers choose.
+	// The PostgreSQL kind's cut by scope lists the series of S's rows and of
+	// the rows of no scope alone, so another scope's empty series is neither
+	// read nor counted (docs/adr/0093, §5)
 	for _, series := range cut.series {
 		if !nothing[series] {
 			continue

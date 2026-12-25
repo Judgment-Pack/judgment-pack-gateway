@@ -102,6 +102,11 @@ since a session's name is one across scopes and a view sees only its own scope's
    series' name held by two scopes; the log and the documents of no scope. The kind keeps no
    removal record (`gateway remove-artifact` stays refused).
 
+   *Amended by ADR-0093 (#828):* the cut of an export by scope S is S's rows and the rows of no
+   scope, with the log and the documents of no scope; of another scope it reads only whether its
+   rows hold the series of a session the registry seals, and no payload of another scope's rows
+   is read or compared. The whole-store export's cut is unchanged.
+
 7. **Versions.** No engine version is added, by the rule ADR-0024 applied (its decision 7): no
    member is added, and every gateway before this one refuses `scope` beside `storage` by name,
    so it refuses such a file rather than reading it otherwise. The schema version is 3; a gateway of this version refuses a database at version 2

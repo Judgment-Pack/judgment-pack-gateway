@@ -193,6 +193,15 @@ func TestTheAttributionOfASession(t *testing.T) {
 		{"gone, version 2 naming another", v2("B"), true, nil, nil, ofAnother},
 		{"gone, version 3, no record", v3("B", saltB), true, nil, nil, unattributed},
 		{"gone, §3's form, no record", plain, true, nil, nil, unattributed},
+		// held in another scope's rows, which an export by scope on the
+		// PostgreSQL kind does not read (docs/adr/0093, §2): of another
+		// scope by those rows, unless an unsalted seal names the scope
+		{"another scope's rows, version 2 naming the scope", v2("A"), true, heldInOtherRows(), nil, ofTheScopeInOtherRows},
+		{"another scope's rows, version 2 naming another", v2("B"), true, heldInOtherRows(), nil, ofAnother},
+		{"another scope's rows, version 3 of the scope", v3("A", saltA), true, heldInOtherRows(), nil, ofAnother},
+		{"another scope's rows, version 3, a record of the scope", v3("A", saltA), true, heldInOtherRows(), removedAs("A"), ofAnother},
+		{"another scope's rows, §3's form", plain, true, heldInOtherRows(), nil, ofAnother},
+		{"another scope's rows, not sealed", v2("A"), false, heldInOtherRows(), nil, ofAnother},
 	} {
 		if c.ret != nil {
 			// the record names the seal it was made over

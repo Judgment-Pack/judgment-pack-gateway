@@ -234,6 +234,10 @@ seal closes and no signed receipt shows to none. Nothing cleared it short of rem
     receipt, seal, registry line, manifest member or schema changes; the summary gains two
     optional members.
 
+    *Amended by ADR-0093 (#828):* on the PostgreSQL kind an export by scope reads the rows of S
+    and of no scope alone, so `passedOverUnnamed` counts the sessions that hold nothing in the rows
+    of no scope; another scope's empty series is not read, and neither named nor counted.
+
     Options not taken: removing the empty series when the first call fails (the run-time login
     holds no DELETE on `gateway.series` or `gateway.series_holders`; take-up and labels read the
     row; rows left by earlier releases would stay); and a verdict by scope that passes such a
