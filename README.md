@@ -458,7 +458,7 @@ is [SPEC.md §5a](SPEC.md), executable in `go/ceremony_test.go`.
 A store to hand to an auditor, or to back up, is exported as one consistent cut:
 
 ```
-./gateway export --config engine.json --out /path/to/export [--observations journal.json]
+./gateway export --config engine.json --out /path/to/export [--observations journal.json] [--timeout <seconds>]
 ./gateway export --check /path/to/export        # every file against the manifest, byte for byte
 ./gateway verify /path/to/export/store /path/to/export/registry <authority> \
     /path/to/export/decision-records < pinned-public-key
@@ -475,7 +475,9 @@ refuses the export, and no file is read through one. `--out` must not be there y
 store or the decision records. `--check` reports `{"findings":[...],"ok":...}` and exits 0 when it
 reaches a verdict, as `verify` does; a manifest it cannot read is no verdict. A restore is a copy
 of the export's files back into place, which `--check` and `verify` then read as they read the
-export. The journal comes from the connection custody, which the signer never reads:
+export. On the PostgreSQL kind `--timeout`, 1 to 3600 seconds, bounds the export's store operations
+in place of `storage.operationSeconds` ([docs/postgresql-store.md](docs/postgresql-store.md), "An
+export's own bound"); the filesystem kind refuses it. The journal comes from the connection custody, which the signer never reads:
 `gateway-connections --state-dir <dir> --principal <name> --export-observations` writes it, as
 the custody holds it, to stdout. The export carries the artifacts and decision records as they
 are, so keep it as private as the store. The store contract behind it, and what a storage kind

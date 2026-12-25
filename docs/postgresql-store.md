@@ -2443,6 +2443,21 @@ Not changed by #826, and left to the planner's choice: `gateway store remove-sco
 scope's receipts and its read of the receipts that name a reconciliation, each one statement for the
 scope it removes, which the index serves where the planner picks it.
 
+**An export's own bound.** `gateway export --timeout <seconds>`, 1 to 3600, bounds each of the
+export's store operations on this kind, the cut's one transaction and each page of receipts read
+after it, in place of `storage.operationSeconds`, which bounds them without it (#827). A store whose
+cut takes longer than a request may is exported under the export's own bound, and the requests of
+the instances serving the database keep `operationSeconds`: the bound is the transaction's own
+`statement_timeout`, `lock_timeout` and, from PostgreSQL 17, `transaction_timeout`, and the
+connection's deadline, set for each of the export's transactions alone. The kind's opening, its
+checks of the server, the logins and the schema, stays under `operationSeconds`: those reads grow
+with nothing the store holds. A statement that runs past the bound ends the export, saying `the
+operation's deadline passed while a statement ran (storage.operationSeconds, or the command's
+--timeout)`, or with the server's refusal where its own bound came first. On the filesystem kind
+the flag is refused, exit 2: that kind's export reads files and runs no store operation it bounds.
+`go/export_timeout_pg_test.go` holds the cut, its table held by another session, past
+`operationSeconds` 1 under `--timeout 30`, and refused without it.
+
 ## Sizing the pool
 
 `/posture`'s `timings` member (`docs/design/engine-config.md`, "Durations and gauges:

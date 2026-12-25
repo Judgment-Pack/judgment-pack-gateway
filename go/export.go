@@ -31,14 +31,21 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 const exportUsage = `usage:
-  gateway export --config <engine.json> --out <dir> [--observations <file>]...
-  gateway export --config <engine.json> --out <dir> --scope <identifier>
+  gateway export --config <engine.json> --out <dir> [--observations <file>]... [--timeout <seconds>]
+  gateway export --config <engine.json> --out <dir> --scope <identifier> [--timeout <seconds>]
   gateway export --check <dir>
 --out is a directory that is not there yet; --observations names a journal
 the connection custody exported (gateway-connections --export-observations).
+--timeout, 1 to 3600 seconds, bounds each of the export's store operations
+on the PostgreSQL kind -- the cut's transaction, and each page of receipts
+read after it -- in place of storage.operationSeconds, which bounds them
+without it and bounds the kind's opening; requests keep
+storage.operationSeconds. The filesystem kind runs no store operation it
+bounds, and refuses it.
 --scope cuts the export by one scope identifier: the sessions shown to be of
 it, the registry's rotations and their seals, and the removal records of
 them; it is refused, by name, where a session cannot be attributed or
@@ -64,7 +71,7 @@ const (
 var maxExportManifestBytes = 1 << 30
 
 func cmdExport(args []string, stdout, stderr io.Writer) int {
-	var config, out, check, scope string
+	var config, out, check, scope, timeoutText string
 	var observations []string
 	scopeExport := false
 	for rest := args; len(rest) > 0; rest = rest[2:] {
@@ -93,6 +100,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			into = &check
 		case "--scope":
 			into = &scope
+		case "--timeout":
+			into = &timeoutText
 		case "--observations":
 			observations = append(observations, rest[1])
 			continue
@@ -112,7 +121,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if check != "" {
-		if config != "" || out != "" || scope != "" || len(observations) > 0 {
+		if config != "" || out != "" || scope != "" || timeoutText != "" || len(observations) > 0 {
 			fmt.Fprintln(stderr, exportUsage)
 			return 2
 		}
@@ -141,7 +150,20 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "--scope names a scope identifier (%s) and takes no --observations\n%s\n", scopeForm, exportUsage)
 		return 2
 	}
-	summary, err := exportEngine(config, out, observations, scope)
+	// parsed as the store commands parse theirs; zero, not given, keeps
+	// storage.operationSeconds
+	var timeout time.Duration
+	if timeoutText != "" {
+		var ok bool
+		if timeout, ok = storeTimeout(map[string]string{"--timeout": timeoutText}, "export", exportUsage, stderr); !ok {
+			return 2
+		}
+	}
+	summary, err := exportEngineWithin(config, out, observations, scope, timeout)
+	if errors.Is(err, errExportTimeoutKind) {
+		fmt.Fprintf(stderr, "export: %v\n%s\n", err, exportUsage)
+		return 2
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "export:", err)
 		return 1
@@ -150,8 +172,19 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// errExportTimeoutKind refuses --timeout on the filesystem kind, as store
+// rotate refuses a flag of the other kind: what it would bound is not there.
+var errExportTimeoutKind = errors.New("--timeout is not of the storage kind the configuration names: the filesystem kind's export runs no store operation it bounds")
+
 // exportEngine exports the durable state an engine configuration names.
 func exportEngine(configPath, out string, observations []string, scope string) (*vObject, error) {
+	return exportEngineWithin(configPath, out, observations, scope, 0)
+}
+
+// exportEngineWithin is exportEngine whose store operations on the
+// PostgreSQL kind are each bounded by timeout (--timeout), where it is not
+// zero, in place of storage.operationSeconds.
+func exportEngineWithin(configPath, out string, observations []string, scope string, timeout time.Duration) (*vObject, error) {
 	data, err := readBounded(configPath, maxEngineConfigBytes)
 	if err != nil {
 		return nil, fmt.Errorf("engine configuration: %v", err)
@@ -159,6 +192,9 @@ func exportEngine(configPath, out string, observations []string, scope string) (
 	cfg, err := parseEngineConfig(data)
 	if err != nil {
 		return nil, err
+	}
+	if timeout != 0 && cfg.storage == nil {
+		return nil, errExportTimeoutKind
 	}
 	// the storage kind's connection file is held as serve and store
 	// migrate hold it: its way, links at its own name included, held as
@@ -213,7 +249,10 @@ func exportEngine(configPath, out string, observations []string, scope string) (
 			return nil, err
 		}
 		defer pg.close()
-		kind = pgEveryScope{pg}
+		if exportKindOpened != nil {
+			exportKindOpened()
+		}
+		kind = pgEveryScope{exportBoundBy(pg, timeout)}
 	}
 	in := exportInputs{
 		authority: cfg.authority, keyID: keyID, publicKey: publicKey, keyAlg: sig.algorithm(), kind: kind, storeRoot: cfg.store,
@@ -226,6 +265,27 @@ func exportEngine(configPath, out string, observations []string, scope string) (
 		in.scope, in.decisionRecords, in.pins = scope, "", nil
 	}
 	return writeExport(in, out)
+}
+
+// exportKindOpened, where a test sets it, runs once the export has opened
+// its PostgreSQL kind, under storage.operationSeconds, and before its cut,
+// which --timeout bounds.
+var exportKindOpened func()
+
+// exportBoundBy is the view of pg an export cuts and reads by: each of its
+// operations -- the cut's transaction, each page of receipts and each blob
+// read after it -- bounded by timeout where it is not zero, as a view of
+// the kind is bounded for the stop's records (pgLog.within); else pg, its
+// operations bounded by storage.operationSeconds. The kind's start, which
+// opened pg, kept storage.operationSeconds; the view is the export's own,
+// and nothing else reads by it.
+func exportBoundBy(pg *pgKind, timeout time.Duration) *pgKind {
+	if timeout == 0 {
+		return pg
+	}
+	view := *pg
+	view.operation = timeout
+	return &view
 }
 
 // exportRemovals is the store's removal file's bytes, and whether it is
