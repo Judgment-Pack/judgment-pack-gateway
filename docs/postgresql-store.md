@@ -2411,8 +2411,8 @@ other scopes grew. Whether the index is used is the planner's choice, made from 
 statistics and its size; where the statistics were taken while one scope held most of the table and
 another grew since, the planner left to them still scans the whole table for the first. So each read
 below turns off, for its own statements alone and not for the rest of its transaction, the plans
-that read other scopes' rows (`set_config(..., true)`, then back to the setting's default): what it
-answers is the same, and only the plan that answers it changes. The start's probes do the same
+that read other scopes' rows (`set_config(..., true)`, then back to the value the transaction had,
+read in the statement that turns them off): what it answers is the same, and only the plan that answers it changes. The start's probes do the same
 ("What a start reads").
 
 | Read | Statements | Read by | Grows with |

@@ -555,23 +555,40 @@ var (
 )
 
 // pgPlannerOff runs fn, whose statements are tx's, with the planner settings
-// named turned off, as SET LOCAL does, and sets them back to their defaults
-// when fn returns: the settings hold for fn's statements alone, not for the
-// rest of the transaction. A default is the value RESET gives
-// (pg_settings.reset_val): the kind sets these settings for no session, and
-// a start's transactions that set them (pgProbeByKey) are their own, so it
-// is what the transaction had before. Where fn fails, the settings are not
-// set back: each caller then ends the transaction without a commit.
+// named turned off, as SET LOCAL does, and sets each back to the value the
+// transaction had before when fn returns: the settings hold for fn's
+// statements alone, not for the rest of the transaction. The values are read
+// (current_setting) in the statement that turns them off, before it does: a
+// setting the transaction had set itself (pgProbeByKey turns two off), or
+// the session had, keeps that value after fn, where the value RESET gives
+// (pg_settings.reset_val), the session's default, would not. Where fn
+// fails, the settings are not set back: each caller then ends the
+// transaction without a commit.
 func pgPlannerOff(tx pgTx, settings []string, fn func() error) error {
 	list := strings.Join(settings, ",")
-	if _, err := tx.exec(`SELECT pg_catalog.set_config(n, 'off', true) FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ',')) AS n`, list); err != nil {
+	had, err := tx.exec(`WITH had AS MATERIALIZED (SELECT u.n, u.o, pg_catalog.current_setting(u.n) AS v
+			FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ',')) WITH ORDINALITY AS u(n, o))
+		SELECT had.v, pg_catalog.set_config(had.n, 'off', true) FROM had ORDER BY had.o`, list)
+	if err != nil {
 		return err
+	}
+	values := make([]string, 0, len(settings))
+	for _, row := range had.rows {
+		// a planner setting is on or off; a value a comma would split is
+		// none the statement below can carry
+		if len(row) != 2 || row[0] == nil || strings.Contains(string(row[0]), ",") {
+			return errors.New("store: the planner's settings did not answer")
+		}
+		values = append(values, string(row[0]))
+	}
+	if len(values) != len(settings) {
+		return errors.New("store: the planner's settings did not answer")
 	}
 	if err := fn(); err != nil {
 		return err
 	}
-	_, err := tx.exec(`SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s
-		WHERE s.name = ANY (pg_catalog.string_to_array($1, ','))`, list)
+	_, err = tx.exec(`SELECT pg_catalog.set_config(s.n, s.v, true)
+		FROM ROWS FROM (pg_catalog.unnest(pg_catalog.string_to_array($1, ',')), pg_catalog.unnest(pg_catalog.string_to_array($2, ','))) AS s(n, v)`, list, strings.Join(values, ","))
 	return err
 }
 
