@@ -196,7 +196,7 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 	return found, claim, holder, nil
 }
 
-// actStoreRefusal is the refusal at step, in sentence, of an action whose
+// actStoreRefusal is the refusal, in the step's own refusal's sentence, of an action whose
 // read or write of this kind's rows failed with err: the session's series
 // read (sessionInStore), its admission (admitActionSeries), or the read of
 // who holds a dispatch marker (actionHeldRefusal). From
@@ -207,11 +207,11 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 // the step's 400 refusal, as before. Either way the request goes out by the
 // same way, so nothing is written that a 400 would not have left, and a
 // failed read is still never taken for a holder that ended.
-func (g *gatewayService) actStoreRefusal(step, sentence string, err error) error {
+func (g *gatewayService) actStoreRefusal(refusal actRefusal, err error) error {
 	if g.actStoreUnavailable && storeFaulted(err) {
-		return storeUnavailable{errors.New(sentence)}
+		return storeUnavailable{errors.New(refusal.reason)}
 	}
-	return actRefusal{step, sentence}
+	return refusal
 }
 
 // pgActStepFault, where a test sets it, fails the transaction of the step
@@ -230,7 +230,7 @@ var pgActStepFault func(step string) error
 func (g *gatewayService) sessionInStore(k *pgKind, sessionID, scope string, known bool) error {
 	switch found, claim, holder, err := k.actionSeries(sessionID, scope, known, false); {
 	case err != nil:
-		return g.actStoreRefusal("session", "session "+sessionID+" could not be looked up in the store", err)
+		return g.actStoreRefusal(actRefusal{"session", "session " + sessionID + " could not be looked up in the store"}, err)
 	case found == actionSeriesNone, found == actionSeriesOwn, found == actionSeriesUnheld:
 		return nil
 	case found == actionSeriesHeld:
@@ -408,7 +408,7 @@ func (g *gatewayService) admitActionSeries(k *pgKind, sessionID, scope string, k
 	}
 	switch {
 	case err != nil:
-		return g.actStoreRefusal("session", "session "+sessionID+" could not be made in the store", err)
+		return g.actStoreRefusal(actRefusal{"session", "session " + sessionID + " could not be made in the store"}, err)
 	case found == actionSeriesHeld:
 		return g.claimRefusal(sessionID, claim, holder, nil)
 	}
@@ -483,7 +483,7 @@ func (g *gatewayService) actionHeldRefusal(claim actionEntry, n int, spec source
 	}
 	held, err := holding.heldElsewhere(n, g.actionHeldBound(k, spec))
 	if err != nil {
-		return g.actStoreRefusal("action-key", err.Error(), err)
+		return g.actStoreRefusal(actRefusal{"action-key", err.Error()}, err)
 	}
 	if held {
 		return actionHeldElsewhere{retryAfterOf(pgStartLeaseRenewal)}
