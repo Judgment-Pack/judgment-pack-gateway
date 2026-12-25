@@ -2506,7 +2506,9 @@ left for the gateway's lock are a new session's admission and a seal, which stil
 their own reads and writes.
 
 A transaction that waits past the operation's bound (`storage.operationSeconds`) fails as before;
-its wait is counted. Nothing here reads the database's clock (below).
+its wait is counted. A statement still running when the bound passes ends with `the operation's
+deadline passed while a statement ran (storage.operationSeconds, or the command's --timeout)`, and
+its connection is closed, not handed out again. Nothing here reads the database's clock (below).
 
 ### The pool, the limits and a platform in front
 
@@ -2584,6 +2586,49 @@ started with the new file: the signing key (a rotation while serving is not made
 entry or an `inFlight` added to or taken from `limits` but as above, `engineVersion`, `listen`,
 and every other member outside `platforms`.
 
+### Several gateways and the store commands on one server
+
+Several gateway instances, of one database or of several, and the store commands run beside them
+share the server's connections. Size them against the server's limit together:
+
+- **The connection budget.** An instance holds up to `storage.connections` pooled connections as
+  the run-time login, and beside the pool connections of its own: the start lease's, always; the
+  shared request rates', with `limits.shared`; the refusal journal writer's and the refusal
+  forwarding's reader, where those run. A pooled connection idle for more than 60 seconds is closed
+  when the pool next hands one out, not before, so an instance that once used its whole pool may
+  keep every connection of it open while it is quiet: count `storage.connections` for each
+  instance, not what it uses now. `gateway export` opens a pool of its own, of `storage.connections`,
+  as the run-time login, and takes one connection at a time from it. The store commands log in as the
+  migration login, one connection each while they run; `gateway store rotate` takes one more on the
+  old database, which holds the migration's lock. The server's limit, less the connections it
+  reserves, is to cover the instances' pools and their own connections, an export, and each store
+  command that may run at once.
+- **A limit for each login.** `ALTER ROLE <role> CONNECTION LIMIT <n>` caps one login's connections
+  on the server, all its instances together. A cap on the run-time login, below the server's
+  limit, leaves the migration login room for `gateway store retain`, `rotate` or `migrate` while
+  the instances are busy; a cap on the migration login keeps the commands from taking the
+  instances' room. A login past its cap, or a server past its limit, is refused at login: the
+  gateway says `the database has no connection to spare (SQLSTATE 53300)`, and the operation that
+  opened it fails.
+- **A full pool, and a full server.** `storage.connectionWaitSeconds` ("The pool, the limits and a
+  platform in front") bounds a request's wait for one of its instance's pooled connections. It does
+  not bound a refusal at login: a pool that opens a connection on a server with none to spare is
+  refused at once, not queued.
+- **Idle bounds.** The gateway asks, at login, that the server end a session left idle inside a
+  transaction for 10 seconds (`idle_in_transaction_session_timeout`), so a client that stopped
+  between its statements does not hold its connection, or its locks, past that. A connection idle
+  outside a transaction is the gateway's to close (60 seconds, above); the server holds it open
+  until then.
+- **No pooler between the gateway and the server.** A connection pooler is not supported, and the
+  gateway is to reach the server directly. `gateway store retain`, the removal key's statement and
+  `gateway store rotate` take the migration's advisory lock at session level and hold it across
+  several transactions on one connection; a pooler that hands each transaction a server connection
+  of its choosing would take the lock on one and release it, or keep it, on another. The gateway
+  also sets `client_min_messages` and the idle-in-transaction bound as parameters of its login, so
+  that every warning reaches it and a commit answered with one is read as uncertain; a pooler does
+  not carry a client's login parameters to the server connections it hands out. Size the server's
+  limit and each login's cap instead.
+
 ## Time
 
 Receipt and seal times are the gateway's, never the database's. A lease of the store contract
@@ -2615,8 +2660,9 @@ the same work, of no scope and of scope identifiers alike (a test).
   start lease refuses a second ("One instance per database"); instances serve one database beside
   one another in the several-instances mode alone ("Several instances on one database");
 - passwords outside printable ASCII;
-- connection poolers: the settings the gateway makes are transaction local, which a pooler in
-  transaction mode keeps, but no pooler is tested;
+- a connection pooler between the gateway and the server: the store commands' advisory locks are
+  held at session level, and the gateway's login parameters would not reach the server ("Several
+  gateways and the store commands on one server");
 - a server older than PostgreSQL 16, a schema named other than `gateway`, and any connection
   parameter not named above.
 
