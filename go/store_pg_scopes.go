@@ -455,7 +455,7 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 			cut.series = append(cut.series, name)
 			cut.entries[name] = []string{}
 		}
-		entries, err := tx.exec(`SELECT series, name FROM gateway.entries WHERE scope = $1`, row)
+		entries, err := pgCutEntryNames(tx, row)
 		if err != nil {
 			return err
 		}
@@ -486,20 +486,11 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 	cut.removals = func() ([]byte, bool, error) { return removals, len(removals) > 0, nil }
 	// an entry or a blob is never changed once made, so its bytes are read
 	// when the cut is asked, by the view of the scope that holds it, in a
-	// transaction of its own; one the cut listed and the read finds gone
-	// was removed after the snapshot, and refuses the export
-	// (pgGoneSinceTheCut)
-	cut.entry = func(series, entry string) ([]byte, error) {
-		row, listed := seriesOf[series]
-		if !listed {
-			return nil, pgAbsent("get-entry")
-		}
-		data, err := pgIndexed{k.ofRow(row)}.getEntry(series, entry)
-		if faultOf(err) == faultAbsent && slices.Contains(cut.entries[series], entry) {
-			return nil, pgGoneSinceTheCut("get-entry")
-		}
-		return data, err
-	}
+	// transaction of its own: an entry's with the entries the cut lists
+	// after it in its series, a page of them (pgCutEntries); one the cut
+	// listed and the read finds gone was removed after the snapshot, and
+	// refuses the export (pgGoneSinceTheCut)
+	cut.entry = (&pgCutEntries{k: k, seriesOf: seriesOf, listed: cut.entries}).entry
 	cut.blob = func(name string) ([]byte, error) {
 		var held []byte
 		found := false
@@ -524,4 +515,134 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 		return held, nil
 	}
 	return cut, nil
+}
+
+// pgCutEntryNames is the cut's read of the series and names of the entries
+// of the row scope row, by the index of the entries that starts with the
+// scope (schema version 18), with sequential scans off for the statement
+// (pgNoTableScan): what it reads follows that scope's receipts, never
+// another scope's.
+func pgCutEntryNames(tx pgTx, row string) (pgRows, error) {
+	var names pgRows
+	err := pgPlannerOff(tx, pgNoTableScan, func() (err error) {
+		names, err = tx.exec(`SELECT series, name FROM gateway.entries WHERE scope = $1`, row)
+		return err
+	})
+	return names, err
+}
+
+// The planner's settings a read of one scope's receipts turns off for its
+// own statements (pgPlannerOff). Whether a scope's rows are read by the
+// index of the entries that starts with the scope (schema version 18) or
+// otherwise is the planner's choice, made from gateway.entries' statistics
+// and size: where the statistics were taken when the scope held most of
+// the table and another scope grew since, it scanned the whole table for
+// the scope, or walked the primary key through every scope's rows; where
+// the table was small or never analysed, it read every row of the scope
+// left after a page's start through a bitmap and sorted them, for each
+// page. These settings take those plans away, whatever the statistics,
+// and change no answer, only the plan that gives it.
+var (
+	// pgNoTableScan is for a read of every receipt of a scope in no order
+	// (the cut's names, retention's read of the digests receipts spell):
+	// the index, or a bitmap of it where the scope is most of the table,
+	// and never a scan of the whole table
+	pgNoTableScan = []string{"enable_seqscan"}
+	// pgInIndexOrder is for a read in pages, in an index's order (retention's
+	// walk): each page a scan of the index in its order that stops at the
+	// page's end, as a start's probes are (pgProbeByKey)
+	pgInIndexOrder = []string{"enable_bitmapscan", "enable_sort"}
+)
+
+// pgPlannerOff runs fn, whose statements are tx's, with the planner settings
+// named turned off, as SET LOCAL does, and sets them back to their defaults
+// when fn returns: the settings hold for fn's statements alone, not for the
+// rest of the transaction. A default is the value RESET gives
+// (pg_settings.reset_val): the kind sets these settings for no session, and
+// a start's transactions that set them (pgProbeByKey) are their own, so it
+// is what the transaction had before. Where fn fails, the settings are not
+// set back: each caller then ends the transaction without a commit.
+func pgPlannerOff(tx pgTx, settings []string, fn func() error) error {
+	list := strings.Join(settings, ",")
+	if _, err := tx.exec(`SELECT pg_catalog.set_config(n, 'off', true) FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ',')) AS n`, list); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	_, err := tx.exec(`SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s
+		WHERE s.name = ANY (pg_catalog.string_to_array($1, ','))`, list)
+	return err
+}
+
+// pgCutEntryPage bounds the receipts an export's cut reads in one
+// transaction. A test makes it small.
+var pgCutEntryPage = 256
+
+// pgCutEntries reads the receipts of an export's cut (exportCut) in pages:
+// an export asks them in the order the cut lists them, series by series, so
+// an entry not read yet is read with the entries the cut lists after it in
+// its series, up to pgCutEntryPage of them, in one transaction of the view
+// of the scope that holds the series (pgIndexed.getEntries). Each entry a
+// page holds is given once and then dropped: an export by scope that asks
+// an entry a second time, to write the bytes its attribution judged, reads
+// it from the database again, as it did one transaction a receipt. An
+// entry the cut listed that the read of its page finds gone refuses the
+// export when it is asked (pgGoneSinceTheCut); one the cut did not list,
+// or whose name a page cannot carry, is read alone, as before. An export
+// asks one entry at a time: the reader is not safe for calls at once.
+type pgCutEntries struct {
+	k        *pgKind
+	seriesOf map[string]string   // the row scope the cut listed each series in
+	listed   map[string][]string // each series' entries, as the cut lists them
+	series   string              // the series of the page held
+	page     map[string][]byte   // the page's entries not given yet
+}
+
+func (p *pgCutEntries) entry(series, entry string) ([]byte, error) {
+	row, listed := p.seriesOf[series]
+	if !listed {
+		return nil, pgAbsent("get-entry")
+	}
+	if data, held := p.page[entry]; held && p.series == series {
+		delete(p.page, entry)
+		return data, nil
+	}
+	names := p.listed[series]
+	at, inCut := slices.BinarySearch(names, entry)
+	view := pgIndexed{p.k.ofRow(row)}
+	if !inCut || !pgPageCarries(series, entry) {
+		data, err := view.getEntry(series, entry)
+		if faultOf(err) == faultAbsent && inCut {
+			return nil, pgGoneSinceTheCut("get-entry")
+		}
+		return data, err
+	}
+	var ahead []string
+	for _, name := range names[at:] {
+		if len(ahead) == pgCutEntryPage {
+			break
+		}
+		if pgPageCarries(series, name) {
+			ahead = append(ahead, name)
+		}
+	}
+	read, err := view.getEntries(series, ahead)
+	if err != nil {
+		return nil, err
+	}
+	data, found := read[entry]
+	if !found {
+		return nil, pgGoneSinceTheCut("get-entry")
+	}
+	delete(read, entry)
+	p.series, p.page = series, read
+	return data, nil
+}
+
+// pgPageCarries is whether a page of the cut's entries reads the entry
+// named entry of series: a name getEntry admits, which its list
+// (pgEntriesNamed, one name a line) can carry.
+func pgPageCarries(series, entry string) bool {
+	return validListedSeries(series) && validListedEntry(entry) && !strings.Contains(entry, "\n")
 }

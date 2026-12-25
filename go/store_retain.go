@@ -183,7 +183,26 @@ var retainPageRows = 256
 // one series where series is not "", of every series otherwise -- in
 // (series, name) order, retainPageRows rows at a time, in the transaction
 // the caller holds under the row scope's row security.
+//
+// Each page is a scan of an index in its order that stops at the page's
+// end: the walk turns bitmap scans and sorts off for its statements
+// (pgInIndexOrder), so a page never reads every row after its start and
+// sorts them, as the planner chose to on a table small or never analysed. A
+// page of one series is read by an index that starts with the series'
+// scope or the series. A page of every series is keyed by (scope, series,
+// name), the columns of the index that starts with the scope (schema
+// version 18), so that this index alone holds both of the page's bounds:
+// keyed by (series, name), the primary key held one too, and the planner
+// chose it where gateway.entries' statistics showed the scope as most of
+// the table, reading every other scope's rows the page passed (#826). The
+// rows and their order are the same: the scope is one in every row.
 func retainEachEntry(tx pgTx, row, series string, fn func(series string, data []byte)) error {
+	// fn sends no statement: the settings hold for the pages alone
+	return pgPlannerOff(tx, pgInIndexOrder, func() error { return retainPages(tx, row, series, fn) })
+}
+
+// retainPages is retainEachEntry's pages.
+func retainPages(tx pgTx, row, series string, fn func(series string, data []byte)) error {
 	// the key's columns are COLLATE "C", so ('', '') is below every row
 	afterSeries, afterName := "", ""
 	for {
@@ -193,8 +212,7 @@ func retainEachEntry(tx pgTx, row, series string, fn func(series string, data []
 			page, err = tx.exec(`SELECT series, name, data FROM gateway.entries WHERE scope = $1 AND series = $2 AND name > $3 ORDER BY name LIMIT $4`,
 				row, series, afterName, int64(retainPageRows))
 		} else {
-			page, err = tx.exec(`SELECT series, name, data FROM gateway.entries WHERE scope = $1 AND (series, name) > ($2, $3) ORDER BY series, name LIMIT $4`,
-				row, afterSeries, afterName, int64(retainPageRows))
+			page, err = tx.exec(pgRetainPage, row, afterSeries, afterName, int64(retainPageRows))
 		}
 		if err != nil {
 			return err
@@ -209,6 +227,12 @@ func retainEachEntry(tx pgTx, row, series string, fn func(series string, data []
 		afterSeries, afterName = string(last[0]), string(last[1])
 	}
 }
+
+// pgRetainPage is a page of the receipt rows of every series of the row
+// scope $1, after the row ($2, $3) of it, in (series, name) order: a scan of
+// the index that starts with the scope, from that row on (retainEachEntry).
+const pgRetainPage = `SELECT series, name, data FROM gateway.entries
+	WHERE scope = $1 AND (scope, series, name) > ($1, $2, $3) ORDER BY scope, series, name LIMIT $4`
 
 // pgRetainHeldPayloads answers which of the payload names given, one a
 // line, a row of gateway.blobs of the row scope holds: one probe of the
@@ -273,7 +297,13 @@ func retainUnspelled(tx pgTx, inScope func(row string) error, names [][2]string)
 		if len(kept) == 0 {
 			continue
 		}
-		spelled, err := tx.exec(pgRetainSpelledPayloads, row, strings.Join(hexes, "\n"))
+		// every receipt of the scope is read, by the index that starts with
+		// the scope and never a scan of the table (pgNoTableScan)
+		var spelled pgRows
+		err = pgPlannerOff(tx, pgNoTableScan, func() (err error) {
+			spelled, err = tx.exec(pgRetainSpelledPayloads, row, strings.Join(hexes, "\n"))
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}

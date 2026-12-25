@@ -28,6 +28,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1221,6 +1222,40 @@ func (x pgIndexed) getEntry(series, entry string) ([]byte, error) {
 		return nil, pgAbsent("get-entry")
 	}
 	return data, nil
+}
+
+// pgEntriesNamed reads the entries of the series $2 of the row scope $1 named
+// in $3, one name a line: one probe of a key for each name.
+const pgEntriesNamed = `SELECT name, data FROM gateway.entries
+	WHERE scope = $1 AND series = $2 AND name = ANY (pg_catalog.string_to_array($3, E'\n'))`
+
+// getEntries reads the entries of series named in names, in one transaction
+// as getEntry reads one, by name: an entry not there is not in the map. Each
+// name is one getEntry admits and holds no line feed (pgPageCarries).
+func (x pgIndexed) getEntries(series string, names []string) (map[string][]byte, error) {
+	for _, name := range names {
+		if !pgPageCarries(series, name) {
+			return nil, pgRefused("get-entry", "not an entry's name")
+		}
+	}
+	read := map[string][]byte{}
+	err := x.k.transact(pgRead, func(tx pgTx) error {
+		rows, err := tx.exec(pgEntriesNamed, x.k.row, series, strings.Join(names, "\n"))
+		if err != nil {
+			return err
+		}
+		for _, row := range rows.rows {
+			if len(row) != 2 || row[0] == nil || row[1] == nil {
+				return errors.New("store: the entries' rows did not answer")
+			}
+			read[string(row[0])] = row[1]
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, pgFailure("get-entry", false, err)
+	}
+	return read, nil
 }
 
 // --- the log ---------------------------------------------------------------
