@@ -12,8 +12,10 @@ deciders: maintainer
 > is read whole, as before. One thing of other scopes is still read: for each sealed session the
 > registry names that S's rows and the rows of no scope do not hold, the export asks, by name
 > alone, whether another scope's rows hold its series, and attributes it to another scope where
-> one does. The manifest and the files are unchanged for a store whose rows are as the gateway
-> writes them. `passedOverUnnamed` counts only the rows of no scope. The filesystem kind is
+> one does. So it reads S's rows in full and, of other scopes, series names alone; what still
+> grows with the whole store is that read, with the sessions other scopes hold sealed (not their
+> receipts), and the material of no scope. The manifest and the files are unchanged for a store
+> whose rows are as the gateway writes them. `passedOverUnnamed` counts only the rows of no scope. The filesystem kind is
 > unchanged. Amends ADR-0042 decision 10, ADR-0033 decision 6 (for an export by scope), SPEC.md
 > §5a, `exportSelection` (`go/export_scope.go`) and `exportCut` (`go/store_pg_scopes.go`).
 
@@ -59,6 +61,10 @@ refuses an export of S where the registry seals a session that no row of the sto
 removal record explains, which B would pass silently. C keeps the cost proportional to the whole
 store.
 
+The export of S reads S's rows in full and the rows of no scope in full. Of every other scope it
+reads the names of series alone, and only the names the registry's seals give: no entry, receipt,
+payload or blob of another scope.
+
 ### 1. What is read
 
 In one snapshot (`pgReadSnapshot`, as today), with each read under the row security of the row
@@ -78,8 +84,12 @@ name)`), so reading S's series reads all of S's entries. The refusal "two scopes
 series' name" (`store_pg_scopes.go:449`) stays among the rows read; the primary key already makes
 it unreachable.
 
-The material of no scope still grows with the whole store: the registry, the removal records and
-the journals are read whole by every export, by scope or not. Paging those reads is #826's.
+What an export of S still reads that grows with the whole store, and not with S:
+
+- the names of other scopes' series, which grow with the sessions other scopes hold sealed, one
+  name a session, and not with their receipts;
+- the material of no scope: the registry, the removal records and the journals are read whole by
+  every export, by scope or not. Paging those reads is #826's.
 
 ### 2. Attribution of what is not read
 
@@ -100,10 +110,10 @@ digest is attributed from the seal, as today. A salted seal (ADR-0042) and a sea
    a keyed removal record's scope (SPEC.md §3i), by an unsalted digest, and otherwise
    unattributed, which refuses the export.
 
-This reads the names of other scopes' series, which the direction's "only" does not allow
-literally. It is bounded by the sealed sessions of other scopes, whose ids the registry already
-gives the export, and reads nothing those sessions hold. Option B reads none of it, at the cost
-named above.
+This is the one read of another scope's rows: series names, for the sealed sessions of other
+scopes, whose ids the registry already gives the export. It reads nothing those sessions hold. It
+grows with the number of sessions other scopes hold sealed, and not with their receipts. Option B
+reads none of it, at the cost named above.
 
 ### 3. What the whole-store attribution caught, and what keeps or finds it now
 
@@ -111,7 +121,7 @@ named above.
 |---|---|---|---|
 | A receipt of S held in another scope's rows: a series of T whose receipts carry S | read, attributed to S by its signed scope, exported with S (or refused as mixed) | not read; the session is of another scope by §2, or unseen where it is open; S's export leaves it out and says nothing | Keeps: row security is enabled and forced on every scoped table, so a run-time transaction writes only rows of the scope it set; the scope a receipt carries and the store view it is written through both come from the source's spec (ADR-0033 decision 4: `scope: spec.scope`, `go/serve.go:2438`, and the view of `spec.scope`); an entry is inserted only into a series of its own row scope (`go/store_pg.go:1079`, `errPgSeriesNotOfScope`); no command of the migration login writes an entry (a rotation starts the new database empty). Only SQL the owner writes by hand places one there. Finds: `gateway export` of the whole store, then `gateway verify --scope S` over that export, which attributes by signed bytes (ADR-0042 decision 6); its sessions of S and those of S's export differ by the misplaced session. |
 | A session of another scope's rows that is unattributed | refuses S's export | does not refuse S's export | Nothing of it is in S's export. Finds: `gateway export --scope T` refuses it, and `gateway verify --scope T` names it, as today. |
-| A session of another scope's rows that holds nothing | counted in S's `passedOverUnnamed` | not counted in S's export | Finds: T's export names it in `passedOver`; `gateway store retain` clears it once it is older than the retention window (ADR-0094 §7). |
+| A session of another scope's rows that holds nothing | counted in S's `passedOverUnnamed` | not counted in S's export | Finds: T's export names it in `passedOver`, as today. |
 | One blob name in S's rows and T's rows with different bytes | refused (`store_pg_scopes.go:514`) | not compared; S's export reads S's row | Keeps: a blob is named by the digest of its bytes. Finds: `gateway verify` over each export holds each payload to the digest its receipt names (`artifact-mismatch`, `go/verify.go:1603`). |
 | A sealed session of S that no row holds and no removal record explains | refused, unattributed | refused, unattributed (§2.3) | unchanged |
 
@@ -157,8 +167,9 @@ before it, the payload was put through the same view as the receipt.
 - Bad, because an export of S no longer refuses over another scope's damage, and no longer counts
   another scope's empty series. A caller that read S's export as a check of the whole store loses
   that check.
-- Bad, because the registry, the removal records and the journals are still read whole, and grow
-  with the store.
+- Bad, because an export of S still grows with the whole store in two reads: the names of other
+  scopes' series, with the sessions they hold sealed (one name each, no receipt), and the
+  registry, the removal records and the journals, read whole.
 - Revisit when a command of the migration login writes entries, or when a store's rows can be
   written other than through the view of a receipt's scope.
 
@@ -175,8 +186,8 @@ before it, the payload was put through the same view as the receipt.
 
 - Issues #828 (this record), #826 (paged export reads and the schema 18 index on `entries`), #816
   (sessions that hold nothing).
-- ADR-0033 decisions 4 and 6, ADR-0042 decisions 6, 8 and 10 (amended), ADR-0094 (the sweep of
-  empty series).
+- ADR-0033 decisions 4 and 6, ADR-0042 decisions 6, 8 and 10 (amended), ADR-0094 (retain's
+  bounded read).
 - SPEC.md §5a, "An export by scope" (amended); `docs/postgresql-store.md`, the table of what a
   refused request leaves (amended with the summary).
 - Code: `go/export_scope.go` `exportSelection`, `holdingNothing`; `go/scope_cut.go` `attribute`,
