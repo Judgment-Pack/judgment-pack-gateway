@@ -184,8 +184,10 @@ func TestUndelegatedReceiptsAreByteIdentical(t *testing.T) {
 	// decisions 6 to 9). And seven of the scoped action and read-back
 	// vectors (ADR-0054 decision 1). And the four of
 	// v3-cut-a-refusal-journals-of-others' two scoped sessions (ADR-0059 §8).
-	if scoped != 144 {
-		t.Fatalf("%d receipts holding a scope rebuilt, want 144", scoped)
+	// And the twenty of the five vectors of a session holding nothing
+	// (ADR-0042 decision 11).
+	if scoped != 164 {
+		t.Fatalf("%d receipts holding a scope rebuilt, want 164", scoped)
 	}
 }
 

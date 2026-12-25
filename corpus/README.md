@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 382 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 387 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -607,7 +607,8 @@ Sixteen are of a verdict by scope (§4, "A verdict by scope";
 to 9), named `v3-cut-*` (two more of that name are the removal key's, below) and signed by a second signer written for them as the first was and not
 kept here. Each gives `"scope"` beside `registry`, which the runner passes as `--scope <identifier>`
 first (the process contract, below), and states `cut` in `expected`, `{"scope", "sessions",
-"unattributed"}`, which the runner compares whole; a vector without `scope` expects no `cut`. Over
+"unattributed"}` and `passedOverUnnamed` where the verdict passes a session over (below), which
+the runner compares whole; a vector without `scope` expects no `cut`. Over
 `s1` of `scope-a` and `s2` of `scope-b`, each sealed by a seal of version 3, and `s3` of no scope
 sealed in §3's form, the cut by `scope-a` is `s1`, by `scope-b` `s2`, and by `scope-c` none, each
 `ok` and reporting the findings of its sessions alone. `v3-cut-a-refusal-journals-of-others` adds four refusal journals to
@@ -629,6 +630,25 @@ to carry `scope-a`, in a session sealed by a seal of version 3 for `scope-b`, is
 `signature-mismatch` and carries no scope the cut counts: the session is of another by the receipt
 that passes the signed orders. A verifier written before the
 option refuses it, which disagrees with each of these vectors.
+
+Five more of that name are of a session that holds nothing (`SPEC.md` §4, "A verdict by scope";
+§5a; ADR-0042, decision 10 and its amendment), each over the store of `v3-cut-two-scopes` with a
+session `s4` more, cut by `scope-a`, and written by `go/empty_session_vectors_test.go`, whose
+hand-over record and take-up line are signed under `TEST-SEED`. Two session directories holding
+no receipt file, closed by no seal and named by no line, are passed over: the verdict is `ok`,
+reports nothing of them, and counts them in `cut.passedOverUnnamed`, 2
+(`v3-cut-sessions-holding-nothing`). Each of the others is unattributed, its findings reported,
+and the verdict not `ok`: the same directory named by a hand-over record at count 1, or by a
+take-up line of a session left open, each `handover-rollback` beside `unregistered-session`
+(`v3-cut-a-session-holding-nothing-a-hand-over-record-names`,
+`v3-cut-a-session-holding-nothing-a-take-up-line-names`); named by the removal file's only text, an
+object with no line feed after it, which loads no record but names the session
+(`v3-cut-a-session-holding-nothing-a-removal-line-names`); and a directory holding one receipt file
+of no bytes, `malformed`, beside a directory holding none that is passed over and counted, 1
+(`v3-cut-a-session-holding-an-empty-receipt-file`). A verifier written
+before the rule (v0.57.0, in Go and in TypeScript) names every session holding nothing
+unattributed: it disagrees with the first and the last, and agrees with the other three. The store's verdict whole finds each directory holding nothing
+`unregistered-session`, as `empty-session-directory` does.
 
 Ninety are of the removal key (`SPEC.md` §3i; ADR-0092): a line of kind `removal-key` in
 the registry, signed by the key in force, names a key that signs `session-removal` records alone,
@@ -1067,7 +1087,8 @@ this one:
   `--scope <identifier>` is the verdict by scope of `SPEC.md` §4, given first, before every
   other option, and never with a decision-record directory; the runner passes it exactly when
   the vector gives `scope`, and nothing in its place otherwise. Its verdict gives the `cut`
-  member, `{"scope", "sessions", "unattributed"}`, which the runner compares whole, and a
+  member, `{"scope", "sessions", "unattributed"}`, and `passedOverUnnamed` where it passed a
+  session over, which the runner compares whole, and a
   verdict without the option gives none. No verdict for a vector run with it disagrees with
   that vector, `store <name>: no verdict under --scope:`, and the run goes on.
   `--scope-export` reads the store as an export by scope (`SPEC.md` §5a), given after `--scope`

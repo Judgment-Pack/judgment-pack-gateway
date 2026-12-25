@@ -793,8 +793,8 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 	summary.set("keyId", vString(in.keyID))
 	// a cut by scope names the sessions of the scope it passed over as
 	// holding nothing (holdingNothing), which a verdict by scope of the
-	// store names unattributed, and counts the others, whose ids are not
-	// the scope's to print: an export never leaves a session out unsaid
+	// store passes over too, and counts the others, whose ids are not the
+	// scope's to print: an export never leaves a session out unsaid
 	if sel != nil && len(sel.passedOver) > 0 {
 		passed := vArray{}
 		for _, id := range sel.passedOver {
@@ -802,8 +802,8 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 		}
 		summary.set("passedOver", passed)
 	}
-	if sel != nil && sel.passedOverUnnamed > 0 {
-		summary.set("passedOverUnnamed", vInt(sel.passedOverUnnamed))
+	if sel != nil && sel.PassedOverUnnamed > 0 {
+		summary.set("passedOverUnnamed", vInt(sel.PassedOverUnnamed))
 	}
 	summary.set("sessions", vInt(len(sessions)))
 	return summary, nil

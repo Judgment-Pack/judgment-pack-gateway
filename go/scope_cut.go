@@ -232,6 +232,12 @@ type scopeCut struct {
 	Scope        string   `json:"scope"`
 	Sessions     []string `json:"sessions"`
 	Unattributed []string `json:"unattributed"`
+	// PassedOverUnnamed counts the sessions the cut passed over since they
+	// hold nothing (holdingNothing), whose ids it does not print: of a
+	// verdict by scope, every one, since a store directory's empty session
+	// shows no scope; of an export by scope, those the store does not show
+	// to be of the scope (passedOver). Absent from a verdict where it is 0.
+	PassedOverUnnamed int `json:"passedOverUnnamed,omitempty"`
 	// kept are the sessions whose findings a verdict by scope reports: those
 	// of the scope and those unattributed.
 	kept map[string]bool
@@ -247,11 +253,10 @@ type scopeCut struct {
 	leftOut func(removal []byte) map[int64]bool
 	// passedOver is, for an export by scope, the sessions it holds for no
 	// scope since they hold nothing (holdingNothing) that the store shows to
-	// be of the scope (storeCut.scopeOf), sorted; passedOverUnnamed counts
-	// the others it passed over, whose ids it does not print. A verdict by
-	// scope passes none over.
-	passedOver        []string
-	passedOverUnnamed int
+	// be of the scope (storeCut.scopeOf), sorted; PassedOverUnnamed counts
+	// the others it passed over. A verdict by scope names none: a store
+	// directory shows no scope of a session that holds nothing.
+	passedOver []string
 	// inOtherRows are, for an export by scope on the PostgreSQL kind, the
 	// sessions of the scope by their seals that another scope's rows hold
 	// (ofTheScopeInOtherRows), sorted: the export refuses them.

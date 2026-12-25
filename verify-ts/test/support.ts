@@ -52,7 +52,7 @@ export type StoreVector = {
     findings: Record<string, unknown>[];
     observations?: Record<string, unknown>[];
     witnesses?: Record<string, unknown>[];
-    cut?: { scope: string; sessions: string[]; unattributed: string[] };
+    cut?: { scope: string; sessions: string[]; unattributed: string[]; passedOverUnnamed?: number };
     scopeExport?: { operatorJournal: string };
   };
 };
