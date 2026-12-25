@@ -98,6 +98,73 @@ func TestAPostgresAnExportReadsTheCutsReceiptsInPages(t *testing.T) {
 	}
 }
 
+// pageBytesAt sets pgCutPageBytes for the rest of the test.
+func pageBytesAt(t *testing.T, bytes int64) {
+	t.Helper()
+	was := pgCutPageBytes
+	pgCutPageBytes = bytes
+	t.Cleanup(func() { pgCutPageBytes = was })
+}
+
+// A page of receipts stops at pgCutPageBytes of them as well as at
+// pgCutEntryPage: at a bound of one byte, below every receipt's size, each
+// receipt is read in a page of its own, the first of a page being read
+// whatever its size, and the export, whole and by scope, is byte for byte
+// the one of pages of 256 with the bound as shipped.
+func TestAPostgresAnExportsPageStopsAtItsBytes(t *testing.T) {
+	s := pgPagedExportStore(t)
+	tap, via := newPgWireTap(t, s.db.runtime)
+	if err := os.WriteFile(filepath.Join(s.dir, "connection"), []byte(pgTestURL(via)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipts := map[string]int{"a1": 2, "a2": 1, "b1": 2, "p1": 1, "z1": 3}
+	var whole, byScope map[string][]byte
+	for _, bound := range []int64{pgCutPageBytes, 1} {
+		pageBytesAt(t, bound)
+		mark := tap.mark()
+		out, err := s.export(t, "")
+		if err != nil {
+			t.Fatalf("the whole export at a page's bound of %d bytes: %v", bound, err)
+		}
+		pages, alone := 0, 0
+		for _, u := range tap.since(mark) {
+			switch u.query {
+			case pgEntriesNamed:
+				pages++
+			case `SELECT data FROM gateway.entries WHERE scope = $1 AND series = $2 AND name = $3`:
+				alone++
+			}
+		}
+		want := 0
+		for _, n := range receipts {
+			if bound == 1 {
+				want += n
+			} else {
+				want++
+			}
+		}
+		if pages != want || alone != 0 {
+			t.Fatalf("the whole export at a page's bound of %d bytes read the receipts in %d pages and %d reads alone, want %d pages", bound, pages, alone, want)
+		}
+		tree := readTreeBytes(t, out)
+		if whole == nil {
+			whole = tree
+		} else {
+			requireSameTree(t, fmt.Sprintf("the whole export at a page's bound of %d bytes", bound), tree, whole)
+		}
+		out, err = s.export(t, pgExportScopeB)
+		if err != nil {
+			t.Fatalf("the export by scope at a page's bound of %d bytes: %v", bound, err)
+		}
+		tree = readTreeBytes(t, out)
+		if byScope == nil {
+			byScope = tree
+		} else {
+			requireSameTree(t, fmt.Sprintf("the export by scope at a page's bound of %d bytes", bound), tree, byScope)
+		}
+	}
+}
+
 // pgStepCut is a kind whose cut runs a step once, before the first read of
 // a receipt the export read before: where an export by scope, its
 // attribution done, reads the receipts it writes.

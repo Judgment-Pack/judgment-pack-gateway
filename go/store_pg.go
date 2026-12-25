@@ -1225,14 +1225,23 @@ func (x pgIndexed) getEntry(series, entry string) ([]byte, error) {
 }
 
 // pgEntriesNamed reads the entries of the series $2 of the row scope $1 named
-// in $3, one name a line: one probe of a key for each name.
-const pgEntriesNamed = `SELECT name, data FROM gateway.entries
-	WHERE scope = $1 AND series = $2 AND name = ANY (pg_catalog.string_to_array($3, E'\n'))`
+// in $3, one name a line: one probe of a key for each name. It answers them
+// in the names' order (the column's collation is "C", byte order) up to the
+// last whose bytes, with those of every one before it, come to $4 at most,
+// and the first whatever its size: what is past that is not sent.
+const pgEntriesNamed = `SELECT p.name, p.data FROM (
+	SELECT e.name, e.data, pg_catalog.row_number() OVER w AS n, pg_catalog.sum(pg_catalog.octet_length(e.data)) OVER w AS running
+	FROM gateway.entries e
+	WHERE e.scope = $1 AND e.series = $2 AND e.name = ANY (pg_catalog.string_to_array($3, E'\n'))
+	WINDOW w AS (ORDER BY e.name)) p
+	WHERE p.n = 1 OR p.running <= $4`
 
 // getEntries reads the entries of series named in names, in one transaction
-// as getEntry reads one, by name: an entry not there is not in the map. Each
-// name is one getEntry admits and holds no line feed (pgPageCarries).
-func (x pgIndexed) getEntries(series string, names []string) (map[string][]byte, error) {
+// as getEntry reads one, by name, up to bytes of them (pgEntriesNamed): an
+// entry not there, or past the bound, is not in the map, and the first there
+// always is, whatever its size. Each name is one getEntry admits and holds no
+// line feed (pgPageCarries).
+func (x pgIndexed) getEntries(series string, names []string, bytes int64) (map[string][]byte, error) {
 	for _, name := range names {
 		if !pgPageCarries(series, name) {
 			return nil, pgRefused("get-entry", "not an entry's name")
@@ -1240,7 +1249,7 @@ func (x pgIndexed) getEntries(series string, names []string) (map[string][]byte,
 	}
 	read := map[string][]byte{}
 	err := x.k.transact(pgRead, func(tx pgTx) error {
-		rows, err := tx.exec(pgEntriesNamed, x.k.row, series, strings.Join(names, "\n"))
+		rows, err := tx.exec(pgEntriesNamed, x.k.row, series, strings.Join(names, "\n"), bytes)
 		if err != nil {
 			return err
 		}

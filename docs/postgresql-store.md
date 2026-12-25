@@ -2411,14 +2411,14 @@ other scopes grew. Whether the index is used is the planner's choice, made from 
 statistics and its size; where the statistics were taken while one scope held most of the table and
 another grew since, the planner left to them still scans the whole table for the first. So each read
 below turns off, for its own statements alone and not for the rest of its transaction, the plans
-that read other scopes' rows (`set_config(..., true)`, then back to the setting's default): what it
-answers is the same, and only the plan that answers it changes. The start's probes do the same
+that read other scopes' rows (`set_config(..., true)`, then back to the value the transaction had,
+read in the statement that turns them off): what it answers is the same, and only the plan that answers it changes. The start's probes do the same
 ("What a start reads").
 
 | Read | Statements | Read by | Grows with |
 |---|---|---|---|
 | An export's cut: the series and names of each scope's receipts, in the snapshot's one transaction | one a scope, with sequential scans off | the scope's index, or a bitmap of it where the scope is most of the table | that scope's receipts, for each scope the export reads (an export reads every scope's) |
-| An export's read of the receipts' bytes | one a page: the receipts the cut lists next in one series, up to 256 a page, a transaction a page (before #826, a transaction a receipt) | one probe of a key a receipt | the receipts exported; the transactions with the series and the receipts / 256 |
+| An export's read of the receipts' bytes | one a page: the receipts the cut lists next in one series, up to 256 a page and up to 32 MiB of their bytes (a receipt larger than that is read in a page of its own), a transaction a page (before #826, a transaction a receipt) | one probe of a key a receipt | the receipts exported; the transactions with the series and the receipts / 256, or their bytes / 32 MiB where they are large |
 | An export by scope, its attribution and then its write | as the export's read, for each series it attributes, then again for each it writes: a page read for the attribution is never what is written, so a receipt changed since is refused | as above | the receipts of every scope it attributes, and the scope's receipts again |
 | `gateway store retain`, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
 | `gateway store retain`, its walk of one session's receipts | one a page of 256, with bitmap scans and sorts off | a scan of an index from the session's first row, which stops at the page's end | the session's receipts |
@@ -2432,13 +2432,31 @@ analysed and on one analysed while the first scope held it alone, with session i
 with ids in the order the sessions were made, each reads 200 rows and 50 pages whether the other
 scope holds 200 receipts or 2,000. Keyed by `(series, name)`, the walk read 2,000 rows and 698 pages
 beside 2,000 receipts, on the table analysed with ordered ids. The export's pages are held by
-`go/export_cut_pages_pg_test.go`: the export is the same byte for byte at pages of 1, 2 and 256, its
-statements are one a page, and a receipt removed between two pages, or changed between the
-attribution and the write, refuses it as before.
+`go/export_cut_pages_pg_test.go`: the export is the same byte for byte at pages of 1, 2 and 256,
+and with a page's bytes bounded below every receipt's size, each receipt then read in a page of its
+own; its statements are one a page, and a receipt removed between two pages, or changed between
+the attribution and the write, refuses it as before. A page is read whole before the export writes
+its first receipt, so the byte bound holds what an export keeps in memory for a page to about 32
+MiB, or one receipt larger.
 
 Not changed by #826, and left to the planner's choice: `gateway store remove-scope`'s count of a
 scope's receipts and its read of the receipts that name a reconciliation, each one statement for the
 scope it removes, which the index serves where the planner picks it.
+
+**An export's own bound.** `gateway export --timeout <seconds>`, 1 to 3600, bounds each of the
+export's store operations on this kind, the cut's one transaction and each page of receipts read
+after it, in place of `storage.operationSeconds`, which bounds them without it (#827). A store whose
+cut takes longer than a request may is exported under the export's own bound, and the requests of
+the instances serving the database keep `operationSeconds`: the bound is the transaction's own
+`statement_timeout`, `lock_timeout` and, from PostgreSQL 17, `transaction_timeout`, and the
+connection's deadline, set for each of the export's transactions alone. The kind's opening, its
+checks of the server, the logins and the schema, stays under `operationSeconds`: those reads grow
+with nothing the store holds. A statement that runs past the bound ends the export, saying `the
+operation's deadline passed while a statement ran (storage.operationSeconds, or the command's
+--timeout)`, or with the server's refusal where its own bound came first. On the filesystem kind
+the flag is refused, exit 2: that kind's export reads files and runs no store operation it bounds.
+`go/export_timeout_pg_test.go` holds the cut, its table held by another session, past
+`operationSeconds` 1 under `--timeout 30`, and refused without it.
 
 ## Sizing the pool
 
@@ -2488,7 +2506,9 @@ left for the gateway's lock are a new session's admission and a seal, which stil
 their own reads and writes.
 
 A transaction that waits past the operation's bound (`storage.operationSeconds`) fails as before;
-its wait is counted. Nothing here reads the database's clock (below).
+its wait is counted. A statement still running when the bound passes ends with `the operation's
+deadline passed while a statement ran (storage.operationSeconds, or the command's --timeout)`, and
+its connection is closed, not handed out again. Nothing here reads the database's clock (below).
 
 ### The pool, the limits and a platform in front
 
@@ -2566,6 +2586,49 @@ started with the new file: the signing key (a rotation while serving is not made
 entry or an `inFlight` added to or taken from `limits` but as above, `engineVersion`, `listen`,
 and every other member outside `platforms`.
 
+### Several gateways and the store commands on one server
+
+Several gateway instances, of one database or of several, and the store commands run beside them
+share the server's connections. Size them against the server's limit together:
+
+- **The connection budget.** An instance holds up to `storage.connections` pooled connections as
+  the run-time login, and beside the pool connections of its own: the start lease's, always; the
+  shared request rates', with `limits.shared`; the refusal journal writer's and the refusal
+  forwarding's reader, where those run. A pooled connection idle for more than 60 seconds is closed
+  when the pool next hands one out, not before, so an instance that once used its whole pool may
+  keep every connection of it open while it is quiet: count `storage.connections` for each
+  instance, not what it uses now. `gateway export` opens a pool of its own, of `storage.connections`,
+  as the run-time login, and takes one connection at a time from it. The store commands log in as the
+  migration login, one connection each while they run; `gateway store rotate` takes one more on the
+  old database, which holds the migration's lock. The server's limit, less the connections it
+  reserves, is to cover the instances' pools and their own connections, an export, and each store
+  command that may run at once.
+- **A limit for each login.** `ALTER ROLE <role> CONNECTION LIMIT <n>` caps one login's connections
+  on the server, all its instances together. A cap on the run-time login, below the server's
+  limit, leaves the migration login room for `gateway store retain`, `rotate` or `migrate` while
+  the instances are busy; a cap on the migration login keeps the commands from taking the
+  instances' room. A login past its cap, or a server past its limit, is refused at login: the
+  gateway says `the database has no connection to spare (SQLSTATE 53300)`, and the operation that
+  opened it fails.
+- **A full pool, and a full server.** `storage.connectionWaitSeconds` ("The pool, the limits and a
+  platform in front") bounds a request's wait for one of its instance's pooled connections. It does
+  not bound a refusal at login: a pool that opens a connection on a server with none to spare is
+  refused at once, not queued.
+- **Idle bounds.** The gateway asks, at login, that the server end a session left idle inside a
+  transaction for 10 seconds (`idle_in_transaction_session_timeout`), so a client that stopped
+  between its statements does not hold its connection, or its locks, past that. A connection idle
+  outside a transaction is the gateway's to close (60 seconds, above); the server holds it open
+  until then.
+- **No pooler between the gateway and the server.** A connection pooler is not supported, and the
+  gateway is to reach the server directly. `gateway store retain`, the removal key's statement and
+  `gateway store rotate` take the migration's advisory lock at session level and hold it across
+  several transactions on one connection; a pooler that hands each transaction a server connection
+  of its choosing would take the lock on one and release it, or keep it, on another. The gateway
+  also sets `client_min_messages` and the idle-in-transaction bound as parameters of its login, so
+  that every warning reaches it and a commit answered with one is read as uncertain; a pooler does
+  not carry a client's login parameters to the server connections it hands out. Size the server's
+  limit and each login's cap instead.
+
 ## Time
 
 Receipt and seal times are the gateway's, never the database's. A lease of the store contract
@@ -2597,8 +2660,9 @@ the same work, of no scope and of scope identifiers alike (a test).
   start lease refuses a second ("One instance per database"); instances serve one database beside
   one another in the several-instances mode alone ("Several instances on one database");
 - passwords outside printable ASCII;
-- connection poolers: the settings the gateway makes are transaction local, which a pooler in
-  transaction mode keeps, but no pooler is tested;
+- a connection pooler between the gateway and the server: the store commands' advisory locks are
+  held at session level, and the gateway's login parameters would not reach the server ("Several
+  gateways and the store commands on one server");
 - a server older than PostgreSQL 16, a schema named other than `gateway`, and any connection
   parameter not named above.
 

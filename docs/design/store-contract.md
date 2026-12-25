@@ -143,10 +143,18 @@ account and the resource -- and no credential. A custody that is not there is re
 is made for it. The signer never reads the custody (ADR-0020): the export takes the journal as a
 file the custody's owner gives it.
 
+`--timeout <seconds>`, 1 to 3600, bounds each of the export's store operations on the PostgreSQL
+kind, the cut's transaction and each page of receipts read after it, in place of
+`storage.operationSeconds`, which bounds them without it; the requests of a gateway serving the
+same database keep `storage.operationSeconds` (docs/postgresql-store.md, "An export's own bound").
+The filesystem kind reads files and runs no store operation the flag would bound: it refuses the
+flag, exit 2, before it reads or writes anything, as `gateway store rotate` refuses a flag of the
+other kind.
+
 ## The audit export
 
-`gateway export --config <engine.json> --out <dir> [--observations <file>]...` (`go/export.go`)
-writes one cut of an engine's durable state in the store layout SPEC.md §1.3 states, beside the
+`gateway export --config <engine.json> --out <dir> [--observations <file>]... [--timeout <seconds>]`
+(`go/export.go`) writes one cut of an engine's durable state in the store layout SPEC.md §1.3 states, beside the
 inputs `gateway verify` takes:
 
 ```
@@ -191,8 +199,8 @@ no `firstKeyId`, and the manifest is the one it was before the member existed. T
 manifest is not signed; receipts and seals carry their own signatures, and the manifest is the
 transport's check.
 
-`gateway export --config <engine.json> --out <dir> --scope <identifier>` (`go/export_scope.go`)
-writes the cut by one scope identifier in the same layout (SPEC.md §4, "A verdict by scope", and
+`gateway export --config <engine.json> --out <dir> --scope <identifier> [--timeout <seconds>]`
+(`go/export_scope.go`) writes the cut by one scope identifier in the same layout (SPEC.md §4, "A verdict by scope", and
 §5a, "An export by scope"; ADR-0042, decisions 6 to 9). Before it writes a file, it attributes
 every session of the cut, and every sealed session the cut does not hold, by the rule of SPEC.md
 §4. It reads the receipts' bytes through the ladder's first six orders, the registry by the walk
