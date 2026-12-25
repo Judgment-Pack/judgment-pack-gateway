@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 17 (below) is the last of this release.
+0010. Schema version 18 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -476,6 +476,25 @@ its `gateway store migrate` alike, and going back means restoring a backup. In t
    configuration, and start them all at the one version: there is no rolling upgrade across
    engine versions. Replacing the binary one instance at a time at one `engineVersion` is admitted
    as before.
+
+Schema version 18 (migration 0018, #826) adds an index of `gateway.entries` that starts with the
+scope:
+
+- `entries_scope_series_name_idx`, on `(scope, series, name)`.
+
+The primary key, `(series, name)`, is unchanged and still serves a read of one series. Before 18 no
+index of the table started with the scope, so a read of every receipt of one scope -- an export's
+cut, and `gateway store retain`'s walk of a scope's receipts and its read of the payloads they spell
+-- read the rows of every scope, the rows of other scopes passed and dropped by row security; how
+those reads use the index, and what each grows with, is "What one scope's reads grow with", below.
+No row changes. The grants are unchanged, and no engine configuration version goes with it: the
+index serves every engine version alike. The index is made in the migration's transaction, which
+holds `gateway.entries` against writes while it builds, so the migration takes longer on a larger
+table: a read of the whole table and a sort of its keys. Migration 0018 is one-way as 0010 is: a
+gateway whose migrations end at version 17 (v0.57.0 and earlier) refuses a database at schema
+version 18, by its start and by its `gateway store migrate` alike, and going back means restoring a
+backup. Stop every instance and back the database up, then run `gateway store migrate` once
+(`"schemaVersion":18`) before the instances of this release start.
 
 ## One instance per database
 
@@ -2351,19 +2370,20 @@ The operator journal and the acknowledgment lines kept are not read at a start; 
 them. No read of the start is of a session's receipts past its first, but `sealOpenAtStart`'s of a
 session left open, which it seals.
 
-The two reads over every series ask of each, by `gateway.entries`' primary key, for one entry:
-its first, or whether one is there. Each runs in a transaction that turns bitmap scans and sorts
-off for itself alone, so each series is one probe of the key that stops at its first row whether
-the table was never analysed, was analysed before a scope's sessions grew, or was analysed since:
-the planner's choice no longer follows the statistics. `go/start_size_pg_test.go` reads a start
-through a relay and the server's own counts of what it read, on a table never analysed: the
-statements (89 in its one-instance configuration, 88 in its several-instances one) and the rows
-sent back are the same at 10 and at 100 receipts a session, and the server reads two entries a series
+The two reads over every series ask of each, by an index of `gateway.entries` that starts with the
+series or with its scope (the primary key, or from schema version 18 the scope's index), for one
+entry: its first, or whether one is there. Each runs in a transaction that turns bitmap scans and
+sorts off for itself alone, so each series is one probe of the key that stops at its first row
+whether the table was never analysed, was analysed before a scope's sessions grew, or was analysed
+since: the planner's choice no longer follows the statistics. `go/start_size_pg_test.go` reads a
+start through a relay and the server's own counts of what it read, on a table never analysed: the
+statements (89 in its one-instance configuration, 88 in its several-instances one) and the rows sent
+back are the same at 10 and at 100 receipts a session, and the server reads two entries a series
 whatever the receipts. The same file starts an instance plain, with `sealOpenAtStart`, with seals
 forwarded, and with both, on a registry of 40 seals (10,800 bytes) and a session left open: each
 start reads the registry whole once and 1,506 to 1,799 bytes past it, where before #785 it read it
-whole two or three times (23,733 to 35,453 bytes); the removal records, at 30 and at 300 of them that
-no session needs, are one row of 31 bytes with `sealOpenAtStart` and none without it, where the
+whole two or three times (23,733 to 35,453 bytes); the removal records, at 30 and at 300 of them
+that no session needs, are one row of 31 bytes with `sealOpenAtStart` and none without it, where the
 start read every record.
 
 On one development machine (PostgreSQL 16.15, row security in force, the run-time role's view;
@@ -2379,6 +2399,41 @@ them their series, entries and labels. The registry, the removal records and the
 are bounded by no retention; they go with the store, by a rotation ("Rotating the store"): rotate
 by size, or yearly. A longer `storage.operationSeconds` is a bridge to either, not a remedy: it
 lengthens every operation's bound, a request's among them.
+
+## What one scope's reads grow with
+
+A read of the receipts of one scope reads, from schema version 18, that scope's rows of
+`gateway.entries` by the index that starts with the scope (`entries_scope_series_name_idx`), and no
+other scope's (#826). Before it, no index of the table started with the scope: each such read was a
+scan of the whole table, or a walk of the primary key through every scope's rows, the rows of other
+scopes read and dropped by row security, so one scope's export, or its retention, took longer as
+other scopes grew. Whether the index is used is the planner's choice, made from the table's
+statistics and its size; where the statistics were taken while one scope held most of the table and
+another grew since, the planner left to them still scans the whole table for the first. So each read
+below turns off, for its own statements alone and not for the rest of its transaction, the plans
+that read other scopes' rows (`set_config(..., true)`, then back to the setting's default): what it
+answers is the same, and only the plan that answers it changes. The start's probes do the same
+("What a start reads").
+
+| Read | Statements | Read by | Grows with |
+|---|---|---|---|
+| An export's cut: the series and names of each scope's receipts, in the snapshot's one transaction | one a scope, with sequential scans off | the scope's index, or a bitmap of it where the scope is most of the table | that scope's receipts, for each scope the export reads (an export reads every scope's) |
+| `gateway store retain`, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
+| `gateway store retain`, its walk of one session's receipts | one a page of 256, with bitmap scans and sorts off | a scan of an index from the session's first row, which stops at the page's end | the session's receipts |
+| `gateway store retain`, which payloads a receipt of the scope spells | one a scope, with sequential scans off | the scope's index, or a bitmap of it | that scope's receipts |
+| A request's read of a receipt, of a session's receipts, or whether one is there | one | a key | the session's receipts at most |
+
+`go/entries_scope_index_pg_test.go` reads the server's own counts of what three of these read (the
+cut's names, retention's walk with pages of 16, and its read of the payloads spelled), for a scope
+of 200 receipts of 1.9 KB in 10 sessions mixed in key order with another scope's: on a table never
+analysed and on one analysed while the first scope held it alone, with session ids of no order and
+with ids in the order the sessions were made, each reads 200 rows and 50 pages whether the other
+scope holds 200 receipts or 2,000. Keyed by `(series, name)`, the walk read 2,000 rows and 698 pages
+beside 2,000 receipts, on the table analysed with ordered ids.
+
+Not changed by #826, and left to the planner's choice: `gateway store remove-scope`'s count of a
+scope's receipts and its read of the receipts that name a reconciliation, each one statement for the
+scope it removes, which the index serves where the planner picks it.
 
 ## Sizing the pool
 

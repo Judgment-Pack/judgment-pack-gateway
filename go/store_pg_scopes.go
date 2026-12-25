@@ -455,7 +455,7 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 			cut.series = append(cut.series, name)
 			cut.entries[name] = []string{}
 		}
-		entries, err := tx.exec(`SELECT series, name FROM gateway.entries WHERE scope = $1`, row)
+		entries, err := pgCutEntryNames(tx, row)
 		if err != nil {
 			return err
 		}
@@ -524,4 +524,62 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 		return held, nil
 	}
 	return cut, nil
+}
+
+// pgCutEntryNames is the cut's read of the series and names of the entries
+// of the row scope row, by the index of the entries that starts with the
+// scope (schema version 18), with sequential scans off for the statement
+// (pgNoTableScan): what it reads follows that scope's receipts, never
+// another scope's.
+func pgCutEntryNames(tx pgTx, row string) (pgRows, error) {
+	var names pgRows
+	err := pgPlannerOff(tx, pgNoTableScan, func() (err error) {
+		names, err = tx.exec(`SELECT series, name FROM gateway.entries WHERE scope = $1`, row)
+		return err
+	})
+	return names, err
+}
+
+// The planner's settings a read of one scope's receipts turns off for its
+// own statements (pgPlannerOff). Whether a scope's rows are read by the
+// index of the entries that starts with the scope (schema version 18) or
+// otherwise is the planner's choice, made from gateway.entries' statistics
+// and size: where the statistics were taken when the scope held most of
+// the table and another scope grew since, it scanned the whole table for
+// the scope, or walked the primary key through every scope's rows; where
+// the table was small or never analysed, it read every row of the scope
+// left after a page's start through a bitmap and sorted them, for each
+// page. These settings take those plans away, whatever the statistics,
+// and change no answer, only the plan that gives it.
+var (
+	// pgNoTableScan is for a read of every receipt of a scope in no order
+	// (the cut's names, retention's read of the digests receipts spell):
+	// the index, or a bitmap of it where the scope is most of the table,
+	// and never a scan of the whole table
+	pgNoTableScan = []string{"enable_seqscan"}
+	// pgInIndexOrder is for a read in pages, in an index's order (retention's
+	// walk): each page a scan of the index in its order that stops at the
+	// page's end, as a start's probes are (pgProbeByKey)
+	pgInIndexOrder = []string{"enable_bitmapscan", "enable_sort"}
+)
+
+// pgPlannerOff runs fn, whose statements are tx's, with the planner settings
+// named turned off, as SET LOCAL does, and sets them back to their defaults
+// when fn returns: the settings hold for fn's statements alone, not for the
+// rest of the transaction. A default is the value RESET gives
+// (pg_settings.reset_val): the kind sets these settings for no session, and
+// a start's transactions that set them (pgProbeByKey) are their own, so it
+// is what the transaction had before. Where fn fails, the settings are not
+// set back: each caller then ends the transaction without a commit.
+func pgPlannerOff(tx pgTx, settings []string, fn func() error) error {
+	list := strings.Join(settings, ",")
+	if _, err := tx.exec(`SELECT pg_catalog.set_config(n, 'off', true) FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ',')) AS n`, list); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	_, err := tx.exec(`SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s
+		WHERE s.name = ANY (pg_catalog.string_to_array($1, ','))`, list)
+	return err
 }

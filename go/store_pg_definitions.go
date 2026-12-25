@@ -117,6 +117,7 @@ var pgDefinitions = []pgDefinition{
 	{"entries", "constraint", "entries_scope_series_fkey", `FOREIGN KEY (scope, series) REFERENCES gateway.series(scope, name)`},
 	{"entries", "index", "entries_pkey", `CREATE UNIQUE INDEX entries_pkey ON gateway.entries USING btree (series, name)`},
 	{"entries", "index", "entries_scope_payload_idx", `CREATE INDEX entries_scope_payload_idx ON gateway.entries USING btree (scope, payload) WHERE (payload IS NOT NULL)`},
+	{"entries", "index", "entries_scope_series_name_idx", `CREATE INDEX entries_scope_series_name_idx ON gateway.entries USING btree (scope, series, name)`},
 	{"entry_citations", "column", "cited", `text COLLATE pg_catalog."C" NOT NULL`},
 	{"entry_citations", "column", "name", `text COLLATE pg_catalog."C" NOT NULL`},
 	{"entry_citations", "column", "scope", `text COLLATE pg_catalog."C" NOT NULL`},

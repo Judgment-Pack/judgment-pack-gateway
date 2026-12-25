@@ -1,0 +1,22 @@
+-- The PostgreSQL storage kind, schema version 18: an index of the receipts
+-- by scope (docs/postgresql-store.md, "What one scope's reads grow with").
+--
+-- gateway.entries is keyed by (series, name), and its one other index,
+-- (scope, payload), holds only the rows that name a payload. A statement
+-- that asks for one scope's receipts -- an export's cut, gateway store
+-- retain's walk of a scope's receipts and its read of the digests their
+-- bytes spell -- had no index to read them by, and so read every scope's.
+-- This index holds every row by (scope, series, name), the order those
+-- statements read in, so each reads the rows of its scope alone.
+--
+-- No row changes, and the primary key stays: a read of one series or of
+-- one entry is by it as before. The grants are unchanged: an index needs
+-- none. The index is made in the migration's transaction, which holds the
+-- table's lock until it commits; the migration runs with every instance
+-- stopped, as every migration does.
+--
+-- The migration is one-way: a gateway whose migrations end at version 17
+-- refuses a database at this version, at its start and at its gateway store
+-- migrate.
+
+CREATE INDEX entries_scope_series_name_idx ON gateway.entries (scope, series, name);
