@@ -596,11 +596,24 @@ func pgPlannerOff(tx pgTx, settings []string, fn func() error) error {
 // transaction. A test makes it small.
 var pgCutEntryPage = 256
 
+// pgCutPageBytes bounds the bytes of the receipts one page holds, the first
+// receipt the page reads aside, which it holds whatever its size. A page is
+// read whole before its first receipt is given (pgConn.exec), and held until
+// the export asks the last of it, so 256 receipts at the kind's bound of a
+// value (pgMaxValue, 64 MiB) would be 16 GiB in the export's memory. Receipts
+// of a few KB fill a page of 256 in under a megabyte and never meet this
+// bound; a page of large ones stops at it, half of what one value read alone
+// may hold, and a receipt larger than it is read in a page of its own. A
+// test makes it small.
+var pgCutPageBytes int64 = 32 << 20
+
 // pgCutEntries reads the receipts of an export's cut (exportCut) in pages:
 // an export asks them in the order the cut lists them, series by series, so
 // an entry not read yet is read with the entries the cut lists after it in
-// its series, up to pgCutEntryPage of them, in one transaction of the view
-// of the scope that holds the series (pgIndexed.getEntries). Each entry a
+// its series, up to pgCutEntryPage of them and pgCutPageBytes of their
+// bytes, in one transaction of the view of the scope that holds the series
+// (pgIndexed.getEntries); an entry a page stopped before is read with those
+// after it when it is asked. Each entry a
 // page holds is given once and then dropped: an export by scope that asks
 // an entry a second time, to write the bytes its attribution judged, reads
 // it from the database again, as it did one transaction a receipt. An
@@ -644,7 +657,7 @@ func (p *pgCutEntries) entry(series, entry string) ([]byte, error) {
 			ahead = append(ahead, name)
 		}
 	}
-	read, err := view.getEntries(series, ahead)
+	read, err := view.getEntries(series, ahead, pgCutPageBytes)
 	if err != nil {
 		return nil, err
 	}
