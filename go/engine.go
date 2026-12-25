@@ -405,7 +405,26 @@ const actOnPostgreSQLVersion = takeUpLeftOpenVersion
 // of version 69 or earlier serves on this binary as before.
 const removalKeyVersion = "70"
 
-const engineVersion = removalKeyVersion
+// Version 71 (approvalLookupVersion; approval_lookup.go, gateway #626,
+// ADR-0063, amendment of 2026-12-25) changes no member: the start probes
+// each approval-record directory, the gateway's and each scope's, with one
+// scratch file made and removed, and refuses one that finds a name under
+// another case or another normalization of it; /act then looks a cited
+// record up by its name with no listing, in a directory held to the
+// filesystem the start probed, and refuses a citation where it is not
+// (approvalUnprobed). A directory where the probe cannot make its file is
+// listed by each request, as before. A file of version 70 or earlier lists
+// each request's levels, as before, and probes nothing.
+
+// Version 71 also (actStoreUnavailableVersion; act_pg.go, gateway #822)
+// changes no member: on the PostgreSQL kind a database failure of /act's
+// read of a session's series, its admission of the series, or its read of
+// who holds a dispatch marker is answered 503 store_unavailable, as an
+// acquisition's is (actStoreRefusal). A file of version 70 or earlier
+// answers 400 at the step, as before.
+const actStoreUnavailableVersion = approvalLookupVersion
+
+const engineVersion = approvalLookupVersion
 
 // actScopeVersion is the engine configuration version from which a platform
 // may set scope beside write: true, and /act reads scope, dryRun and
@@ -416,7 +435,7 @@ const engineVersion = removalKeyVersion
 // 2 and 3; act_dry_run.go).
 const actScopeVersion = "43"
 
-var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true, frontResendVersion: true, handOverVersion: true, recordUseVersion: true, shortWindowVersion: true, takeUpLeftOpenVersion: true, removalKeyVersion: true}
+var engineVersions = map[string]bool{"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true, "11": true, "12": true, "13": true, "14": true, "15": true, "16": true, "17": true, "18": true, "19": true, "20": true, "21": true, "22": true, "23": true, "24": true, "25": true, "26": true, "27": true, "28": true, "29": true, "30": true, "31": true, metadataTokenVersion: true, delegatedTokenVersion: true, assertionAlgorithmVersion: true, receiptSinkVersion: true, keyServiceSignerVersion: true, sealSinkVersion: true, retentionVersion: true, labelsVersion: true, p256SignerVersion: true, delegationP256Version: true, keyHistoryV2Version: true, actScopeVersion: true, requestLimitsVersion: true, operatorJournalVersion: true, delegationScopeBindingVersion: true, admissionReadV2Version: true, refusalJournalVersion: true, callReferenceVersion: true, sinkDeliveryV3Version: true, sharedLimitsVersion: true, approvalRecordsVersion: true, delegatedScopeRuleVersion: true, passthroughHeaderVersion: true, descriptorRepinVersion: true, refusalLogVersion: true, frontUnitVersion: true, nonceLabelVersion: true, multiScopeVersion: true, scopeAnswersVersion: true, httpBoundsVersion: true, httpBatchVersion: true, httpReloadVersion: true, emptyScopesVersion: true, frontResendVersion: true, handOverVersion: true, recordUseVersion: true, shortWindowVersion: true, takeUpLeftOpenVersion: true, removalKeyVersion: true, approvalLookupVersion: true}
 
 // versionAtLeast reports whether a version this engine reads is the given
 // one or later.
@@ -480,6 +499,10 @@ type engineConfig struct {
 	// approvalRecords is the gateway's approval-record directory
 	// (ADR-0063), "" where the configuration names none
 	approvalRecords string
+	// approvalLookups is what the start's probe found of each
+	// approval-record directory, by its path, from approvalLookupVersion
+	// (probeApprovalDirectories); set by the start, never by the load
+	approvalLookups map[string]*approvalLookup
 	// receiptKeyWindow is the window, in seconds, of a short-lived
 	// receipt key (ADR-0068); 0 where the configuration names none
 	receiptKeyWindow int
@@ -2384,7 +2407,7 @@ func deriveSources(cfg engineConfig, bindings map[string]binding) map[string]sou
 			if b.write.url != "" {
 				endpoint, transport = b.write.url, "http"
 			}
-			sources[p.name+"/write"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", tools: b.write.tools, endpoint: endpoint, transport: transport, policies: p.policies, binding: p.binding, actionRecovery: b.actionRecovery, approval: approvalOf(p, b.write), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.write), grant: grant, requesters: p.requesters, scope: p.scope, decisionRecords: p.decisionRecords, approvalRecords: p.approvalRecords}
+			sources[p.name+"/write"] = sourceSpec{argv: argv, env: env, user: p.user, shape: "mcp", tools: b.write.tools, endpoint: endpoint, transport: transport, policies: p.policies, binding: p.binding, actionRecovery: b.actionRecovery, approval: approvalOf(p, b.write), publishers: customerPublishers(cfg, b), effects: declaredEffects(b.write), grant: grant, requesters: p.requesters, scope: p.scope, decisionRecords: p.decisionRecords, approvalRecords: p.approvalRecords, approvalLookup: cfg.approvalLookups[p.approvalRecords]}
 		}
 	}
 	if cfg.sandbox != nil {
@@ -3467,7 +3490,7 @@ func holdDirectory(dir string, uid int, fileOwner func(string) (fileOwnership, e
 // engineServeOptions is what `serve` runs for a configuration: the derived
 // sources, the receipt version the design assumes, and the defaults.
 func engineServeOptions(cfg engineConfig, sources map[string]sourceSpec, identity *identityConfig) serveOptions {
-	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), nonceLabels: versionAtLeast(cfg.version, nonceLabelVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, acquisitionLog: cfg.acquisitionLog, admissionTimings: versionAtLeast(cfg.version, acquisitionLogVersion), ready: versionAtLeast(cfg.version, drainVersion), headRead: versionAtLeast(cfg.version, headReadVersion), actOnKind: versionAtLeast(cfg.version, actOnPostgreSQLVersion), answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp).at(cfg.version), scopeAnswers: versionAtLeast(cfg.version, scopeAnswersVersion), removedScopeSealGrace: cfg.removedScopeSealGrace}
+	return serveOptions{requireActionKey: versionAtLeast(cfg.version, "14"), dryRunApprovals: versionAtLeast(cfg.version, actScopeVersion), sources: sources, maxSourceOutput: defaultMaxSourceOutput, maxRequest: maxRequestBody, receiptVersion: receiptVersion3, identity: identity, decisionRecords: cfg.decisionRecords, approvalRecords: cfg.approvalRecords, approvalLookup: cfg.approvalLookups[cfg.approvalRecords], actStoreUnavailable: versionAtLeast(cfg.version, actStoreUnavailableVersion), witnessedBy: cfg.witnessedBy, seedPath: cfg.seed, receiptSink: cfg.receiptSink, labels: versionAtLeast(cfg.version, labelsVersion), nonceLabels: versionAtLeast(cfg.version, nonceLabelVersion), keyHistoryVersion: cfg.keyHistoryVersion, limits: cfg.limits, refusalJournal: cfg.refusalJournal, receiptKeyWindow: cfg.receiptKeyWindow, descriptorSnapshots: versionAtLeast(cfg.version, descriptorRepinVersion), refusalLog: cfg.refusalLog, acquisitionLog: cfg.acquisitionLog, admissionTimings: versionAtLeast(cfg.version, acquisitionLogVersion), ready: versionAtLeast(cfg.version, drainVersion), headRead: versionAtLeast(cfg.version, headReadVersion), actOnKind: versionAtLeast(cfg.version, actOnPostgreSQLVersion), answerCodes: versionAtLeast(cfg.version, refusalLogVersion), frontReach: frontReachOf(cfg.mcp).at(cfg.version), scopeAnswers: versionAtLeast(cfg.version, scopeAnswersVersion), removedScopeSealGrace: cfg.removedScopeSealGrace}
 }
 
 // maxKeySetBytes bounds the issuer's key file.

@@ -77,9 +77,8 @@ No code point below U+0300 decomposes, combines or is reordered under NFC. Such 
 therefore in NFC, and no other spelling of it names the same file on a filesystem that normalizes
 names. Telling an NFC segment with higher code points from a non-NFC one needs the Unicode
 normalization tables, which the module does not carry (it has no dependency). So every code point at
-or above U+0300 is refused, whether or not the segment is in NFC: ids outside that range are
-refused, and gateway #624 records the choices for accepting every NFC segment. A citation outside
-the rule is
+or above U+0300 is refused, whether or not the segment is in NFC. This rule is the contract, not a
+stopgap (amendment of 2026-12-25, gateway #624). A citation outside the rule is
 refused `400` at `approvals` with a sentence that states the rule and names the citation's index.
 That sentence is decided by the request alone, before any file is looked at.
 
@@ -163,10 +162,12 @@ and is never `action-key-conflict`.
 - **Good:** no synchronization path is designed or run. The operator owns the directory's freshness.
 - **Bad:** one more directory per scope for an operator who wants resolution. A scoped write must
   name one once the gateway names one.
-- **Bad:** ids with a code point at or above U+0300 cannot be resolved, even in NFC.
+- **Bad:** ids with a code point at or above U+0300 cannot be resolved, even in NFC. This is kept as
+  the contract (amendment of 2026-12-25, gateway #624).
 - **Bad:** a request lists the directory and each cited kind's directory, once each, whatever the
   number of its citations (at most 8), so its cost grows with the number of records of a kind. A
-  listing kept between requests is not built.
+  listing kept between requests is not built. From engine version 71 a request lists nothing in a
+  directory the start probed (amendment of 2026-12-25, gateway #626).
 
 ## What is not established
 
@@ -186,3 +187,111 @@ directory answers as before; the member refused by name below 52, and a configur
 read alike at 51 and 52; the key replayed across the switch; a dry-run; placement and the start
 check. Corpus vectors `v3-action-approvals-resolved`, `-claimed-only`, `-resolved-false`,
 `-resolved-string` and `-resolved-without-approvals` are read by `gateway conform` and by verify-ts.
+
+## Amendment (2026-12-25): the segment rule is the contract (gateway #624)
+
+Gateway #624 asked how to accept every NFC `kind` and `id`, not only those whose code points are all
+below U+0300. Three ways were weighed: the module's first dependency for Unicode normalization,
+generated normalization tables carried in the module, or the rule kept as it is. The maintainer
+chose the last. The rule of section 3 is the contract:
+
+- each of `kind` and `id` is one path segment: not empty, not `.` or `..`, with no `/`, `\`, NUL or
+  other control character;
+- every code point is below U+0300.
+
+A segment with a code point at or above U+0300 is refused, in NFC or not, by the request alone,
+with the sentence of section 3. The reason: these names become file names, and a small, stated set
+of characters is the usual practice for such names. No code point below U+0300 decomposes, combines
+or is reordered under NFC, so no table is needed to hold it, and the module keeps no dependency.
+Nothing changes in what the gateway reads, answers or signs, so no engine version is needed. A
+request to cite records in another script reopens the question.
+
+Verifiers do not check the rule. A verifier holds `approvals[].id` to the form of `scope` (SPEC.md
+§1.2a) and `kind` to `single` or `standing`, and never to the segment rule, which is the gateway's
+rule for naming a file, not a form of the receipt. So no vector is added. The bound is tested in Go
+instead: U+02FF is accepted alone and beside other characters, and U+0300 is refused alone, first,
+last and between (`TestTheApprovalSegmentBoundIsBelowU0300`); at `/act` a record whose id ends in
+U+02FF resolves, and a citation whose id holds U+0300 is refused with the rule's sentence
+(`TestAnApprovalIDAtTheBoundResolvesAndOnePastItIsRefused`).
+
+## Amendment (2026-12-25): a start check in place of the listing (gateway #626)
+
+Section 3 holds a name byte for byte by listing the directory and the kind's directory at each
+request. Its cost grows with the records of a kind. Gateway #626 weighed the choices, and the
+maintainer chose a start check. From engine configuration version 71 (`approvalLookupVersion`):
+
+1. **The probe.** At start, after the ownership checks, each approval-record directory, the
+   gateway's and each scope's, is opened as an `os.Root`. Its device is read. One empty file is
+   made in it, exclusively, at mode 0600, named `.gateway-name-probe-`, 32 random hexadecimal
+   characters and `-é` (U+00E9). It is looked for under its name with its ASCII letters in upper
+   case, and under its name with `é` decomposed (e and U+0301). Then it is removed. A look that
+   finds it, or one that answers neither found nor absent, refuses the start, naming the member.
+   So does a removal that fails, naming the file. Each kind's directory there at start must be on
+   the directory's device, or the start is refused.
+2. **Nothing left behind.** The file is removed before the start goes on. Only a start stopped
+   between the make and the remove leaves it. It is a dot-file at the top level and not a kind's
+   directory, so it resolves nothing. Its name is random, so a later start never meets it.
+3. **A directory the gateway's user may not write.** The make fails (no write permission, a
+   read-only mount, or any other cause). Then the start looks for each kind's directory there
+   under its name in upper case, which writes nothing, and refuses where one is found as the same
+   directory. Otherwise the directory keeps the listing of section 3, and the start says so on
+   stderr. This is safe: the listing is the check of every version below 71, and it holds a name
+   byte for byte on any filesystem. Refusing instead would make a read-only directory, which
+   section 3 serves today, stop a start at 71 that has no other reason to stop.
+4. **The look by name.** In a probed directory a request lists nothing for a name of ASCII
+   characters alone. It looks the kind's directory and the record up by the name cited, as before,
+   without following a link. Before it trusts a look:
+   - the directory and the kind's directory must be on the device the start read;
+   - neither the kind's directory nor the record may be found as the same file under its name with
+     the case of each letter swapped.
+
+   A kind or an id with any code point outside ASCII is found by the listing of its directory
+   instead, as below version 71. A filesystem that folds case folds such a name in full (`ß` as
+   `ss`), and no swap of one letter's case shows that: the swap of `ß` is `ß` itself, and that of
+   `İ` is `i`, which is not its fold.
+
+   Where either fails, the citation is refused `400` at `approvals` with a sentence of its own,
+   `approvalUnprobed`. It names no directory or path. Nothing falls back to the look by name. The
+   swapped-case look catches a directory that folds case on its own, which a device does not show:
+   one created with a case-folding flag on a filesystem that offers it, moved in on the same
+   device. Two names of one file that differ only in case (hard links) are refused the same way.
+   The directory's inode is not compared, so a directory replaced by a rename on the same
+   filesystem still serves.
+5. **Scoped directories.** Each is named in the configuration and must exist at start, so each is
+   probed at start. None is created later.
+6. **Links on the way.** The directory itself is never a link (section 2). A link on the way to it
+   is followed, as before. One changed after start to lead to another filesystem is refused by the
+   device check. One changed to lead elsewhere on the same filesystem meets the swapped-case look.
+7. **A kind's directory that is a mount point.** Refused at start. One mounted after start is on
+   another device, and its citations are refused.
+8. **A configuration re-read** (ADR-0064) runs the start's checks again, so it probes every
+   directory again and is refused where a start would be. A platform it adds or reloads takes the
+   new probe. A platform it keeps keeps the probe in force.
+9. **Windows.** The engine configuration does not start there (section 3). A device number is
+   read on a Unix system alone, so a version-71 start with an approval-record directory is refused
+   there too.
+
+Below version 71 nothing is probed, and each request lists as in section 3, byte for byte. No member
+is added, and no receipt or answer changes but the new refusal.
+
+A filesystem that ignores case or normalization for the whole volume, as some desktop systems do by
+default, is refused at 71. Such a directory serves at 70, through the listing.
+
+**What is not established.** The look by name serves ASCII-only names. A name with any other code
+point is found by listing, as before version 71, so its request still lists the directory that
+holds it. An ASCII name with no letter (digits alone) gets no swapped-case look and needs none,
+since nothing in it folds, by case or by normalization. A filesystem that folds names in some of its
+directories by another means than a flag (a userspace filesystem, for example) is caught at start
+only for the top directory, and at a request only by the swapped-case look or the listing. On a
+directory found to fold after the start, the refusal `approvalUnprobed` is given only once a file
+answers to the cited name, so it tells the requester that some record exists under a case variant
+of that name in their own directory.
+
+Tests: a folding directory refused at start, named, with nothing left (an injected answer to the
+probe's looks); the probe at 70 not run; a kind's directory on another device refused at start;
+a request that lists no level, by a count of the listings, where 70 lists two; a directory the
+probe cannot write kept on the listing, with its statement; a directory or a kind's directory on
+another device refused with `approvalUnprobed` and nothing sent, and resolving again once back; a
+name that differs only in case never matched, and a hard link in the other case refused; a
+name with `ß` or `İ` held to the listing, never resolved by a record stored under its folded
+spelling, and a name of digits alone and one with ASCII letters looked up with no listing.

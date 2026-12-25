@@ -270,8 +270,8 @@ func (g *gatewayService) actKeyed(sessionRaw, platformRaw, toolRaw, argumentsRaw
 	// the request's: approvals is unchanged, so the key's approved content
 	// and its identity are what they are without the directory.
 	approvalsResolved := false
-	if dir := g.approvalRecordsFor(spec); approvals != nil && dir != "" {
-		if err := resolveApprovals(dir, approvals); err != nil {
+	if dir, lookup := g.approvalRecordsFor(spec); approvals != nil && dir != "" {
+		if err := resolveApprovals(dir, lookup, approvals); err != nil {
 			return nil, err
 		}
 		approvalsResolved = true

@@ -1148,7 +1148,17 @@ refuse a database at schema version 17, which a database acted on at 69 is.
 - A database failure in the steps that hold the key is answered as the filesystem kind answers a
   disk failure there: `400` at `action-key`, `action-journal-unavailable: …`, not `503`
   `store_unavailable` with `Retry-After` as at the session step. The same request sent again is
-  answered from what the key's journal holds.
+  answered from what the key's journal holds. From engine version 71 (gateway #822) three of these
+  steps are answered `503` `store_unavailable` with `Retry-After: 1` and the sentence the `400`
+  had: the read of the session's series and its admission (`400` at `session` below 71), and the
+  read of who holds the key's dispatch marker (`400` at `action-key` below 71). A failed read of
+  the holder is never taken for a holder that ended, so nothing is sent; the request leaves the
+  rows the `400` left, and the call sent again is answered as before. The other steps that hold the
+  key keep their `400` (docs/design/engine-config.md, "A database failure at /act answered as
+  unavailable"). To move to `"71"`, stop every instance, set it in each file, and start them all at
+  the one version
+  ([ADR-0091](adr/0091-postgresql-instances-of-one-database-run-one-engine-version.md)); a
+  re-read does not change `engineVersion`.
 - A session with an action in flight is not handed over (decision 9), and the sealer reads no
   action row. An export leaves the action journal out, as the filesystem kind's does, and
   compaction is deferred: the rows grow as schema version 16 states.

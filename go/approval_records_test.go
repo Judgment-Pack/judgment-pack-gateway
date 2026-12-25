@@ -25,6 +25,24 @@ func TestAnApprovalRecordSegmentIsOnePathSegment(t *testing.T) {
 	}
 }
 
+// The segment rule is the contract at its bound (ADR-0063, amendment of
+// 2026-12-25; gateway #624): U+02FF, the last code point below U+0300, is
+// accepted alone and beside others, and U+0300 is refused alone, first,
+// last and between, as is every code point above it, whether or not the
+// segment is in NFC. No verifier checks the rule, so these are its tests.
+func TestTheApprovalSegmentBoundIsBelowU0300(t *testing.T) {
+	for _, s := range []string{"˿", "a˿", "˿a", "chg-˿-1", "ÿſ˿"} {
+		if !approvalRecordSegment(s) {
+			t.Errorf("%q, every code point below U+0300, names no record", s)
+		}
+	}
+	for _, s := range []string{"̀", "à", "̀a", "chg-̀-1", "́", "Ͱ", "à̀", "\U0001F600"} {
+		if approvalRecordSegment(s) {
+			t.Errorf("%q, a code point at or above U+0300, names a record", s)
+		}
+	}
+}
+
 // approvalRecords is a version-52 member, the gateway's and a platform's,
 // refused by name below it; at 52 a configuration without it is the one
 // it is at 51.

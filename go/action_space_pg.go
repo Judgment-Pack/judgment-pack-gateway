@@ -984,6 +984,11 @@ func (e *pgActionEntry) heldElsewhere(n int, bound time.Duration) (bool, error) 
 	var written int64
 	found, live := false, false
 	err := e.k.transact(pgRead, func(tx pgTx) error {
+		if pgActStepFault != nil {
+			if err := pgActStepFault("dispatch-holder"); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.exec(`SELECT holder, (EXTRACT(EPOCH FROM written) * 1000000)::int8 FROM gateway.action_attempts
 			WHERE scope = $1 AND namespace = $2 AND attempt = $3 AND NOT closed`, e.k.row, e.namespace, n)
 		if err != nil || len(rows.rows) != 1 {

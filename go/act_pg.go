@@ -102,6 +102,15 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 	found, claim, holder := actionSeriesNone, seriesClaim(0), ""
 	me := k.fence
 	err = k.ownScopeFirst(mode, own, func(tx pgTx, row string) (bool, error) {
+		if pgActStepFault != nil {
+			step := "series-read"
+			if making {
+				step = "series-admission"
+			}
+			if err := pgActStepFault(step); err != nil {
+				return false, err
+			}
+		}
 		if row != own.row {
 			rows, err := tx.exec(`SELECT 1 FROM gateway.series WHERE scope = $1 AND name = $2`, row, name)
 			if err != nil || len(rows.rows) == 0 {
@@ -187,6 +196,30 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 	return found, claim, holder, nil
 }
 
+// actStoreRefusal is the refusal, in the step's own refusal's sentence, of an action whose
+// read or write of this kind's rows failed with err: the session's series
+// read (sessionInStore), its admission (admitActionSeries), or the read of
+// who holds a dispatch marker (actionHeldRefusal). From
+// actStoreUnavailableVersion (gateway #822) a failure that is the
+// database's own (storeFaulted) is answered as an acquisition's is, 503
+// store_unavailable with the same sentence, so the call sent again is the
+// remedy. Below it, and for any failure that is not the database's, it is
+// the step's 400 refusal, as before. Either way the request goes out by the
+// same way, so nothing is written that a 400 would not have left, and a
+// failed read is still never taken for a holder that ended.
+func (g *gatewayService) actStoreRefusal(refusal actRefusal, err error) error {
+	if g.actStoreUnavailable && storeFaulted(err) {
+		return storeUnavailable{errors.New(refusal.reason)}
+	}
+	return refusal
+}
+
+// pgActStepFault, where a test sets it, fails the transaction of the step
+// it names with the error it answers: "series-read" and "series-admission"
+// (actionSeries, as the look and the take), and "dispatch-holder"
+// (heldElsewhere).
+var pgActStepFault func(step string) error
+
 // sessionInStore is sessionMintedHere's look at this kind's rows, for a
 // session this process did not make in this run: nil where no series of
 // the name is there, the series is this instance's own, or it is one its
@@ -197,7 +230,7 @@ func (k *pgKind) actionSeries(name, scope string, known, making bool) (actionSer
 func (g *gatewayService) sessionInStore(k *pgKind, sessionID, scope string, known bool) error {
 	switch found, claim, holder, err := k.actionSeries(sessionID, scope, known, false); {
 	case err != nil:
-		return actRefusal{"session", "session " + sessionID + " could not be looked up in the store"}
+		return g.actStoreRefusal(actRefusal{"session", "session " + sessionID + " could not be looked up in the store"}, err)
 	case found == actionSeriesNone, found == actionSeriesOwn, found == actionSeriesUnheld:
 		return nil
 	case found == actionSeriesHeld:
@@ -375,7 +408,7 @@ func (g *gatewayService) admitActionSeries(k *pgKind, sessionID, scope string, k
 	}
 	switch {
 	case err != nil:
-		return actRefusal{"session", "session " + sessionID + " could not be made in the store"}
+		return g.actStoreRefusal(actRefusal{"session", "session " + sessionID + " could not be made in the store"}, err)
 	case found == actionSeriesHeld:
 		return g.claimRefusal(sessionID, claim, holder, nil)
 	}
@@ -450,7 +483,7 @@ func (g *gatewayService) actionHeldRefusal(claim actionEntry, n int, spec source
 	}
 	held, err := holding.heldElsewhere(n, g.actionHeldBound(k, spec))
 	if err != nil {
-		return actRefusal{"action-key", err.Error()}
+		return g.actStoreRefusal(actRefusal{"action-key", err.Error()}, err)
 	}
 	if held {
 		return actionHeldElsewhere{retryAfterOf(pgStartLeaseRenewal)}
