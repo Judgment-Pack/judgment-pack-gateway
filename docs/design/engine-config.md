@@ -2031,7 +2031,10 @@ of one operator's sources can be told apart by the party each serves.
   holds nothing of any scope: the export passes it over, naming it in its summary's
   `passedOver` where the store shows it of the scope (the PostgreSQL kind's row) and counting it
   in `passedOverUnnamed` otherwise (every such session on the filesystem kind), and the verdict
-  names it unattributed (ADR-0042, decision 10). `/verify` over
+  passes it over by the same rule, reports nothing of it and counts it in
+  `cut.passedOverUnnamed`, naming none (ADR-0042, decision 10 and its second amendment). A
+  session a hand-over record or take-up line names, and one holding a receipt file whatever its
+  bytes, are attributed as before. `/verify` over
   HTTP stays a verdict of the whole store.
 - **When the file is loaded** (`serve`, `connect`, `connect --replace`, `posture`), the member is
   refused at a version before 20, on a platform that sets `write: true` (`/act` takes no scope),

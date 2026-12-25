@@ -514,31 +514,7 @@ export const removalLineBound = 4096;
 // and must be the file opened, before the open and after it. A regular
 // file that cannot be read is no verdict.
 export function eachRemovalLine(p: string, visit: (line: Uint8Array) => void): void {
-  const what = "the removal records";
-  let entry: fs.BigIntStats;
-  try {
-    entry = fs.lstatSync(p, { bigint: true });
-  } catch (e) {
-    if (code(e) === "ENOENT") {
-      return;
-    }
-    throw unreadable(what, p, e);
-  }
-  if (!entry.isFile()) {
-    return;
-  }
-  let fd: number;
-  try {
-    fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
-  } catch (e) {
-    throw unreadable(what, p, e);
-  }
-  try {
-    const opened = fs.fstatSync(fd, { bigint: true });
-    const after = fs.lstatSync(p, { bigint: true });
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || after.dev !== entry.dev || after.ino !== entry.ino) {
-      throw new NoVerdict(`${what} ${shown(p)} are not the file their name held a moment ago`);
-    }
+  withRemovalFile(p, (fd) => {
     const buffer = Buffer.alloc(chunk);
     const line = Buffer.alloc(removalLineBound);
     let length = 0;
@@ -572,6 +548,53 @@ export function eachRemovalLine(p: string, visit: (line: Uint8Array) => void): v
         start = at + 1;
       }
     }
+  });
+}
+
+// eachRemovalPiece hands visit each piece of the removal file at p between
+// line feeds, as eachLine hands the registry's lines: every one, of any
+// length, the text after the last line feed among them, one trailing
+// carriage return taken off. A piece past documentBound comes without its
+// bytes, saying whether it opens an object. It is what a verdict by scope
+// reads of the file for the sessions a line names, whether or not a record
+// on it loads (§4, "A verdict by scope"; §5a); the file is judged and
+// opened as eachRemovalLine opens it.
+export function eachRemovalPiece(p: string, visit: (line: Read) => void): void {
+  withRemovalFile(p, (fd) => {
+    eachLine(fd, visit);
+  });
+}
+
+// withRemovalFile opens the store's removal file at p, as eachRemovalLine
+// says, and hands use its descriptor: nothing at p, and anything there that
+// is not a regular file, is not read.
+function withRemovalFile(p: string, use: (fd: number) => void): void {
+  const what = "the removal records";
+  let entry: fs.BigIntStats;
+  try {
+    entry = fs.lstatSync(p, { bigint: true });
+  } catch (e) {
+    if (code(e) === "ENOENT") {
+      return;
+    }
+    throw unreadable(what, p, e);
+  }
+  if (!entry.isFile()) {
+    return;
+  }
+  let fd: number;
+  try {
+    fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch (e) {
+    throw unreadable(what, p, e);
+  }
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const after = fs.lstatSync(p, { bigint: true });
+    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || after.dev !== entry.dev || after.ino !== entry.ino) {
+      throw new NoVerdict(`${what} ${shown(p)} are not the file their name held a moment ago`);
+    }
+    use(fd);
   } catch (e) {
     throw unreadable(what, p, e);
   } finally {

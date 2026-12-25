@@ -193,6 +193,15 @@ func TestTheAttributionOfASession(t *testing.T) {
 		{"gone, version 2 naming another", v2("B"), true, nil, nil, ofAnother},
 		{"gone, version 3, no record", v3("B", saltB), true, nil, nil, unattributed},
 		{"gone, §3's form, no record", plain, true, nil, nil, unattributed},
+		// held in another scope's rows, which an export by scope on the
+		// PostgreSQL kind does not read (docs/adr/0093, §2): of another
+		// scope by those rows, unless an unsalted seal names the scope
+		{"another scope's rows, version 2 naming the scope", v2("A"), true, heldInOtherRows(), nil, ofTheScopeInOtherRows},
+		{"another scope's rows, version 2 naming another", v2("B"), true, heldInOtherRows(), nil, ofAnother},
+		{"another scope's rows, version 3 of the scope", v3("A", saltA), true, heldInOtherRows(), nil, ofAnother},
+		{"another scope's rows, version 3, a record of the scope", v3("A", saltA), true, heldInOtherRows(), removedAs("A"), ofAnother},
+		{"another scope's rows, §3's form", plain, true, heldInOtherRows(), nil, ofAnother},
+		{"another scope's rows, not sealed", v2("A"), false, heldInOtherRows(), nil, ofAnother},
 	} {
 		if c.ret != nil {
 			// the record names the seal it was made over
@@ -584,16 +593,30 @@ func exportedSessions(t *testing.T, out string) []string {
 // crash between the directory and its first receipt leaves -- holds nothing
 // of any scope (#813): an export by scope passes it over, counts it in its
 // summary without naming it (a directory shows no scope, so none is shown
-// to be of the scope exported), and is the export it was without it, while a verdict by scope of
-// the store names it unattributed (SPEC.md §4, item 3). A directory holding
-// a receipt file whose bytes show no scope, and one holding none that a
-// removal record or a seal names, are attributed as before, and refuse the
-// export by name.
+// to be of the scope exported), and is the export it was without it; a
+// verdict by scope of the store passes it over by the same rule, and is the
+// verdict it was without it but for its count in cut.passedOverUnnamed
+// (SPEC.md §4, "A verdict by scope"). A directory holding a receipt file
+// whose bytes show no scope, and one holding none that a removal record or
+// a seal names, are attributed as before: they refuse the export by name,
+// and the verdict names them unattributed.
 func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 	g, seedPath := scopeStore(t)
 	in := exportInputs{authority: g.authority, keyID: keyIDFor(g.publicKey), publicKey: g.publicKey,
 		kind: newFsKind(fsLayout{store: g.storeRoot, registry: g.regPath}), storeRoot: g.storeRoot}
 	manifests := map[string]string{}
+	// verdictBy is the verdict by scope of the store, written as gateway
+	// verify writes it
+	verdictBy := func(scope string) (*report, string) {
+		t.Helper()
+		rep := cutVerdict(t, g.storeRoot, g.regPath, g.authority, scope)
+		out, err := rep.marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep, string(out)
+	}
+	verdicts := map[string]string{}
 	for _, scope := range []string{testScope, otherScope} {
 		in.scope = scope
 		out := filepath.Join(t.TempDir(), "export")
@@ -602,6 +625,11 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 			t.Fatalf("the export by %s: %v %v", scope, summary, err)
 		}
 		manifests[scope] = readFile(t, filepath.Join(out, exportManifestName))
+		if rep, text := verdictBy(scope); strings.Contains(text, "passedOver") || len(rep.Cut.Unattributed) > 0 {
+			t.Fatalf("the verdict by %s of the store before the session: %s", scope, text)
+		} else {
+			verdicts[scope] = text
+		}
 	}
 	empty := filepath.Join(g.storeRoot, "receipts", "left-empty")
 	if err := os.Mkdir(empty, 0o755); err != nil {
@@ -620,8 +648,12 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 		if got := readFile(t, filepath.Join(out, exportManifestName)); got != manifests[scope] || slices.Contains(exportedSessions(t, out), "left-empty") {
 			t.Fatalf("the export by %s differs from the one without the session:\nbefore: %s\nafter:  %s", scope, manifests[scope], got)
 		}
-		if rep := cutVerdict(t, g.storeRoot, g.regPath, g.authority, scope); rep.OK || !slices.Contains(rep.Cut.Unattributed, "left-empty") {
-			t.Fatalf("the verdict by %s of the store: ok %v, %+v", scope, rep.OK, rep.Cut)
+		// the verdict by scope passes it over, as the export does, and is
+		// the one without it but for the count
+		rep, text := verdictBy(scope)
+		want := strings.Replace(verdicts[scope], `"unattributed":[]}`, `"unattributed":[],"passedOverUnnamed":1}`, 1)
+		if text != want || rep.Cut.PassedOverUnnamed != 1 || strings.Contains(text, "left-empty") {
+			t.Fatalf("the verdict by %s of the store beside a session holding nothing:\nwant: %s\ngot:  %s", scope, want, text)
 		}
 	}
 
@@ -636,6 +668,10 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 			}
 			if _, err := os.Lstat(out); !os.IsNotExist(err) {
 				t.Fatalf("%s: the refused export by %s left its directory: %v", what, scope, err)
+			}
+			// the verdict by scope names it unattributed, by the same rule
+			if rep, text := verdictBy(scope); rep.OK || !slices.Contains(rep.Cut.Unattributed, session) || strings.Contains(text, "passedOver") {
+				t.Fatalf("%s: the verdict by %s of the store: %s", what, scope, text)
 			}
 		}
 	}
@@ -682,6 +718,48 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 	refusedBy("a sealed session's directory holding no receipt", "b1")
 }
 
+// A line of the removal file names a session whatever its length: one past
+// the bound a record loads within (removalLineBound), naming a session that
+// holds no receipt, keeps it from being passed over, in the verdict by scope
+// as in the export by scope (holdingNothing, the rule of both), while the
+// session beside it that nothing names is passed over still.
+func TestALongRemovalLineNamesASessionHoldingNothing(t *testing.T) {
+	var vector storeVector
+	readJSON(t, corpusPath("v3", "stores", "v3-cut-sessions-holding-nothing.json"), &vector)
+	root, storeRoot, registryPath, _, err := materializeVector(vector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	publicKey, err := corpusPublicKey(corpusPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict := func() *report {
+		t.Helper()
+		rep, err := verifyReading(storeRoot, registryPath, vector.Authority, "", nil, "", edKey(publicKey), false, false, vector.Scope, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := verdict(); !rep.OK || rep.Cut.PassedOverUnnamed != 2 || len(rep.Cut.Unattributed) != 0 {
+		t.Fatalf("the vector's verdict: ok %v, %+v; the test tests nothing", rep.OK, rep.Cut)
+	}
+	line := `{"kind":"artifact-removal","note":"` + strings.Repeat("x", removalLineBound) + `","sessionId":"s4"}` + "\n"
+	if err := os.WriteFile(filepath.Join(storeRoot, removalsFile), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rep := verdict(); rep.OK || rep.Cut.PassedOverUnnamed != 1 || !slices.Equal(rep.Cut.Unattributed, []string{"s4"}) {
+		t.Fatalf("the verdict beside a long removal line naming s4: ok %v, %+v", rep.OK, rep.Cut)
+	}
+	in := exportInputs{authority: vector.Authority, keyID: keyIDFor(publicKey), publicKey: publicKey,
+		kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope}
+	if _, err := writeExport(in, filepath.Join(t.TempDir(), "export")); err == nil || !strings.Contains(err.Error(), "cannot attribute to the scope or to another: s4;") {
+		t.Fatalf("the export beside a long removal line naming s4: %v", err)
+	}
+}
+
 // The command lines: --scope first or not at all on gateway verify, and
 // never with a decision-record directory; on gateway export never with
 // --check or --observations. Each is a usage error before anything is read.
@@ -722,10 +800,16 @@ func TestTheScopeOptionsOnTheCommandLine(t *testing.T) {
 
 // asExportByScope is the verdict a store's verdict gives its export by
 // scope read with --scope-export: the operator journal's observations left
-// out, as the export holds no journal, and the verdict saying it was not
-// checked (SPEC.md §5a).
+// out, as the export holds no journal, the count of the sessions holding
+// nothing left out, as the export holds none of them, and the verdict
+// saying the journal was not checked (SPEC.md §5a).
 func asExportByScope(rep *report) *report {
 	out := *rep
+	if rep.Cut != nil {
+		cut := *rep.Cut
+		cut.PassedOverUnnamed = 0
+		out.Cut = &cut
+	}
 	var kept []finding
 	for _, o := range rep.Observations {
 		if o["journal"] != operatorJournal {

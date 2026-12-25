@@ -53,7 +53,10 @@ holds receipts of another scope or of none. A session holding no receipt
 that nothing in the registry or the removal records names holds nothing of
 any scope: it is passed over, and named in the summary's passedOver where
 the store shows it of the scope (the PostgreSQL kind's row), or else
-counted in its passedOverUnnamed.
+counted in its passedOverUnnamed. On the PostgreSQL kind it reads the rows
+of the scope and of no scope, and of other scopes only whether their rows
+hold a series the registry seals: another scope's sessions are neither
+read nor counted.
 --check holds an export, or a restore of one, to its manifest; with
 --scope-export, also that the manifest names a scope: that it is an export
 by scope, which gateway verify --scope-export reads.`
@@ -243,7 +246,10 @@ func exportEngineWithin(configPath, out string, observations []string, scope str
 		// identifier it records (pgKind.exportCut), so an export holds what
 		// a store of the filesystem kind would; the kind keeps its removal
 		// records, which gateway store remove-scope makes, itself, and the
-		// cut reads them (storeCut.removals)
+		// cut reads them (storeCut.removals). An export by scope cuts the
+		// rows of its scope and of no scope, and of other scopes the names
+		// alone of series the registry seals (pgKind.exportCutOf;
+		// docs/adr/0093)
 		pg, err := openStorageKind(cfg.storage)
 		if err != nil {
 			return nil, err
@@ -253,6 +259,9 @@ func exportEngineWithin(configPath, out string, observations []string, scope str
 			exportKindOpened()
 		}
 		kind = pgEveryScope{exportBoundBy(pg, timeout)}
+		if scope != "" {
+			kind = pgOneScope{exportBoundBy(pg, timeout), scope}
+		}
 	}
 	in := exportInputs{
 		authority: cfg.authority, keyID: keyID, publicKey: publicKey, keyAlg: sig.algorithm(), kind: kind, storeRoot: cfg.store,
@@ -784,8 +793,8 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 	summary.set("keyId", vString(in.keyID))
 	// a cut by scope names the sessions of the scope it passed over as
 	// holding nothing (holdingNothing), which a verdict by scope of the
-	// store names unattributed, and counts the others, whose ids are not
-	// the scope's to print: an export never leaves a session out unsaid
+	// store passes over too, and counts the others, whose ids are not the
+	// scope's to print: an export never leaves a session out unsaid
 	if sel != nil && len(sel.passedOver) > 0 {
 		passed := vArray{}
 		for _, id := range sel.passedOver {
@@ -793,8 +802,8 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 		}
 		summary.set("passedOver", passed)
 	}
-	if sel != nil && sel.passedOverUnnamed > 0 {
-		summary.set("passedOverUnnamed", vInt(sel.passedOverUnnamed))
+	if sel != nil && sel.PassedOverUnnamed > 0 {
+		summary.set("passedOverUnnamed", vInt(sel.PassedOverUnnamed))
 	}
 	summary.set("sessions", vInt(len(sessions)))
 	return summary, nil

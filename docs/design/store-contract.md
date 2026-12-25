@@ -206,16 +206,25 @@ every session of the cut, and every sealed session the cut does not hold, by the
 §4. It reads the receipts' bytes through the ladder's first six orders, the registry by the walk
 the gateway reads its own by, and the removal records as they are then. It refuses, naming the
 sessions, a walk that finds anything, a session it cannot attribute, and a session of the scope
-holding a signed receipt of another scope or none; `--out` is then left as it was. A session that
+holding a signed receipt of another scope or none; `--out` is then left as it was. On the
+PostgreSQL kind its cut is of the scope's rows and the rows of no scope alone (`exportCutOf`;
+ADR-0093): it reads the series, entries and blobs of those two row scopes, the material of no
+scope whole, and of each other recorded scope one statement, the names alone of the series the
+registry seals that those rows do not hold. A sealed session whose series another scope's rows
+hold is attributed to another scope by them, and none of its receipts is read; the export refuses
+it by name where its seal names the scope by a digest of version 2. A blob of another scope's rows
+is neither read nor compared. A session that
 holds nothing -- listed in the cut with no receipt file, and named by no registry line and no
 removal record of the same cut -- is of no scope's export: it passes it over, writes nothing of
 it, and says so in the summary it prints (ADR-0042, decision 10): it names the session in
 `passedOver` where the store shows it of the scope (a kind that keeps each series in one scope's
-rows, as the PostgreSQL kind does), and counts every other in `passedOverUnnamed`, so no other
-scope's session id is printed. The filesystem kind's empty session directory shows no scope:
-each such session is counted, none named. A
+rows, as the PostgreSQL kind does), and counts every other it reads in `passedOverUnnamed`, so no
+other scope's session id is printed; on the PostgreSQL kind that is a session of the rows of no
+scope, since another scope's rows are not read. The filesystem kind's empty session directory
+shows no scope: each such session is counted, none named. A
 call refused after its admission leaves one on the PostgreSQL kind with several instances, and
-`gateway verify --scope` of the store names it unattributed. What it writes:
+`gateway verify --scope` of the store passes it over by the same rule and counts it in
+`cut.passedOverUnnamed`. What it writes:
 
 - `registry`: the rotation statements, and the lines naming a session of the scope, in order and
   byte for byte;

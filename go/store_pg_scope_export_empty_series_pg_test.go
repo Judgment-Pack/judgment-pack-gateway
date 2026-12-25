@@ -4,12 +4,14 @@ package main
 // nothing (#813): a session whose first call was refused after its
 // admission made its series, which an instance never removes, holds no
 // receipt and nothing signed names it, so it is of no scope's export. The
-// export of every scope passes it over and holds what it held before the
-// call; its summary names the session where the series is of the scope's
-// row, and counts it in every other scope's, which prints no id of it; a verdict by scope still names it
-// unattributed (SPEC.md §4, item 3). A series that holds an entry is
-// attributed as every other: one whose bytes show no scope refuses the
-// export. Each test skips without a server.
+// export of every scope holds what it held before the call; the export of
+// the scope whose row holds the series passes it over and names it in its
+// summary, and the export of another scope, which reads the rows of its
+// own scope and of no scope alone (docs/adr/0093), neither reads nor
+// counts it. A verdict by scope passes it over and counts it (SPEC.md §4,
+// "A verdict by scope"). A series that holds an entry is attributed as
+// every other: one whose bytes show no scope refuses the export of the
+// scope whose rows hold it, and no other. Each test skips without a server.
 
 import (
 	"bytes"
@@ -118,15 +120,16 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 		t.Fatalf("the failed first call's series: held %v, %d entries; the test tests nothing", held, entries)
 	}
 	// the export of scope-a, whose row holds the series, names it; that of
-	// scope-b counts it, and prints its id nowhere
+	// scope-b does not read scope-a's rows, so it neither counts it nor
+	// prints its id (docs/adr/0093, §3 and §5)
 	texts := requireExportsByScope(t, "beside the empty series", config, want,
-		map[string]string{"scope-a": `"passedOver":["a-failed"],`, "scope-b": `"passedOverUnnamed":1,`})
+		map[string]string{"scope-a": `"passedOver":["a-failed"],`})
 	if strings.Contains(texts["scope-b"], "a-failed") {
 		t.Fatalf("the summary of the export by scope-b prints scope-a's session: %s", texts["scope-b"])
 	}
 
 	// the whole export holds it, empty, and a verdict by scope of that copy
-	// names it unattributed: the verifier's rule is unchanged
+	// passes it over, as the export by scope does, and counts it
 	whole := filepath.Join(t.TempDir(), "whole")
 	if _, err := exportEngine(config, whole, nil, ""); err != nil {
 		t.Fatalf("the whole export: %v", err)
@@ -135,21 +138,27 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 		t.Fatalf("the whole export holds %v", got)
 	}
 	rep := cutVerdict(t, filepath.Join(whole, "store"), filepath.Join(whole, "registry"), "gateway:test", "scope-a")
-	if !reflect.DeepEqual(rep.Cut.Sessions, []string{"a1"}) || !reflect.DeepEqual(rep.Cut.Unattributed, []string{"a-failed"}) || rep.OK {
+	if !reflect.DeepEqual(rep.Cut.Sessions, []string{"a1"}) || len(rep.Cut.Unattributed) != 0 || rep.Cut.PassedOverUnnamed != 1 {
 		t.Fatalf("the verdict by scope-a of the whole export: ok %v, %+v", rep.OK, rep.Cut)
+	}
+	for _, f := range rep.Findings {
+		if f["sessionId"] == "a-failed" {
+			t.Fatalf("the verdict by scope-a of the whole export reports %v", f)
+		}
 	}
 
 	// an entry in the series, whose bytes show no scope: the session holds
-	// something, read in the same snapshot as the series, and every export
-	// by scope refuses it by name
+	// something, read in the same snapshot as the series, and the export by
+	// scope-a, whose rows hold it, refuses it by name; the export by scope-b
+	// reads none of scope-a's rows, and holds what it held (docs/adr/0093,
+	// §3: scope-a's export and its verdict by scope name it)
 	row := pgRowScope("scope-a")
 	asOwnerIn(t, db, row, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, 'a-failed', '0', pg_catalog.convert_to('{}', 'UTF8'))`, row)
-	for _, scope := range []string{"scope-a", "scope-b"} {
-		o := filepath.Join(t.TempDir(), "refused")
-		_, err := exportEngine(config, o, nil, scope)
-		requireRefused(t, "an export by "+scope+" beside a series holding an entry", o, err,
-			"the store holds sessions an export by scope cannot attribute to the scope or to another: a-failed; gateway verify --scope names what it finds of each, and nothing was written")
-	}
+	o := filepath.Join(t.TempDir(), "refused")
+	_, err = exportEngine(config, o, nil, "scope-a")
+	requireRefused(t, "an export by scope-a beside its series holding an entry", o, err,
+		"the store holds sessions an export by scope cannot attribute to the scope or to another: a-failed; gateway verify --scope names what it finds of each, and nothing was written")
+	requireExportsByScope(t, "beside scope-a's unattributed series", config, map[string][]string{"scope-b": {"b1"}}, nil)
 }
 
 // Several instances: the failed first call leaves the series empty, and
@@ -169,8 +178,9 @@ func TestAPostgresExportByScopeSucceedsBesideAFailedFirstAcquireSingle(t *testin
 // empty, held by the instance (abandonUnminted), in the scope of its
 // source. The read it cites is of the same scope, its receipt salted, so it
 // is attributed and stands in no export's way: the exports by scope succeed
-// before the write, and after it they hold what they held and pass the
-// empty series over, scope-a's naming it and scope-b's counting it.
+// before the write, and after it they hold what they held; scope-a's passes
+// the empty series over and names it, and scope-b's, which reads no row of
+// scope-a's, says nothing of it.
 func TestAPostgresExportByScopeSucceedsBesideAWriteRefusedAfterItsAdmission(t *testing.T) {
 	s := newPgActStore(t, "scope-a")
 	g, _, down := s.up(t, "", nil)
@@ -191,7 +201,7 @@ func TestAPostgresExportByScopeSucceedsBesideAWriteRefusedAfterItsAdmission(t *t
 		t.Fatalf("the refused write's series: held %v, %d entries; the test tests nothing", held, entries)
 	}
 	texts := requireExportsByScope(t, "beside the refused write's series", s.seed, want,
-		map[string]string{"scope-a": `"passedOver":["left-empty"],`, "scope-b": `"passedOverUnnamed":1,`})
+		map[string]string{"scope-a": `"passedOver":["left-empty"],`})
 	if strings.Contains(texts["scope-b"], "left-empty") {
 		t.Fatalf("the summary of the export by scope-b prints scope-a's session: %s", texts["scope-b"])
 	}

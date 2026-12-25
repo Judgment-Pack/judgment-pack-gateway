@@ -85,7 +85,7 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// keyIDs are the key ids each session's receipts name, which pick the
 	// admissions an export by scope carries
 	keyIDs := map[string]map[string]bool{}
-	nothing := holdingNothing(cut, removals, walk)
+	nothing := holdingNothing(cut.series, func(series string) int { return len(cut.entries[series]) }, log, removals, walk.seals)
 	for _, series := range cut.series {
 		if nothing[series] {
 			// of no scope's export: attributed to none, and written by none
@@ -120,10 +120,26 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		h.done(signatures)
 		holdings[series] = h
 	}
+	// a sealed session whose series another scope's rows hold, which the
+	// PostgreSQL kind's cut by scope does not read (docs/adr/0093, §2), is
+	// attributed by those rows, not by receipts the cut does not hold
+	for series := range cut.otherRows {
+		if _, held := holdings[series]; !held {
+			holdings[series] = heldInOtherRows()
+		}
+	}
 	sel := cutOf(in.scope, holdings, walk.seals, ret)
 	if len(sel.Unattributed) > 0 {
 		return nil, fmt.Errorf("the store holds sessions an export by scope cannot attribute to the scope or to another: %s; gateway verify --scope names what it finds of each, and nothing was written",
 			strings.Join(sel.Unattributed, ", "))
+	}
+	// A session whose seal names the scope, by a digest of version 2, and
+	// whose series another scope's rows hold refuses the export: it is of
+	// the scope, and an export by scope reads the scope's rows and none of
+	// another's, so it cannot carry the session's receipts.
+	if len(sel.inOtherRows) > 0 {
+		return nil, fmt.Errorf("the store holds sessions whose seals name the scope and whose series are held in another scope's rows, which an export by scope does not read: %s; the whole store exports them, and nothing was written",
+			strings.Join(sel.inOtherRows, ", "))
 	}
 	// A session of the scope holding a receipt file that fails the signed
 	// orders (SPEC.md §1.4, orders 1 to 6) -- one copied into it from another
@@ -160,7 +176,10 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// a session passed over is named only where the store shows it of the
 	// scope (on the PostgreSQL kind, the row of its series), and counted
 	// otherwise: the summary of S's export says each session it passed
-	// over and prints no session id of another scope, which callers choose
+	// over and prints no session id of another scope, which callers choose.
+	// The PostgreSQL kind's cut by scope lists the series of S's rows and of
+	// the rows of no scope alone, so another scope's empty series is neither
+	// read nor counted (docs/adr/0093, §5)
 	for _, series := range cut.series {
 		if !nothing[series] {
 			continue
@@ -168,7 +187,7 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		if id, shown := cut.scopeOf[series]; shown && id == in.scope {
 			sel.passedOver = append(sel.passedOver, series)
 		} else {
-			sel.passedOverUnnamed++
+			sel.PassedOverUnnamed++
 		}
 	}
 	sort.Strings(sel.passedOver)
@@ -181,41 +200,46 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	return sel, nil
 }
 
-// holdingNothing are the sessions of the cut that hold nothing of any scope
-// (SPEC.md §5a, "An export by scope"; ADR-0042, decision 10): each a series
-// the cut lists with no entry, that no seal the walk loaded closes and no
-// line of the cut's registry or of the removal records the export read
-// names. The store's own listing shows it empty, in the cut that every
-// other session is judged in (on the PostgreSQL kind, one snapshot with the
-// registry and the removal records); nothing signed names it, so nothing an
-// export could carry is of it, and the export holds it for no scope, as it
-// would a session the store does not hold. The gateway leaves one where a
-// call is refused after its admission made the session's series (a
-// PostgreSQL row in the several-instances mode, which an instance never
-// removes) or a crash ends the call between the directory and its first
-// receipt. A series listing an entry, whatever its bytes, is attributed as
-// before: a receipt file nothing shows the scope of refuses the export.
-// gateway verify --scope, which reads no export rule, names such a session
-// unattributed (SPEC.md §4, "A verdict by scope", item 3).
-func holdingNothing(cut *storeCut, removals []byte, walk *registryWalk) map[string]bool {
-	named := map[string]bool{}
-	var log []byte
-	if cut.logPresent {
-		log = cut.log
+// holdingNothing are the sessions of a store's listing that hold nothing
+// of any scope (SPEC.md §4, "A verdict by scope"; §5a, "An export by scope";
+// ADR-0042, decision 10): each a session the listing gives (series) with no
+// entry (entries, its receipt files), that no seal the walk loaded closes
+// (seals) and no line of the registry (log) or of the removal records read
+// (removals) names, loaded or not: a line §1.1's parser reads as one object
+// whose sessionId is the session's (sessionIDOfLine). The store's own
+// listing shows it empty; nothing signed names it, so nothing an export
+// could carry is of it, and it is of no scope, as a session the store does
+// not hold is not. The gateway leaves one where a call is refused after its
+// admission made the session's series (a PostgreSQL row in the
+// several-instances mode, which an instance never removes) or a crash ends
+// the call between the directory and its first receipt. A session listing
+// an entry, whatever its bytes, is attributed as before: a receipt file
+// nothing shows the scope of refuses the export, and is unattributed in a
+// verdict by scope.
+//
+// The export by scope (exportSelection) reads it over the export's cut, the
+// registry and the removal records of the same cut (on the PostgreSQL kind,
+// one snapshot); the verdict by scope (verifyReading) over the store
+// directory's sessions, the registry it is given and the store's removal
+// file. Each passes such a session over: the export writes nothing of it,
+// and the verdict attributes it to no scope and reports nothing of it, and
+// each counts it.
+func holdingNothing(series []string, entries func(series string) int, log, removals []byte, seals map[string]seal) map[string]bool {
+	nothing := map[string]bool{}
+	for _, s := range series {
+		if _, sealed := seals[s]; !sealed && entries(s) == 0 {
+			nothing[s] = true
+		}
+	}
+	if len(nothing) == 0 {
+		return nothing
 	}
 	for _, data := range [][]byte{log, removals} {
 		for _, line := range strings.Split(string(data), "\n") {
 			if id := sessionIDOfLine(line); id != "" {
-				named[id] = true
+				delete(nothing, id)
 			}
 		}
-	}
-	nothing := map[string]bool{}
-	for _, series := range cut.series {
-		if _, sealed := walk.seals[series]; sealed || named[series] || len(cut.entries[series]) > 0 {
-			continue
-		}
-		nothing[series] = true
 	}
 	return nothing
 }

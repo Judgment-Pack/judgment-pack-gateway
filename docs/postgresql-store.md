@@ -432,8 +432,9 @@ no empty series, since it takes only sealed sessions and an empty series is neve
 series stands in no export's way: `gateway export --scope` passes over a series its cut lists with
 no entry that no registry line or removal record of the same snapshot names. Its summary names
 the series in `passedOver` where it is held in the row of the scope exported, and counts it in
-`passedOverUnnamed` where it is of another scope's row or of no scope, so no other scope's session
-id is printed (SPEC.md §5a, "An export by scope"; ADR-0042, decision 10). A first
+`passedOverUnnamed` where it is of the row of no scope, so no other scope's session id is printed;
+another scope's empty series is not read, so it is neither named nor counted (SPEC.md §5a, "An
+export by scope"; ADR-0042, decision 10; ADR-0093). A first
 `/acquire` whose source fails after its admission leaves one too, in the several-instances mode,
 where the series is made before the source runs. The action
 rows of no scope, and the takes, stay as long as the database does. `gateway store rotate-key`
@@ -1652,13 +1653,23 @@ available with this kind yet").
   the chain from an export, which holds every line. `gateway export --scope` holds the rotation
   statements and the scope's lines alone, which walk from the pinned key as the whole chain does,
   and `gateway verify --scope` cuts a verdict by one scope (SPEC.md §4, §5a).
-- **The export** reads every scope recorded, whichever scopes the configuration names now, and
-  writes the layout of SPEC.md §1.3 the filesystem kind writes: a session once, under its name; a
-  payload two scopes hold alike once, its bytes read from each and compared, and refused where
-  they differ; documents of no scope alone, since an export writes none. An export by scope
-  passes over a series holding no entry that nothing in the registry or the removal records of
-  its snapshot names: one a call refused after its admission left (above, "How the rows grow"),
-  named in its summary where the series is of the scope's row and counted otherwise.
+- **The export** of the whole store reads every scope recorded, whichever scopes the
+  configuration names now, and writes the layout of SPEC.md §1.3 the filesystem kind writes: a
+  session once, under its name; a payload two scopes hold alike once, its bytes read from each and
+  compared, and refused where they differ; documents of no scope alone, since an export writes
+  none. An export by scope reads the series, entries and blobs of the scope's rows and of the rows
+  of no scope, and no other scope's (ADR-0093): the registry, the removal records, the journals and
+  the documents of no scope whole, as the whole export does, and of each other scope recorded one
+  statement under that scope's row security, the names alone of the series the registry seals that
+  those two row scopes do not hold. A sealed session whose series another scope's rows hold is of
+  another scope by them, none of its receipts read, and refuses the export by name where its seal
+  names the scope by a digest of version 2; a payload is read from the scope's row, or from the
+  row of no scope where only it holds one, and another scope's row of the same name is neither read
+  nor compared. So an export by scope no longer refuses over another scope's unattributed session:
+  that scope's own export does, and `gateway verify --scope` names it. An export by scope passes
+  over a series holding no entry that nothing in the registry or the removal records of its
+  snapshot names: one a call refused after its admission left (above, "How the rows grow"), named
+  in its summary where the series is of the scope's row and counted where it is of no scope's.
 - Row security keeps apart what the gateway does. It is not a boundary against the run-time login
   itself, which may set `gateway.scope` as it likes in a transaction of its own; a login per scope
   identifier is an open decision (ADR-0031).
@@ -2536,9 +2547,10 @@ read in the statement that turns them off): what it answers is the same, and onl
 
 | Read | Statements | Read by | Grows with |
 |---|---|---|---|
-| An export's cut: the series and names of each scope's receipts, in the snapshot's one transaction | one a scope, with sequential scans off | the scope's index, or a bitmap of it where the scope is most of the table | that scope's receipts, for each scope the export reads (an export reads every scope's) |
+| An export's cut: the series and names of each scope's receipts, in the snapshot's one transaction | one a scope, with sequential scans off | the scope's index, or a bitmap of it where the scope is most of the table | that scope's receipts, for each scope the export reads (an export of the whole store reads every scope's; an export by scope, the scope's and no scope's) |
+| An export by scope, of each other scope recorded: whether its rows hold the series of a session the registry seals that the scope's rows and the rows of no scope do not | one a scope, with sequential scans off, until every such session is found; none where there is none | an index of `gateway.series` that starts with the name or the scope, a probe a name | the sessions other scopes hold sealed, one name each, and not their receipts |
 | An export's read of the receipts' bytes | one a page: the receipts the cut lists next in one series, up to 256 a page and up to 32 MiB of their bytes (a receipt larger than that is read in a page of its own), a transaction a page (before #826, a transaction a receipt) | one probe of a key a receipt | the receipts exported; the transactions with the series and the receipts / 256, or their bytes / 32 MiB where they are large |
-| An export by scope, its attribution and then its write | as the export's read, for each series it attributes, then again for each it writes: a page read for the attribution is never what is written, so a receipt changed since is refused | as above | the receipts of every scope it attributes, and the scope's receipts again |
+| An export by scope, its attribution and then its write | as the export's read, for each series it attributes, then again for each it writes: a page read for the attribution is never what is written, so a receipt changed since is refused | as above | the receipts of the scope and of no scope, and the scope's receipts again (before ADR-0093, the receipts of every scope) |
 | `gateway store retain`, under `read=bounded` (schema version 19, the references recorded), the citations of the sessions it would remove | one a scope, naming every session the run chose, with sequential scans off | the index on the cited session (`entry_citations_cited_idx`) | the receipts that cite those sessions |
 | `gateway store retain`, under `read=whole` only, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
 | `gateway store retain`, its walk of one session's receipts | one a page of 256, with bitmap scans and sorts off | a scan of an index from the session's first row, which stops at the page's end | the session's receipts |
@@ -2555,8 +2567,11 @@ beside 2,000 receipts, on the table analysed with ordered ids. The export's page
 `go/export_cut_pages_pg_test.go`: the export is the same byte for byte at pages of 1, 2 and 256,
 and with a page's bytes bounded below every receipt's size, each receipt then read in a page of its
 own; its statements are one a page, and a receipt removed between two pages, or changed between
-the attribution and the write, refuses it as before. A page is read whole before the export writes
-its first receipt, so the byte bound holds what an export keeps in memory for a page to about 32
+the attribution and the write, refuses it as before. `go/store_pg_scope_export_own_rows_pg_test.go`
+counts, through a relay in front of the server, what an export by scope reads beside another scope
+of three receipts and beside it grown by 24 more: the same statements, rows and bytes, its probe
+of the other scope's rows one statement, and the same copy. A page is read whole before the export
+writes its first receipt, so the byte bound holds what an export keeps in memory for a page to about 32
 MiB, or one receipt larger.
 
 Not changed by #826, and left to the planner's choice: `gateway store remove-scope`'s count of a

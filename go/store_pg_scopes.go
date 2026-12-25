@@ -17,11 +17,13 @@ package main
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ofNoScope is the kind's view of no scope, whatever view k is.
@@ -380,11 +382,23 @@ func (k *pgKind) seriesScope(name string) (held bool, scope string, err error) {
 	return held, scope, nil
 }
 
-// pgEveryScope is the kind as an export cuts it (exportCut): the rows of no
-// scope and of every scope identifier recorded, in one snapshot.
+// pgEveryScope is the kind as an export of the whole store cuts it
+// (exportCut): the rows of no scope and of every scope identifier recorded,
+// in one snapshot.
 type pgEveryScope struct{ *pgKind }
 
 func (k pgEveryScope) snapshot() (*storeCut, error) { return k.exportCut() }
+
+// pgOneScope is the kind as an export by scope cuts it (exportCutOf;
+// docs/adr/0093): the rows of the scope and of no scope, and of every other
+// scope identifier recorded the names alone of series the registry seals,
+// in one snapshot.
+type pgOneScope struct {
+	*pgKind
+	scope string
+}
+
+func (k pgOneScope) snapshot() (*storeCut, error) { return k.exportCutOf(k.scope) }
 
 // exportCut is the cut an export writes: the log, and the series, entries
 // and blobs of no scope and of every scope identifier recorded, read in one
@@ -397,87 +411,283 @@ func (k pgEveryScope) snapshot() (*storeCut, error) { return k.exportCut() }
 // two are refused rather than one taken for the other. Only the documents of
 // no scope are in it: an export writes no document.
 func (k *pgKind) exportCut() (*storeCut, error) {
-	cut := &storeCut{documents: map[string][]byte{}, revisions: map[string]string{}, entries: map[string][]string{},
-		scopeOf: map[string]string{}}
-	seriesOf := map[string]string{}
-	blobsOf := map[string][]string{}
-	var removals []byte
+	r := newPgCutReads(k)
 	err := k.everyScope(pgReadSnapshot, func(tx pgTx, row string) error {
 		if row == pgNoScope {
-			log, present, err := pgLog{k: k, name: "registry"}.readTx(tx, 0)
+			if err := r.ofNoScope(tx); err != nil {
+				return err
+			}
+		}
+		return r.rowsOf(tx, row, false)
+	})
+	if err != nil {
+		return nil, pgFailure("snapshot", false, err)
+	}
+	return r.done(), nil
+}
+
+// exportCutOf is the cut an export by scope writes (docs/adr/0093): what is
+// of no scope and read whole -- the log, the removal records, the journals,
+// the documents -- as exportCut reads it; the series, entries and blobs of
+// the rows of scope and of the rows of no scope, and of no other scope; and,
+// of each other scope identifier recorded, the names alone of the series
+// the registry seals that neither of those rows holds (pgSeriesAmong),
+// which the cut gives as storeCut.otherRows. It reads no entry, blob or
+// payload of another scope: what a session of another scope holds is not
+// read, and a sealed session whose series another scope's rows hold is
+// attributed by that (attribute). One transaction at REPEATABLE READ, as
+// exportCut's, each statement under the row security of the row scope it
+// reads; a series' name the two rows read both hold, and a blob they hold
+// under one name with bytes that differ, are refused as there. A blob of
+// another scope is never compared: S's row is read, or the row of no scope
+// where only that row holds it.
+func (k *pgKind) exportCutOf(scope string) (*storeCut, error) {
+	own, err := k.inScope(scope)
+	if err != nil {
+		return nil, pgRefused("snapshot", "not a scope identifier")
+	}
+	r := newPgCutReads(k)
+	root := k.ofNoScope()
+	err = root.transact(pgReadSnapshot, func(tx pgTx) error {
+		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, root.row)
+		if err != nil {
+			return err
+		}
+		if err := r.ofNoScope(tx); err != nil {
+			return err
+		}
+		if err := r.rowsOf(tx, root.row, true); err != nil {
+			return err
+		}
+		if _, err := tx.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, own.row); err != nil {
+			return err
+		}
+		if err := r.rowsOf(tx, own.row, true); err != nil {
+			return err
+		}
+		// the sessions the registry seals that the two rows do not hold,
+		// asked of each other scope by name: a session's name is one
+		// across scopes, so a name one scope holds is asked of no other
+		asked := map[string]bool{}
+		for _, name := range registrySealNames(r.cut.log) {
+			if _, held := r.seriesOf[name]; !held {
+				asked[name] = true
+			}
+		}
+		for _, rec := range recorded.rows {
+			row := string(rec[0])
+			if row == own.row || len(asked) == 0 {
+				continue
+			}
+			if _, err := tx.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
+				return err
+			}
+			held, err := pgSeriesAmong(tx, row, slices.Sorted(maps.Keys(asked)))
 			if err != nil {
 				return err
 			}
-			cut.log, cut.logPresent = log, present
-			// the removal records in the cut's snapshot, as the rows are:
-			// gateway store remove-scope commits its records with the
-			// removal of the rows, so the records the cut holds name the
-			// sessions the cut lacks, and no more
-			if removals, _, err = pgRemovalFile(tx); err != nil {
-				return err
+			for _, name := range held {
+				delete(asked, name)
+				r.cut.otherRows[name] = true
 			}
-			// and the operator journal in the same snapshot, so its
-			// entries name the records and seals the cut holds
-			if cut.refusalJournals, err = pgRefusalJournalFiles(tx); err != nil {
-				return err
-			}
-			if cut.journal, err = pgJournalFile(tx, operatorJournal); err != nil {
-				return err
-			}
-			// a journal this release does not read is refused by its name,
-			// never left out, as in a store directory: the copy would
-			// verify without it (journal-unknown)
-			if err = pgUnknownJournals(tx); err != nil {
-				return err
-			}
-			docs, err := tx.exec(`SELECT name, revision, data FROM gateway.documents WHERE scope = $1`, row)
-			if err != nil {
-				return err
-			}
-			for _, d := range docs.rows {
-				cut.documents[string(d[0])] = d[2]
-				cut.revisions[string(d[0])] = string(d[1])
-			}
-		}
-		series, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1`, row)
-		if err != nil {
-			return err
-		}
-		for _, s := range series.rows {
-			name := string(s[0])
-			if _, twice := seriesOf[name]; twice {
-				return storeFailure(faultUnreadable, "snapshot", errors.New("store: two scopes hold one series' name"))
-			}
-			seriesOf[name] = row
-			if id, scoped := strings.CutPrefix(row, pgScopePrefix); scoped {
-				cut.scopeOf[name] = id
-			}
-			cut.series = append(cut.series, name)
-			cut.entries[name] = []string{}
-		}
-		entries, err := pgCutEntryNames(tx, row)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries.rows {
-			cut.entries[string(e[0])] = append(cut.entries[string(e[0])], string(e[1]))
-		}
-		blobs, err := tx.exec(`SELECT name FROM gateway.blobs WHERE scope = $1`, row)
-		if err != nil {
-			return err
-		}
-		for _, b := range blobs.rows {
-			name := string(b[0])
-			if len(blobsOf[name]) == 0 {
-				cut.blobs = append(cut.blobs, name)
-			}
-			blobsOf[name] = append(blobsOf[name], row)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, pgFailure("snapshot", false, err)
 	}
+	return r.done(), nil
+}
+
+// pgSeriesOfNames lists, in a transaction of the row scope $1, the series
+// of that row among the names $2 gives, one a line (pgSeriesAmong).
+const pgSeriesOfNames = `SELECT name FROM gateway.series WHERE scope = $1 AND name = ANY (pg_catalog.string_to_array($2, E'\n'))`
+
+// pgSeriesAmong are the names among names of the series of the row scope
+// row, the transaction's setting: one statement, by the series' key, with
+// sequential scans off (pgNoTableScan), so what it reads follows the names
+// asked and never the scope's other series. The names go as one a line
+// (pgEntriesNamed's list); a name holding a line feed, which no session id
+// holds (SPEC.md §3a), is asked in a statement of its own rather than left
+// unasked. A name no series can hold -- empty, longer than a series' name,
+// or holding what text does not -- is not asked: no row holds it.
+func pgSeriesAmong(tx pgTx, row string, names []string) ([]string, error) {
+	var listed, alone []string
+	for _, name := range names {
+		switch {
+		case len(name) == 0 || len(name) > 255 || !utf8.ValidString(name) || strings.ContainsRune(name, 0):
+		case strings.Contains(name, "\n"):
+			alone = append(alone, name)
+		default:
+			listed = append(listed, name)
+		}
+	}
+	var held []string
+	err := pgPlannerOff(tx, pgNoTableScan, func() error {
+		if len(listed) > 0 {
+			rows, err := tx.exec(pgSeriesOfNames, row, strings.Join(listed, "\n"))
+			if err != nil {
+				return err
+			}
+			held = append(held, pgNames(rows)...)
+		}
+		for _, name := range alone {
+			rows, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1 AND name = $2`, row, name)
+			if err != nil {
+				return err
+			}
+			held = append(held, pgNames(rows)...)
+		}
+		return nil
+	})
+	return held, err
+}
+
+// registrySealNames are the session ids the registry's lines that a walk
+// reads as seals name (registryWalk.walkLines), each once: every line that
+// is one JSON object whose kind is none of a store continuation's, a
+// statement of kind removal-key's, a rotation statement's, a hand-over
+// record's or a take-up line's. Every seal a walk loads is among them; a
+// line among them that loads no seal names a session the attribution never
+// asks of (cutOf reads the seals that loaded).
+func registrySealNames(log []byte) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(log), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		v, err := parseJSON([]byte(line))
+		if err != nil {
+			continue
+		}
+		obj, isObject := v.(*vObject)
+		if !isObject {
+			continue
+		}
+		switch kind, _ := memberString(obj, "kind"); {
+		case kind == continuationKind, kind == removalKeyKind, rotationMembers[kind] != nil,
+			kind == handoverKind, kind == takeupKind, kind == takeupLeftOpenKind:
+			continue
+		}
+		if id, _ := memberString(obj, "sessionId"); id != "" && !seen[id] {
+			seen[id] = true
+			names = append(names, id)
+		}
+	}
+	return names
+}
+
+// pgCutReads is what an export's cut reads in its transaction, one row
+// scope at a time (exportCut, exportCutOf), and the cut it makes of them.
+type pgCutReads struct {
+	k        *pgKind
+	cut      *storeCut
+	seriesOf map[string]string   // the row scope the cut listed each series in
+	blobsOf  map[string][]string // the row scopes the cut listed each blob in
+	removals []byte
+}
+
+func newPgCutReads(k *pgKind) *pgCutReads {
+	return &pgCutReads{k: k, seriesOf: map[string]string{}, blobsOf: map[string][]string{},
+		cut: &storeCut{documents: map[string][]byte{}, revisions: map[string]string{}, entries: map[string][]string{},
+			scopeOf: map[string]string{}, otherRows: map[string]bool{}}}
+}
+
+// ofNoScope reads what is of no scope and read whole, in the transaction's
+// setting of no scope: the log, the removal records, the journals and the
+// documents.
+func (r *pgCutReads) ofNoScope(tx pgTx) error {
+	cut := r.cut
+	log, present, err := pgLog{k: r.k, name: "registry"}.readTx(tx, 0)
+	if err != nil {
+		return err
+	}
+	cut.log, cut.logPresent = log, present
+	// the removal records in the cut's snapshot, as the rows are:
+	// gateway store remove-scope commits its records with the
+	// removal of the rows, so the records the cut holds name the
+	// sessions the cut lacks, and no more
+	if r.removals, _, err = pgRemovalFile(tx); err != nil {
+		return err
+	}
+	// and the operator journal in the same snapshot, so its
+	// entries name the records and seals the cut holds
+	if cut.refusalJournals, err = pgRefusalJournalFiles(tx); err != nil {
+		return err
+	}
+	if cut.journal, err = pgJournalFile(tx, operatorJournal); err != nil {
+		return err
+	}
+	// a journal this release does not read is refused by its name,
+	// never left out, as in a store directory: the copy would
+	// verify without it (journal-unknown)
+	if err = pgUnknownJournals(tx); err != nil {
+		return err
+	}
+	docs, err := tx.exec(`SELECT name, revision, data FROM gateway.documents WHERE scope = $1`, pgNoScope)
+	if err != nil {
+		return err
+	}
+	for _, d := range docs.rows {
+		cut.documents[string(d[0])] = d[2]
+		cut.revisions[string(d[0])] = string(d[1])
+	}
+	return nil
+}
+
+// rowsOf lists the series, the entries' series and names, and the blobs of
+// the row scope row, which the transaction's setting is. indexed reads the
+// series' and the blobs' names as the entries' are read, with sequential
+// scans off (pgNoTableScan), so what they read follows that scope's rows
+// and never another's: an export by scope reads two scopes' rows of tables
+// every scope grows.
+func (r *pgCutReads) rowsOf(tx pgTx, row string, indexed bool) error {
+	if indexed {
+		return pgPlannerOff(tx, pgNoTableScan, func() error { return r.rowsOf(tx, row, false) })
+	}
+	cut := r.cut
+	series, err := tx.exec(`SELECT name FROM gateway.series WHERE scope = $1`, row)
+	if err != nil {
+		return err
+	}
+	for _, s := range series.rows {
+		name := string(s[0])
+		if _, twice := r.seriesOf[name]; twice {
+			return storeFailure(faultUnreadable, "snapshot", errors.New("store: two scopes hold one series' name"))
+		}
+		r.seriesOf[name] = row
+		if id, scoped := strings.CutPrefix(row, pgScopePrefix); scoped {
+			cut.scopeOf[name] = id
+		}
+		cut.series = append(cut.series, name)
+		cut.entries[name] = []string{}
+	}
+	entries, err := pgCutEntryNames(tx, row)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries.rows {
+		cut.entries[string(e[0])] = append(cut.entries[string(e[0])], string(e[1]))
+	}
+	blobs, err := tx.exec(`SELECT name FROM gateway.blobs WHERE scope = $1`, row)
+	if err != nil {
+		return err
+	}
+	for _, b := range blobs.rows {
+		name := string(b[0])
+		if len(r.blobsOf[name]) == 0 {
+			cut.blobs = append(cut.blobs, name)
+		}
+		r.blobsOf[name] = append(r.blobsOf[name], row)
+	}
+	return nil
+}
+
+// done is the cut of what was read: its lists sorted, and the bytes of what
+// it listed read when they are asked.
+func (r *pgCutReads) done() *storeCut {
+	k, cut, blobsOf, removals := r.k, r.cut, r.blobsOf, r.removals
 	sort.Strings(cut.series)
 	sort.Strings(cut.blobs)
 	for _, names := range cut.entries {
@@ -490,7 +700,7 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 	// after it in its series, a page of them (pgCutEntries); one the cut
 	// listed and the read finds gone was removed after the snapshot, and
 	// refuses the export (pgGoneSinceTheCut)
-	cut.entry = (&pgCutEntries{k: k, seriesOf: seriesOf, listed: cut.entries}).entry
+	cut.entry = (&pgCutEntries{k: k, seriesOf: r.seriesOf, listed: cut.entries}).entry
 	cut.blob = func(name string) ([]byte, error) {
 		var held []byte
 		found := false
@@ -514,7 +724,7 @@ func (k *pgKind) exportCut() (*storeCut, error) {
 		}
 		return held, nil
 	}
-	return cut, nil
+	return cut
 }
 
 // pgCutEntryNames is the cut's read of the series and names of the entries
