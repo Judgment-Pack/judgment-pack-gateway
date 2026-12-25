@@ -6,18 +6,17 @@ deciders: maintainer
 
 # `gateway store retain` reads only what it removes, where the store records its references complete
 
-> **Summary.** Schema version 18 adds a marker that says a store's references are recorded
-> complete: every session a receipt cites is a `gateway.entry_citations` row, and every payload a
-> receipt keeps is its `gateway.entries.payload`. Where the marker is set, `gateway store retain`
+> **Summary.** Schema version 19 (migration 0019) adds a marker that says a store's references
+> are recorded complete: every session a receipt cites is a `gateway.entry_citations` row, and
+> every payload a receipt keeps is its `gateway.entries.payload`. Where the marker is set, `gateway store retain`
 > reads the citations of the sessions it removes by their index and the receipts of those
 > sessions alone, and runs neither byte scan. Where it is not set, retain reads as today, and says
 > so on stderr and in a new member of its summary line. The migration sets the marker only in a
 > database that holds no receipt. A new command, `gateway store record-references`, records what
 > the receipts already there name, in pages, resumably, beside serving instances, and sets it.
 > One reference written since schema 13 has no row: a read-back's `reconciliation.action`. From
-> schema 18 its write records it. Retain also clears the empty series rows a refused first call
-> leaves, once they are older than the retention window, signing nothing and counting them apart.
-> Amends ADR-0072 §3.
+> schema 19 its write records it, and the command records it for older receipts; until the marker
+> is set, today's byte scan still protects it. Amends ADR-0072 §3.
 
 ## Context and problem statement
 
@@ -41,7 +40,7 @@ read of the rows can tell whether they are complete.
 The direction is decided: retain reads only what it removes, where the store shows that its
 references are complete. This record settles whether a reference is written without a row since
 schema 13, the marker and the command that sets it, the fallback, what phase two still reads, and
-rotation. It also settles the sweep of empty series rows that was added to retain.
+rotation.
 
 ## Decision drivers
 
@@ -77,7 +76,7 @@ A survey of every write of `gateway.entries`: the one writer is `createIndexed`
 acquisition (`go/serve.go:2477–2481`) and an action (`go/act.go:982`). No other statement inserts
 into `gateway.entries` or `gateway.entry_citations`.
 
-| # | What a receipt written at schema 13 or later names | Where | Row today | Today's byte scan | Intended or incidental | From schema 18 |
+| # | What a receipt written at schema 13 or later names | Where | Row today | Today's byte scan | Intended or incidental | From schema 19 |
 |---|---|---|---|---|---|---|
 | 1 | The action's session, in a read-back's `acquisition.reconciliation.action.sessionId` | member built at `go/action_execution.go:333–338`, set at `go/serve.go:2429`; the write holds no citation (`go/serve.go:2477–2480`). The read-back is acquired in the request's session (`go/action_execution.go:350`), which differs from the action's where a retry finds the key's evidence by key (`go/act.go:521`, `:550`); it is the same session after a dispatch in the same request (`go/act.go:1043`) | none | keeps the action's session: the run is refused where the read-back's session stays (`go/store_retain.go:1102–1108`), and the cut closes over both where both are due (`:1093–1099`) | intended: SPEC.md §1.2b requires the reconciliation to resolve (`action-reconciliation-unresolved`, `go/verify.go:908`), and `gateway remove-scope` counts it a citation (`receiptCitations`, `go/remove_scope.go:649–654`). No foreign key holds it either, so ADR-0072 §2's hold does not cover it | recorded at write (§2.3) |
 | 2 | Each session in `action.cites` | `go/act.go:955–959`, held at `:982`, rows at `go/store_pg.go:1072–1075` | `entry_citations` | finds it too | intended | unchanged |
@@ -90,13 +89,17 @@ into `gateway.entries` or `gateway.entry_citations`.
 | 9 | A descriptor capture's snapshot and statement, in `descriptorProvenance` | `go/serve.go:2425`, `go/action_execution.go:252` | `capture_pins` (`go/store_pg.go:778–839`); a capture from before version 13 by the configuration's pins (`go/store_retain.go:323–345`, `:1357`) | finds it too | intended; a capture from before version 13 that the configuration no longer names and no start pinned is kept by a receipt's bytes alone | pinned by the command (§3) |
 
 So one reference that a reader relies on is written without a row at schema 13 or later: case 1.
-The direction holds once the write records it. The byte scan's other keeps (cases 6 to 8) are
-incidental, and the bounded read drops them. A narrower byte scan for case 1 (option B) would need
-to find read-back receipts, and no index does.
+The direction holds once the write records it. This record decides that remedy: from schema 19
+the read-back's write records the action's session as a citation (§2.3), and `gateway store
+record-references` records it for every receipt written before (§3). Until a store's marker is
+set, retain reads as today (§5), and the byte scan keeps the action's session as it does now, so
+case 1 is protected throughout. The byte scan's other keeps (cases 6 to 8) are incidental, and
+the bounded read drops them. A narrower byte scan for case 1 (option B) would need to find
+read-back receipts, and no index does.
 
-### 2. Schema version 18
+### 2. Schema version 19
 
-Migration 0018:
+Migration 0019 (migration 0018, the index on `gateway.entries` of #826, is another change's):
 
 1. **The marker.** A table of no scope, `gateway.references_recorded`, of one row at most: whether
    the references are complete, the key of the next receipt the command reads (row scope, series,
@@ -108,18 +111,13 @@ Migration 0018:
    that statement and restored in the transaction, as migration 0013 reads both tables. A store
    with receipts gets no row, and `gateway store record-references` writes it (§3). The migration
    still backfills nothing.
-3. **The read-back's citation.** From this schema, an acquisition whose receipt carries
+3. **The read-back's citation.** From schema version 19, an acquisition whose receipt carries
    `reconciliation` holds the action's session among its citations (`receiptHolds.cites`) where
    it is not the receipt's own session. Its write inserts the `entry_citations` row with the
    receipt, as an action's write does, and its key holds the action's series until the write
    commits (ADR-0072 §2): a read-back whose action's session was removed while it ran fails its
-   write. An instance starts only on the schema its binary carries, so every writer at version 18
+   write. An instance starts only on the schema its binary carries, so every writer at version 19
    records it.
-4. **The age of a series.** `gateway.series` gains `made timestamptz NOT NULL DEFAULT
-   pg_catalog.now()`. Rows already there get the migration's time. No run-time insert names the
-   column (`go/store_pg.go:941`, `go/store_pg_instances.go:176`, `go/store_pg_scopes.go:252`,
-   `go/act_pg.go:123`), so each gets the time of its own transaction, by the database's clock.
-   Only the sweep (§7) reads it.
 
 No engine version is added: no receipt, seal, registry line or configuration member changes.
 
@@ -127,7 +125,7 @@ No engine version is added: no receipt, seal, registry line or configuration mem
 
 A command of the migration login acting as the owner, as `gateway store retain` is.
 
-- **Refused** where the schema version is not 18 (below it, by name of `gateway store migrate`),
+- **Refused** where the schema version is below 19 (by name of `gateway store migrate`),
   where the database is marked rotated (`pgRefuseRotated`), where another command holds the
   migration's lock, and where a receipt in a page does not read as a receipt object; that page is
   rolled back, the receipt is named, and the marker is not set, so retain keeps today's read and
@@ -157,7 +155,7 @@ A command of the migration login acting as the owner, as `gateway store retain` 
   conditional: a payload only where `NULL`, a citation and a pin on conflict nothing. A page run
   twice changes nothing the second time, and a run interrupted anywhere leaves the marker
   incomplete.
-- **Beside serving instances.** Instances insert entries and citations, and from schema 18 every
+- **Beside serving instances.** Instances insert entries and citations, and from schema 19 every
   receipt they write carries its references, so a receipt written after the command's key passed
   its place needs nothing from it. Updating `entries.payload` changes no key column, so it does
   not conflict with the `FOR KEY SHARE` lock a citation's foreign-key check takes on the entry.
@@ -171,8 +169,9 @@ A command of the migration login acting as the owner, as `gateway store retain` 
   login cannot run it: it holds no `UPDATE` on `gateway.entries` and no privilege on the marker.
 - **A store created at schema 13 or later** that holds receipts runs it once too, since its rows
   do not say when they were written. There it sets no payload and records no action's citation,
-  because every write since 13 recorded those. It records the case 1 citations of read-backs
-  written at versions 13 to 17 that name another session's action, then sets the marker.
+  because every write since 13 recorded those. It still records the case 1 citations of
+  read-backs written at schema versions 13 to 17 that name another session's action (and at
+  version 18, where a release carries 18 without 19), then sets the marker.
 - **A store whose receipts are all of no scope** never needs it: retain removes no session of no
   scope (`go/retain.go:795–806`), so no run reaches the reads the marker bounds.
 
@@ -211,7 +210,8 @@ and the journals are still read whole.
 A run reads as today, both byte scans in both phases, and says so in one line on stderr:
 `store retain: the store does not record its references complete; this run read the receipts of
 every scope; gateway store record-references records them`. The summary line carries `read=whole`
-(§8). Nothing else changes.
+(§7). Nothing else changes. The byte scan is what keeps case 1 of §1 on such a store: a receipt
+left that names a removed session in its `reconciliation.action` refuses the run, as today.
 
 ### 6. Rotation
 
@@ -222,84 +222,12 @@ entry, so the marker stays true. `pgRotationTargetEmpty` and `pgRotationTargetCo
 read the marker's table, since its row is the schema's state and not a store's row. A rotation
 rerun after it was cut off before its mark finds the marker the first run's migration committed.
 
-### 7. The empty series a refused first call leaves
+### 7. The summary line and the exit
 
-A request refused after its admission leaves one empty `gateway.series` row, held by the instance
-that admitted it (`docs/postgresql-store.md`; ADR-0042 decision 10). Retain clears such rows. It
-needs no acknowledgment and no permit line, and signs no record.
-
-**Which rows.** A row of a row scope the run reads (below) that:
-
-1. holds no entry;
-2. is named by no registry line and no removal record, the rule `holdingNothing` applies
-   (`go/export_scope.go:200–221`), so it is unsealed;
-3. is cited by no `entry_citations` row;
-4. was `made` longer ago than the retention window the run uses, by the database's clock;
-5. has a holder, and a holder at its latest `series_holders` turn where it has one, that names no
-   live row of the start lease.
-
-Condition 5 rests on what an instance holds. It keeps a session with no receipt in memory only
-while a call into it is in flight (`go/serve.go:3295–3297`, and the comment of `release` above
-it), and it does not seal one while a call is in flight (`go/serve.go:3437–3441`). `gateway
-seal-open` refuses a session holding no receipt. The instance that made the row is its holder. One
-that takes the row up in the several-instances mode records a turn
-(`go/store_pg_instances.go:252`). In the one-instance mode, an instance that admits a call into a
-row an ended instance made writes nothing to it (`go/open_sessions.go:256–267`), which is the
-case the lock order below meets.
-
-**Its own transaction**, after the removal's transaction has committed or found nothing to remove
-(`go/store_retain.go:992`), so it adds nothing to the removal's holds, signatures or retries:
-
-1. `BEGIN READ COMMITTED READ WRITE`, and the migration's lock tried. If it is not had, nothing
-   is cleared, stderr says so, and the run exits as for a lock held by another (`retainExitHeld`).
-2. Choose the rows by conditions 1 to 5, oldest `made` first, then by name, up to the limit.
-3. Hold them `FOR UPDATE`, in name order.
-4. Take the registry's append lock (`pgLogAppendLock`, waited: an append holds it only to its
-   commit).
-5. Read again, for the rows held, conditions 1, 3 and 5, and the registry lines and removal
-   records past what the run read; drop any row that no longer qualifies.
-6. Delete its `series_holders` rows, then the row. A label's `gateway.session_labels` row stays,
-   so a minted label still answers its own session id.
-7. Commit. A deadlock is a lost race, run again, `retainRuns` times in all.
-
-**The lock order against a writer about to write the row's first receipt.** The write
-(`createIndexed`) inserts the entry with a key on its series, which holds the series row `FOR
-KEY SHARE` until the write commits.
-
-- If the write's insert comes first, the sweep's `FOR UPDATE` waits for its commit. The sweep's
-  re-read in step 5 is a new statement, which sees the entry, and the row is dropped.
-- If the sweep's hold comes first, the write's insert waits, then finds no row once the sweep
-  commits. Condition 5 leaves this one case: the one-instance mode, a row an ended instance made,
-  older than the window, a call admitted into it in flight at that moment. The call has run its
-  source. Chosen: a write at index 0 that finds its series' row gone, where no scope holds the
-  name, makes the row again in the same transaction (the insert `makeSeries` makes, `ON CONFLICT
-  DO NOTHING`) and writes the entry. Where another scope holds the name, it is refused as today
-  (`errPgSeriesNotOfScope`).
-
-**The operator journal.** The sweep appends no entry under either key. Where no removal key is
-in force and the run removes sessions, the run's entry is the one ADR-0072 gives it, signed by
-the signing key. Where a removal key is in force, it is the one ADR-0092 gives it, signed by the
-removal key. Its body is the closed member set (`go/operator_journal.go:151`), and it names the
-sessions removed and nothing of the sweep. A run under a removal key given the signing key is
-refused whole, as ADR-0092 refuses it, the sweep with it. The precedent is a run whose sessions
-are all ones whose records exist already, which removes rows and signs no journal entry.
-
-**`--scope` and `--limit`.** `--scope S` bounds the sweep to S's rows. Without it, the sweep
-reads every recorded scope's rows and the rows of no scope. An empty series of no scope is not a
-session of no scope that "goes only with its whole store": it holds nothing. `--limit` bounds the
-sweep separately: at most that many rows a run, oldest first, and 0 is no limit, as it is for
-sessions.
-
-The sweep reads no receipt's bytes and needs no marker. It runs on the PostgreSQL kind alone.
-
-### 8. The summary line and the exit
-
-`retainSummaryLine` (`go/retain.go:129`) gains two members at the end: `cleared=<n>`, the rows the
-sweep cleared, and `read=bounded` or `read=whole`, the read §4 or §5 made. `removed=` and
-`empty=` are unchanged. The filesystem kind's `gateway retain` prints `cleared=0 read=whole`.
-`retainExit` (`go/retain.go:153`) is unchanged, so a run that clears rows alone, with nothing
-refused or kept for a person, exits 0. The line is fixed-form: the tests and documents that match
-it change with it.
+`retainSummaryLine` (`go/retain.go:129`) gains one member at the end: `read=bounded` or
+`read=whole`, the read §4 or §5 made. Every other member is unchanged. The filesystem kind's
+`gateway retain` prints `read=whole`. `retainExit` (`go/retain.go:153`) is unchanged. The line is
+fixed-form: the tests and documents that match it change with it.
 
 ### Consequences
 
@@ -307,40 +235,33 @@ it change with it.
   removes and the receipts it removes, and no other receipt's bytes.
 - Good, because the backfill runs beside the instances, in pages, and can stop and start again,
   and a store that never runs it keeps today's behaviour, saying so.
-- Good, because a read-back's reference to its action is held by a key from schema 18, closing a
+- Good, because a read-back's reference to its action is held by a key from schema 19, closing a
   case ADR-0072 §2's hold did not cover.
-- Good, because empty series no longer pile up in a store that retain serves.
 - Bad, because the bounded read drops the incidental keeps of cases 6 to 8: a payload that only a
   not-retained receipt's `resultDigest`, a page item's digest, or a schema or adapter digest
   spelled goes once its retaining receipts go.
 - Bad, because a capture from before version 13 that the command pins stays until its scope is
   removed, where today it goes once the last receipt naming it goes.
-- Bad, because one write path changes for the sweep: a first receipt whose series' row is gone
-  makes the row again instead of being refused.
-- Bad, because the summary line gains two members, which anything that parses it must accept.
+- Bad, because the summary line gains a member, which anything that parses it must accept.
 - Revisit when a new member of a receipt names a session or a payload: its write must record it,
   or the marker no longer holds.
+
+### Not in this record
+
+The sweep of the empty series rows a refused first call leaves moves to the next release; it is
+decided that it is counted in retain's summary line alone, with no operator journal entry.
 
 ### Not established
 
 - Whether every receipt form written before schema 13 names its payload by `resultDigest`. The
   command counts receipts whose bytes spell another payload of their scope, and does not refuse.
-- Whether any registry line an instance appends can name a session holding no receipt (a take-up
-  line of ADR-0088 among them). The sweep reads the lines again under the append lock either way.
-- Whether any instance transaction holds a series row and then takes the append lock. If one
-  does, it meets the sweep's order as a deadlock, which the database ends by rolling one back.
-- Whether every path that admits a call into an empty series in the several-instances mode
-  records a turn (`claimSeries`, `takeUpUnheld`). Condition 5 relies on it.
-- How `/act` answers where its receipt's series was cleared after the write ran, if the
-  alternative to the re-made row is taken.
 - The command's time on a large store: one read of every receipt, once, in pages. It is not
   measured.
 
 ## More information
 
-- Issues #829 (this record), #826 (paged reads and the schema 18 index on `gateway.entries`),
-  #816 (sessions that hold nothing), #828 and ADR-0093 (an export by scope).
-- ADR-0072 §1–§3 (amended), ADR-0092 (removal keys and the journal), ADR-0088 (take-up turns),
-  ADR-0042 decision 10.
-- `docs/postgresql-store.md`, "Retention by acknowledgment" and the table of what a refused
-  request leaves (to change with the build).
+- Issues #829 (this record), #826 (paged reads and migration 0018, the index on
+  `gateway.entries`), #816 (sessions that hold nothing, and the sweep of the next release), #828
+  and ADR-0093 (an export by scope).
+- ADR-0072 §1–§3 (amended), ADR-0092 (removal keys and the journal).
+- `docs/postgresql-store.md`, "Retention by acknowledgment" (to change with the build).
