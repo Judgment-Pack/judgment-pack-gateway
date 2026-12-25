@@ -215,7 +215,8 @@ rows, as the PostgreSQL kind does), and counts every other in `passedOverUnnamed
 scope's session id is printed. The filesystem kind's empty session directory shows no scope:
 each such session is counted, none named. A
 call refused after its admission leaves one on the PostgreSQL kind with several instances, and
-`gateway verify --scope` of the store names it unattributed. What it writes:
+`gateway verify --scope` of the store passes it over by the same rule and counts it in
+`cut.passedOverUnnamed`. What it writes:
 
 - `registry`: the rotation statements, and the lines naming a session of the scope, in order and
   byte for byte;

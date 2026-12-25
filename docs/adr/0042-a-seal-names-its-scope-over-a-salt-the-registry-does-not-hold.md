@@ -239,3 +239,36 @@ seal closes and no signed receipt shows to none. Nothing cleared it short of rem
     row; rows left by earlier releases would stay); and a verdict by scope that passes such a
     session over (a change of what both verifiers report, and of the corpus, for a later
     specification version).
+
+## Amendment (2026-12-25): a verdict by scope passes over a session that holds nothing (#816)
+
+Under decision 10 the export by S passes over a session that holds nothing while the store's
+verdict by S names it unattributed and is not `ok`: a store whose every session of S is whole
+and whose only other session is one a refused call left empty has an export that verifies and a
+verdict by scope that does not. A consumer reading the verdict by scope of the store is held off
+by a session nothing signed is of.
+
+11. **A verdict by scope passes over a session that holds nothing, by decision 10's rule.** Before
+    decision 6's items, `gateway verify --scope S` and verify-ts's `verify --scope S` pass over a
+    session the store lists with no receipt file, that no seal the walk loaded closes, and that
+    no line of the registry or of the removal file names, whether or not the line loads, whatever
+    its length (SPEC.md §4, "A verdict by scope"). The rule is the export's: one function of the
+    reference (`holdingNothing`) serves both commands. A session passed over is in neither of the
+    cut's lists, the verdict reports nothing of it, and `cut` counts it in `passedOverUnnamed`,
+    written last and absent where 0. The verdict names none of them: it reads a store's
+    directory, which shows no scope of an empty session, so it is decision 10's filesystem case.
+    A session listing a receipt file, whatever its bytes, and one a line names are attributed as
+    before, so decision 7 holds for them unchanged. The whole store's verdict is unchanged: it
+    still finds such a session `unregistered-session`.
+
+    Decision 7's sentence that the verifiers name such a session unattributed, and decision 10's
+    that the store's verdict by S names it so, are replaced: the store's verdict by S and the
+    export's now agree on it but for the count, which the export, holding none of it, does not
+    carry. No receipt, seal, registry line, manifest member or status changes; the verdict's
+    `cut` gains one optional member, and the corpus gains five vectors of it.
+
+    Options not taken: naming the sessions passed over (an id of another scope would be printed,
+    as decision 10 refuses for the export's summary); passing over a session a hand-over record
+    or take-up line names (the line is signed, and of a scope the verdict cannot show); and
+    reading only the removal lines that load (the export reads every line, so the two would part
+    on a torn or long line).

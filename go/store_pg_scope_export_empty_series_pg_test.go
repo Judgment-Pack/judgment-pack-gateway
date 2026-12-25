@@ -6,8 +6,9 @@ package main
 // receipt and nothing signed names it, so it is of no scope's export. The
 // export of every scope passes it over and holds what it held before the
 // call; its summary names the session where the series is of the scope's
-// row, and counts it in every other scope's, which prints no id of it; a verdict by scope still names it
-// unattributed (SPEC.md §4, item 3). A series that holds an entry is
+// row, and counts it in every other scope's, which prints no id of it; a
+// verdict by scope passes it over by the same rule and counts it (SPEC.md
+// §4, "A verdict by scope"). A series that holds an entry is
 // attributed as every other: one whose bytes show no scope refuses the
 // export. Each test skips without a server.
 
@@ -126,7 +127,7 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 	}
 
 	// the whole export holds it, empty, and a verdict by scope of that copy
-	// names it unattributed: the verifier's rule is unchanged
+	// passes it over, as the export by scope does, and counts it
 	whole := filepath.Join(t.TempDir(), "whole")
 	if _, err := exportEngine(config, whole, nil, ""); err != nil {
 		t.Fatalf("the whole export: %v", err)
@@ -135,8 +136,13 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 		t.Fatalf("the whole export holds %v", got)
 	}
 	rep := cutVerdict(t, filepath.Join(whole, "store"), filepath.Join(whole, "registry"), "gateway:test", "scope-a")
-	if !reflect.DeepEqual(rep.Cut.Sessions, []string{"a1"}) || !reflect.DeepEqual(rep.Cut.Unattributed, []string{"a-failed"}) || rep.OK {
+	if !reflect.DeepEqual(rep.Cut.Sessions, []string{"a1"}) || len(rep.Cut.Unattributed) != 0 || rep.Cut.PassedOverUnnamed != 1 {
 		t.Fatalf("the verdict by scope-a of the whole export: ok %v, %+v", rep.OK, rep.Cut)
+	}
+	for _, f := range rep.Findings {
+		if f["sessionId"] == "a-failed" {
+			t.Fatalf("the verdict by scope-a of the whole export reports %v", f)
+		}
 	}
 
 	// an entry in the series, whose bytes show no scope: the session holds
