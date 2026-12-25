@@ -55,9 +55,11 @@ const approvalSegmentRule = `each one path segment: not "." or "..", no "/" or "
 // below U+0300 decomposes, combines or is reordered under NFC, so such a
 // segment is in NFC, and no other spelling of it names the same record
 // where a filesystem normalizes names. A segment with a code point at or
-// above U+0300 is refused whether or not it is in NFC: telling the two
-// apart needs the Unicode normalization tables, which this module does not
-// carry.
+// above U+0300 is refused whether or not it is in NFC. This is the
+// contract, not a stopgap (ADR-0063, amendment of 2026-12-25; gateway
+// #624): these names become file names, the set is small and stated, and
+// the module carries no normalization tables. No verifier checks it: it is
+// the gateway's rule for naming a record, not a form of the receipt.
 func approvalRecordSegment(s string) bool {
 	if s == "" || s == "." || s == ".." || !utf8.ValidString(s) {
 		return false

@@ -268,6 +268,26 @@ func TestAnApprovalIDThatIsNoPathSegmentIsRefused(t *testing.T) {
 	}
 }
 
+// At /act the bound is the rule's (gateway #624): a record whose id ends in
+// U+02FF resolves, and a citation whose id holds U+0300 is refused at
+// approvals by the request alone, with the rule's sentence, before any file
+// is looked at.
+func TestAnApprovalIDAtTheBoundResolvesAndOnePastItIsRefused(t *testing.T) {
+	h := approvalSetup(t)
+	below := putRecord(t, h.gateway, approvalSingle, "chg-˿", []byte("approved"))
+	if code, data := rawAct(t, h, h.unscoped(strings.Repeat("1", 64), below), h.tokenA); code != http.StatusOK || receiptAction(t, data)["approvalsResolved"] != true {
+		t.Fatalf("an id ending in U+02FF: %d %s", code, data)
+	}
+	putRecord(t, h.gateway, approvalSingle, "chg-̀", []byte("approved"))
+	raw, _ := json.Marshal("chg-̀")
+	cite := `{"digest":"` + digestOf("approved") + `","id":` + string(raw) + `,"kind":"single"}`
+	code, data := rawAct(t, h, h.unscoped(strings.Repeat("2", 64), cite), h.tokenA)
+	want, _ := json.Marshal(map[string]any{"error": "approvals[0] cannot name an approval record: its kind and its id are " + approvalSegmentRule, "refusedAt": "approvals"})
+	if code != http.StatusBadRequest || !bytes.Equal(bytes.TrimSpace(data), want) {
+		t.Fatalf("an id holding U+0300: %d %s", code, data)
+	}
+}
+
 // A scoped action resolves in its own scope's directory alone, and is
 // answered the same, byte for byte, whether or not the gateway's directory
 // holds the record; an unscoped action never resolves a scope's record.

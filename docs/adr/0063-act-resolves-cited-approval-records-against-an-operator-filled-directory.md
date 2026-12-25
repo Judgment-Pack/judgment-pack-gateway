@@ -77,9 +77,8 @@ No code point below U+0300 decomposes, combines or is reordered under NFC. Such 
 therefore in NFC, and no other spelling of it names the same file on a filesystem that normalizes
 names. Telling an NFC segment with higher code points from a non-NFC one needs the Unicode
 normalization tables, which the module does not carry (it has no dependency). So every code point at
-or above U+0300 is refused, whether or not the segment is in NFC: ids outside that range are
-refused, and gateway #624 records the choices for accepting every NFC segment. A citation outside
-the rule is
+or above U+0300 is refused, whether or not the segment is in NFC. This rule is the contract, not a
+stopgap (amendment of 2026-12-25, gateway #624). A citation outside the rule is
 refused `400` at `approvals` with a sentence that states the rule and names the citation's index.
 That sentence is decided by the request alone, before any file is looked at.
 
@@ -163,7 +162,8 @@ and is never `action-key-conflict`.
 - **Good:** no synchronization path is designed or run. The operator owns the directory's freshness.
 - **Bad:** one more directory per scope for an operator who wants resolution. A scoped write must
   name one once the gateway names one.
-- **Bad:** ids with a code point at or above U+0300 cannot be resolved, even in NFC.
+- **Bad:** ids with a code point at or above U+0300 cannot be resolved, even in NFC. This is kept as
+  the contract (amendment of 2026-12-25, gateway #624).
 - **Bad:** a request lists the directory and each cited kind's directory, once each, whatever the
   number of its citations (at most 8), so its cost grows with the number of records of a kind. A
   listing kept between requests is not built.
@@ -186,3 +186,29 @@ directory answers as before; the member refused by name below 52, and a configur
 read alike at 51 and 52; the key replayed across the switch; a dry-run; placement and the start
 check. Corpus vectors `v3-action-approvals-resolved`, `-claimed-only`, `-resolved-false`,
 `-resolved-string` and `-resolved-without-approvals` are read by `gateway conform` and by verify-ts.
+
+## Amendment (2026-12-25): the segment rule is the contract (gateway #624)
+
+Gateway #624 asked how to accept every NFC `kind` and `id`, not only those whose code points are all
+below U+0300. Three ways were weighed: the module's first dependency for Unicode normalization,
+generated normalization tables carried in the module, or the rule kept as it is. The maintainer
+chose the last. The rule of section 3 is the contract:
+
+- each of `kind` and `id` is one path segment: not empty, not `.` or `..`, with no `/`, `\`, NUL or
+  other control character;
+- every code point is below U+0300.
+
+A segment with a code point at or above U+0300 is refused, in NFC or not, by the request alone,
+with the sentence of section 3. The reason: these names become file names, and a small, stated set
+of characters is the usual practice for such names. No code point below U+0300 decomposes, combines
+or is reordered under NFC, so no table is needed to hold it, and the module keeps no dependency.
+Nothing changes in what the gateway reads, answers or signs, so no engine version is needed. A
+request to cite records in another script reopens the question.
+
+Verifiers do not check the rule. A verifier holds `approvals[].id` to the form of `scope` (SPEC.md
+§1.2a) and `kind` to `single` or `standing`, and never to the segment rule, which is the gateway's
+rule for naming a file, not a form of the receipt. So no vector is added. The bound is tested in Go
+instead: U+02FF is accepted alone and beside other characters, and U+0300 is refused alone, first,
+last and between (`TestTheApprovalSegmentBoundIsBelowU0300`); at `/act` a record whose id ends in
+U+02FF resolves, and a citation whose id holds U+0300 is refused with the rule's sentence
+(`TestAnApprovalIDAtTheBoundResolvesAndOnePastItIsRefused`).

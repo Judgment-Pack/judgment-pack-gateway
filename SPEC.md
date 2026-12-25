@@ -4018,7 +4018,9 @@ for a write fixed to a scope identifier, never another's), every citation is res
 
 1. Each citation's `kind` and `id` are each one path segment: not empty, `.` or `..`, with no `/`, `\`
    or control character, and every code point below U+0300. Otherwise the action is refused `400` at
-   `approvals`, naming the citation's index and the rule.
+   `approvals`, naming the citation's index and the rule. This rule is the contract: a segment with a
+   code point at or above U+0300 is refused whether or not it is in NFC (ADR-0063, amendment of
+   2026-12-25). A verifier does not check it.
 2. The record is the file `<dir>/<kind>/<id>`. The directory, the kind's directory and the record are
    each looked at without following a link; the record is a regular file, opened without following a
    link, and the file opened is the file looked at. At most 1 MiB + 1 byte is read, and the
