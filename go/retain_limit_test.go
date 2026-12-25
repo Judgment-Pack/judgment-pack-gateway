@@ -40,7 +40,7 @@ func TestRetainLimitStopsResumesAndMatchesAnUnlimitedRun(t *testing.T) {
 	acks, now := acksOf(whole)
 	code, stdout, stderr := runRetain(wholeConfig, acks, now)
 	unlimited := removedSessions(stdout)
-	if code != 0 || len(unlimited) != 2 || !strings.HasSuffix(lastSaid(stderr), "limit=1000 due=0 deferred=0 group=0") {
+	if code != 0 || len(unlimited) != 2 || !strings.HasSuffix(lastSaid(stderr), "limit=1000 due=0 deferred=0 group=0 read=whole") {
 		t.Fatalf("a run with no --limit: %d %q %q", code, stdout, stderr)
 	}
 
@@ -50,7 +50,7 @@ func TestRetainLimitStopsResumesAndMatchesAnUnlimitedRun(t *testing.T) {
 	for i, want := range []struct {
 		session string
 		due     string
-	}{{"b1", "due=1 deferred=0 group=0"}, {"a1", "due=0 deferred=0 group=0"}, {"", "due=0 deferred=0 group=0"}} {
+	}{{"b1", "due=1 deferred=0 group=0 read=whole"}, {"a1", "due=0 deferred=0 group=0 read=whole"}, {"", "due=0 deferred=0 group=0 read=whole"}} {
 		code, stdout, stderr := runRetain(config, acks, now, "--limit", "1")
 		got := removedSessions(stdout)
 		if code != 0 || !retainSummaryForm.MatchString(lastSaid(stderr)) || !strings.HasSuffix(lastSaid(stderr), "limit=1 "+want.due) ||

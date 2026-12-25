@@ -114,12 +114,20 @@ func TestAPostgresStoreRetainReadsNoReceiptForAPayloadNoRowHolds(t *testing.T) {
 	}
 	tap, via := newPgWireTap(t, f.db.migrator)
 	retain := f.retainLaterVia(t, via, removed...)
+	// the payloads' names as a store that does not record its references
+	// complete reads them, by the receipts' bytes (ADR-0094 §5); where it
+	// does, they are read from entries.payload, which these hold none of
+	pgUnrecorded(t, f.db)
 	mark := tap.mark()
 	code, stdout, stderr := retain()
 	reads := retainReadsOf(tap.since(mark))
 	t.Logf("the run's reads of the payloads' names: %+v", reads)
 	if code != 0 || !slices.Equal(removedSessions(stdout), removed) || !strings.Contains(lastSaid(stderr), " removed=4 receipts=7 payloads=0 ") {
 		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
+	}
+	// the read said as it was: whole, in one line and the summary's member
+	if !strings.HasSuffix(lastSaid(stderr), " read=whole") || strings.Count(stderr, "store retain: "+retainWholeNote+"\n") != 1 {
+		t.Fatalf("a whole read was said otherwise: %q", stderr)
 	}
 	if reads.spelled != 0 || reads.judged != 0 || reads.holds != 0 || reads.blobs != 1 {
 		t.Fatalf("for 7 digests no row of gateway.blobs holds, the run read the receipts' bytes %d time(s), judged %d payload(s), held %d payload row(s), and sent %d statement(s) on gateway.blobs; want 0, 0, 0 and 1",
@@ -162,6 +170,9 @@ func TestAPostgresStoreRetainKeepsWhatALeftReceiptSpellsInOneRead(t *testing.T) 
 	spelled := `{"resultDigest":"` + payloads["s-b"] + `","note":"x` + strings.TrimPrefix(payloads["s-d"], "sha256:") + `y"}`
 	asOwnerIn(t, f.db, f.rowA, `INSERT INTO gateway.series (scope, name) VALUES ($1, 's-old')`, f.rowA)
 	asOwnerIn(t, f.db, f.rowA, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, 's-old', '0', pg_catalog.convert_to($2, 'UTF8'))`, f.rowA, spelled)
+	// such a store does not record its references complete: the run reads
+	// every receipt's bytes (ADR-0094 §5)
+	pgUnrecorded(t, f.db)
 	mark := tap.mark()
 	code, stdout, stderr := retain()
 	reads := retainReadsOf(tap.since(mark))

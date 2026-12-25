@@ -1,8 +1,10 @@
 package main
 
-// gateway store record-references (ADR-0094): the mark of schema version
-// 19, the references the command records for receipts written before it,
-// and the read-back's citation a write at version 19 records.
+// gateway store record-references and the read of gateway store retain it
+// bounds (ADR-0094): the mark of schema version 19, the references the
+// command records for receipts written before it, the read-back's citation
+// a write at version 19 records, and what retain reads on each side of the
+// mark.
 
 import (
 	"bytes"
@@ -12,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -213,12 +216,101 @@ func TestAPostgresStoreAtSchemaEighteenMigratesToTheMarkOfTheRecordedReferences(
 	}
 }
 
+// Receipts of the form before schema version 13 -- no payload column, no
+// citation row, inserted so shaped here -- keep what they name on both
+// sides of the command: before it, by the run reading every receipt's
+// bytes, and after it, by the rows it recorded, the run reading those
+// alone. One cites a session in an action's cites, one in a read-back's
+// reconciliation.action (ADR-0094 §1, cases 2 and 1): a run removing that
+// session is refused naming both, before and after. Each of two retaining
+// rows names a payload a removed session's receipt retained: a run removing
+// it keeps the payload, before by its bytes and after by its
+// entries.payload. The command counts on stderr the receipt that spells a
+// payload it does not retain.
+func TestAPostgresRecordReferencesKeepsWhatAReceiptBeforeThirteenNames(t *testing.T) {
+	t.Setenv(envSourceEchoStdin, "1")
+	f := newBesideFixture(t)
+	for _, session := range []string{"s-b1", "s-b2"} {
+		f.acquireAsked(t, session, session)
+		f.seal(t, session)
+	}
+	p1, p2 := f.payloadOf(t, "s-b1"), f.payloadOf(t, "s-b2")
+	signature := strings.Repeat("ab", 64)
+	old := []struct{ series, name, data string }{
+		{"s-old", "0", `{"cites":[{"callIndex":0,"sessionId":"s-a","signature":"` + signature + `"}],"resultDigest":"` + p1 + `","sessionId":"s-old"}`},
+		{"s-old", "1", `{"resultDigest":"` + p2 + `","sessionId":"s-old"}`},
+		{"s-old", "2", `{"note":"x` + strings.TrimPrefix(p2, "sha256:") + `y","sessionId":"s-old"}`},
+		{"s-rb", "0", `{"acquisition":{"reconciliation":{"action":{"callIndex":0,"sessionId":"s-a","signature":"` + signature + `"}}},"artifact":"not-retained","resultDigest":"sha256:` + strings.Repeat("e", 64) + `","sessionId":"s-rb"}`},
+	}
+	for _, series := range []string{"s-old", "s-rb"} {
+		asOwnerIn(t, f.db, f.rowA, `INSERT INTO gateway.series (scope, name) VALUES ($1, $2)`, f.rowA, series)
+	}
+	for _, r := range old {
+		asOwnerIn(t, f.db, f.rowA, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, $2, $3, pg_catalog.convert_to($4, 'UTF8'))`, f.rowA, r.series, r.name, r.data)
+	}
+	pgUnrecorded(t, f.db)
+	held := func(payload string) bool {
+		c := f.db.runtimeConn(t)
+		defer c.close()
+		var n int64
+		pgInScopeOn(t, c, f.rowA, func() { n = pgCount(t, c, `SELECT count(*)::int8 FROM gateway.blobs WHERE name = $1`, payload) })
+		return n == 1
+	}
+	refusals := []string{
+		"store retain: a receipt of session s-old names session s-a, which the call would remove; its citation would no longer resolve\n",
+		"store retain: a receipt of session s-rb names session s-a, which the call would remove; its citation would no longer resolve\n",
+	}
+	refused := func(when string, whole bool) {
+		t.Helper()
+		code, stdout, stderr := f.retainLaterVia(t, f.db.migrator, "s-a")()
+		if code != retainExitRefused || stdout != "" || !strings.Contains(stderr, refusals[0]) || !strings.Contains(stderr, refusals[1]) ||
+			strings.Contains(stderr, retainWholeNote) != whole {
+			t.Fatalf("%s, the removal of the session they cite: %d %q %q", when, code, stdout, stderr)
+		}
+		if session, _ := f.held(t, "s-a"); !session {
+			t.Fatalf("%s, the session they cite was removed", when)
+		}
+	}
+
+	// before the command: today's read, of every receipt's bytes
+	refused("before the command", true)
+	code, stdout, stderr := f.retainLaterVia(t, f.db.migrator, "s-b1")()
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-b1"}) || !strings.HasSuffix(lastSaid(stderr), " read=whole") || !held(p1) {
+		t.Fatalf("before the command, the removal of a session whose payload a row spells: %d %q %q (payload held %v)", code, stdout, stderr, held(p1))
+	}
+
+	code, said := runRecordReferences(t, f.db, f.db.migrator)
+	if code != 0 || !strings.Contains(said, "; recorded 2 citation(s), 2 payload(s) and 0 capture pin(s)\n") ||
+		!strings.Contains(said, "store record-references: 1 receipt(s) of the scope scope-a spell another payload of their scope;") ||
+		!strings.HasSuffix(said, "store record-references: the store records its references complete\n") {
+		t.Fatalf("the command: %d %q", code, said)
+	}
+	if got := pgMark(t, f.db); !strings.HasPrefix(got, "complete timed ") {
+		t.Fatalf("the mark after the command: %q", got)
+	}
+	cites := asOwnerIn(t, f.db, f.rowA, `SELECT series || ' ' || name || ' ' || cited FROM gateway.entry_citations ORDER BY 1`)
+	payloads := asOwnerIn(t, f.db, f.rowA, `SELECT series || ' ' || name || ' ' || coalesce(payload, '-') FROM gateway.entries WHERE series IN ('s-old', 's-rb') ORDER BY 1`)
+	if got := strings.Join(pgNames(cites), ","); got != "s-old 0 s-a,s-rb 0 s-a" {
+		t.Fatalf("the citations recorded: %s", got)
+	}
+	if got, want := strings.Join(pgNames(payloads), ","), "s-old 0 "+p1+",s-old 1 "+p2+",s-old 2 -,s-rb 0 -"; got != want {
+		t.Fatalf("the payloads recorded:\n%s\nwant\n%s", got, want)
+	}
+
+	// after it: the rows alone are read
+	refused("after the command", false)
+	code, stdout, stderr = f.retainLaterVia(t, f.db.migrator, "s-b2")()
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-b2"}) || !strings.HasSuffix(lastSaid(stderr), " read=bounded") || strings.Contains(stderr, retainWholeNote) || !held(p2) {
+		t.Fatalf("after the command, the removal of a session whose payload a row names: %d %q %q (payload held %v)", code, stdout, stderr, held(p2))
+	}
+}
+
 // A read-back written at schema version 19 in another session than the
 // action it reads back -- a retry finding the key's uncertain evidence by
 // key -- records the action's session as a citation (ADR-0094 §2.3), and
 // the action's receipt its cites, as every write does: on a store recording
 // its references complete, a run removing either cited session is refused,
-// naming the receipt that cites it.
+// naming the receipt that cites it, by the rows alone.
 func TestAPostgresAReadBackWrittenAtNineteenCitesItsActionsSession(t *testing.T) {
 	s := newPgActStore(t, "scope-a")
 	g, first, down := s.up(t, "", nil)
@@ -275,7 +367,7 @@ func TestAPostgresAReadBackWrittenAtNineteenCitesItsActionsSession(t *testing.T)
 			"--config", config, "--acknowledgments", writeAcks(t, retentionAckLine(retentionAckKey, c.session, sealed.signature, sealed.finalCount, stampOf(sealTime(t, sealed).Add(time.Hour)))),
 			"--by", "operator-1", "--timeout", "60"}, &stdout, &stderr, fixedStamp(removalStamp), func() time.Time { return sealTime(t, sealed).Add(31 * 24 * time.Hour) })
 		refusal := "store retain: a receipt of session " + c.citer + " names session " + c.session + ", which the call would remove; its citation would no longer resolve\n"
-		if code != retainExitRefused || stdout.String() != "" || !strings.Contains(stderr.String(), refusal) {
+		if code != retainExitRefused || stdout.String() != "" || !strings.Contains(stderr.String(), refusal) || strings.Contains(stderr.String(), retainWholeNote) {
 			t.Fatalf("the removal of %s, which a receipt of %s cites: %d %q %q", c.session, c.citer, code, stdout.String(), stderr.String())
 		}
 	}
@@ -439,5 +531,81 @@ func TestAPostgresTheRunTimeLoginCannotRecordTheReferences(t *testing.T) {
 		if strings.Contains(u.query, "gateway.entries") {
 			t.Fatalf("the command on a store marked complete read the receipts: %s", u.query)
 		}
+	}
+}
+
+// A run on a store recording its references complete reads no receipt's
+// bytes but those of the sessions it removes (ADR-0094 §4): no page of
+// every series, no read of the digests the bytes spell, and every
+// statement on the receipts' bytes one of a series, the rows it answers
+// the removed session's alone -- its receipts, and its first in each phase
+// for its salt -- however many receipts the sessions it keeps hold. Its summary says read=bounded, and it says no line of a
+// whole read.
+func TestAPostgresABoundedRetainReadsNoReceiptOfTheSessionsItKeeps(t *testing.T) {
+	f := newBesideFixture(t)
+	for range 6 {
+		f.acquire(t, f.server, "s-keep")
+	}
+	f.acquire(t, f.server, "s-keep2")
+	var removed int64
+	c := f.db.runtimeConn(t)
+	pgInScopeOn(t, c, f.rowA, func() { removed = pgCount(t, c, `SELECT count(*)::int8 FROM gateway.entries WHERE series = 's-a'`) })
+	c.close()
+	tap, via := newPgWireTap(t, f.db.migrator)
+	retain := f.retainLaterVia(t, via, "s-a")
+	mark := tap.mark()
+	code, stdout, stderr := retain()
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), " read=bounded") || strings.Contains(stderr, retainWholeNote) {
+		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
+	}
+	units := tap.since(mark)
+	if reads := retainReadsOf(units); reads.spelled != 0 {
+		t.Fatalf("the run read the digests the receipts' bytes spell %d time(s)", reads.spelled)
+	}
+	bytesRead := regexp.MustCompile(`\bdata\b`)
+	var rows int64
+	for _, u := range units {
+		if u.query == pgRetainPage {
+			t.Fatalf("the run read a page of every series: %s", u.query)
+		}
+		if strings.Contains(u.query, "gateway.capture_pins") || !strings.Contains(u.query, "gateway.entries") || !bytesRead.MatchString(u.query) {
+			continue
+		}
+		if !strings.Contains(u.query, "series = $2") {
+			t.Fatalf("the run read the receipts' bytes by a statement of no series: %s", u.query)
+		}
+		rows += u.rows
+	}
+	if removed < 1 || rows > removed+2 {
+		t.Fatalf("the run's reads of the receipts' bytes answered %d row(s); the session it removed holds %d, and the sessions it kept 7", rows, removed)
+	}
+}
+
+// A receipt citing a session a run chose, written between its phases by
+// an instance's write on a store recording its references complete: phase
+// two reads its citation under the session's hold and refuses by name.
+func TestAPostgresABoundedRetainSeesACitationWrittenBetweenItsPhases(t *testing.T) {
+	f := newBesideFixture(t)
+	kind := f.db.open(t, nil)
+	a := pgRecordedView(t, kind, "scope-a")
+	if _, err := a.receipts().makeSeries("citing"); err != nil {
+		t.Fatal(err)
+	}
+	run := f.retainLaterVia(t, f.db.migrator, "s-a")
+	written := false
+	setHook(t, &retainChosen, func() error {
+		if !written {
+			written = true
+			return a.receipts().createIndexed("citing", 0, []byte(`{"callIndex":0}`+"\n"), heldNames{cites: []string{"s-a"}})
+		}
+		return nil
+	})
+	code, stdout, stderr := run()
+	if !written || code != retainExitRefused || stdout != "" || strings.Contains(stderr, retainWholeNote) ||
+		!strings.Contains(stderr, "store retain: a receipt of session citing names session s-a, which the call would remove; its citation would no longer resolve\n") {
+		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
+	}
+	if session, _ := f.held(t, "s-a"); !session {
+		t.Fatal("the run removed s-a")
 	}
 }

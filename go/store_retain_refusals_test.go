@@ -60,6 +60,10 @@ func TestAPostgresStoreRetainRefusesWhatItCannotRemoveWhole(t *testing.T) {
 	// a receipt of another session, left in the database, whose bytes name s-a
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.entries (scope, series, name, data)
 		VALUES ('none', 's-c', 'cites-s-a', pg_catalog.convert_to('{"cites":[{"sessionId":"s-a"}]}', 'UTF8'))`)
+	// of the form before version 13, recording no citation: the store
+	// does not record its references complete, and the run reads every
+	// receipt's bytes (ADR-0094 §5)
+	pgUnrecorded(t, db)
 	connection := writeConnection(t, db.migrator)
 	at := stampOf(sealTime(t, sa).Add(time.Hour))
 	print := db.fingerprint(t)

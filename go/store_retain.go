@@ -40,7 +40,12 @@ gateway kept, in the run's transaction before the registry, and checks each
 again as gateway retain does. --permits is gateway retain's: under
 retention.removalKey the records are signed by the removal key, each permit
 judged before the lock; under it the statement in force is read again, and
-where it changed the run refuses, and what it signed is discarded.`
+where it changed the run refuses, and what it signed is discarded. Where
+the store records its references complete (gateway store record-references),
+a run reads the citations of the sessions it removes by their rows and the
+receipts of those sessions alone, and its summary says read=bounded; where
+it does not, the run reads the receipts of every scope, says so, and its
+summary says read=whole.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -161,7 +166,16 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	// the operator journal's entry names the acknowledgments and the
 	// configuration's version gates it (ADR-0056 §4, §7)
 	o.engineVersion, o.ackDigest = cfg.version, strings.TrimPrefix(sum, "sha256:")
+	// what the run's phases read (ADR-0094 §4, §5, §7): bounded only where
+	// every phase that read the store found its references recorded
+	// complete
+	reads := &retainReadKind{}
+	o.reads = reads
 	out, err := retainRows(dsn, roles, o, cfg.retention, retainCapturePins(cfg.platforms), acks, key, timeout, stamp, now)
+	out.counts.bounded = reads.bounded()
+	if reads.whole {
+		out.notes = append(out.notes, retainWholeNote)
+	}
 	if out.ackSum != "" {
 		// the kept lines read in the run's transaction, after the file
 		sum = out.ackSum
@@ -171,6 +185,28 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	}
 	return out, err
 }
+
+// retainWholeNote is what gateway store retain says on stderr where it read
+// the receipts of every scope, the store not recording its references
+// complete (ADR-0094 §5).
+const retainWholeNote = "the store does not record its references complete; this run read the receipts of every scope; gateway store record-references records them"
+
+// retainReadKind is what the phases of a call of gateway store retain read
+// (ADR-0094 §7): whether any read the store, and whether any read it whole,
+// its mark of schema version 19 not complete.
+type retainReadKind struct {
+	read, whole bool
+}
+
+// saw notes a phase's read, bounded or whole.
+func (r *retainReadKind) saw(bounded bool) {
+	r.read = true
+	r.whole = r.whole || !bounded
+}
+
+// bounded is whether the call read the store, and read it bounded in every
+// phase of every run.
+func (r *retainReadKind) bounded() bool { return r.read && !r.whole }
 
 // pgRetainEntry is one receipt row the call read.
 // retainPageRows bounds the receipt rows gateway store retain holds at
@@ -233,6 +269,12 @@ func retainPages(tx pgTx, row, series string, fn func(series string, data []byte
 // the index that starts with the scope, from that row on (retainEachEntry).
 const pgRetainPage = `SELECT series, name, data FROM gateway.entries
 	WHERE scope = $1 AND (scope, series, name) > ($1, $2, $3) ORDER BY scope, series, name LIMIT $4`
+
+// pgRetainCitations reads the citations of the row scope $1 of the sessions
+// named in $2, one a line: by the index on the cited session
+// (entry_citations_cited_idx, schema version 13).
+const pgRetainCitations = `SELECT series, cited FROM gateway.entry_citations
+	WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`
 
 // pgRetainHeldPayloads answers which of the payload names given, one a
 // line, a row of gateway.blobs of the row scope holds: one probe of the
@@ -572,6 +614,9 @@ type retainPlan struct {
 	acknowledgments string
 	// sessions are those the run removes, in name order
 	sessions []retainPlanned
+	// bounded is whether the phase read the store's references by their
+	// rows (ADR-0094 §4): its mark of schema version 19 complete
+	bounded bool
 
 	// phase one's alone: the walk's keys and the journal's call, which the
 	// signing reads; what was signed, a record and its line for each
@@ -863,6 +908,21 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		return failed(err)
 	}
 	tx := pgTx{c}
+	// the mark of schema version 19 (ADR-0094 §4): where the store records
+	// its references complete, the phase reads the citations of the
+	// sessions it removes by their rows and runs neither byte scan. It is
+	// never cleared, so a phase two that finds it gone where phase one
+	// found it is a store changed between them
+	bounded, err := pgReferencesComplete(tx)
+	if err != nil {
+		return failed(err)
+	}
+	if !one && signed.bounded && !bounded {
+		return failed(fmt.Errorf("%w: the mark that the store records its references complete is gone", errRetainChanged))
+	}
+	if o.reads != nil {
+		o.reads.saw(bounded)
+	}
 	// the operator journal first, then the registry and the removal
 	// records (ADR-0072 §4): an instance's entry committed meanwhile names
 	// bytes past those the journal read names, and the insert of this
@@ -926,7 +986,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// entry is signed (retainPlan.sign), and again in the transaction that
 	// inserts it with the records (ADR-0056 §5)
 	journal := beginPgOperatorJournalFrom(journalRows, o.engineVersion, priv, walk, data, file, stamp)
-	plan = &retainPlan{keys: retainKeyNames(walk.keys), removals: next, removalDigest: journalDigest(file), journaled: journal != nil}
+	plan = &retainPlan{keys: retainKeyNames(walk.keys), removals: next, removalDigest: journalDigest(file), journaled: journal != nil, bounded: bounded}
 	if journal != nil {
 		plan.ordinal, plan.previous = journal.ordinal, journal.previous
 	}
@@ -1089,13 +1149,16 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	}
 
 	// A receipt left in the store that names a session the call would
-	// remove may cite it: its citation would no longer resolve. Its bytes
-	// are judged by what they spell, which refuses where a citation would;
-	// and the citations a write recorded (gateway.entry_citations, schema
-	// version 13) are read as well. A receipt of a session past retention
-	// in this call, which the limit's cut took or left, is not refused on
-	// them here: what it names of those sessions closes the cut
-	// (closeOverCitations), and the cut left is judged on them again below.
+	// remove may cite it: its citation would no longer resolve. The
+	// citations a write recorded (gateway.entry_citations, schema version
+	// 13) are read; and where the store does not record its references
+	// complete (ADR-0094 §5), every receipt's bytes are judged by what they
+	// spell as well, which refuses where a citation would. Where it does
+	// (§4), the rows are every reference, and no receipt's bytes are read
+	// here. A receipt of a session past retention in this call, which the
+	// limit's cut took or left, is not refused on them here: what it names
+	// of those sessions closes the cut (closeOverCitations), and the cut
+	// left is judged on them again below.
 	var refused []string
 	said := map[string]bool{}
 	names := make([][]byte, len(sessions))
@@ -1118,31 +1181,45 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		if err := inScope(row); err != nil {
 			return failed(err)
 		}
-		if err := retainEachEntry(tx, row, "", func(series string, data []byte) {
-			if due[series] {
-				if spellsNoOtherSession(data, series) {
+		if !bounded {
+			if err := retainEachEntry(tx, row, "", func(series string, data []byte) {
+				if due[series] {
+					if spellsNoOtherSession(data, series) {
+						return
+					}
+					for i, session := range choice.order {
+						if bytes.Contains(data, dueNames[i]) {
+							cite(series, session)
+						}
+					}
 					return
 				}
-				for i, session := range choice.order {
-					if bytes.Contains(data, dueNames[i]) {
-						cite(series, session)
+				for i, session := range sessions {
+					if bytes.Contains(data, names[i]) {
+						msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
+						said[msg] = true
+						refused = append(refused, msg)
+						return
 					}
 				}
-				return
+			}); err != nil {
+				return failed(err)
 			}
-			for i, session := range sessions {
-				if bytes.Contains(data, names[i]) {
-					msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
-					said[msg] = true
-					refused = append(refused, msg)
-					return
-				}
-			}
-		}); err != nil {
-			return failed(err)
 		}
-		recorded, err := tx.exec(`SELECT series, cited FROM gateway.entry_citations
-			WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`, row, strings.Join(choice.order, "\n"))
+		// the citations of the sessions past retention, by the index on
+		// the cited session: where the rows are every reference, the read
+		// is of those sessions' citations alone, never a scan of the
+		// table's
+		var recorded pgRows
+		read := func() (err error) {
+			recorded, err = tx.exec(pgRetainCitations, row, strings.Join(choice.order, "\n"))
+			return err
+		}
+		if bounded {
+			err = pgPlannerOff(tx, pgNoTableScan, read)
+		} else {
+			err = read()
+		}
 		if err != nil {
 			return failed(err)
 		}
@@ -1267,6 +1344,9 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		var held int64
 		if err := retainEachEntry(tx, row, session, func(_ string, data []byte) {
 			held++
+			if bounded {
+				return
+			}
 			if v, err := parseJSON(data); err == nil {
 				if obj, ok := v.(*vObject); ok {
 					if d, ok := memberString(obj, "resultDigest"); ok && strings.HasPrefix(d, "sha256:") {
@@ -1276,6 +1356,19 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			}
 		}); err != nil {
 			return failed(err)
+		}
+		// where the references are recorded complete, the payloads the
+		// session's receipts retained are the ones they hold in
+		// entries.payload (ADR-0094 §4): a name a receipt's bytes spell
+		// otherwise is one it does not keep
+		if bounded {
+			retained, err := tx.exec(`SELECT DISTINCT payload FROM gateway.entries WHERE scope = $1 AND series = $2 AND payload IS NOT NULL ORDER BY payload`, row, session)
+			if err != nil {
+				return failed(err)
+			}
+			for _, r := range retained.rows {
+				named[[2]string{row, string(r[0])}] = true
+			}
 		}
 		// the session's label first, before its receipts, as on the
 		// filesystem kind (ADR-0051, amended); the one transaction commits
@@ -1326,7 +1419,8 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	}
 
 	// The payloads last (ADR-0072 §3.3), after every session's rows, in
-	// two passes. The first holds no payload's row. A name no row of
+	// two passes, the first where the store does not record its references
+	// complete alone. The first holds no payload's row. A name no row of
 	// gateway.blobs of its scope holds goes first -- every name a source
 	// that keeps no payload gave -- by one read of the blobs' key for each
 	// scope (#807): a name it drops is never removed, so a payload put
@@ -1353,9 +1447,15 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		}
 		return payloadNames[i][1] < payloadNames[j][1]
 	})
-	left, err := retainUnspelled(tx, inScope, payloadNames)
-	if err != nil {
-		return failed(err)
+	// where the references are recorded complete, every receipt left that
+	// keeps a payload names it in entries.payload, which the second pass
+	// reads: the first, which reads receipts' bytes, is not run (ADR-0094
+	// §4)
+	left := payloadNames
+	if !bounded {
+		if left, err = retainUnspelled(tx, inScope, payloadNames); err != nil {
+			return failed(err)
+		}
 	}
 	if retainPayloadsSifted != nil {
 		if err := retainPayloadsSifted(); err != nil {

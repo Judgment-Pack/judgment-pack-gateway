@@ -116,6 +116,10 @@ type retainCounts struct {
 	// so left and nothing was removed, the least --limit that takes a
 	// session, 0 otherwise
 	deferred, group int
+	// bounded is whether the call read the store's references by their rows
+	// alone (ADR-0094 §4): read=bounded; false, read=whole, where it read
+	// every receipt's bytes, as the filesystem kind always does (§7)
+	bounded bool
 }
 
 // kept is how many sessions the counts keep, whatever the reason.
@@ -125,10 +129,16 @@ func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope 
 // found nothing to remove, says last on stderr: counts alone, no session
 // named, each name=value in this order, every one always there. due or
 // deferred above 0 is a run the limit stopped; group above 0 a run that
-// removed nothing, its limit smaller than every citation group.
+// removed nothing, its limit smaller than every citation group. read is
+// bounded where the call read the citations of what it removes by their
+// rows, whole where it read the receipts of every scope (ADR-0094 §7).
 func retainSummaryLine(removed int, k retainCounts) string {
-	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d",
-		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group)
+	read := "whole"
+	if k.bounded {
+		read = "bounded"
+	}
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read)
 }
 
 // retainLimitOf is the --limit a command was given, retainDefaultLimit
@@ -947,7 +957,8 @@ for a person, or nothing removed because every session the limit took was
 deferred (group names the least --limit that takes one). A run that exits 0
 or 4 says last, on stderr, its summary: summary removed=<n> receipts=<n>
 payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n>
-operator=<n> limit=<n> due=<n> deferred=<n> group=<n>.
+operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole; read
+is whole here, every receipt read.
 --acknowledgments-kept reads, as well as or in place of a file, the lines
 the receipt sink signed and the gateway kept (receiptSink.retentionAcks),
 before the registry, and checks each again under the keys pinned now; one
@@ -983,6 +994,9 @@ type retainOptions struct {
 	// ackData is the file's bytes, which they are put after
 	kept    bool
 	ackData []byte
+	// reads is, on the PostgreSQL kind, what the call's phases read
+	// (ADR-0094 §7); nil on the filesystem kind
+	reads *retainReadKind
 	// signsWith is, under kept on the PostgreSQL kind, the key in force and
 	// the seed's key, keys this gateway signs with that no acknowledging key
 	// may be, beside those the registry's walk reached (keysSignedWith)
