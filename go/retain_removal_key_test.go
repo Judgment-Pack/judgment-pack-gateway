@@ -473,38 +473,13 @@ func TestRetainUnderARemovalKeyRefusesATornRemovalFile(t *testing.T) {
 // piece, naming the cut; and with the file cut back as both say, the store
 // verifies and the run completes, the store verifying again.
 func TestATornRecordUnderTheRemovalKeyIsRefusedByASigningKeyCommand(t *testing.T) {
-	g, config, _ := keyedRetainStore(t)
-	server := httptest.NewServer(g.handler())
-	if code, out := post(t, server, "/seal", `{"session":"a2"}`); code != http.StatusOK {
-		t.Fatalf("seal a2: %d %v", code, out)
-	}
-	server.Close()
-	a1, ack, due := a1Due(t, g)
-	acks := writeAcks(t, ack)
-	permits := writeAcks(t, retentionPermitLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(due)))
+	g, config, acks, permits, due := keyedRetainStoreWithA2Sealed(t)
 	removal := filepath.Join(g.storeRoot, removalsFile)
 	whole := readOptional(removal)
-	setHook(t, &journalStepCut, func(step string) error {
-		if step != "records" {
-			return nil
-		}
-		data, err := os.ReadFile(removal)
-		if err != nil || !bytes.HasSuffix(data, []byte("\n")) || bytes.Count(data[len(whole):], []byte("\n")) != 1 {
-			return fmt.Errorf("the run's one record: %v %q", err, data)
-		}
-		if err := os.Truncate(removal, int64(len(data)-1)); err != nil {
-			return err
-		}
-		return errors.New("cut off")
+	cutOffWithoutItsLineFeed(t, removal, func() (int, string) {
+		code, _, stderr := runKeyed(config, acks, permits, due.Add(time.Minute))
+		return code, stderr
 	})
-	if code, _, stderr := runKeyed(config, acks, permits, due.Add(time.Minute)); code == 0 || !strings.Contains(stderr, "cut off") {
-		t.Fatalf("the cut run: %d %q", code, stderr)
-	}
-	journalStepCut = nil
-	torn := readFile(t, removal)
-	if strings.HasSuffix(torn, "\n") || len(torn) <= len(whole) {
-		t.Fatalf("the fixture: %q", torn)
-	}
 	cut := "cut the file back to the end of its last complete line and run the command again"
 
 	// the run again: its staged entry settled, the torn piece refused
@@ -534,6 +509,105 @@ func TestATornRecordUnderTheRemovalKeyIsRefusedByASigningKeyCommand(t *testing.T
 	}
 	if rep, said := journalVerdict(t, g, operatorJournal); !rep.OK {
 		t.Fatalf("the store after the run: %v %v", rep.Findings, said)
+	}
+}
+
+// keyedRetainStoreWithA2Sealed is keyedRetainStore with a2 sealed too, and
+// a1's acknowledgment and permit lists and the end of its window.
+func keyedRetainStoreWithA2Sealed(t *testing.T) (*gatewayService, string, string, string, time.Time) {
+	t.Helper()
+	g, config, _ := keyedRetainStore(t)
+	server := httptest.NewServer(g.handler())
+	if code, out := post(t, server, "/seal", `{"session":"a2"}`); code != http.StatusOK {
+		t.Fatalf("seal a2: %d %v", code, out)
+	}
+	server.Close()
+	a1, ack, due := a1Due(t, g)
+	permits := writeAcks(t, retentionPermitLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(due)))
+	return g, config, writeAcks(t, ack), permits, due
+}
+
+// cutOffWithoutItsLineFeed runs run, a removal call appending one record,
+// cut off once the record is appended and synced, with the removal file's
+// last line feed cut away: the record written whole but for its line feed,
+// a torn piece that loads as a record.
+func cutOffWithoutItsLineFeed(t *testing.T, removal string, run func() (int, string)) {
+	t.Helper()
+	whole := readOptional(removal)
+	setHook(t, &journalStepCut, func(step string) error {
+		if step != "records" {
+			return nil
+		}
+		data, err := os.ReadFile(removal)
+		if err != nil || !bytes.HasSuffix(data, []byte("\n")) || bytes.Count(data[len(whole):], []byte("\n")) != 1 {
+			return fmt.Errorf("the call's one record: %v %q", err, data)
+		}
+		if err := os.Truncate(removal, int64(len(data)-1)); err != nil {
+			return err
+		}
+		return errors.New("cut off")
+	})
+	if code, stderr := run(); code == 0 || !strings.Contains(stderr, "cut off") {
+		t.Fatalf("the cut call: %d %q", code, stderr)
+	}
+	journalStepCut = nil
+	torn := readFile(t, removal)
+	if strings.HasSuffix(torn, "\n") || len(torn) <= len(whole) {
+		t.Fatalf("the fixture: %q", torn)
+	}
+}
+
+// A command that appends no removal record, run where the removal file's
+// torn last piece loads as a record (under the removal key, or under the
+// signing key), names the piece's start as its removalFrom: the piece is
+// no record while it is unterminated, so with the file cut back to the end
+// of its last complete line, as the refusals say, the store verifies, and
+// before the cut it reads as it did before the command.
+func TestAnEntryWrittenPastATornRecordVerifiesOnceTheFileIsCutBack(t *testing.T) {
+	for _, under := range []string{"the removal key", "the signing key"} {
+		t.Run(under, func(t *testing.T) {
+			g, config, acks, permits, due := keyedRetainStoreWithA2Sealed(t)
+			removal := filepath.Join(g.storeRoot, removalsFile)
+			whole := readOptional(removal)
+			if under == "the removal key" {
+				cutOffWithoutItsLineFeed(t, removal, func() (int, string) {
+					code, _, stderr := runKeyed(config, acks, permits, due.Add(time.Minute))
+					return code, stderr
+				})
+				// the run again: its staged entry settled, the piece refused
+				if code, _, stderr := runKeyed(config, acks, permits, due.Add(time.Minute)); code != 1 || !strings.Contains(stderr, "cut the file back") {
+					t.Fatalf("the run again: %d %q", code, stderr)
+				}
+			} else {
+				cutOffWithoutItsLineFeed(t, removal, func() (int, string) {
+					var stdout, stderr bytes.Buffer
+					code := cmdRemoveArtifactAt([]string{"--config", config, "--receipt", "p1/0", "--by", "operator-2"}, &stdout, &stderr, fixedStamp(removalStamp))
+					return code, stderr.String()
+				})
+			}
+			// what the store reads, but for an ordinal, which the entry moves
+			reads := func() string {
+				rep, said := journalVerdict(t, g, operatorJournal)
+				var what []string
+				for _, s := range said {
+					what = append(what, strings.Fields(s)[0])
+				}
+				return fmt.Sprint(rep.OK, what)
+			}
+			before := reads()
+			if code, _, stderr := runStatement(config, "--none"); code != 0 {
+				t.Fatalf("--none: %d %q", code, stderr)
+			}
+			if after := reads(); after != before {
+				t.Fatalf("before the cut the store reads %s, and before --none %s", after, before)
+			}
+			if err := os.WriteFile(removal, []byte(whole), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if rep, said := journalVerdict(t, g, operatorJournal); !rep.OK {
+				t.Fatalf("the store cut back: %v %v", rep.Findings, said)
+			}
+		})
 	}
 }
 

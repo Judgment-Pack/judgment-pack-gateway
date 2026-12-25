@@ -17,15 +17,15 @@ import (
 
 // The removal-key vectors (ADR-0092 §6; SPEC.md §3i): the store vectors of
 // corpus/v3/stores whose registry states a removal key, and the permit-line
-// vectors of corpus/retention-permit. No command of this release writes a
-// statement, a record under a removal key, a permit or an entry under a
-// removal key, so each line is written here by hand from the signed bytes
-// SPEC.md §3i states, and the expected verdicts are the section's, not what
-// the code under test answers. Both verifiers run the store vectors by
-// TestStoreVectors and verify-ts's corpus test, and the line vectors by
-// TestRetentionPermitVectorsInProcess and verify-ts's; this test writes them
-// again where GATEWAY_WRITE_REMOVAL_KEY_VECTORS is 1, after holding each
-// store vector to this implementation's verdict.
+// vectors of corpus/retention-permit. Each line is written here by hand from
+// the signed bytes SPEC.md §3i states, not by the commands that write such
+// lines (no command of this release writes a permit), and the expected
+// verdicts are the section's, not what the code under test answers. Both
+// verifiers run the store vectors by TestStoreVectors and verify-ts's corpus
+// test, and the line vectors by TestRetentionPermitVectorsInProcess and
+// verify-ts's; this test writes them again where
+// GATEWAY_WRITE_REMOVAL_KEY_VECTORS is 1, after holding each store vector to
+// this implementation's verdict.
 
 // The removal and acknowledging keys of the corpus: each seed the SHA-256 of
 // the published text (corpus/README.md, "Removal-key vectors").

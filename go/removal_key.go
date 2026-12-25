@@ -8,8 +8,10 @@ package main
 // the reading of it: the statement as the walk loads it, the permit line,
 // the one grammar of the three times the reader's rule reads, and a record
 // under a removal key as step 4 holds it. gateway removal-key and gateway
-// store removal-key write the statement (removal_key_statement.go); no
-// command of this release writes a permit or a record under a removal key.
+// store removal-key write the statement (removal_key_statement.go); gateway
+// retain and gateway store retain sign their records and entries under the
+// key in force (retain_removal_key.go); no command of this release writes a
+// permit, which the acknowledging party signs.
 
 import (
 	"bytes"

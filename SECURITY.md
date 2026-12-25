@@ -1331,9 +1331,12 @@ insert registry lines and journal entries and read the removal records; it canno
 a record or an entry, change or remove one, or insert a record. A line it appends that claims to be
 a statement is `removal-key-forged`, and a statement it appends again is `removal-key-order`: a
 failure it can cause, as it can append a rotation that does not load today, never a statement or a
-record that loads. No statement after such a line loads, so it stops retention under a removal key
-until a store rotation, and verification fails until then. Serving continues: a statement finding
-stops no start.
+record that loads. No statement after such a line loads, and while that finding stands every run of
+`retain` and `store retain` refuses, at every engine version: under the signing key as under a
+removal key, and on a store that never stated a removal key. A store rotation alone ends it, and
+verification fails until then. It is the same class as a rotation line that does not load, which
+the run-time login can append as well and which stops retention too. Serving continues: a statement
+finding stops no start, where a rotation finding does.
 
 A key is not both an admitted receipt key and a stated key: a statement naming a key an admission
 admits is `removal-key-refused`, and an admission of a key a signed statement names admits nothing.

@@ -43,8 +43,9 @@ gateway is stopped, as for gateway retain. It refuses, writing nothing, a walk
 or a statement that does not hold; a removal key among the acknowledging keys;
 a removal or acknowledging key the registry's walk reached, this gateway signs
 with, or a key admission admits; and a statement stating what the one in force
-states. While a removal key is in force, gateway retain of this release
-refuses. Prints the line written. Exits 0 when written, 1 when refused, 2 on a
+states. While a removal key is in force, gateway retain signs under it where
+the job's configuration names it as retention.removalKey, and refuses
+otherwise. Prints the line written. Exits 0 when written, 1 when refused, 2 on a
 usage error, 3 when the registry is held by a running gateway.`
 
 const storeRemovalKeyUsage = `  gateway store removal-key (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> (--public-key <hex> [--algorithm ES256] | --none) --by <label> [--timeout <seconds>]
@@ -447,7 +448,7 @@ func statementSaid(command string, out statementOutcome, err error, o statementO
 	if o.none {
 		fmt.Fprintf(stderr, "%s: statement %d withdraws the removal key in force; gateway retain signs under the key in force again\n", command, out.ordinal)
 	} else {
-		fmt.Fprintf(stderr, "%s: statement %d names removal key %s; gateway retain of this release refuses while it is in force\n", command, out.ordinal, o.key.keyID())
+		fmt.Fprintf(stderr, "%s: statement %d names removal key %s; gateway retain signs under it while it is in force, where retention.removalKey names it, and refuses otherwise\n", command, out.ordinal, o.key.keyID())
 	}
 	return 0
 }
