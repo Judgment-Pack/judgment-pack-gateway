@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -129,9 +130,13 @@ func TestTheRecordReferencesCommandTakesOneReferenceAndBothRoles(t *testing.T) {
 	if err := os.WriteFile(file, []byte("postgresql://u:synthetic@127.0.0.1:1/d?sslmode=disable"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, stdout, stderr := runStore("record-references", "--connection-file", file, "--owner", "o", "--runtime", "r", "--config", filepath.Join(dir, "absent.json")); code != 1 || stdout != "" ||
-		!strings.HasPrefix(stderr, "store record-references: --config: ") || strings.Contains(stderr, "synthetic") {
-		t.Fatalf("a configuration that is not there: %d %q %q", code, stdout, stderr)
+	// the connection file is held to the trusted-file rule, whose checks
+	// need a Unix filesystem: elsewhere it is refused before --config is read
+	if runtime.GOOS != "windows" {
+		if code, stdout, stderr := runStore("record-references", "--connection-file", file, "--owner", "o", "--runtime", "r", "--config", filepath.Join(dir, "absent.json")); code != 1 || stdout != "" ||
+			!strings.HasPrefix(stderr, "store record-references: --config: ") || strings.Contains(stderr, "synthetic") {
+			t.Fatalf("a configuration that is not there: %d %q %q", code, stdout, stderr)
+		}
 	}
 	if _, _, stderr := runStore(); !strings.Contains(stderr, "gateway store record-references (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> [--config <engine.json>] [--timeout <seconds>]") {
 		t.Fatalf("the store commands' usage: %q", stderr)
