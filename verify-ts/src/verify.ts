@@ -23,6 +23,7 @@ import {
   eachDecisionRecord,
   eachEntry,
   eachRemovalLine,
+  eachRemovalPiece,
   endsWith,
   entryCost,
   eachRegistryLine,
@@ -94,8 +95,10 @@ export type Verdict = {
 // "not-checked" where it holds none.
 export type ScopeExport = { readonly operatorJournal: "checked" | "not-checked" };
 
-// A cut by one scope identifier, as a verdict reports it.
-export type Cut = { readonly scope: string; readonly sessions: readonly string[]; readonly unattributed: readonly string[] };
+// A cut by one scope identifier, as a verdict reports it: passedOverUnnamed
+// counts the sessions it passed over since they hold nothing, and is absent
+// where there are none (§4, "A verdict by scope").
+export type Cut = { readonly scope: string; readonly sessions: readonly string[]; readonly unattributed: readonly string[]; readonly passedOverUnnamed?: number };
 
 // A witness a receipt names: the trail it is named for, where it serves,
 // and its key's identifier.
@@ -329,6 +332,20 @@ function parseOr(bytes: Uint8Array, tooLarge: () => Value | null): Value | null 
 function opensObject(bytes: Uint8Array): boolean {
   const at = bytes.findIndex((b) => b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d);
   return at !== -1 && bytes[at] === 0x7b;
+}
+
+// sessionNamed is the session a line of the registry or of the removal file
+// names, read: its sessionId, where the line is one JSON object in the
+// canonical domain (§1.1: no float or exponent, no integer past
+// ±(2^53-1), no name given twice) whose sessionId is a string, whether or
+// not it loads as anything; undefined for any other line (the reference's
+// sessionIDOfLine). A session such a line names holds something (§5a).
+function sessionNamed(v: Value | null): string | undefined {
+  if (v === null || v.type !== "object") {
+    return undefined;
+  }
+  const id = str(member(v, "sessionId"));
+  return id !== undefined && id !== "" && !hasDuplicate(v) && canonical(v) !== null ? id : undefined;
 }
 
 function str(v: Value | undefined): string | undefined {
@@ -1148,6 +1165,18 @@ export function verifyStore(
   const sessions = new Map<string, Judged[]>();
   const signatures = new Map<string, Map<string, string | undefined>>();
   const store = sessionFiles(root, budget);
+  // A verdict by scope passes over a session that holds nothing (§4, "A
+  // verdict by scope"; §5a): listed with no receipt file, closed by no seal
+  // the walk loads, and named by no line of the registry or of the removal
+  // file. These are the sessions listed empty, until a line names one.
+  const listedEmpty = new Set<string>();
+  if (options.scope !== undefined) {
+    for (const [session, files] of store) {
+      if (files.length === 0) {
+        listedEmpty.add(session);
+      }
+    }
+  }
 
   // §4 step 2, walked from the key pinned (§3b) before any receipt is
   // judged, since a receipt may be under any key the walk reached: each
@@ -1190,6 +1219,13 @@ export function verifyStore(
       }
       return null;
     });
+    // every line naming a session, whatever it loads as, or none
+    if (listedEmpty.size > 0) {
+      const named = sessionNamed(read);
+      if (named !== undefined) {
+        listedEmpty.delete(named);
+      }
+    }
     if (isContinuation(read)) {
       // the line after a key-rotation that is no continuation of it
       walk.take(null);
@@ -1344,11 +1380,39 @@ export function verifyStore(
   // A verdict by scope attributes every session the store holds, and every
   // sealed one it does not, before anything is reported: it reports those of
   // the scope and those it could attribute to none (kept), and is ok only
-  // where it attributed every one.
+  // where it attributed every one. A session that holds nothing is of no
+  // scope: passed over, its findings not reported, and counted.
   let cut: Cut | undefined;
   const kept = new Set<string>();
   if (options.scope !== undefined) {
     const scope = options.scope;
+    for (const session of listedEmpty) {
+      if (seals.has(session)) {
+        listedEmpty.delete(session);
+      }
+    }
+    if (listedEmpty.size > 0) {
+      eachRemovalPiece(under(root, "artifact-removals.jsonl"), (line) => {
+        const bytes = line.bytes;
+        if (bytes === null) {
+          if (line.opensObject) {
+            throw new NoVerdict(`a removal line of more than ${documentBound} bytes cannot be read for the session it names`);
+          }
+          return;
+        }
+        const named = sessionNamed(
+          parseOr(bytes, () => {
+            if (opensObject(bytes)) {
+              throw new NoVerdict(`a removal line of more than ${maxValues} values cannot be read for the session it names`);
+            }
+            return null;
+          }),
+        );
+        if (named !== undefined) {
+          listedEmpty.delete(named);
+        }
+      });
+    }
     const of: string[] = [];
     const none: string[] = [];
     const take = (sessionId: string, a: Attribution): void => {
@@ -1359,7 +1423,9 @@ export function verifyStore(
       kept.add(sessionId);
     };
     for (const [session, judged] of sessions) {
-      take(session, attribute(scope, session, seals.get(session), holdingOf(judged, signatures.get(session)), undefined));
+      if (!listedEmpty.has(session)) {
+        take(session, attribute(scope, session, seals.get(session), holdingOf(judged, signatures.get(session)), undefined));
+      }
     }
     for (const [sessionId, seal] of seals) {
       if (!sessions.has(sessionId)) {
@@ -1367,7 +1433,7 @@ export function verifyStore(
       }
     }
     const order = (a: string, b: string): number => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-    cut = { scope, sessions: of.sort(order), unattributed: none.sort(order) };
+    cut = { scope, sessions: of.sort(order), unattributed: none.sort(order), ...(listedEmpty.size > 0 && { passedOverUnnamed: listedEmpty.size }) };
   }
   // keeps is whether a verdict reports a finding or an observation: every
   // one of a verdict of the whole store; of a verdict by scope, one naming a
@@ -2025,7 +2091,10 @@ export function writeVerdict(v: Verdict, write: (text: string) => void): void {
   }
   // The rotations followed close the verdict, with the last array.
   const rotations = v.rotations === null ? "" : `,"rotations":${JSON.stringify({ count: v.rotations.count, keyId: v.rotations.keyId })}`;
-  const cut = v.cut === undefined ? "" : `,"cut":${JSON.stringify({ scope: v.cut.scope, sessions: v.cut.sessions, unattributed: v.cut.unattributed })}`;
+  const cut =
+    v.cut === undefined
+      ? ""
+      : `,"cut":${JSON.stringify({ scope: v.cut.scope, sessions: v.cut.sessions, unattributed: v.cut.unattributed, ...(v.cut.passedOverUnnamed !== undefined && { passedOverUnnamed: v.cut.passedOverUnnamed }) })}`;
   const scopeExport = v.scopeExport === undefined ? "" : `,"scopeExport":${JSON.stringify({ operatorJournal: v.scopeExport.operatorJournal })}`;
   write(`]${rotations}${cut}${scopeExport}}\n`);
 }

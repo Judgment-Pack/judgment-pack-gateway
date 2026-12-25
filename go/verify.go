@@ -726,7 +726,8 @@ func verifySupplied(storeRoot, registryPath, authority, decisionRecords, supplie
 // verify --scope; SPEC.md §4, "A verdict by scope"): the findings and
 // observations of the sessions of the scope and of those attributed to none,
 // which the verdict names, and of the registry's walk. A cut that names a
-// session it could not attribute is not ok.
+// session it could not attribute is not ok. A session that holds nothing is
+// passed over, and counted (holdingNothing).
 func verifyByScope(storeRoot, registryPath, authority, supplied, scope string, publicKey []byte, ordinarySealsOnly bool) (*report, error) {
 	return verifyAgainst(storeRoot, registryPath, authority, "", supplied, publicKey, false, ordinarySealsOnly, scope)
 }
@@ -915,14 +916,30 @@ func verifyReading(storeRoot, registryPath, authority, decisionRecords string, s
 	rep.Observations = append(rep.Observations, approvalObservations(actions)...)
 	// A verdict by scope attributes every session the store holds, and
 	// every sealed one it does not, before anything is reported: the
-	// witnesses it names are those of the sessions it keeps.
+	// witnesses it names are those of the sessions it keeps. A session that
+	// holds nothing -- listed with no receipt file, closed by no seal the
+	// walk loaded, named by no line of the registry or of the removal file
+	// -- is of no scope, as in an export by scope (holdingNothing, the one
+	// rule of both): it is passed over, its findings not reported, and
+	// counted (SPEC.md §4, "A verdict by scope").
 	var cut *scopeCut
 	if scope != "" {
+		var nothing map[string]bool
+		if slices.ContainsFunc(sessions, func(id string) bool { return results[id].count == 0 }) {
+			removalBytes, err := readRemovalBytes(storeRoot)
+			if err != nil {
+				return nil, err
+			}
+			nothing = holdingNothing(sessions, func(id string) int { return int(results[id].count) }, registryData, removalBytes, seals)
+		}
 		holdings := map[string]*scopeHolding{}
 		for _, sessionID := range sessions {
-			holdings[sessionID] = results[sessionID].holding
+			if !nothing[sessionID] {
+				holdings[sessionID] = results[sessionID].holding
+			}
 		}
 		cut = cutOf(scope, holdings, seals, ret)
+		cut.PassedOverUnnamed = len(nothing)
 		var kept []*receipt
 		for _, r := range naming {
 			if cut.kept[r.sessionID] {

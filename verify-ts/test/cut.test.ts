@@ -3,10 +3,11 @@
 // directory, and the verdict it writes is the cut's, its cut member last.
 import * as assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 
-import { NoVerdict } from "../src/inputs.ts";
+import { NoVerdict, removalLineBound } from "../src/inputs.ts";
 import { verifyStore } from "../src/verify.ts";
 import { corpus, materialize, publicKey, readStoreVector } from "./support.ts";
 
@@ -42,6 +43,35 @@ test("main.ts verify takes --scope first or not at all, and the verdict it write
     assert.equal(r.stdout.toString(), "", name);
     assert.equal(r.stderr.toString(), said + usage, name);
   }
+});
+
+// A session that holds nothing (SPEC.md §4, "A verdict by scope"; §5a):
+// the verdict by scope passes it over and counts it in its cut, written
+// last there, while the whole store's verdict finds it as before. A line of
+// the removal file names a session whatever its length, one past the bound
+// a record loads within among them, as the reference reads the file.
+test("main.ts verify passes over a session that holds nothing, and counts it in the cut", () => {
+  const v = readStoreVector(path.join(corpus, "v3", "stores", "v3-cut-sessions-holding-nothing.json"));
+  const { root, registry } = materialize(v);
+  const run = (...args: string[]) => spawnSync(process.execPath, [main, "verify", ...args], { input: publicKey });
+  const cut = run("--scope", "scope-a", root, registry, v.authority);
+  assert.equal(cut.status, 0, cut.stderr.toString());
+  assert.equal(
+    cut.stdout.toString(),
+    '{"ok":true,"findings":[{"sessionId":"s1","callIndex":0,"status":"ok"},{"sessionId":"s1","callIndex":1,"status":"ok"}],"cut":{"scope":"scope-a","sessions":["s1"],"unattributed":[],"passedOverUnnamed":2}}\n',
+  );
+  const whole = run(root, registry, v.authority);
+  assert.equal(whole.status, 0, whole.stderr.toString());
+  assert.ok(whole.stdout.toString().startsWith('{"ok":false,'), whole.stdout.toString());
+  for (const session of ["s4", "s5"]) {
+    assert.ok(whole.stdout.toString().includes(`{"sessionId":"${session}","status":"unregistered-session"}`), whole.stdout.toString());
+  }
+  assert.ok(!whole.stdout.toString().includes("passedOver"), whole.stdout.toString());
+
+  fs.writeFileSync(path.join(root, "artifact-removals.jsonl"), `{"kind":"artifact-removal","note":"${"x".repeat(removalLineBound)}","sessionId":"s4"}\n`);
+  const named = verifyStore(root, registry, v.authority, undefined, publicKey, { scope: "scope-a" });
+  assert.deepEqual(named.cut, { scope: "scope-a", sessions: ["s1"], unattributed: ["s4"], passedOverUnnamed: 1 });
+  assert.equal(named.ok, false);
 });
 
 // An export by scope (SPEC.md §5a) through main.ts: --scope-export after

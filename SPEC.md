@@ -2979,12 +2979,31 @@ after it find:
    Otherwise its seal of version 2 attributes it to S or to another scope. Otherwise it is
    unattributed.
 
+Before these items, a session the store holds that *holds nothing* is passed over, by the rule
+§5a's export by scope reads: the store lists it with no receipt file, no seal the walk loaded
+(step 2) closes it, and no line of the registry or of the removal file (§1.3a) names it. A line
+names a session where its text is one JSON object in the canonical domain (§1.1) whose
+`sessionId` is the session's id, whether or not the line loads as anything, whatever its length,
+the last text of either file with no line feed after it among them; a seal, a hand-over record
+or take-up line (§3h) and a removal record each name theirs. A session passed over is of no
+scope: it is in neither list, and the verdict reports nothing of it, not even the
+`unregistered-session` a verdict of the whole store finds of it. A session listing a receipt file,
+whatever its bytes, and one a line names are attributed by the items above: a hand-over record
+naming a session that holds no receipt leaves it unattributed by item 3, as before. A gateway
+leaves a session that holds nothing where a call is refused after its admission made the session,
+or a crash ends a call between the session's directory and its first receipt (§5a); it holds
+nothing signed, so no scope's verdict waits on it.
+
 The verdict reports the findings and the observations that name a session of S or an
 unattributed one, and every finding that names no session (a rotation's, §3b; a statement's,
 §3i). Its `witnesses`
 are those the receipts of those sessions name. It carries the member `cut`,
 `{"scope": <S>, "sessions": [...], "unattributed": [...]}`: the sessions of S and the sessions it
-could not attribute, each list sorted by its UTF-8 bytes. A verdict without the option carries no
+could not attribute, each list sorted by its UTF-8 bytes. Where it passed a session over, `cut`
+carries `passedOverUnnamed` too, written last: the number of sessions it passed over, as an
+export's summary counts them (§5a), absent where it passed none. It names none of them: a store's
+directory shows no scope of a session that holds nothing, and callers choose session ids, so an
+id it printed might be another scope's. A verdict without the option carries no
 `cut`. Its `ok` is read over the findings it reports, and is false while `unattributed` names a
 session: such a session may be of S, so the cut cannot be shown to hold all of S. The verdict
 names the sessions that stand in the way, and reports what it finds of each, rather than leaving
@@ -3289,7 +3308,8 @@ S}`. It checks the files alone: the verdict is `gateway verify --scope-export`'s
 
 A session **holds nothing** where the store holds it with no receipt file and no line of the
 registry and no removal record names it: no seal, no hand-over record or take-up line (§3h), no
-record of §1.3a. The store's own listing shows it empty, in the same cut the export reads
+record of §1.3a, nor a line of either file that loads as none of these (§4, "A verdict by scope",
+says when a line names a session). The store's own listing shows it empty, in the same cut the export reads
 everything else in. Nothing signed is of it, so it is of no scope's export: the export passes it
 over, as it would a session the store does not hold, writes nothing of it, and says so in the
 summary the command prints, in no file a verifier reads: it names the session in `passedOver`
@@ -3301,17 +3321,19 @@ such session is counted and none named. Each member is absent where it would be 
 an export of the whole store carries neither. A gateway leaves such a
 session where a call is refused after its admission made the session (on the PostgreSQL kind
 with several instances, its series, which an instance never removes) or a crash ends a call
-between the session's directory and its first receipt. A verdict by scope passes nothing over:
-such a session is unattributed by §4's item 3, so the store's verdict by S names it in
-`cut.unattributed`, with its findings, and is not `ok`. A session holding a receipt file,
-whatever its bytes, is attributed as above.
+between the session's directory and its first receipt. A verdict by scope passes such a session
+over by the same rule (§4): it reports nothing of it, counts it in `cut.passedOverUnnamed`, and
+names it in no list, as the verifier reads a store's directory, which shows no scope of it. A
+session holding a receipt file, whatever its bytes, is attributed as above, by the export and by
+the verdict alike.
 
 Every rotation is kept and the walk found nothing, so the walk of the export's registry from
 the pinned key reaches each line it holds under the key it reached it under in the registry.
 Against its own registry the export, read with `--scope-export`, therefore verifies by S as the
 store does by S, and whole to the same findings, but for the operator journal's observations, the
 `scopeExport` member, a record left out as above, and a session it passed over: the store's
-verdict names that session unattributed, and the export holds nothing of it.
+verdict by S passes it over too and counts it in `cut.passedOverUnnamed`, while the export holds
+nothing of it, so its verdict counts none.
 That registry shows that each seal it holds is the gateway's. It does not show that the store
 held no other session of S: that rests on the exporter's attribution, which a reader of the
 export alone cannot repeat, since a seal of version 3 names its scope only over a salt carried
@@ -4924,7 +4946,9 @@ this version.
 every other option, and the vector states the `cut` it expects, which the runner compares
 whole; a vector without it expects no `cut`. No verdict for such a vector, as a verifier written
 before the option gives, disagrees with that vector, and the run goes on to the next, as under
-`--ordinary-seals-only`.
+`--ordinary-seals-only`. A verifier written before it passed over a session that holds nothing
+(§4, "A verdict by scope") names such a session unattributed: it disagrees with the vectors whose
+cut counts sessions passed over, and agrees with those that pass none over.
 
 **An export by scope read as one.** A store vector may give `"scopeExport": true`
 (`corpus/README.md`): the process contract then passes `--scope-export` after `--scope` where
