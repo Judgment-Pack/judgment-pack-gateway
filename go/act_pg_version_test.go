@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -261,6 +262,69 @@ func TestAKilledPostgresInstanceAtVersion69LeavesItsKeyToAnother(t *testing.T) {
 	}
 	if _, read := out["reconciliation"].(map[string]any); !read || bed.reads() == reads {
 		t.Fatalf("the key was not read back: %v", out)
+	}
+	wantSent(t, bed.root, key, 1)
+	pgActReadBackChained(t, out)
+}
+
+// pgActReadBackChained holds the answer of a read-back to one chain in its
+// session: the uncertain action receipt at index 0 opens it, and the
+// read-back's receipt at index 1 follows it.
+func pgActReadBackChained(t *testing.T, out map[string]any) {
+	t.Helper()
+	action, _ := out["action"].(map[string]any)
+	actionReceipt, _ := action["receipt"].(map[string]any)
+	read, _ := out["reconciliation"].(map[string]any)
+	readBack, _ := read["receipt"].(map[string]any)
+	if actionReceipt == nil || readBack == nil || actionReceipt["signature"] == nil {
+		t.Fatalf("the answer carries no action receipt and read-back: %v", out)
+	}
+	if actionReceipt["sessionId"] == nil || readBack["sessionId"] != actionReceipt["sessionId"] ||
+		fmt.Sprint(actionReceipt["callIndex"]) != "0" || actionReceipt["prevSignature"] != nil ||
+		fmt.Sprint(readBack["callIndex"]) != "1" || readBack["prevSignature"] != actionReceipt["signature"] {
+		t.Fatalf("the session's receipts are not one chain:\naction    %v\nread-back %v", actionReceipt, readBack)
+	}
+}
+
+// At version 69 an action receipt takes its place in its session's chain on
+// the PostgreSQL kind: an action into the session its citation was acquired
+// in is the receipt after the acquisition's, chained from it, and the next
+// acquisition there follows the action's. A retry of the key adds nothing to
+// the chain.
+func TestAPostgresActionReceiptAtVersion69TakesItsPlaceInItsSessionsChain(t *testing.T) {
+	bed := newPgVersionBed(t, actOnPostgreSQLVersion)
+	a := bed.start(t)
+	c := bed.prepare(t, a.service)
+	var cites []map[string]any
+	if err := json.Unmarshal(c.Cites, &cites); err != nil || len(cites) != 1 {
+		t.Fatalf("the citation: %v %v", cites, err)
+	}
+	minted, acquired := cites[0]["sessionId"], cites[0]["signature"]
+	key := strings.Repeat("e", 64)
+	out, err := actionKeysAct(a.service, c, "read", key)
+	if err != nil {
+		t.Fatalf("the write into the acquisition's session: %v", err)
+	}
+	wantSent(t, bed.root, key, 1)
+	action, _ := out["action"].(map[string]any)
+	receipt, _ := action["receipt"].(map[string]any)
+	if receipt == nil {
+		receipt, _ = out["receipt"].(map[string]any)
+	}
+	if receipt["sessionId"] != minted || fmt.Sprint(receipt["callIndex"]) != "1" || receipt["prevSignature"] != acquired {
+		t.Fatalf("the action receipt is not the one after the acquisition's, chained from it: %v", receipt)
+	}
+	again, err := actionKeysAct(a.service, c, "read", key)
+	if err != nil || actionSignature(t, again) != receipt["signature"] {
+		t.Fatalf("the retry: %v %v", err, again)
+	}
+	next, err := a.service.acquire("read", "screening", newObject(), actionKeysWho)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := next["receipt"].(map[string]any)
+	if after["sessionId"] != minted || fmt.Sprint(after["callIndex"]) != "2" || after["prevSignature"] != receipt["signature"] {
+		t.Fatalf("the acquisition after the action is not chained from it: %v", after)
 	}
 	wantSent(t, bed.root, key, 1)
 }

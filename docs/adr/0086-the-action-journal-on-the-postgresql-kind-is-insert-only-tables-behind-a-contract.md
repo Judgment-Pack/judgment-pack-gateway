@@ -410,6 +410,10 @@ the scopes the four scoped action tables hold across every scope, the forcing of
 the owner lifted for that read and restored in the same transaction, so a row of a scope the new
 database records no identifier of refuses it. `docs/postgresql-store.md` ("Actions on this kind")
 states decision 7's duty, the upgrade from version 68 with several instances, and the limits.
+Pinned since, for slice 4's claim and receipts: from the second attempt a claim taking a record
+holds the key's mark to the one the first claim made with its take, on both kinds (the
+conformance suite); an action receipt is the one after its session's last receipt, chained from
+it, and a read-back's follows the uncertain action receipt it cites, in one chain.
 
 Not built here: a start beside live instances compared neither the engine version nor the
 platforms (`admitBeside`, `go/store_pg_lease.go`; the start lease had no column for either), so an
@@ -421,8 +425,10 @@ compared. The store commands of v0.54.0 and v0.55.0 read no action row, and they
 at schema version 17, so a database acted on at 69 is rotated, and its scopes removed, with this
 release or later.
 
-What remains: signing of the action rows (#759), approval records in the store (#756), and the
-start's comparison above. Decision 8's carry of the
+What remains: signing of the action rows (#759) and approval records in the store (#756). The
+start's comparison of the platforms, left above, was not taken (ADR-0091, option C): two instances
+at one version with different write platforms answer `/act` differently, and the platforms stay
+the operator's to keep alike, as the sources are. Decision 8's carry of the
 unsettled entries is replaced by the refusal above: after a rotation no request reaches a key's
 entry under the content it was reserved for, since `/act` resolves every citation in the store it
 serves before it reads the key, an action cites at least one receipt, and the new database holds

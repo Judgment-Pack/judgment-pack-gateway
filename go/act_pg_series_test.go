@@ -269,6 +269,11 @@ func TestAKilledPostgresInstanceLeavesItsSessionToBeTakenUpAndItsKeyReadBack(t *
 		member["key"] != key || cited["signature"] == nil || cited["signature"] != actionReceipt["signature"] {
 		t.Fatalf("the read-back's receipt is not at index 1 citing the action: %v", readBack)
 	}
+	// one chain: the action receipt opens the session, and the read-back's
+	// follows it
+	if actionReceipt["prevSignature"] != nil || readBack["prevSignature"] != actionReceipt["signature"] {
+		t.Fatalf("the session's receipts are not one chain: the action's prevSignature %v, the read-back's %v", actionReceipt["prevSignature"], readBack["prevSignature"])
+	}
 	if holder, turns, receipts := pgActSeries(t, bed, "crashed"); holder != b.kind.fence || turns != 1 || receipts != 2 {
 		t.Fatalf("the series: holder %s, %d turns, %d receipts", holder, turns, receipts)
 	}
