@@ -334,6 +334,39 @@ var actionSpaceCases = []struct {
 			}
 		}
 	}},
+	// From the second attempt on, a claim taking the record holds the key's
+	// mark to the one the first claim made with its take: the mark a claim
+	// makes is a fresh one, so a claim that wrote or read its own in place of
+	// the one there would be refused at the take, which names the first.
+	{"a-single-use-take-holds-from-the-second-attempt", func(t *testing.T, space actionSpace, _ func(*testing.T, string)) {
+		use := &recordUse{id: recordUseID("platform-a", "tool-a", "sha256:"+strings.Repeat("e", 64)), record: "sha256:" + strings.Repeat("e", 64), platform: "platform-a", tool: "tool-a"}
+		e := conformEntry(t, conformJournal(t, space, ""), conformKey)
+		if err := e.claimDispatchTaking(1, nil, "", use); err != nil {
+			t.Fatal(err)
+		}
+		first, err := space.recordTaken(use.id)
+		if err != nil || first == nil {
+			t.Fatalf("the first take: %+v %v", first, err)
+		}
+		if err := e.releaseDispatch(1, "the write program was never started"); err != nil {
+			t.Fatal(err)
+		}
+		wantAttempt(t, e, 2, false, nil)
+		if err := e.claimDispatchTaking(2, nil, "", use); err != nil {
+			t.Fatalf("the second attempt's claim: %v", err)
+		}
+		wantAttempt(t, e, 2, true, nil)
+		taken, err := space.recordTaken(use.id)
+		if err != nil || taken == nil || *taken != *first {
+			t.Fatalf("the take after the second attempt: %+v, the first %+v, %v", taken, first, err)
+		}
+		if ours, err := e.ownsTake(use, taken); !ours || err != nil {
+			t.Fatalf("the key's own take after the second attempt: %v %v", ours, err)
+		}
+		if err := use.holdUnusedIn(space, e); err != nil {
+			t.Fatalf("the key's own record after the second attempt: %v", err)
+		}
+	}},
 	{"pending-keys-and-scope-removal", func(t *testing.T, space actionSpace, _ func(*testing.T, string)) {
 		if pending, err := space.pendingKeys(conformScope, nil); err != nil || len(pending) != 0 {
 			t.Fatalf("a scope with no journal: %v %v", pending, err)
