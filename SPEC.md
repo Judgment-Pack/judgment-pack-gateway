@@ -3254,6 +3254,12 @@ order and byte for byte. Its manifest names S. It holds nothing of another scope
 artifact, seal or removal record of another session. A rotation statement is of the key and
 names no scope.
 
+On the PostgreSQL kind the export reads the series, receipts and artifacts of S's rows and of the
+rows of no scope, and no other scope's (`docs/adr/0093`): of another scope it reads only whether
+its rows hold the series of a session the registry seals that those rows do not. A sealed session
+whose series another scope's rows hold is of another scope, unless its seal names S by a digest
+of version 2; a sealed session no row holds is attributed by §4 as above.
+
 The export is refused before anything is written, naming the sessions in each case:
 
 - where the gateway's own reading of its registry finds anything (§3b);
@@ -3261,7 +3267,9 @@ The export is refused before anything is written, naming the sessions in each ca
 - where a session of S holds a receipt past §1.4's first six orders that carries another scope
   or none, which only a release before ADR-0036 mints, and which the export would otherwise
   carry.
-- where a session of S holds a receipt file failing one of §1.4's first six orders.
+- where a session of S holds a receipt file failing one of §1.4's first six orders;
+- on the PostgreSQL kind, where a session whose seal names S by a digest of version 2 has its
+  series held in another scope's rows, which the export does not read.
 
 An export by scope also holds every line of kind `removal-key` of the registry, as it holds the
 rotations, and the records under a removal key of its sessions that hold when read with the store's
@@ -3295,10 +3303,11 @@ over, as it would a session the store does not hold, writes nothing of it, and s
 summary the command prints, in no file a verifier reads: it names the session in `passedOver`
 where the store shows it of S, and otherwise counts it in `passedOverUnnamed`, printing no session
 id of another scope, since callers choose session ids. On the PostgreSQL kind the store shows a
-session of S by the row of S its series is held in; a series of another scope's row, or of no
-scope, is counted. On the filesystem kind an empty session directory shows no scope, so every
-such session is counted and none named. Each member is absent where it would be empty or 0, and
-an export of the whole store carries neither. A gateway leaves such a
+session of S by the row of S its series is held in; a series of the row of no scope is counted,
+and a series of another scope's row is not read, so neither named nor counted. On the filesystem
+kind an empty session directory shows no scope, so every such session is counted and none named.
+Each member is absent where it would be empty or 0, and an export of the whole store carries
+neither. A gateway leaves such a
 session where a call is refused after its admission made the session (on the PostgreSQL kind
 with several instances, its series, which an instance never removes) or a crash ends a call
 between the session's directory and its first receipt. A verdict by scope passes nothing over:
