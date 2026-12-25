@@ -2418,6 +2418,8 @@ answers is the same, and only the plan that answers it changes. The start's prob
 | Read | Statements | Read by | Grows with |
 |---|---|---|---|
 | An export's cut: the series and names of each scope's receipts, in the snapshot's one transaction | one a scope, with sequential scans off | the scope's index, or a bitmap of it where the scope is most of the table | that scope's receipts, for each scope the export reads (an export reads every scope's) |
+| An export's read of the receipts' bytes | one a page: the receipts the cut lists next in one series, up to 256 a page, a transaction a page (before #826, a transaction a receipt) | one probe of a key a receipt | the receipts exported; the transactions with the series and the receipts / 256 |
+| An export by scope, its attribution and then its write | as the export's read, for each series it attributes, then again for each it writes: a page read for the attribution is never what is written, so a receipt changed since is refused | as above | the receipts of every scope it attributes, and the scope's receipts again |
 | `gateway store retain`, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
 | `gateway store retain`, its walk of one session's receipts | one a page of 256, with bitmap scans and sorts off | a scan of an index from the session's first row, which stops at the page's end | the session's receipts |
 | `gateway store retain`, which payloads a receipt of the scope spells | one a scope, with sequential scans off | the scope's index, or a bitmap of it | that scope's receipts |
@@ -2429,7 +2431,10 @@ of 200 receipts of 1.9 KB in 10 sessions mixed in key order with another scope's
 analysed and on one analysed while the first scope held it alone, with session ids of no order and
 with ids in the order the sessions were made, each reads 200 rows and 50 pages whether the other
 scope holds 200 receipts or 2,000. Keyed by `(series, name)`, the walk read 2,000 rows and 698 pages
-beside 2,000 receipts, on the table analysed with ordered ids.
+beside 2,000 receipts, on the table analysed with ordered ids. The export's pages are held by
+`go/export_cut_pages_pg_test.go`: the export is the same byte for byte at pages of 1, 2 and 256, its
+statements are one a page, and a receipt removed between two pages, or changed between the
+attribution and the write, refuses it as before.
 
 Not changed by #826, and left to the planner's choice: `gateway store remove-scope`'s count of a
 scope's receipts and its read of the receipts that name a reconciliation, each one statement for the
