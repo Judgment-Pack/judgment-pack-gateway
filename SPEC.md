@@ -3000,8 +3000,9 @@ unattributed one, and every finding that names no session (a rotation's, §3b; a
 are those the receipts of those sessions name. It carries the member `cut`,
 `{"scope": <S>, "sessions": [...], "unattributed": [...]}`: the sessions of S and the sessions it
 could not attribute, each list sorted by its UTF-8 bytes. Where it passed a session over, `cut`
-carries `passedOverUnnamed` too, written last: the number of sessions it passed over, as an
-export's summary counts them (§5a), absent where it passed none. It names none of them: a store's
+carries `passedOverUnnamed` too, written last: the number of sessions it passed over, absent where
+it passed none. An export's summary counts by the same rule what its cut read (§5a), which on the
+PostgreSQL kind leaves out the empty series of other scopes' rows. It names none of them: a store's
 directory shows no scope of a session that holds nothing, and callers choose session ids, so an
 id it printed might be another scope's. A verdict without the option carries no
 `cut`. Its `ok` is read over the findings it reports, and is false while `unattributed` names a
