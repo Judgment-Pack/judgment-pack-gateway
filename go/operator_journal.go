@@ -1025,7 +1025,10 @@ func beginOperatorJournal(storeRoot, registryPath, version string, key *signingK
 	j.registryFrom, j.removalFrom = int64(len(registry)), int64(len(removal))
 	if start, piece := tornRemovalPiece(removal); len(piece) > 0 {
 		if pieceLoads(piece, keys) || pieceLoadsUnderStatedKey(piece, walk) {
-			j.pieceLoads = true
+			// no record while it is unterminated: an entry names its start,
+			// which stays within the file when it is cut back to the end of
+			// its last complete line, as the refusals say
+			j.removalFrom, j.pieceLoads = start, true
 		} else {
 			j.removalFrom, j.tornPiece = start, piece
 		}
