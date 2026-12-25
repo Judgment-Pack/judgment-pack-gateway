@@ -3179,8 +3179,10 @@ acknowledgments it acted on.
   own meanings: another command may answer 3 or 4 for something else (`publishers` answers 3).
 - **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
   receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n>
-  operator=<n> limit=<n> due=<n> deferred=<n> group=<n>`, every field always there, no session
-  named; `due` or `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that
+  operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole`, every field always there,
+  no session named; `read` is `whole` on this kind, every receipt read, and on the PostgreSQL kind
+  `bounded` where the store records its references complete (docs/postgresql-store.md, "What a
+  run reads"); `due` or `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that
   removed nothing because of it. `empty`, added with engine version 70, counts the sealed sessions
   holding no receipt that a run under a removal key keeps; it is 0 in every other run, and counted
   in `kept`. Stdout stays the records appended.
