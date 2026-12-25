@@ -686,6 +686,11 @@ type gatewayService struct {
 	// ADR-0090); a gateway that does not serve it answers the path as any
 	// other it does not serve
 	headRead bool
+	// actStoreUnavailable is whether, on the PostgreSQL kind, a database
+	// failure of /act's series read, series admission or dispatch-holder
+	// read is answered 503 store_unavailable (actStoreRefusal), from
+	// actStoreUnavailableVersion; below it, 400 at the step
+	actStoreUnavailable bool
 	// approvalLookup is what the start's probe found of approvalRecords
 	// (approval_lookup.go), nil below approvalLookupVersion
 	approvalLookup *approvalLookup

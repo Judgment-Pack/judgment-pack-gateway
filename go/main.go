@@ -572,6 +572,7 @@ func applyServeOptions(service *gatewayService, opts serveOptions) error {
 	service.ready = opts.ready
 	service.headRead = opts.headRead
 	service.actOnKind = opts.actOnKind
+	service.actStoreUnavailable = opts.actStoreUnavailable
 	service.approvalLookup = opts.approvalLookup
 	service.scopeAnswers = opts.scopeAnswers
 	service.sealGrace = time.Duration(opts.removedScopeSealGrace) * time.Second
@@ -1357,6 +1358,10 @@ type serveOptions struct {
 	// approvalLookup is what the start's probe found of approvalRecords
 	// (approval_lookup.go), nil below approvalLookupVersion.
 	approvalLookup *approvalLookup
+	// actStoreUnavailable is whether a database failure of /act's series
+	// read, series admission or dispatch-holder read on the PostgreSQL kind
+	// is answered 503 (actStoreRefusal), from actStoreUnavailableVersion.
+	actStoreUnavailable bool
 	// witnessedBy is the witness named for each trail (ADR-0014), from the
 	// configuration's witnessedBy or --witnessed-by.
 	witnessedBy map[string]namedWitness

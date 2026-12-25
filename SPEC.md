@@ -3779,7 +3779,11 @@ status:
   not know in advance.
 - **`503`** with `code` `store_unavailable`, `Retry-After: 1` and the refusal's own sentence,
   when the connection to the database failed, or the database answered with an error, before
-  the call ran anything: reading or recording a session's label, or reading a session. A
+  the call ran anything: reading or recording a session's label, or reading a session. From
+  engine configuration version 71 `/act` on the PostgreSQL kind answers so too where the database
+  fails its read of the session's series, its admission of the series, or its read of who holds
+  the key's dispatch marker, with the sentence its `400` at `session` or `action-key` had below
+  71 (gateway #822); a failed read of the holder is never taken for a holder that ended. A
   stored state the same call would meet again keeps the status and code it had. Nothing was taken for empty or unused, and no source ran, so the call sent again is the
   remedy. A refusal of what the caller sent keeps its status and code.
 

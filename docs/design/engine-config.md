@@ -5490,3 +5490,19 @@ instances, stop every instance, set `"71"` in each file, and start them all at t
 older than this one refuses a version-71 file by its version. To keep the look by name, let the
 gateway's user write each approval-record directory; the operator's records may stay read-only.
 
+## A database failure at /act answered as unavailable (engine version 71)
+
+Version 71 (`actStoreUnavailableVersion` in `go/engine.go`; gateway #822) adds no member. On the
+PostgreSQL kind, a failure of the database at three steps of `/act` is answered `503`
+`store_unavailable` with `Retry-After: 1`, as an acquisition's is:
+
+1. the read of the session's series (sentence `session <id> could not be looked up in the store`);
+2. the admission of the series (`session <id> could not be made in the store`);
+3. the read of who holds the key's dispatch marker (`action-journal-unavailable: the action journal
+   did not read`).
+
+The sentence is the one the `400` had. Below 71 each is answered `400` at `session` or
+`action-key`, as before, byte for byte. A failure that is not the database's own keeps its `400` at
+every version. A failed read of the holder is never taken for a holder that ended: nothing is sent.
+The request goes out by the same way at both versions, so it leaves the same rows, and the call sent
+again is answered as it is today. The filesystem kind is unchanged.
