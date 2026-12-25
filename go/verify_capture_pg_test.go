@@ -99,7 +99,10 @@ func (r *pgSentRecorder) take(t *testing.T) (int, []string) {
 
 // pgTableRows is each table's row count and the digest of its rows' text,
 // read by the run-time role with no scope set, in the rows of no scope --
-// every row the test writes is of no scope -- and in scope-a's.
+// every row the test writes is of no scope -- and in scope-a's. The mark of
+// the recorded references (schema version 19) is the owner's alone, which
+// the run-time role cannot read: an instance and a verify neither read nor
+// write it.
 func pgTableRows(t *testing.T, db *pgTestDB) map[string]string {
 	t.Helper()
 	c := db.runtimeConn(t)
@@ -108,6 +111,9 @@ func pgTableRows(t *testing.T, db *pgTestDB) map[string]string {
 	for _, scope := range []string{"", pgRowScope(""), pgRowScope("scope-a")} {
 		pgInScopeOn(t, c, scope, func() {
 			for _, table := range pgTables {
+				if _, granted := pgPrivileges[table]; !granted {
+					continue
+				}
 				rows, err := c.exec(`SELECT count(*)::text || ' ' || coalesce(md5(string_agg(t::text, E'\n' ORDER BY t::text)), '') FROM gateway.` + table + ` t`)
 				if err != nil {
 					t.Fatalf("%s: %v", table, err)
