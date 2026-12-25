@@ -4,7 +4,9 @@ package main
 // nothing (#813) passes it over only where nothing signed names it, and the
 // removal records of the kind's rows are among what names it: a record of
 // gateway.removal_records that names the session holds it for the scope it
-// cannot show, and every export by scope refuses it by name.
+// cannot show, and the export by the scope whose rows hold the series
+// refuses it by name. An export by another scope reads none of those rows
+// (docs/adr/0093) and holds what it held.
 
 import (
 	"encoding/hex"
@@ -37,10 +39,11 @@ func artifactRemovalLine(t *testing.T, sessionID string) string {
 	return string(canon(record))
 }
 
-// A series of scope-a holding nothing is passed over by the exports by
-// scope, scope-a's naming it and scope-b's counting it. Once a removal
-// record of the store's rows names its session, both exports refuse it by
-// name and write nothing.
+// A series of scope-a holding nothing is passed over by the export by
+// scope-a, which names it; the export by scope-b reads no row of scope-a's
+// and says nothing of it. Once a removal record of the store's rows names
+// its session, the export by scope-a refuses it by name and writes nothing,
+// and the export by scope-b holds what it held.
 func TestAPostgresExportByScopeRefusesAnEmptySeriesARemovalRecordNames(t *testing.T) {
 	b := newPgActionBed(t)
 	view, err := b.kind.inScope("scope-a")
@@ -56,15 +59,17 @@ func TestAPostgresExportByScopeRefusesAnEmptySeriesARemovalRecordNames(t *testin
 	b.release(t, b.kind)
 	t.Chdir(b.dir)
 	want := map[string][]string{"scope-a": {"s-a"}, "scope-b": {"s-b"}}
-	requireExportsByScope(t, "no record names it", b.config, want,
-		map[string]string{"scope-a": `"passedOver":["e-named"],`, "scope-b": `"passedOverUnnamed":1,`})
+	texts := requireExportsByScope(t, "no record names it", b.config, want,
+		map[string]string{"scope-a": `"passedOver":["e-named"],`})
+	if strings.Contains(texts["scope-b"], "e-named") {
+		t.Fatalf("the summary of the export by scope-b prints scope-a's session: %s", texts["scope-b"])
+	}
 
 	asOwnerIn(t, b.db, pgNoScope, `INSERT INTO gateway.removal_records (scope, ordinal, line) VALUES ($1, 0, pg_catalog.convert_to($2, 'UTF8'))`,
 		pgNoScope, artifactRemovalLine(t, "e-named"))
-	for _, scope := range []string{"scope-a", "scope-b"} {
-		out := filepath.Join(t.TempDir(), "refused")
-		_, err := exportEngine(b.config, out, nil, scope)
-		requireRefused(t, "an export by "+scope+" beside an empty series a removal record names", out, err,
-			"the store holds sessions an export by scope cannot attribute to the scope or to another: e-named; gateway verify --scope names what it finds of each, and nothing was written")
-	}
+	out := filepath.Join(t.TempDir(), "refused")
+	_, err = exportEngine(b.config, out, nil, "scope-a")
+	requireRefused(t, "an export by scope-a beside its empty series a removal record names", out, err,
+		"the store holds sessions an export by scope cannot attribute to the scope or to another: e-named; gateway verify --scope names what it finds of each, and nothing was written")
+	requireExportsByScope(t, "a record names scope-a's empty series", b.config, map[string][]string{"scope-b": {"s-b"}}, nil)
 }

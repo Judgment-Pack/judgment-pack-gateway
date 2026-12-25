@@ -210,7 +210,7 @@ func TestAPostgresAnExportByScopeReadsAgainWhatItWrites(t *testing.T) {
 	}
 	defer pg.close()
 	changed := false
-	kind := pgStepCut{storeKind: pgEveryScope{pg}, step: func() {
+	kind := pgStepCut{storeKind: pgOneScope{pg, pgExportScopeB}, step: func() {
 		asOwnerIn(t, s.db, pgRowScope(pgExportScopeB), `UPDATE gateway.entries SET data = data || '\x20'::bytea WHERE series = 'z1' AND name = '0'`)
 		changed = true
 	}}
