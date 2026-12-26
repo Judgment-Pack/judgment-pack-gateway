@@ -1067,6 +1067,16 @@ type exportFile struct {
 // readExportManifest reads the manifest and holds it to its shape: the
 // canonical form it is written in, every member of its type, every path
 // one the export writes.
+// exportManifestMembers are the manifest's members, each required or not.
+// exportVersion stays "1" beside leftOpen and leftOpenOfNoScope
+// (docs/adr/0098, §3), as beside scope: a reader of a release before them
+// refuses a manifest holding either as a member it does not know.
+var exportManifestMembers = map[string]bool{
+	"authority": true, "decisionRecords": true, "descriptors": true, "exportVersion": true,
+	"files": true, "keyId": true, "registry": true, "sessions": true, "firstKeyId": false,
+	"scope": false, "leftOpen": false, "leftOpenOfNoScope": false,
+}
+
 func readExportManifest(dir string) (*exportManifest, error) {
 	at := filepath.Join(dir, exportManifestName)
 	info, err := os.Lstat(at)
@@ -1091,11 +1101,7 @@ func readExportManifest(dir string) (*exportManifest, error) {
 	if !ok {
 		return nil, errors.New("the manifest is not an object")
 	}
-	if err := exactlyMembers(obj, map[string]bool{
-		"authority": true, "decisionRecords": true, "descriptors": true, "exportVersion": true,
-		"files": true, "keyId": true, "registry": true, "sessions": true, "firstKeyId": false,
-		"scope": false, "leftOpen": false, "leftOpenOfNoScope": false,
-	}, "manifest"); err != nil {
+	if err := exactlyMembers(obj, exportManifestMembers, "manifest"); err != nil {
 		return nil, err
 	}
 	// an export by scope names its scope identifier (SPEC.md §5a)
