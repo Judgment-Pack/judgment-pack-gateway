@@ -12,16 +12,17 @@ deciders: maintainer
 > first and last receipts were served. A session is left out only where it could be sealed as it
 > stands: every receipt of S, past the signed orders, in sequence and chained, and no line naming
 > it but a hand-over record or a take-up line that loads. Any other session of S that no seal
-> closes refuses the export, and so does every session the export cannot attribute, as today.
-> `gateway export --check` holds the export's files to the list. `gateway verify` and verify-ts
-> do not change: their verdict covers the sessions the export holds, and `ok` is true where those
-> are whole. The refusal counts its sessions by reason before it names any, and names at most ten
-> for each reason. A dry run, `--dry-run`, writes nothing and lists them all. Without the option
-> nothing changes. No receipt, seal, registry line, schema, engine version or export version
-> changes. Three choices are left to the maintainer: whether an open session of no scope is left
-> out too (recommended, counted and not named), whether the list is signed (recommended, not now),
-> and whether a verifier reads it (recommended, not now). Amends ADR-0042 decisions 7 and 8,
-> ADR-0093 §5, and SPEC.md §3g and §5a.
+> closes refuses the export. A whole open session that the store shows of no scope is left out
+> too, and counted in the manifest member `leftOpenOfNoScope`, never named. That case alone
+> reverses ADR-0042 decision 7: the export leaves out a session it cannot attribute, where until
+> now it refused. Every other session the export cannot attribute refuses, as today. The list and
+> the count are not signed. No verifier reads them: `gateway export --check` alone holds the
+> export's files to the list, and `gateway verify`, verify-ts and the corpus do not change. Their
+> verdict covers the sessions the export holds, and `ok` is true where those are whole. The refusal
+> counts its sessions by reason before it names any, and names at most ten for each reason. A dry
+> run, `--dry-run`, writes nothing and lists them all. Without the option nothing changes. No
+> receipt, seal, registry line, schema, engine version or export version changes. Amends ADR-0042
+> decisions 7 and 8, ADR-0093 §5, and SPEC.md §3g and §5a.
 
 ## Context and problem statement
 
@@ -52,6 +53,11 @@ scope that reports open sessions apart from its findings was not chosen. The mea
 built in the same release, and reviewed for security before that release, since it changes what
 a command reads to reach a verdict.
 
+The maintainer settled three further questions. Whole open sessions of no scope are left out and
+counted, not named (§6). The list is not signed in this change (§3). No verifier reads the list:
+`gateway export --check` alone checks it (§4). The options not taken, and their costs, are at the
+end of this record.
+
 ### Premises checked on `main`
 
 - **The manifest is not signed.** It names each file by its digest and the key by its id
@@ -72,22 +78,25 @@ a command reads to reach a verdict.
 - **No time bound closes a session a live instance holds.** `gateway seal-open` passes over a
   session whose holder's start lease is live (`refusalSealHeldElsewhere`,
   `go/seal_open_pg.go:201`).
-- **The export refuses rather than leave a session out because no verifier could see it.**
+- **The export refuses an unattributed session because no verifier could see it left out.**
   ADR-0042 decision 7 ends: "The export refuses instead (decision 8): no file a verifier reads
-  could say that a session was left out." That holds of this record too: the list is in the
-  manifest, which no verifier reads. This record therefore amends decision 7 for the option. A
-  session of S may be left out where the manifest names it and `export --check` holds the
-  export to that name. ADR-0042 decision 10 already lets an export's verdict be `ok` while the
-  store's verdict by S is not, for the sessions it passes over.
+  could say that a session was left out." That reason holds of this record too: the list and the
+  count are in the manifest, which no verifier reads. Decision 7's rule is about sessions the
+  export cannot attribute. A session left open under §2 is attributed to S, so leaving it out
+  amends decision 8, which lists what is written, and not decision 7. §6 leaves out one kind of
+  unattributed session, and so reverses decision 7 for that one case. ADR-0042 decision 10
+  already lets an export's verdict be `ok` while the store's verdict by S is not, for the sessions
+  it passes over.
 
 ## Decision drivers
 
 - A scheduled export of a serving store can pass, and `ok` keeps its meaning: every session the
   export holds is whole and anchored.
-- No session of S is left out unsaid. What is left out is named in a file the export carries.
+- No session is left out unsaid. A session of S left out is named, and one of no scope is
+  counted, in a file the export carries.
 - Nothing that refuses today because it is damaged passes because it is open.
 - Without the option, every byte, refusal and verdict is as today.
-- Nothing is disclosed beyond ADR-0042 decision 8.
+- Nothing is disclosed beyond ADR-0042 decisions 8 and 10.
 - Both verifiers and the corpus stay as they are, so verifiers of two versions agree on `ok`.
 
 ## Considered options
@@ -99,10 +108,11 @@ a command reads to reach a verdict.
 - **C. Seal every session before an export.** Not available. A live instance holds its sessions,
   and `gateway seal-open` passes over them.
 
-Within A this record makes three choices. Each item of the list carries the session's id, count,
-head and times, not the id alone (§3). `gateway export --check` reads the list, and the verifiers
-do not (§4). The list is not signed (§3). The last two are open for the maintainer (Open items 2
-and 3).
+Within A, four more questions are decided. Each item of the list carries the session's id, count,
+head and times, not the id alone (§3). Whole open sessions of no scope are left out and counted,
+not named (§6). The list is not signed (§3). `gateway export --check` reads the list, and no
+verifier does (§4). The last three were chosen among other options. Those options, and what each
+would have cost, are under "Options not taken".
 
 ## Decision outcome
 
@@ -170,7 +180,9 @@ How the export tells a left-open session from the ones that keep refusing:
 | Open; of S; fails item 2 | refused | refused, as today |
 | Open; no receipt passes orders 1 to 6 | refused | refused, as today |
 | Open; every receipt of another scope, with a salt | of another scope, left out | the same |
-| Open; every receipt of no scope | refused | Open item 1 |
+| Open; every receipt of no scope; the store shows it of no scope; meets items 3 and 4 | refused | left out; counted in `leftOpenOfNoScope` (§6) |
+| Open; every receipt of no scope; fails item 3 or 4 | refused | refused, `open-not-whole` |
+| Open; in S's rows (PostgreSQL); every receipt of no scope | refused | refused, as today |
 
 A left-open session is left out whole. No receipt, artifact, key admission, registry line or
 removal record of it is written. `registryOfCut` and `removalsOfCut` keep only the lines of the
@@ -179,7 +191,7 @@ left out with it. If they were kept, the export's verdict would find `handover-s
 ADR-0096's projection restates offsets over the lines the export keeps, so it is not changed by
 lines the export does not keep.
 
-### 3. The manifest member
+### 3. The manifest names each session left open, and is not signed
 
 `leftOpen` is present exactly where the option was given, beside `scope`.
 
@@ -201,41 +213,47 @@ lines the export does not keep.
   holds. The list has no count bound of its own, as `sessions` has none: the export cannot leave
   a name unsaid, so a bound could only refuse. `export --check` reads a manifest of at most 1 GiB,
   as today.
-- **Not signed,** as no member of the manifest is (Open item 2). The values are the exporter's
+- **`leftOpenOfNoScope`.** An integer of at least 1, the number of sessions §6 leaves out. It is
+  present only beside `leftOpen`, and absent where it would be 0.
+- **Not signed in this change,** as no member of the manifest is. The values are the exporter's
   reading of signed receipts that the export does not carry. No reader of the export alone can
-  check them.
+  check them. §11 says which edits are found and which are not.
 - **No version change.** `exportVersion` stays `"1"`. ADR-0042 decision 9 added `scope` the same
   way. A `gateway export --check` of an earlier release refuses a manifest holding a member it does
   not know (`manifest: unknown member "leftOpen"`) and gives no answer, so it fails closed. An
   export made without the option is byte for byte as today and is read as today.
 
 The command's summary gains `leftOpen`, the number of sessions left open, present exactly where
-the option was given.
+the option was given, and `leftOpenOfNoScope`, as the manifest carries it.
 
-### 4. What reads the list
+### 4. `gateway export --check` alone reads the list
 
 **`gateway export --check`.** Wherever the member is present, with or without `--scope-export`:
 
-- It holds the member to §3's form. A manifest whose `leftOpen` is out of order, names a session
+- It holds both members to §3's form. A manifest whose `leftOpen` is out of order, names a session
   twice, names one that `sessions` names, holds an item of another form, or stands without `scope`
   is refused as a manifest that cannot be read: no answer, exit 1, as for the manifest's other
-  forms.
+  forms. So is one whose `leftOpenOfNoScope` is not an integer of at least 1, or stands without
+  `leftOpen`.
 - For each session the list names, it reads the export's files by their bytes, and checks no
   signature. It finds:
   - `left-open-held` at `store/receipts/<id>`, where that directory is there;
   - `left-open-named` at `registry`, where a line of that file names the session;
   - `left-open-named` at `store/artifact-removals.jsonl`, where a line of that file names it.
   Each is a finding of the answer, and `ok` is then false. A correct export finds none.
-- With `--scope-export`, the answer's `scopeExport` gains `leftOpen`, the number of items. The
-  sentence on standard error adds `; <n> sessions of the scope left open, named in the manifest,
-  not verified`.
+- It has nothing to check `leftOpenOfNoScope` against, since the count names no session.
+- With `--scope-export`, the answer's `scopeExport` gains `leftOpen`, the number of items, and
+  `leftOpenOfNoScope` where the manifest has it. The sentence on standard error adds `; <n>
+  sessions of the scope left open, named in the manifest, not verified`, and, where there are any,
+  `; <m> open sessions of no scope left out, counted, not named`.
 
 **`gateway verify --scope-export` and verify-ts.** They do not change, and read no manifest. Their
 verdict over an export made with the option is the verdict of the sessions it holds. An unsealed
 session the export holds anyway is `unregistered-session`, as today. The list relaxes nothing:
 `ok` is true because the export does not hold the open sessions, not because the list names them.
 So no verifier needs the list for `ok` to be right, and a verifier of an earlier release gives the
-same verdict as a current one (Open item 3).
+same verdict as a current one. A verifier that reads the list is an option not taken (Options not
+taken, 3).
 
 **Older readers.** An older `export --check` refuses the manifest, as §3 says. An older `gateway
 verify`, and verify-ts, give the same verdict as current ones. A reader that ignores the manifest
@@ -266,9 +284,9 @@ consumer also decides how long a session may stay named, since no time bound clo
 one export alone, `firstServedAt` shows how long a session has been open, and `lastServedAt` how
 long it has been idle. No command reads two exports.
 
-### 6. Sessions of no scope
+### 6. Whole open sessions of no scope are left out and counted, not named
 
-Open item 1 decides this case. The rule recommended there, given with the option, is:
+With the option:
 
 - An open session is left out and counted, not named, where the store shows it of no scope (on
   the PostgreSQL kind, its series is in the rows of no scope: `storeCut.scopeOf` gives it none,
@@ -288,19 +306,27 @@ session, and a session that no seal counts may have lost its last receipts (SPEC
 by scope", item 3). Such a session is unattributed, and ADR-0042 decision 7 has the export refuse an
 unattributed session rather than leave it out, since no file a verifier reads could say so.
 
-**What the rule changes.** It reverses decision 7 for these sessions alone: the export leaves out a
-session it cannot attribute, and says so by a count in the manifest, which no verifier reads. This is
-a larger step than §2's, where every session left out is shown of S and named. It is why the case is
-left to the maintainer.
+**This reverses ADR-0042 decision 7 for this one case.** The export leaves out a session it cannot
+attribute, where decision 7 has it refuse. It says so only by a count in the manifest, which no
+verifier reads and nothing in the export can check. This is a larger step than §2's, where every
+session left out is shown of S and named. Every other unattributed session still refuses.
 
-**What would be lost.** An export of S would no longer refuse over a whole open session of no scope:
-one an interruption left, or one a copied key made in the rows of no scope. The whole store's
-verdict still finds it `unregistered-session`. Leaving it out hides no receipt of S the export reads,
-since one receipt of S in it makes it of S, and mixed, and it refuses. A session of S that has lost
-every receipt of S would be counted. On the PostgreSQL kind such a session could not be one the
-gateway wrote (the premise above), but a row written by hand could. On the filesystem kind, a store
-an earlier release wrote, before ADR-0036, could hold one. Removing those receipts hides them with
-or without the option. What the option adds is that the export passes over what is left.
+**Why not name them.** ADR-0042 decision 10 has an export of S name a session only where the store
+shows it of S ("callers choose session ids"), and its summary already counts, and never names, a
+session of the rows of no scope (`passedOverUnnamed`). Once sealed, a session of no scope is of
+none, and never in S's export, so a consumer of S has nothing to follow its name by. The count
+still says, in a file the export carries, that the cut left out sessions whose signed bytes do not
+show that they are not of S.
+
+**What is lost.** An export of S no longer refuses over a whole open session of no scope: one an
+interruption left, or one a copied key made in the rows of no scope. The whole store's verdict
+still finds it `unregistered-session`. Leaving it out hides no receipt of S the export reads, since
+one receipt of S in it makes it of S, and mixed, and it refuses. A session of S that has lost every
+receipt of S is counted. On the PostgreSQL kind such a session cannot be one the gateway wrote (the
+premise above), but a row written by hand can. On the filesystem kind, a store an earlier release
+wrote, before ADR-0036, can hold one. Removing those receipts hides them with or without the
+option. What the option adds is that the export passes over what is left. The count also moves
+with the load of the source of no scope, so a consumer cannot read it as a measure of S.
 
 ### 7. The refusal
 
@@ -310,10 +336,10 @@ one. It is reached in exactly the cases it is reached today and, with the option
 
 | Reason | The session |
 |---|---|
-| `open-of-no-scope` | no seal loaded; every receipt file passes orders 1 to 6 and carries no scope |
+| `open-of-no-scope` | no seal loaded; every receipt file passes orders 1 to 6 and carries no scope; with the option, only where §6 does not leave it out (on the PostgreSQL kind, a series in S's rows) |
 | `open-unsigned` | no seal loaded; a receipt file fails orders 1 to 6, and none that passes carries S |
 | `open-several` | no seal loaded; its receipts carry a scope with no salt, or several scopes, or a scope and none, and none carries S |
-| `open-not-whole` | with the option only: open and of S (or, under Open item 1, of no scope), and fails item 3 or 4 of §2 |
+| `open-not-whole` | with the option only: open, of S or shown of no scope (§6), and fails item 3 or 4 of §2 |
 | `sealed-not-held` | a seal loaded; the store holds no receipt of it, and no removal record matches its seal |
 | `sealed-unsigned` | a seal loaded; no receipt file of it passes orders 1 to 6 |
 | `sealed-not-whole` | a seal loaded; receipts pass but do not match its seal: its count, its head, a file that fails, or no receipt carrying the scope a salted seal names |
@@ -389,9 +415,9 @@ The option, the member, the refusal, the dry run and the checks are the same. Th
   `headSignature` name the receipts that were.
 - A listing made while a holder writes may list a receipt without the one before it (Not
   established). That session then has a hole and refuses (`open-not-whole`). The next run passes.
-- Under Open item 1, a session is of no scope by its receipts alone. A store an earlier release
-  wrote, before ADR-0036, could hold a session of S and of none. If such a session lost a receipt
-  of S from its tail, it would read as of no scope and be counted.
+- Under §6, a session is of no scope by its receipts alone. A store an earlier release wrote,
+  before ADR-0036, can hold a session of S and of none. If such a session lost every receipt of S
+  from its tail, it reads as of no scope and is counted.
 - `--timeout` is refused on this kind, as today, with or without `--dry-run`.
 
 ### 10. What the option does not close
@@ -410,20 +436,41 @@ The option, the member, the refusal, the dry run and the checks are the same. Th
   consumer that needs §3g's finding reads the verdict of the whole store, or of an export made
   without the option. SPEC.md §3g says so.
 - **Completeness.** The completeness of an export by scope still rests on the exporter (SPEC.md
-  §5a; ADR-0042 decision 8). The list adds what the exporter left out. It is the exporter's word,
-  as `sessions` is.
+  §5a; ADR-0042 decision 8). The list and the count add what the exporter left out. They are the
+  exporter's word, as `sessions` is.
 
 ### 11. Threat cases for the security review
 
 | Case | What happens, and what holds it |
 |---|---|
 | A session hidden from an export by being kept open | A caller that never seals, or a holder of a copied key, keeps a session of S open. With the option, the export never carries it, and `ok` is true over the rest. It is named in every export, with its count, head and times. What holds: the name; the whole store's verdict (`unregistered-session`); `gateway seal-open` once its holder has ended. What does not: a time bound (§10), and `ok` itself. Today the session is carried and the verdict is not `ok`, so a job acts on nothing. With the option the job acts on the sealed sessions, and the open one is named, not judged. |
-| A list in the manifest that is edited | The manifest is not signed. Removing an item makes the export read as one made before the session began. Nothing in the export shows it, just as nothing shows today the removal of an open session's directory and its manifest lines. A consumer that kept the earlier export sees the session vanish (§5, case 4). Removing the member makes the export read as one made without the option that held no open session, so a consumer that relies on the option checks that `leftOpen` is present. Adding the name of a session the export holds, or one a line of its files names, is found by `export --check`. Adding a name that matches nothing, or changing a count, a head or a time, is found by no reader of the export alone; the next export, or the store's verdict, contradicts it (§5). No edit of the list makes a verdict `ok` that was not, since the list relaxes nothing (§4). |
+| A list in the manifest that is edited, or an entry deleted | The list is not signed, and no verifier reads it. The next table says, edit by edit, what is found. In short: `export --check` finds an entry that is malformed, or that names a session the export's files hold or name. Nothing in the export finds a deleted entry, both members deleted together, a changed count, head or time, an added name that matches nothing, or a changed `leftOpenOfNoScope`. A consumer that kept the earlier export, or a reader of the store, can. No edit of the list changes a verifier's verdict, so no edit makes `ok` true where it was false (§4). |
 | A session left out of two successive exports and never exported | It is named in each and carried by none. The consumer sees the same id, count and `lastServedAt` in each. §5 says what the consumer can tell; §10 says why nothing closes the session. |
-| An export whose verifier passes while receipts exist that it never saw | This holds by design for the sessions `leftOpen` names, and under Open item 1 for the sessions of no scope it counts. Otherwise it holds as for any export: receipts written after the cut, another scope's receipts (ADR-0042 decision 8), and on the PostgreSQL kind a receipt of S placed by hand in another scope's rows (ADR-0093, §3). `ok` covers the sessions the export holds, and it never said more (SPEC.md §5a). |
+| An export whose verifier passes while receipts exist that it never saw | This holds by design for the sessions `leftOpen` names, and for the sessions of no scope `leftOpenOfNoScope` counts (§6). Otherwise it holds as for any export: receipts written after the cut, another scope's receipts (ADR-0042 decision 8), and on the PostgreSQL kind a receipt of S placed by hand in another scope's rows (ADR-0093, §3). `ok` covers the sessions the export holds, and it never said more (SPEC.md §5a). |
 | A seal damaged so that its session reads as open | Any line naming the session, other than a hand-over record or take-up line that loads, keeps it from being left open (§2, item 4). The export refuses (`open-not-whole`). |
 | A damaged open session presented as open | A hole, a broken chain, a receipt that fails the signed orders, or a receipt of another scope keeps it from being left open (§2, items 2 and 3). The export refuses. |
 | A left-open session's lines carried in the export | `registryOfCut` and `removalsOfCut` keep only the lines of the sessions written. `export --check` finds `left-open-named` where a line is there. |
+
+Each edit of the manifest's list, under these decisions: the list and the count are not signed,
+`export --check` alone reads them, and no verifier does. "The export" means the export's own
+files. "Outside" means the earlier export a consumer kept (§5), or the store and its whole verdict.
+
+| Edit | `gateway export --check` | `gateway verify`, verify-ts | Found outside the export |
+|---|---|---|---|
+| An entry deleted | not found | not found; verdict unchanged | A consumer holding the earlier export sees the session vanish (§5, case 4). While the session stays open, the store's verdict finds it `unregistered-session`. |
+| `leftOpen` and `leftOpenOfNoScope` both deleted | not found: the export reads as one made without the option that held no open session | not found | As for a deleted entry, for each session. A consumer that relies on the option checks that `leftOpen` is present. |
+| `leftOpen` deleted, `leftOpenOfNoScope` kept | refused: the count stands without `leftOpen` | not found | — |
+| A `count`, `headSignature`, `firstServedAt` or `lastServedAt` changed | not found | not found | The next export contradicts it: a lower count, a different head at the same count, or a carried session whose receipt at c − 1 does not have that signature (§5). The store's receipts contradict it. |
+| An entry added that names a session `sessions` names | refused: the manifest's form | not found | — |
+| An entry added that names a session whose `store/receipts/<id>` directory is in the export | `left-open-held` | not found | — |
+| An entry added that names a session a line of `registry` or `store/artifact-removals.jsonl` names | `left-open-named` | not found | — |
+| An entry added that names nothing in the export | not found | not found | The store holds no such open session; the next export does not carry it. |
+| Entries reordered or duplicated, or an entry of another form | refused: the manifest's form | not found | — |
+| `leftOpenOfNoScope` raised, lowered or deleted | not found: the count names no session to check | not found | The whole store's verdict, which finds each such session `unregistered-session`. |
+| `leftOpenOfNoScope` set to 0, or to a value that is not an integer | refused: the manifest's form | not found | — |
+
+None of these is new to the list. Today, deleting a session's directory with its `sessions` and
+`files` entries is not found from the export alone either. The manifest has never been signed.
 
 ### 12. The specification, the records, the guides and the corpus
 
@@ -434,18 +481,21 @@ The option, the member, the refusal, the dry run and the checks are the same. Th
 - **SPEC.md §3g:** an export by scope made with `--sealed-only` names, and does not find, a session
   a copied key made.
 - **SPEC.md §4:** unchanged. No verifier reads the list.
-- **ADR-0042:** decision 7, as this record's premises say. Decision 8 gains, after the list of
-  what is written: "With `--sealed-only`, a session of S that no seal closes is not written; the
-  manifest names it in `leftOpen` (ADR-0098)". Its sentence "Against its own registry the export
-  verifies by S as the store does by S" holds but for those sessions, as decision 10 says of the
-  sessions passed over. Decision 10 changes only if Open item 1 is decided for (d) or (e).
+- **ADR-0042:** decision 7 gains: "*Amended by ADR-0098 (#841):* with `--sealed-only`, an export
+  by scope leaves out a whole open session that the store shows of no scope, and counts it in
+  `leftOpenOfNoScope` without naming it. For that one case the export no longer refuses an
+  unattributed session." Decision 8 gains, after the list of what is written: "With
+  `--sealed-only`, a session of S that no seal closes is not written; the manifest names it in
+  `leftOpen` (ADR-0098)". Its sentence "Against its own registry the export verifies by S as the
+  store does by S" holds but for those sessions, as decision 10 says of the sessions passed over.
+  Decision 10 is unchanged: §6 follows its rule of naming only what the store shows of S.
 - **ADR-0093 §5:** "No manifest member is added" holds of an export made without the option.
 - **Guides:** `docs/design/store-contract.md`, "The audit export"; `docs/postgresql-store.md`, its
   passage on the export by scope, and how an open session is closed; the command's usage; and the
   release notes, for the refusal line.
 - **The corpus:** no vector. Neither verifier's reading changes, and `export --check` is the
-  gateway's own command, tested in its own tests (§13). Open item 3 lists the vectors that a
-  verifier reading the list would need.
+  gateway's own command, tested in its own tests (§13). Options not taken, 3, lists the vectors
+  that a verifier reading the list would have needed.
 
 ### 13. Test obligations
 
@@ -487,7 +537,9 @@ Each holds on both kinds unless it names one.
 13. **`export --check`.** It refuses a `leftOpen` out of order, with a session twice, overlapping
     `sessions`, holding an item of another form, or without `scope`. It finds `left-open-held` for a
     directory that is there, and `left-open-named` for a registry line and for a removal line naming
-    a listed session.
+    a listed session. It refuses a `leftOpenOfNoScope` of 0, of another form, or without
+    `leftOpen`. Each "not found" row of §11's second table holds: the edited export passes
+    `export --check`, and its verdict is the same.
 14. **An older reader.** The member set of the release before refuses a manifest holding
     `leftOpen`. A test holds a copy of that set, and the earlier release's binary is checked once
     by hand before the release.
@@ -495,10 +547,12 @@ Each holds on both kinds unless it names one.
     the next, and its receipt at `count − 1` has the earlier `headSignature`.
 16. **PostgreSQL, one snapshot.** A seal committed after the snapshot leaves its session named. A
     receipt committed after the snapshot is not counted.
-17. **PostgreSQL, sessions of no scope,** as Open item 1 is decided. Under the recommendation, a
-    whole open session in the rows of no scope is left out and counted in `leftOpenOfNoScope`, and
-    its id is in no file of the export. Without the option it refuses, `open-of-no-scope`. One in
-    S's rows whose receipts carry no scope keeps refusing.
+17. **Sessions of no scope.** A whole open session whose receipts carry no scope (on the PostgreSQL
+    kind, in the rows of no scope) is left out and counted in `leftOpenOfNoScope`, in the manifest
+    and the summary, and its id is in no file of the export and not on standard output. Without
+    the option it refuses, `open-of-no-scope`. One with a hole refuses, `open-not-whole`. On the
+    PostgreSQL kind, one in S's rows whose receipts carry no scope keeps refusing,
+    `open-of-no-scope`.
 18. **PostgreSQL, what is read.** With the option, the export reads no payload of a left-open
     session and no receipt of another scope, counted through a relay as ADR-0093's test counts.
 19. **Filesystem.** A seal appended after the registry was read leaves its session named.
@@ -532,50 +586,54 @@ One each, in a copy, on the safeguards:
 - Good, because the refusal says why, in counts a job can read, and stays bounded.
 - Bad, because `ok` over such an export is silent on the receipts the list names, and §3g's
   copied-key finding moves from the verdict to a name in the manifest.
+- Bad, because ADR-0042 decision 7 no longer holds for open sessions of no scope. An export of S
+  passes while the store holds sessions it cannot attribute, and says so only by an unsigned
+  count that names none.
 - Bad, because the list is not signed. An edit that removes a name is not found from the export
-  alone.
+  alone (§11).
 - Bad, because the refusal's line changes, and a job that parses it must change (§7).
 - Bad, because a session no one seals is named in every export, for as long as its holder lives.
 - Revisit when an export carries a signed statement over its manifest, when an instance can seal an
   idle session of its own, or when a verifier reads the manifest.
 
-### Open items
+### Options not taken
+
+Three questions were settled among other options. Each names the scenario, the option chosen, and
+what each other option would have cost.
 
 1. **Open sessions of no scope.** A store on the PostgreSQL kind serves a source of no scope beside
    scoped sources. At every cut, a session `s-0042` of no scope holds three receipts and no seal.
-   The options are:
-   (a) keep refusing, as today, so no scheduled export of S passes while that source serves;
-   (b) leave it out and name it in `leftOpen` with S's own sessions;
-   (c) leave it out and name it in a second list;
-   (d) leave it out and count it in the manifest, naming none (§6);
-   (e) leave it out and count it in the summary alone.
-   Options (b) to (e) each reverse ADR-0042 decision 7 for such a session, since it is unattributed
-   (§6). Recommended: (d). ADR-0042 decision 10 has an export of S name a session only where the
-   store shows it of S ("callers choose session ids"), and its summary already counts, and never
-   names, a session of the rows of no scope (`passedOverUnnamed`). Options (b) and (c) would put
-   ids of a source of no scope in S's export.
-   Once sealed, a session of no scope is of none, and never of S's export, so a consumer of S has
-   nothing to follow its name by. In S's own list it would break §5's cases, since it is never
-   carried. The count still says, in a file the export carries, that the cut left out sessions that
-   signed bytes alone do not show to be not of S. Its cost: the count moves with the load of the
-   source of no scope, and decision 8 shows no such count today. If that is not acceptable, (e).
-2. **A signed list.** The options are: (a) unsigned, as this record has it; (b) a statement of its
-   own, under a new context, signed by the key in force, binding the scope, the list and the digest
-   of the export's registry; (c) the list bound into ADR-0096's projection statement. Recommended:
-   (a) in this release. The list relaxes nothing, and today's manifest, `sessions` and `scope`
-   included, is not signed either. Option (b) would need the export to sign (on a key service, the
-   sign permission), a new context, and a verifier that holds a statement it is told to require,
-   since a removed statement reads as an export made without the option. Option (c) ties two records
-   together: ADR-0096 writes its statement only where the operator journal holds a line.
-3. **A verifier reading the list.** The options are: (a) `export --check` alone reads it, as this
-   record has it; (b) `gateway verify --scope-export` and verify-ts also read it, through a new
-   input naming the manifest, and report each named session as an observation and each
-   contradiction as a finding. Recommended: (a). Each check against the list is a check of the
-   export's files by their bytes, which `export --check` makes, and (b) changes both verifiers, adds
-   an input that is not signed, and makes verifiers of two versions report differently. If (b) is
-   chosen, the corpus needs four vectors: a named session that is absent (`ok`, an observation); a
-   named session the store holds (a finding); a named session a registry line names (a finding);
-   and the same store without the input (today's verdict).
+   Chosen: leave it out and count it in the manifest, naming none (§6). This reverses ADR-0042
+   decision 7 for that one case. Not taken:
+   - *Keep refusing, as today.* Decision 7 would stand whole. No scheduled export of S would pass
+     while that source serves.
+   - *Name it in `leftOpen` with S's own sessions.* The ids of a source of no scope would be in S's
+     export, against ADR-0042 decision 10. It would also break §5's cases, since such a session is
+     never carried by S's export.
+   - *Name it in a second list.* The same disclosure, and a name a consumer of S has nothing to
+     follow by.
+   - *Count it in the summary alone.* No file the export carries would say that anything was left
+     out, so decision 7's reason would apply in full.
+2. **A signed list.** Chosen: not signed in this change, as no member of the manifest is. The list
+   relaxes nothing (§4), and today's manifest, `sessions` and `scope` included, is not signed
+   either. Not taken:
+   - *A statement of its own,* under a new context, signed by the key in force, binding the scope,
+     the list, the count and the digest of the export's registry. The export would need to sign (on
+     a key service, the sign permission), and a verifier would need to require the statement, since
+     a removed statement reads as an export made without the option.
+   - *The list bound into ADR-0096's projection statement.* It would tie two records together, and
+     ADR-0096 writes its statement only where the operator journal holds a line.
+   §11's second table is what this choice leaves unfound.
+3. **A verifier reading the list.** Chosen: no verifier reads it; `gateway export --check` alone
+   checks it (§4). Both verifiers and the corpus stay unchanged. Each check against the list is a
+   check of the export's files by their bytes, which `export --check` makes. Not taken:
+   - *`gateway verify --scope-export` and verify-ts also read it,* through a new input naming the
+     manifest, and report each named session as an observation and each contradiction as a
+     finding. Both verifiers would change, an input that is not signed would enter the verdict, and
+     verifiers of two versions would report differently. The corpus would have needed four
+     vectors: a named session that is absent (`ok`, an observation); a named session the store
+     holds (a finding); a named session a registry line names (a finding); and the same store
+     without the input (today's verdict).
 
 ### Not established
 
