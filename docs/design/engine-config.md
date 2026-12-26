@@ -3163,7 +3163,8 @@ acknowledgments it acted on.
 
 **For a scheduler** (ADR-0048, amendment of 2026-12-22, §3), both commands, with `[--limit
 <sessions>]`:
-- **Exit status.** 0: removed what it chose, or nothing to remove, or stopped by `--limit`. 1:
+- **Exit status.** 0: removed what it chose, or nothing to remove, or stopped by `--limit`, or
+  held sessions back for action keys not settled, each within 7 days of its due date (below). 1:
   refused, nothing removed; or failed. A failure before the removal began removed nothing; one
   after it began may have made part of it: on this kind, records appended and some files
   removed, or records that may be in the file (the run's sentence says which); on the PostgreSQL
@@ -3178,17 +3179,40 @@ acknowledgments it acted on.
   itself. On the PostgreSQL kind it is the migration's lock (docs/postgresql-store.md, "A
   scheduled run"). 4: removed, and kept a session for a person, which no run reaches while the
   acknowledgments come from a file, every fault of which refuses the whole call; or removed
-  nothing because `--limit` is smaller than every citation group (below). These are `retain`'s
-  own meanings: another command may answer 3 or 4 for something else (`publishers` answers 3).
+  nothing because `--limit` is smaller than every citation group (below); or held a session back
+  for an action key more than 7 days past its due date, or for an answer that does not read
+  (`overdue`, below). A job tells these apart by `operator`, `group` and `overdue`. These are
+  `retain`'s own meanings: another command may answer 3 or 4 for something else (`publishers`
+  answers 3).
 - **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
   receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n>
-  operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole`, every field always there,
-  no session named; `read` is `whole` on this kind, every receipt read, and on the PostgreSQL kind
+  operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole unsettled=<n> overdue=<n>`,
+  every field always there, no session named; `read` is `whole` on this kind, every receipt read, and on the PostgreSQL kind
   `bounded` where the store records its references complete (docs/postgresql-store.md, "What a
   run reads"); `due` or `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that
   removed nothing because of it. `empty`, added with engine version 70, counts the sealed sessions
   holding no receipt that a run under a removal key keeps; it is 0 in every other run, and counted
-  in `kept`. Stdout stays the records appended.
+  in `kept`. `unsettled` counts the sessions held back for action keys not settled (below), and
+  `overdue` those of them that make the run exit 4; neither is in `kept`, and up to `read=` the
+  line is the one before them, byte for byte. Stdout stays the records appended.
+- **Sessions held back for an action key**
+  ([ADR-0097](../adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)).
+  A key answered uncertain is settled only by a read-back in the store that resolves it, which
+  needs the action's receipt. So a run reads the action journal of each scope identifier that
+  holds a session it would remove, as `gateway remove-scope` reads it, and before `--limit` takes
+  its cut holds back each session holding the receipt of a key answered uncertain that no
+  read-back in the store resolves, with every session past retention it cites, directly or
+  through another; an answer of the journal that does not read (bytes that do not parse, no
+  `receipt`, `action` or `delivery` object, a place with no `sessionId` or `callIndex`, or a
+  `sessionId` that is not a session's) holds back every such session of its scope identifier. A
+  key dispatched without an answer is named, and holds nothing back. Each held session is named
+  in a note, in the words `remove-scope` refuses with, and counted in `unsettled`; the next run
+  takes it once its key is settled. Past 7 days from its due date (the later of the seal's time
+  and the acknowledgment's, plus the window), and at once for an answer that does not read, it is
+  counted in `overdue`, and the run exits 4. A journal that cannot be read fails the run, exit 1,
+  nothing removed. The journal of no scope is never read: a session of no scope identifier is
+  never removed. The PostgreSQL kind does the same in each of its two phases
+  (docs/postgresql-store.md, "Retention by acknowledgment").
 - **`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: at most so many
   sessions a run, any recorded as removed already whose files are left first, then the oldest by
   the later of the seal's time and the acknowledgment's, then by session id; the rest are left
