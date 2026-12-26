@@ -16,7 +16,7 @@ deciders: maintainer
 > that exit from the others. The rule is the one `gateway store remove-scope` and `gateway store
 > rotate` refuse by, in the same words. On the PostgreSQL kind it reads the action journal of
 > each scope that holds a due session, and no receipt beyond what the run reads today; migration
-> 0020 adds the abandonment table and an index on the attempts by scope. The filesystem kind's
+> 0020 adds an index on the attempts by scope, and migration 0021 the abandonment table. The filesystem kind's
 > `gateway retain` takes the same rule. Two parts were the maintainer's choice and are decided:
 > a key whose action receipt's session a removal record names, and no series holds, stops
 > counting as pending for scope removal and rotation, and is named as retired (§7); and a command
@@ -182,7 +182,7 @@ Retention is one call over every scope, in one transaction (`go/store_retain.go:
 many keys, or many scopes with due sessions, can stop retention for every scope.
 
 **Decided: the index comes with this change.** Migration 0020 adds an index on
-`gateway.action_attempts (scope)` beside the abandonment table (§9), as migration 0018 added the
+`gateway.action_attempts (scope)`, and migration 0021 the abandonment table (§9), as migration 0018 added the
 receipts' index by scope. The schema step is taken for that table in any case, and the index on a
 table of a few thousand rows builds at once. Without it, a scope's read costs what the other scopes
 hold. With it, each scope's read is that scope's journal. A deployment with one scope of very many
@@ -427,7 +427,7 @@ not pending, where its marker is held by a live instance within its bound (`acti
     the PostgreSQL kind the rows go with the scope (below). On the filesystem kind an abandonment
     followed in the operator journal by a removal of its scope counts for nothing, since a first
     attempt there can match the old one byte for byte.
-- **On the PostgreSQL kind** it writes, in one transaction, a row of a new table (migration 0020)
+- **On the PostgreSQL kind** it writes, in one transaction, a row of a new table (migration 0021; this record first said 0020, which the index took)
   and an operator-journal entry of a new kind naming the same: the scope, the entry, and the answer
   digest or the attempt. The table has forced row security by scope, as the action tables do. A
   check constraint allows exactly one of the two forms. It has no grant to the run-time role, and

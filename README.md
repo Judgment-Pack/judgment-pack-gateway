@@ -177,6 +177,12 @@ it. On the PostgreSQL storage kind, `gateway store
 remove-scope` removes a scope identifier's rows and its record of the identifier, as the
 migration login, in one transaction that keeps the same records
 ([docs/postgresql-store.md](docs/postgresql-store.md), "Removing one scope identifier's rows").
+A pending action key of the scope identifier refuses the call by name. One that will never
+settle, its write's outcome checked through the write source itself, is abandoned first with
+`./gateway abandon-action-key --config engine.json --scope team-a --key <key> --by operator-1`
+(on the PostgreSQL kind `gateway store abandon-action-key`), which retention and the removal then
+name and do not wait for
+([docs/design/engine-config.md](docs/design/engine-config.md), "Abandoning an action key").
 
 **What a removal of a scope identifier leaves.** In the store and beside it, after the call:
 

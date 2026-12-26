@@ -218,8 +218,8 @@ gateway's group.
 
 ### The store commands
 
-`gateway store migrate`, `retain`, `record-references`, `remove-scope`, `journal-reset`, `rotate-key`
-and `rotate` take their login by `--connection-file` or `--connection-env`. That login is held to the engine
+`gateway store migrate`, `retain`, `record-references`, `remove-scope`, `abandon-action-key`,
+`journal-reset`, `rotate-key` and `rotate` take their login by `--connection-file` or `--connection-env`. That login is held to the engine
 configuration `--config` names, as the start holds the run-time login (from v0.44.1). Its
 `engineVersion` decides whether the socket form is admitted, and its `connectorUser` and the users it
 holds apart decide who may own the socket, so each connect makes the checks above. A store whose
@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 20 (below) is the last of this release.
+0010. Schema version 21 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -557,6 +557,56 @@ by its `gateway store migrate` alike, and going back means restoring a backup. S
 instance and back the database up, then run `gateway store migrate` once before the instances of
 this release start (`"schemaVersion":20`); a store of v0.57.0 takes 18, 19 and 20 in that run,
 and then `gateway store record-references` as schema version 19 says.
+
+Schema version 21 (migration 0021, #839,
+[ADR-0097](adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md) §9)
+adds the table of the action keys an operator abandoned:
+
+- `gateway.action_abandonments`, one row for each abandonment: the scope, the key's entry, and
+  exactly one state of it, the SHA-256 of its answer's bytes (`answer_digest`) or its last begun
+  attempt with that claim's `holder` and `written`, as `gateway.action_attempts` holds them. A
+  check constraint admits exactly one of the two forms, and no state twice.
+
+Its row security is forced by scope, as the action tables' is. The run-time login holds no
+privilege on it: `gateway store abandon-action-key` writes it, as the migration login acting as
+the owner ("Abandoning an action key", below), and the row is the authority, not the operator
+journal's entry written beside it. No engine configuration version goes with it. Migration 0021 is
+one-way: a gateway whose migrations end at version 20 refuses a database at schema version 21, by
+its start and by its `gateway store migrate` alike, and going back means restoring a backup. Stop
+every instance and back the database up, then run `gateway store migrate` once before the
+instances of this release start (`"schemaVersion":21`).
+
+#### Abandoning an action key
+
+An action key whose write will never settle holds back retention and `gateway store remove-scope`
+for good: its answer was uncertain, or does not read, or it was dispatched and never answered. An
+operator who has checked the key's target, through the write source itself, abandons it:
+
+```sh
+gateway store abandon-action-key --connection-env GATEWAY_MIGRATE_URL \
+  --owner gateway_owner --runtime gateway_runtime --seed /etc/gateway/gateway.seed \
+  --scope team-a --key <key or entry> --by operator-1
+```
+
+It runs as the migration login acting as the owner, under the migration's lock, which it tries
+and never waits for (exit 3 where another command holds it). It writes one row of
+`gateway.action_abandonments` and the operator journal's `abandon-action-key` entry (SPEC.md §3f)
+in one transaction, signed by the signing key in force. It is refused, writing nothing, where the
+scope's journal holds no such key, where the key is not pending, where its state is abandoned
+already, and where the key was dispatched without an answer and its claim is held by an instance
+that is live, or was written within the longest a dispatch may run (the longest operation, the
+longest source timeout, the wait after it and five minutes). An abandonment names the state it
+read: a key answered uncertain, or whose answer does not read, by its answer's digest; a key
+dispatched without an answer by its attempt, the claim's holder and its time written. A later
+answer, or a later attempt, matches no abandonment, and the key holds back again.
+
+`gateway store retain` and `gateway store remove-scope` read an abandoned key as not pending, and
+name it in a note. `gateway store remove-scope` deletes the scope's abandonments with its journal
+and counts them (*removed the scope identifier's action journal, with its N abandonment(s)*), so
+none applies to a scope re-created under the identifier. `gateway store rotate` reads the old
+database as the run-time login, which cannot read the table: an abandoned key still refuses a
+rotation, and a rotation carries no abandonment. `/act` does not change: a key sent again after an
+abandonment is answered as before, and a caller that sends it again may write twice.
 
 ## One instance per database
 
