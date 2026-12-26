@@ -201,7 +201,7 @@ func TestEveryReaderOfTheStatementsRefusesAnAdmittedKey(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"verify.go verifyReading", "retain.go retainFrom", "remove_scope.go removeScopeFrom",
-		"export_scope.go exportSelection", "store_retain.go retainPhase"} {
+		"export_scope.go exportAttribution", "store_retain.go retainPhase"} {
 		if !read[want] {
 			t.Errorf("%s reads no records under a removal key: the list is out of date (%v)", want, read)
 		}
