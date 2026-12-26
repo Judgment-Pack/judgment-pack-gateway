@@ -280,7 +280,8 @@ func TestAPostgresStoreRetainRunsAgainWhereASessionOfItsCutIsHeldUnderTheLock(t 
 // A key dispatched without an answer is named, and holds no session back
 // (ADR-0097 §1; §11 test 8). An answer committed after phase two read the
 // journal, before its removal, names a session the run removes: the stated
-// limit of §2 (§11 test 16, its first half).
+// limit of §2; gateway store remove-scope then names the key as retired,
+// and removes the scope identifier (§7; §11 test 16).
 func TestAPostgresStoreRetainNamesAKeyDispatchedWithoutAnAnswer(t *testing.T) {
 	s := newPgHoldStore(t)
 	key := strings.Repeat("8", 64)
@@ -296,6 +297,10 @@ func TestAPostgresStoreRetainNamesAKeyDispatchedWithoutAnAnswer(t *testing.T) {
 	code, stdout, stderr := s.retain(acks, now)
 	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"held", "plain"}) || !strings.Contains(stderr, named) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
+	}
+	code, _, stderr = s.removeScope(t)
+	if code != 0 || !strings.Contains(stderr, "store remove-scope: "+retiredNote(key, "held", removalPending)+"\n") || strings.Contains(stderr, "is pending") {
+		t.Fatalf("the removal after the run: %d %q", code, stderr)
 	}
 }
 

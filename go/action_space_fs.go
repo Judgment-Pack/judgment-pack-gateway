@@ -23,8 +23,8 @@ func (s fsActionSpace) recordTaken(id string) (*recordTake, error) {
 	return readRecordTake(s.root, id)
 }
 
-func (s fsActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string, error) {
-	return pendingScopedKeys(s.root, scope, all)
+func (s fsActionSpace) pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement) ([]string, []string, error) {
+	return pendingScopedKeys(s.root, scope, all, retire)
 }
 
 func (s fsActionSpace) removeScope(scope string, out *removalOutcome) error {

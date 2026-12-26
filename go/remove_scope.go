@@ -355,11 +355,17 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 		return out, nil
 	}
 	// The scope's action journal goes after its sessions (ADR-0054), and the
-	// call is refused, naming each key, while one there is pending.
+	// call is refused, naming each key, while one there is pending. A key
+	// retired (ADR-0097 §7), its action's session removed under a record
+	// loaded under the walk's keys and its directory gone, is named and
+	// holds nothing back.
 	var actions actionSpace = fsActionSpace{root: storeRoot}
-	if pending, err := actions.pendingKeys(o.scope, all); err != nil {
+	pending, retired, err := actions.pendingKeys(o.scope, all, newKeyRetirement(walk, records))
+	if err != nil {
 		return out, fmt.Errorf("the scope identifier's action journal could not be read, and nothing was removed: %v", err)
-	} else if len(pending) > 0 {
+	}
+	out.notes = append(out.notes, retired...)
+	if len(pending) > 0 {
 		out.refused = append(pending, "nothing was removed")
 		return out, nil
 	}

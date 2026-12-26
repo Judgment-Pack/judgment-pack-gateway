@@ -15,37 +15,45 @@ package main
 import (
 	"bytes"
 	"errors"
+	"strings"
 )
 
 // pgScopeActionsPending is a refusal for each pending key of the journal of
 // the scope whose rows gateway.scope names in tx (row), worded by words:
-// the rule the instance's pendingKeys reads (pgJournalRead.pending), read in
-// the removal's transaction after its rows were counted, and by gateway
+// the rule the instance's pendingKeys reads (pgJournalRead.pendingAs), read
+// in the removal's transaction after its rows were counted, and by gateway
 // store rotate in a snapshot of the scope's view (pgActionsPendingAtRotation).
 // Where an answer is uncertain, the scope's receipts that could resolve it
 // -- its action's receipt and each receipt of the scope carrying a
 // reconciliation -- are read in tx and judged as a verifier judges them
 // (pgScopeReadBacks), and a read-back resolves the key as on the filesystem
-// kind (readBackHeld).
-func pgScopeActionsPending(tx pgTx, row string, keys []reachedKey, removals []byte, admissions admissionLoader, words pendingWords) ([]string, error) {
+// kind (readBackHeld). A key no read-back resolves whose action's session a
+// session-removal record of the scope, among removals as they load under
+// the walk's keys, names, and no row of gateway.series holds in tx, is
+// retired (ADR-0097 §7): named in a note of retired, and not pending.
+func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []byte, admissions admissionLoader, words pendingWords) (refused, retired []string, err error) {
 	read, err := pgReadJournal(tx, row)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	scope := ""
+	if row != pgNoScope {
+		scope = strings.TrimPrefix(row, pgScopePrefix)
 	}
 	uncertain := read.uncertain()
 	if len(uncertain) == 0 {
-		return read.pendingAs(nil, words), nil
+		return read.pendingAs(nil, words, scope, nil, nil)
 	}
-	records, _, err := scanRecords(bytes.NewReader(removals), keys)
+	records, _, err := scanRecords(bytes.NewReader(removals), walk.keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ret := &retention{removals: records.artifacts, sessions: records.sessions}
-	all, err := pgScopeReadBacks(tx, row, uncertain, keys, admissions, ret)
+	all, err := pgScopeReadBacks(tx, row, uncertain, walk.keys, admissions, ret)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return read.pendingAs(all, words), nil
+	return read.pendingAs(all, words, scope, newKeyRetirement(walk, records), pgSeriesHeld(tx, row))
 }
 
 // pgScopeReadBacks reads, in tx, the receipts of the scope a read-back of an

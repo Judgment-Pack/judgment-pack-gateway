@@ -37,8 +37,11 @@ type actionSpace interface {
 	// journal that is pending (ADR-0054, "Removal"): dispatched without an
 	// answer, or answered uncertain with no read-back among all that
 	// resolves it. An entry that does not read is pending; a scope
-	// identifier with no journal has none.
-	pendingKeys(scope string, all []*storedReceipt) ([]string, error)
+	// identifier with no journal has none. A key retire retires (ADR-0097
+	// §7), its action's session removed under a record and gone from the
+	// store, is not pending, and is named in a note of retired; nil
+	// retires none.
+	pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement) (refused, retired []string, err error)
 	// removeScope removes the scope identifier's journal whole, entries and
 	// first scopes together as a reader sees them: a removal that fails part
 	// way leaves nothing a second run reads as pending, and the second run
@@ -180,8 +183,8 @@ func (actionsUnsupported) journal(string) (keyJournal, error) {
 func (actionsUnsupported) recordTaken(string) (*recordTake, error) {
 	return nil, actionJournalUnsupported()
 }
-func (actionsUnsupported) pendingKeys(string, []*storedReceipt) ([]string, error) {
-	return nil, actionJournalUnsupported()
+func (actionsUnsupported) pendingKeys(string, []*storedReceipt, *keyRetirement) ([]string, []string, error) {
+	return nil, nil, actionJournalUnsupported()
 }
 func (actionsUnsupported) removeScope(string, *removalOutcome) error {
 	return actionJournalUnsupported()

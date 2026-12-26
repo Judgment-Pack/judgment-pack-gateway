@@ -35,7 +35,7 @@ func TestRemoveScopeFinishesAJournalDeleteThatFailedPartWay(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, entry, "held", "x"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if refused, err := pendingScopedKeys(store, callerScopeB, nil); err != nil || len(refused) != 1 || !strings.Contains(refused[0], "does not read") {
+	if refused, _, err := pendingScopedKeys(store, callerScopeB, nil, nil); err != nil || len(refused) != 1 || !strings.Contains(refused[0], "does not read") {
 		t.Fatalf("the live entry is pending, naming an unreadable record as one cause: %v %v", refused, err)
 	}
 	if err := os.Chmod(filepath.Join(path, entry, "held"), 0500); err != nil {
@@ -46,7 +46,7 @@ func TestRemoveScopeFinishesAJournalDeleteThatFailedPartWay(t *testing.T) {
 	if err := removeScopedActionJournal(store, callerScopeB, &first); err == nil {
 		t.Fatal("the delete through an unwritable directory succeeded")
 	}
-	if refused, err := pendingScopedKeys(store, callerScopeB, nil); err != nil || len(refused) != 0 {
+	if refused, _, err := pendingScopedKeys(store, callerScopeB, nil, nil); err != nil || len(refused) != 0 {
 		t.Fatalf("after the failed delete, a second run is refused: %v %v", refused, err)
 	}
 	if err := os.Chmod(filepath.Join(removing, entry, "held"), 0700); err != nil {

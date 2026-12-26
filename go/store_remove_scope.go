@@ -468,19 +468,23 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	}
 	// the scope's action journal, read after its rows were counted, so
 	// every row a DELETE below removes was judged here: the call is
-	// refused, naming each key, while one is pending (ADR-0054, "Removal")
+	// refused, naming each key, while one is pending (ADR-0054, "Removal");
+	// a key retired (ADR-0097 §7), its action's session removed under a
+	// record and its rows gone, is named and holds nothing back
+	var retired []string
 	if held.actions() {
-		pending, err := pgScopeActionsPending(tx, row, walk.keys, r.removals, onceAdmissions(func() []byte { return admitted }), removalPending)
+		var pending []string
+		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, onceAdmissions(func() []byte { return admitted }), removalPending)
 		if err != nil {
 			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
 		}
 		if len(pending) > 0 {
 			r.abandon()
-			return removalOutcome{refused: append(pending, "nothing was removed")}, nil
+			return removalOutcome{notes: retired, refused: append(pending, "nothing was removed")}, nil
 		}
 	}
 	var lines [][]byte
-	var notes []string
+	notes := retired
 	if !held.none() {
 		var sealed int64
 		for _, session := range held.series {
