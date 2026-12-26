@@ -228,7 +228,7 @@ func TestActScopeReadBackAndRemoval(t *testing.T) {
 	if read["scope"] != callerScopeB || read["sessionId"] != "act-r" {
 		t.Fatalf("the read-back is not of the action's scope and session: %v", read)
 	}
-	if refused, err := pendingScopedKeys(h.g.storeRoot, callerScopeB, nil); err != nil || len(refused) != 1 || !strings.Contains(refused[0], key) {
+	if refused, _, err := pendingScopedKeys(h.g.storeRoot, callerScopeB, nil, nil); err != nil || len(refused) != 1 || !strings.Contains(refused[0], key) {
 		t.Fatalf("with no read-back in the store, the uncertain key is pending: %v %v", refused, err)
 	}
 	actionKeysMode(t, h.root, "live", "drop")
@@ -236,10 +236,10 @@ func TestActScopeReadBackAndRemoval(t *testing.T) {
 	if code, out := authed(t, h.server, "/act", h.body("act-s", "tickets-b", scopeB, other, h.decisionB, h.cite("b-read", h.scopedSig)), h.tokenB); code != http.StatusConflict {
 		t.Fatalf("an uncertain action whose read-back fails: %d %v", code, out)
 	}
-	if refused, _ := pendingScopedKeys(h.g.storeRoot, callerScopeB, nil); len(refused) != 2 || !strings.Contains(strings.Join(refused, "\n"), other) {
+	if refused, _, _ := pendingScopedKeys(h.g.storeRoot, callerScopeB, nil, nil); len(refused) != 2 || !strings.Contains(strings.Join(refused, "\n"), other) {
 		t.Fatalf("both uncertain keys are pending: %v", refused)
 	}
-	if refused, _ := pendingScopedKeys(h.g.storeRoot, callerScopeA, nil); len(refused) != 0 {
+	if refused, _, _ := pendingScopedKeys(h.g.storeRoot, callerScopeA, nil, nil); len(refused) != 0 {
 		t.Fatalf("another scope's journal holds nothing: %v", refused)
 	}
 	var outcome removalOutcome

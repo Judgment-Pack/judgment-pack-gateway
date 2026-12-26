@@ -250,6 +250,22 @@ func TestRetainHoldsBackEveryDueSessionOfAScopeWhoseAnswerDoesNotRead(t *testing
 	}
 }
 
+// An uncertain key of one scope identifier's journal whose answer names a
+// session of another holds nothing back: a session a run takes is held
+// only for a key of its own scope's journal (ADR-0097 §1), and both due
+// sessions go (carried from §11 test 1).
+func TestRetainHoldsNoSessionForAKeyOfAnotherScopesJournal(t *testing.T) {
+	skipWithoutActionJournals(t)
+	g, config, acks, now := citingStore(t, nil, []string{"a1", "b1"})
+	b1 := sealOf(t, g.regPath, g.publicKey, "b1")
+	key := strings.Repeat("a", 64)
+	plantAnswer(t, g.storeRoot, testScope, testNamespace("elsewhere", testScope), `{"receipt":{"sessionId":"b1","callIndex":0,"signature":"`+b1.signature+`","action":{"delivery":{"key":"`+key+`","outcome":"uncertain"}}}}`)
+	code, stdout, stderr := runRetain(config, acks, now)
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"a1", "b1"}) || strings.Contains(stderr, key) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0") {
+		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
+	}
+}
+
 // A store whose sessions due are of no scope identifier reads no action
 // journal, and holds nothing back: its journals here do not read, and the
 // run is not refused for them; a run with a session of a scope due reads
