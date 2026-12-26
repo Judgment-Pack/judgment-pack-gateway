@@ -1,0 +1,22 @@
+-- The PostgreSQL storage kind, schema version 20: an index of the action
+-- journal's dispatch claims by scope (docs/postgresql-store.md, "What one
+-- scope's reads grow with"; ADR-0097 §2).
+--
+-- gateway.action_attempts is keyed by (namespace, attempt), and has no
+-- other index. A read of one scope's claims -- gateway store retain's read
+-- of the action journal of each scope that holds a session past retention,
+-- in each of its two phases -- had no index to read them by, and so read
+-- every scope's claims for each such scope. This index holds every row by
+-- scope, so that read is of its scope's claims alone, as migration 0018's
+-- index made the reads of one scope's receipts.
+--
+-- No row changes, and the primary key stays. The grants are unchanged: an
+-- index needs none. The index is made in the migration's transaction, which
+-- holds the table's lock until it commits; the migration runs with every
+-- instance stopped, as every migration does.
+--
+-- The migration is one-way: a gateway whose migrations end at version 19
+-- refuses a database at this version, at its start and at its gateway store
+-- migrate.
+
+CREATE INDEX action_attempts_scope_idx ON gateway.action_attempts (scope);
