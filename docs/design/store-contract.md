@@ -199,14 +199,18 @@ no `firstKeyId`, and the manifest is the one it was before the member existed. T
 manifest is not signed; receipts and seals carry their own signatures, and the manifest is the
 transport's check.
 
-`gateway export --config <engine.json> --out <dir> --scope <identifier> [--timeout <seconds>]`
+`gateway export --config <engine.json> --out <dir> --scope <identifier> [--sealed-only] [--timeout <seconds>]`
 (`go/export_scope.go`) writes the cut by one scope identifier in the same layout (SPEC.md §4, "A verdict by scope", and
 §5a, "An export by scope"; ADR-0042, decisions 6 to 9). Before it writes a file, it attributes
 every session of the cut, and every sealed session the cut does not hold, by the rule of SPEC.md
 §4. It reads the receipts' bytes through the ladder's first six orders, the registry by the walk
-the gateway reads its own by, and the removal records as they are then. It refuses, naming the
-sessions, a walk that finds anything, a session it cannot attribute, and a session of the scope
-holding a signed receipt of another scope or none; `--out` is then left as it was. On the
+the gateway reads its own by, and the removal records as they are then. It refuses a walk that
+finds anything. It refuses a session it cannot attribute, and a session of the scope holding a
+receipt file that fails those orders or a signed receipt of another scope or none, in one line on
+standard error: the count of each reason first, then at most ten session ids under each (SPEC.md
+§5a gives the reasons and the form). The line names the session where an earlier release's
+sentence named a receipt file of it; `gateway verify --scope` of a whole export names the file.
+`--out` is then left as it was. On the
 PostgreSQL kind its cut is of the scope's rows and the rows of no scope alone (`exportCutOf`;
 ADR-0093): it reads the series, entries and blobs of those two row scopes, the material of no
 scope whole, and of each other recorded scope one statement, the names alone of the series the
@@ -234,6 +238,31 @@ call refused after its admission leaves one on the PostgreSQL kind with several 
   scope-removal records;
 - the manifest: the member `scope`, and in `sessions` the scope's sessions alone.
 
+With `--sealed-only` (ADR-0098) it does not refuse an open session of the scope that could be
+sealed as it stands: every receipt file of it passes the six orders and carries the scope, its call
+indexes run from 0 without a hole, its chain holds, no seal line, loaded or not, and no removal
+record names it, and any hand-over record or take-up line naming it loads and holds against its
+receipts. It leaves such a session out whole, receipts, artifacts, registry lines and removal
+records, and the manifest names it in `leftOpen`: its id, its count, the signature of its last
+receipt and the `servedAt` of its first and last. An open session whose receipt files all pass and
+carry the scope, but that fails another of these, is refused, `open-not-whole`, until `/seal`,
+`gateway seal-open` or `sealOpenAtStart` seals it; it is then carried, or refused, as a sealed
+session is. A session with a receipt file that fails, or of another scope, is refused as without
+the option. A whole open session the store shows of no scope is left out too and counted in
+`leftOpenOfNoScope`, never named. A sealed session is carried, or refused, as without the option.
+Neither member is signed, and no verifier reads them: the export verifies by its scope as any
+export does, and it is `ok` because it does not hold the sessions left out. Without the option the
+export is byte for byte what an earlier release writes.
+
+`gateway export --config <engine.json> --scope <identifier> [--sealed-only] --dry-run` writes
+nothing and takes no `--out`. It reads and attributes the cut with the export's own code, so it
+refuses a session, under the same reason, exactly where the export would refuse it on attribution,
+and prints one JSON object: the sessions the export would write, counted, the list `leftOpen` it
+would carry, and under `refused` every session id of each reason, with no bound. It does not read
+the descriptor snapshots the configuration pins, nor judge where the export directory would be
+made, and it reads no file's bytes a second time as the export does when it writes them, so an
+export may still be refused where its dry run was not.
+
 It takes no `--observations` (a journal is of the custody, of no scope), writes no decision
 records (an action receipt carries no scope), and no descriptor snapshots (a platform's pins are
 of the configuration). It carries nothing of another scope beyond the key's rotations. A reader
@@ -254,7 +283,14 @@ export by scope as well: a manifest that names no scope is the finding `not-a-sc
 `manifest.json`, and one that names a scope gives the answer the member `scopeExport`,
 `{"scope"}`, and says on standard error that it checked the files alone, the verdict being
 `gateway verify --scope-export`'s. The option without `--check`, or given twice, is a usage
-error. A manifest it cannot read -- missing, empty, past its bound, not in the
+error. Of an export made with `--sealed-only`, `--check` holds `leftOpen` and `leftOpenOfNoScope` to
+their form (SPEC.md §5a), finds `left-open-held` at `store/receipts/<id>` for a session the list
+names that the export holds, and `left-open-named` at `registry` or at
+`store/artifact-removals.jsonl` where a line of that file names one, once for each file; with
+`--scope-export` its `scopeExport` carries `leftOpen`, the number of items, and
+`leftOpenOfNoScope`. Nothing in the export shows an entry deleted from the list or a count, head
+or time changed: the list is unsigned. A `--check` of an earlier release refuses a manifest
+holding either member, as one naming a member it does not know, and gives no answer. A manifest it cannot read -- missing, empty, past its bound, not in the
 canonical form it is written in, of another `exportVersion`, naming a path no export writes, a file
 twice, a file in a session it does not name -- is no verdict. A restore is a copy of the export's
 files back into place; `--check` and `gateway verify` read the restore as they read the export

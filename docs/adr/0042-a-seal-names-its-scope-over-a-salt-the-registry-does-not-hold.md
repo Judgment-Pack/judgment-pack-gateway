@@ -141,12 +141,20 @@ decisions 6 to 9.
    fails closed for a consumer that reads `ok` (SPEC.md §5a.2). It names what to act on, and it
    still lets a consumer take a session-scoped verdict for a session of the scope. The export
    refuses instead (decision 8): no file a verifier reads could say that a session was left out.
+
+   *Amended by ADR-0098 (#841):* with `--sealed-only`, an export by scope leaves out a whole open
+   session that the store shows of no scope, and counts it in `leftOpenOfNoScope` without naming
+   it. For that one case the export no longer refuses an unattributed session.
 8. **An export by scope carries nothing of another scope.** `gateway export --scope S` writes:
    - the sessions of S, and the artifacts their receipts name;
    - the removal records of those sessions and of S;
    - the registry's rotation statements, and every line naming a session of S, in order and
      byte for byte;
    - a manifest naming S.
+
+   With `--sealed-only`, a session of S that no seal closes is not written; the manifest names it
+   in `leftOpen` (ADR-0098). The sentence below that the export verifies by S as the store does by
+   S holds but for those sessions, as decision 10 says of the sessions passed over.
 
    It is refused, by name and before anything is written, where the gateway's own reading of
    its registry finds anything, where a session is unattributed, and where a session of S holds

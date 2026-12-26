@@ -1267,6 +1267,13 @@ verifier observes it `sealed-after-interruption` (or, with `--ordinary-seals-onl
   A second run finds nothing to seal: `seal-open: no session in the store is left open; nothing
   was sealed`, exit 0.
 
+An export by scope refuses an open session of its scope until one of these seals it, unless it is
+given `--sealed-only`, which leaves out such a session where it could be sealed as it stands and
+names it in the manifest (SPEC.md §5a; ADR-0098). An open session it cannot leave out -- a hole in
+its call indexes, a broken chain, a seal line that does not load, a removal record, or a hand-over
+record that does not hold against its receipts -- is refused, `open-not-whole`, with the option
+as without it; seal it, and the export carries it, or refuses it, as a sealed session.
+
 Each session records the instance that holds it, and only a session whose holder's lease has
 expired is sealed (ADR-0035, question 11). Where instances serve beside one another, the start and
 the command pass over, with `--all`, every session a live instance holds, and refuse one named:
@@ -1699,6 +1706,17 @@ available with this kind yet").
   over a series holding no entry that nothing in the registry or the removal records of its
   snapshot names: one a call refused after its admission left (above, "How the rows grow"), named
   in its summary where the series is of the scope's row and counted where it is of no scope's.
+  With `--sealed-only` (ADR-0098) it leaves out an open session of the scope that could be sealed
+  as it stands, reading no payload of it, and names it in the manifest's unsigned `leftOpen`; a
+  whole open session whose series is of the row of no scope is left out and counted in
+  `leftOpenOfNoScope`, and one whose series is of the scope's row while its receipts carry no
+  scope is refused, `open-of-no-scope`. Its cut is one snapshot: a receipt committed after it is
+  not counted, and a seal committed after it leaves the session named, to be carried by the next
+  export. Every refusal of a session is one line on standard error, counts first and then at most
+  ten session ids for each reason; the id stands where an earlier release named a receipt file of
+  the session, and `--dry-run`, which writes nothing, lists every one (SPEC.md §5a). The dry run
+  reads the snapshot and attributes it as the export does, and refuses where the export would on
+  attribution; it reads no descriptor snapshot the configuration pins, and judges no `--out`.
 - Row security keeps apart what the gateway does. It is not a boundary against the run-time login
   itself, which may set `gateway.scope` as it likes in a transaction of its own; a login per scope
   identifier is an open decision (ADR-0031).
