@@ -316,7 +316,7 @@ func TestRetainExitsKeptOnceASessionIsHeldBackPastSevenDays(t *testing.T) {
 	keepLine(t, g.storeRoot, "a1", retentionAckLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(acked)))
 	due := acked.Add(30 * 24 * time.Hour)
 	late := "retain: session a1 has been held back more than 7 days past its due date, " + due.UTC().Format(time.RFC3339) +
-		"; the run exits 4 until the action key that holds it is settled\n"
+		"; the run exits 4 until the action key that holds it is settled, or abandoned by an operator (abandon-action-key)\n"
 	pending := "retain: action key " + key + " is pending in the action journal of scope identifier " + testScope
 
 	code, stdout, stderr := runRetainKept(config, due.Add(retainOverdue))

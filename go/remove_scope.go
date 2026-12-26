@@ -366,9 +366,15 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	// call is refused, naming each key, while one there is pending. A key
 	// retired (ADR-0097 §7), its action's session removed under a record
 	// loaded under the walk's keys or under a removal key, and its directory
-	// gone, is named and holds nothing back.
+	// gone, is named and holds nothing back; so is a key abandoned at the
+	// state it is in (ADR-0097 §9), by an entry of the operator journal
+	// that counts.
+	abandoned, err := fsScopeAbandonments(storeRoot, registry, walk, o.scope)
+	if err != nil {
+		return out, fmt.Errorf("the operator journal could not be read, and nothing was removed: %v", err)
+	}
 	var actions actionSpace = fsActionSpace{root: storeRoot}
-	pending, retired, err := actions.pendingKeys(o.scope, all, newKeyRetirement(walk, records, ret.keyed))
+	pending, retired, err := actions.pendingKeys(o.scope, all, newKeyRetirement(walk, records, ret.keyed), abandoned)
 	if err != nil {
 		return out, fmt.Errorf("the scope identifier's action journal could not be read, and nothing was removed: %v", err)
 	}
@@ -385,6 +391,10 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	}
 	if len(plan.sessions) == 0 && len(plan.empty) == 0 {
 		noted := len(out.notes)
+		// an abandonment of the scope ends before its journal goes
+		if err := voidAbandonments(o, abandoned, &out); err != nil {
+			return out, err
+		}
 		if err := actions.removeScope(o.scope, &out); err != nil {
 			return out, err
 		}
@@ -463,6 +473,14 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 		}
 	}
 
+	// the call's removal entry, where it wrote one, ends every abandonment
+	// of the scope; where it wrote none, one is written before the
+	// scope's journal goes
+	if len(lines) == 0 {
+		if err := voidAbandonments(o, abandoned, &out); err != nil {
+			return out, err
+		}
+	}
 	if err := carryOutRemoval(storeRoot, plan); err != nil {
 		return out, err
 	}

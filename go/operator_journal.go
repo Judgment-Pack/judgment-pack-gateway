@@ -137,6 +137,10 @@ type journalEntry struct {
 	// a removal-key entry's statement and statementDigest (SPEC.md §3i)
 	statement       int64
 	statementDigest string
+	// scope is the body's scope member, "" where it has none; abandon an
+	// abandon-action-key entry's entry and the state it names (ADR-0097 §9)
+	scope   string
+	abandon actionAbandonment
 	// under is, for an entry under a removal key, the statement in whose
 	// force the chain places it, and underKeyID that removal key's id; nil
 	// for an entry under a key the walk reached
@@ -181,6 +185,11 @@ var operatorBodies = map[string]map[string]bool{
 	// a statement of the removal key (ADR-0092, SPEC.md §3i): who wrote it,
 	// its ordinal, and the SHA-256 of its line without its 0x0A
 	removalKeyKind: {"by": true, "statement": true, "statementDigest": true},
+	// an action key abandoned by an operator (ADR-0097 §9): who, the scope
+	// identifier, the key's entry, and the state abandoned, its answer's
+	// digest or its attempt, with the attempt's holder and time written on
+	// the PostgreSQL kind (abandonmentFormHolds)
+	abandonActionKeyKind: {"by": true, "scope": true, "entry": true, "answerDigest": false, "attempt": false, "holder": false, "written": false},
 }
 
 // rereadPlatforms is whether v is a re-read body's added or removed: an
@@ -353,6 +362,22 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 		switch name {
 		case "by", "scope":
 			holds = scopeMember(body, name)
+			if name == "scope" {
+				e.scope, _ = memberString(body, name)
+			}
+		case "entry":
+			e.abandon.entry, holds = hexMember(body, name, 64)
+		case "answerDigest":
+			e.abandon.answerDigest, holds = hexMember(body, name, 64)
+		case "attempt":
+			n, isInt := memberValue(body, name).(vInt)
+			holds = isInt && n >= 1 && n <= actionDispatchAttempts
+			e.abandon.begun.n = int(n)
+		case "holder":
+			e.abandon.begun.holder, holds = memberString(body, name)
+			holds = holds && instanceHolder(e.abandon.begun.holder)
+		case "written":
+			e.abandon.begun.written, holds = recordCount(body, name)
 		case "acknowledgments":
 			_, holds = hexMember(body, name, 64)
 		case "previousJournalDigest":
@@ -452,6 +477,10 @@ func (e *journalEntry) bodyLoads(body *vObject) bool {
 				return false
 			}
 		}
+	}
+	// an abandonment names exactly one state (ADR-0097 §9)
+	if kind == abandonActionKeyKind && !abandonmentFormHolds(body) {
+		return false
 	}
 	// a removed refusal journal is named by both members or by neither
 	// (ADR-0059 §8, amending ADR-0056 §4)

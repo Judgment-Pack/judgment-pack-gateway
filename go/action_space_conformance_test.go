@@ -368,7 +368,7 @@ var actionSpaceCases = []struct {
 		}
 	}},
 	{"pending-keys-and-scope-removal", func(t *testing.T, space actionSpace, _ func(*testing.T, string)) {
-		if pending, _, err := space.pendingKeys(conformScope, nil, nil); err != nil || len(pending) != 0 {
+		if pending, _, err := space.pendingKeys(conformScope, nil, nil, nil); err != nil || len(pending) != 0 {
 			t.Fatalf("a scope with no journal: %v %v", pending, err)
 		}
 		j := conformJournal(t, space, conformScope)
@@ -380,11 +380,11 @@ var actionSpaceCases = []struct {
 		if err := begun.claimDispatchTaking(1, nil, "", nil); err != nil {
 			t.Fatal(err)
 		}
-		pending, _, err := space.pendingKeys(conformScope, nil, nil)
+		pending, _, err := space.pendingKeys(conformScope, nil, nil, nil)
 		if err != nil || len(pending) != 1 || !strings.Contains(pending[0], conformOtherKey) {
 			t.Fatalf("pending: %v %v", pending, err)
 		}
-		if other, _, err := space.pendingKeys(conformOtherScope, nil, nil); err != nil || len(other) != 0 {
+		if other, _, err := space.pendingKeys(conformOtherScope, nil, nil, nil); err != nil || len(other) != 0 {
 			t.Fatalf("another scope's pending: %v %v", other, err)
 		}
 		var out removalOutcome
@@ -392,7 +392,7 @@ var actionSpaceCases = []struct {
 			if err := space.removeScope(conformScope, &out); !errors.Is(err, errStorageKindUnsupported) {
 				t.Fatalf("an instance removed a scope identifier's action rows: %v", err)
 			}
-			if again, _, err := space.pendingKeys(conformScope, nil, nil); err != nil || len(again) != 1 || !j.has(conformKey) {
+			if again, _, err := space.pendingKeys(conformScope, nil, nil, nil); err != nil || len(again) != 1 || !j.has(conformKey) {
 				t.Fatalf("a refused removal removed rows: %v %v", again, err)
 			}
 			return
@@ -400,7 +400,7 @@ var actionSpaceCases = []struct {
 		if err := space.removeScope(conformScope, &out); err != nil {
 			t.Fatal(err)
 		}
-		if pending, _, err := space.pendingKeys(conformScope, nil, nil); err != nil || len(pending) != 0 {
+		if pending, _, err := space.pendingKeys(conformScope, nil, nil, nil); err != nil || len(pending) != 0 {
 			t.Fatalf("pending after removal: %v %v", pending, err)
 		}
 		again := conformJournal(t, space, conformScope)
@@ -535,7 +535,7 @@ func TestActionSpaceUnsupportedRefuses(t *testing.T) {
 	if _, err := space.recordTaken("x"); !errors.Is(err, errStorageKindUnsupported) {
 		t.Fatalf("recordTaken: %v", err)
 	}
-	if _, _, err := space.pendingKeys(conformScope, nil, nil); !errors.Is(err, errStorageKindUnsupported) {
+	if _, _, err := space.pendingKeys(conformScope, nil, nil, nil); !errors.Is(err, errStorageKindUnsupported) {
 		t.Fatalf("pendingKeys: %v", err)
 	}
 	if err := space.removeScope(conformScope, &removalOutcome{}); !errors.Is(err, errStorageKindUnsupported) {

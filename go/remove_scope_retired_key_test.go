@@ -42,6 +42,9 @@ func TestAKeyIsRetiredOnlyUnderARecordOfItsScopeWithItsSessionGone(t *testing.T)
 	unscoped := seal{sessionID: "s1", finalCount: 2, signature: "aa", keyPos: 1}
 	scoped := unscoped
 	scoped.scopeDigest = sealScopeDigest("s1", scope)
+	// a seal naming another scope identifier than the journal's
+	elsewhere := unscoped
+	elsewhere.scopeDigest = sealScopeDigest("s1", "scope-y")
 	record := sessionRemoval{sessionID: "s1", sealSignature: "aa", finalCount: 2, scope: scope, keyPos: 1}
 	gone := func(string) (bool, error) { return false, nil }
 	failed := errors.New("the look failed")
@@ -61,6 +64,7 @@ func TestAKeyIsRetiredOnlyUnderARecordOfItsScopeWithItsSessionGone(t *testing.T)
 		{name: "a record under a key reached later", seal: unscoped, record: func(r *sessionRemoval) { r.keyPos = 2 }, want: "s1"},
 		{name: "a record of another scope identifier", seal: unscoped, record: func(r *sessionRemoval) { r.scope = "scope-y" }},
 		{name: "a record of another scope, of a seal naming the journal's", seal: scoped, record: func(r *sessionRemoval) { r.scope = "scope-y" }},
+		{name: "a record of the journal's scope, of a seal naming another", seal: elsewhere},
 		{name: "a record of another seal", seal: unscoped, record: func(r *sessionRemoval) { r.sealSignature = "bb" }},
 		{name: "a record of another count", seal: unscoped, record: func(r *sessionRemoval) { r.finalCount = 3 }},
 		{name: "a record under a key reached before the seal's", seal: unscoped, record: func(r *sessionRemoval) { r.keyPos = 0 }},
@@ -313,6 +317,20 @@ func TestRemoveScopeRetiresAKeyUnderARemovalKeysRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		pending(t, config)
+	})
+	// the records under the removal key record a1 as removed from its own
+	// scope identifier: a key of another scope's journal whose answer names
+	// a1 is not retired by them
+	t.Run("a key of another scope identifier's journal", func(t *testing.T) {
+		g, config, _ := removed(t)
+		const other = "équipe-z"
+		answer := readFile(t, filepath.Join(scopedActionJournalPath(filepath.Clean(g.storeRoot), testScope), testNamespace("keyed", testScope), "action.json"))
+		plantAnswer(t, g.storeRoot, other, testNamespace("keyed", other), answer)
+		var stdout, stderr bytes.Buffer
+		code := cmdRemoveScopeAt([]string{"--config", config, "--scope", other, "--by", "operator-2"}, &stdout, &stderr, fixedStamp(removalStamp))
+		if code != 1 || !strings.Contains(stderr.String(), "remove-scope: "+unresolvedRefusal(key, removalPending)+"\n") || strings.Contains(stderr.String(), "can no longer be read back") {
+			t.Fatalf("the removal of the other scope: %d %q", code, stderr.String())
+		}
 	})
 	t.Run("a copy of the run's record past its entry", func(t *testing.T) {
 		g, config, record := removed(t)

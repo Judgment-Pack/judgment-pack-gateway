@@ -147,8 +147,10 @@ func (s pgActionSpace) removeScope(string, *removalOutcome) error {
 // pendingScopedKeys reads the directory: each entry in name order, named by
 // its key where the first-scope index or its answer holds it; a key retire
 // retires, its action's session removed under a record and its series row
-// gone in the same snapshot, named in a note of retired.
-func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement) (refused, retired []string, err error) {
+// gone in the same snapshot, named in a note of retired; and a key an
+// abandonment of abandoned names, which the instance's login cannot read
+// for itself (gateway.action_abandonments is the owner's alone).
+func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement, abandoned actionAbandonments) (refused, retired []string, err error) {
 	view, err := s.k.inScope(scope)
 	if err != nil {
 		return nil, nil, err
@@ -158,7 +160,7 @@ func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt, retire *k
 		if err != nil {
 			return err
 		}
-		refused, retired, err = read.pendingAs(all, removalPending, scope, retire, pgSeriesHeld(tx, view.row))
+		refused, retired, err = read.pendingAs(all, removalPending, scope, retire, pgSeriesHeld(tx, view.row), abandoned)
 		return err
 	})
 	if err != nil {
@@ -234,7 +236,7 @@ func (r *pgJournalRead) read(tx pgTx, row string, byScope bool, answer func(entr
 	}
 	var markers pgRows
 	claims := func() (err error) {
-		markers, err = tx.exec(`SELECT namespace, attempt::int8, closed FROM gateway.action_attempts WHERE scope = $1`, row)
+		markers, err = tx.exec(`SELECT namespace, attempt::int8, closed, holder, (EXTRACT(EPOCH FROM written) * 1000000)::int8 FROM gateway.action_attempts WHERE scope = $1`, row)
 		return err
 	}
 	if byScope {
@@ -250,7 +252,13 @@ func (r *pgJournalRead) read(tx pgTx, row string, byScope bool, answer func(entr
 		if err != nil {
 			return err
 		}
-		attemptsOf(r.attempts, string(row[0])).marked(n, closed)
+		written, read := pgInt8(row[4])
+		if !read {
+			return errPgActionColumn
+		}
+		a := attemptsOf(r.attempts, string(row[0]))
+		a.marked(n, closed)
+		a.claimedBy[n] = actionBegun{n: n, holder: string(row[3]), written: written}
 	}
 	released, err := tx.exec(`SELECT entry, name, data FROM gateway.action_records WHERE scope = $1 AND name <> 'answer' AND name <> 'record-use'`, row)
 	if err != nil {
@@ -308,17 +316,27 @@ var removalPending = pendingWords{"the scope identifier's action journal", "the 
 // no read-back among all that resolves it; an entry whose record does not
 // read is pending. A key retire retires, held reading whether the store
 // holds its action's session, is named in a note of retired instead
-// (keysPending).
-func (r *pgJournalRead) pendingAs(all []*storedReceipt, words pendingWords, scope string, retire *keyRetirement, held storeHoldsSession) (refused, retired []string, err error) {
+// (keysPending); so is a key an abandonment of abandoned names at the state
+// it is in (ADR-0097 §9).
+func (r *pgJournalRead) pendingAs(all []*storedReceipt, words pendingWords, scope string, retire *keyRetirement, held storeHoldsSession, abandoned actionAbandonments) (refused, retired []string, err error) {
+	return keysPending(r.keysRead(), all, scope, words, retire, held, abandoned)
+}
+
+// keysRead is each entry of the journal read as the pending rule reads it,
+// in name order.
+func (r *pgJournalRead) keysRead() []actionKeyRead {
 	keys := make([]actionKeyRead, 0, len(r.entries))
 	for _, e := range r.entries {
 		keys = append(keys, r.keyRead(e, r.answers[e.name]))
 	}
-	return keysPending(keys, all, scope, words, retire, held)
+	return keys
 }
 
 // keyRead is the entry e of the journal read as the pending rule reads it
-// (actionKeyRead), answer its answer's bytes where it is answered.
+// (actionKeyRead), answer its answer's bytes where it is answered: of an
+// entry with no answer, its last begun attempt with its row's holder and
+// time written; of one answered, the digest of the answer's bytes, whether
+// or not they read.
 func (r *pgJournalRead) keyRead(e pgJournalEntry, answer []byte) actionKeyRead {
 	k := actionKeyRead{entry: e.name, named: "entry " + e.name}
 	if key := r.keys[e.name]; key != "" {
@@ -326,10 +344,14 @@ func (r *pgJournalRead) keyRead(e pgJournalEntry, answer []byte) actionKeyRead {
 	}
 	if !e.answered {
 		// attempt counts a dispatch record that does not read as begun
-		if _, begun, err := attemptsOf(r.attempts, e.name).state(); err == nil && begun {
-			k.pending = pendingUndispatched
+		a := attemptsOf(r.attempts, e.name)
+		if n, begun, err := a.state(); err == nil && begun {
+			k.pending, k.begun = pendingUndispatched, a.claimedBy[n]
 		}
 		return k
+	}
+	if answer != nil {
+		k.answerDigest = journalDigest(answer)
 	}
 	saved, err := pgActionRecord(answer, actionJournalResponseLimit)
 	if err != nil {
@@ -362,16 +384,18 @@ func pgMarkerColumns(attempt, closed []byte) (int, bool, error) {
 }
 
 // pgAttempts is an entry's dispatch claims and not-dispatched answers, as
-// read: each attempt's marker, a close or not, and each answer's bytes.
+// read: each attempt's marker, a close or not, and each answer's bytes; and
+// each marker's holder and time written, where the read took them.
 type pgAttempts struct {
-	closedAt map[int]bool
-	answers  map[int][]byte
+	closedAt  map[int]bool
+	answers   map[int][]byte
+	claimedBy map[int]actionBegun
 }
 
 func attemptsOf(of map[string]*pgAttempts, entry string) *pgAttempts {
 	a := of[entry]
 	if a == nil {
-		a = &pgAttempts{closedAt: map[int]bool{}, answers: map[int][]byte{}}
+		a = &pgAttempts{closedAt: map[int]bool{}, answers: map[int][]byte{}, claimedBy: map[int]actionBegun{}}
 		of[entry] = a
 	}
 	return a

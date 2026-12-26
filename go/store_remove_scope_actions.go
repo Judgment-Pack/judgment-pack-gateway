@@ -32,8 +32,11 @@ import (
 // the walk's keys, names, or the records under a removal key of keyed
 // record as removed (keyedReading.removedIn), and no row of gateway.series
 // holds in tx, is retired (ADR-0097 §7): named in a note of retired, and
-// not pending.
-func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []byte, keyed *keyedReading, admissions admissionLoader, words pendingWords) (refused, retired []string, err error) {
+// not pending. So is a key an abandonment of abandoned names at the state
+// it is in (ADR-0097 §9), which the owner's transaction read
+// (pgActionAbandonments); a rotation, which reads the old database by the
+// run-time login, passes none.
+func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []byte, keyed *keyedReading, admissions admissionLoader, words pendingWords, abandoned actionAbandonments) (refused, retired []string, err error) {
 	read, err := pgReadJournal(tx, row)
 	if err != nil {
 		return nil, nil, err
@@ -44,7 +47,7 @@ func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []b
 	}
 	uncertain := read.uncertain()
 	if len(uncertain) == 0 {
-		return read.pendingAs(nil, words, scope, nil, nil)
+		return read.pendingAs(nil, words, scope, nil, nil, abandoned)
 	}
 	records, _, err := scanRecords(bytes.NewReader(removals), walk.keys)
 	if err != nil {
@@ -55,7 +58,7 @@ func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []b
 	if err != nil {
 		return nil, nil, err
 	}
-	return read.pendingAs(all, words, scope, newKeyRetirement(walk, records, keyed), pgSeriesHeld(tx, row))
+	return read.pendingAs(all, words, scope, newKeyRetirement(walk, records, keyed), pgSeriesHeld(tx, row), abandoned)
 }
 
 // pgScopeReadBacks reads, in tx, the receipts of the scope a read-back of an

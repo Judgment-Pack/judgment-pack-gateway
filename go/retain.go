@@ -1341,7 +1341,9 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	if len(choice.refused) == 0 {
 		// the sessions an action key not settled holds leave what the call
 		// would remove before the limit's cut (ADR-0097 §3, §5)
-		holds, err := fsRetainHolds(storeRoot, &choice, all, cfg.window, now)
+		holds, err := fsRetainHolds(storeRoot, &choice, all, cfg.window, now, func(scope string) (actionAbandonments, error) {
+			return fsScopeAbandonments(storeRoot, o.registry, walk, scope)
+		})
 		if err != nil {
 			return out, fmt.Errorf("the store's action journals could not be read, and nothing was removed: %v", err)
 		}
@@ -1493,8 +1495,10 @@ func keyedRemovalsReadBack(o retainOptions, storeRoot string, walk *registryWalk
 // identifier that holds one, read as gateway remove-scope reads it
 // (readScopedKeys), its read-backs judged among the receipts the call read
 // already, by the verifier's ladder; nil where no journal holds an entry.
-// A journal that does not read fails the call.
-func fsRetainHolds(storeRoot string, c *retentionChoice, all []*storedReceipt, window time.Duration, now time.Time) (*retainHolds, error) {
+// A key an abandonment of its scope that counts names at the state it is
+// in (abandonedIn; ADR-0097 §9) is marked abandoned. A journal that does
+// not read fails the call.
+func fsRetainHolds(storeRoot string, c *retentionChoice, all []*storedReceipt, window time.Duration, now time.Time, abandonedIn func(scope string) (actionAbandonments, error)) (*retainHolds, error) {
 	scopes, _ := c.takenByScope()
 	var journals []retainScopeKeys
 	for _, scope := range scopes {
@@ -1503,6 +1507,11 @@ func fsRetainHolds(storeRoot string, c *retentionChoice, all []*storedReceipt, w
 			return nil, err
 		}
 		if len(keys) > 0 {
+			abandoned, err := abandonedIn(scope)
+			if err != nil {
+				return nil, err
+			}
+			abandoned.mark(keys)
 			journals = append(journals, retainScopeKeys{scope: scope, keys: keys})
 		}
 	}

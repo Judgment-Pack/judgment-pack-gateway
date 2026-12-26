@@ -91,7 +91,10 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk, registry []byte) 
 		var pending, named []string
 		err := k.ofRow(row).transact(pgReadSnapshot, func(tx pgTx) error {
 			var err error
-			pending, named, err = pgScopeActionsPending(tx, row, walk, removals, keyed, admissions, words)
+			// no abandonment is read: the run-time login holds no privilege
+			// on gateway.action_abandonments, so an abandoned key refuses a
+			// rotation as before
+			pending, named, err = pgScopeActionsPending(tx, row, walk, removals, keyed, admissions, words, nil)
 			return err
 		})
 		if err != nil {
