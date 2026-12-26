@@ -120,7 +120,7 @@ func storeRotatePostgres(o sealOpenOptions, target pgRotationTarget, stamp func(
 			// decision 8, amended): under the lease no instance serves, so
 			// none becomes pending until the mark; a rerun after a run cut
 			// off before its mark is held to it again here
-			if err := pgRefuseActionsPending(kind, walk.keys, said); err != nil {
+			if err := pgRefuseActionsPending(kind, walk, data, said); err != nil {
 				return err
 			}
 			// a continuation stamped before the last rotation of the history

@@ -309,6 +309,21 @@ type pgOwnerRemoval struct {
 	// removals is the removal file as read, which a receipt a removal
 	// judges is read beside
 	removals []byte
+	// registry and journalRows are the registry and the operator journal's
+	// rows as read in the transaction: what the records under a removal key
+	// are read against (keyed)
+	registry, journalRows []byte
+}
+
+// keyed is the reading of the records under a removal key of the removal
+// file, against the registry's walk and the operator journal's rows as the
+// transaction read them, nil where no statement loaded (keyedReadingOf).
+// The statements are loaded through the key admissions first, as every
+// reader loads them (admitStatements), so a statement naming an admitted
+// key, which verify refuses, counts for nothing here either.
+func (r *pgOwnerRemoval) keyed(admissions admissionLoader) *keyedReading {
+	r.walk.admitStatements(admissions)
+	return keyedReadingOf(r.walk, r.registry, r.removals, r.journalRows, true)
 }
 
 // beginPgOwnerRemoval begins the transaction; what is the command's verb
@@ -395,12 +410,13 @@ func beginPgOwnerRemoval(dsn pgDSN, roles pgRoles, timeout time.Duration, priv *
 	if err != nil {
 		return nil, r.fail(err)
 	}
-	r.next, r.removals = next, file
+	r.next, r.removals, r.registry = next, file, data
 	// the operator journal, read in the transaction that inserts its entry
 	// with the records (ADR-0056 §5)
-	if r.journal, err = beginPgOperatorJournal(r.tx, engineVersion, priv, r.walk, data, file, stamp); err != nil {
+	if r.journalRows, err = pgJournalFile(r.tx, operatorJournal); err != nil {
 		return nil, r.fail(err)
 	}
+	r.journal = beginPgOperatorJournalFrom(r.journalRows, engineVersion, priv, r.walk, data, file, stamp)
 	begun = true
 	return r, nil
 }
@@ -468,19 +484,24 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	}
 	// the scope's action journal, read after its rows were counted, so
 	// every row a DELETE below removes was judged here: the call is
-	// refused, naming each key, while one is pending (ADR-0054, "Removal")
+	// refused, naming each key, while one is pending (ADR-0054, "Removal");
+	// a key retired (ADR-0097 §7), its action's session removed under a
+	// record and its rows gone, is named and holds nothing back
+	var retired []string
 	if held.actions() {
-		pending, err := pgScopeActionsPending(tx, row, walk.keys, r.removals, onceAdmissions(func() []byte { return admitted }), removalPending)
+		var pending []string
+		admissions := onceAdmissions(func() []byte { return admitted })
+		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, r.keyed(admissions), admissions, removalPending)
 		if err != nil {
 			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
 		}
 		if len(pending) > 0 {
 			r.abandon()
-			return removalOutcome{refused: append(pending, "nothing was removed")}, nil
+			return removalOutcome{notes: retired, refused: append(pending, "nothing was removed")}, nil
 		}
 	}
 	var lines [][]byte
-	var notes []string
+	notes := retired
 	if !held.none() {
 		var sealed int64
 		for _, session := range held.series {

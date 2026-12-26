@@ -1756,8 +1756,23 @@ seed's key, and a registry under a key service's key is refused.
   call is refused, naming each key, while one is pending: dispatched without an answer, or
   answered uncertain with no read-back of the scope that resolves it (each such receipt judged as
   a verifier judges it, in the transaction); nothing is removed. Settle the key first: a request
-  under it again reads it back. stderr says `removed the scope identifier's action journal`; no
-  record names it, as on the filesystem kind. A scope holding a journal and no session loses the
+  under it again reads it back. A key no read-back can settle any more, because its action's
+  session was removed under a removal record, is retired instead
+  ([ADR-0097](adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)
+  §7): where a session-removal record of the scope identifier that verifies under the walk's keys
+  names the session of the key's action receipt, or, where records under a removal key name it,
+  every one of them holds as `gateway store retain` reads them, against the operator journal,
+  and no row of `gateway.series` holds that session, the key does not hold the call back and is named in a note (*store remove-scope:
+  action key K in the scope identifier's action journal can no longer be read back: its action's
+  session S was removed under a removal record; it does not hold back this command; before the
+  scope identifier is used again, check the key's target, ...*). A session recorded as removed
+  whose rows a run cut off left still holds its receipts, so its keys are judged as before until
+  `gateway store retain` removes the rows; a key whose session is gone with no record that
+  verifies, or with a record under a removal key that is refused, stays pending. The scope identifier re-created starts with no keys, so a caller that
+  sends a retired key again meets no entry, and the write may be sent a second time: **before the
+  scope identifier is used again, check the target of each key so named, through the write source
+  itself, for whether its write took effect.** stderr says `removed the scope identifier's action
+  journal`; no record names it, as on the filesystem kind. A scope holding a journal and no session loses the
   journal and its row of `gateway.scope_identifiers`, with no record. An empty series a request
   refused after its admission left is one of the scope's sessions, counted open in the
   `scope-removal` record.
@@ -1874,7 +1889,14 @@ It is refused, with exit status 1, by name:
   unsettled after it. Nothing is sealed or written, and the new database is not migrated. Start
   an instance on the old database, retry each key named there, under the same key and content,
   so that it is read back, stop every instance again, and rotate. A rerun of a rotation cut off
-  before its mark is refused alike.
+  before its mark is refused alike. A key whose action's session was removed under a removal
+  record, its rows gone, is retired by the rule `gateway store remove-scope` retires one by
+  ("Removing one scope identifier's rows"), and refuses nothing: it is named on its own line
+  first (*store rotate: action key K in the action journal of scope identifier S can no longer be
+  read back: ...; before the new database serves, check the key's target, ...*). The new
+  database holds no entry of the key, so a request under it citing receipts the new store holds
+  may send the write a second time: **before the new database serves, check the target of each
+  key so named, through the write source itself, for whether its write took effect.**
 - when a session left open cannot be sealed, or the old registry is not there. The new database
   is not migrated.
 - when the old registry changed after it was read under the lease, when the lease is lost or is
@@ -2161,6 +2183,9 @@ The limit it states (ADR-0097 §2): an answer's insert checks its session with n
 that commits after phase two read the journal can name a session the run then removes. That needs
 a request stalled between its action receipt's write and its answer's insert for longer than its
 session's seal, acknowledgment and window together; its retry is then refused at its evidence.
+`gateway store remove-scope` and `gateway store rotate` name such a key, and a key settled by a
+read-back in another session before both sessions went, as retired, and are not held back by it
+("Removing one scope identifier's rows").
 
 ### Recording the references
 

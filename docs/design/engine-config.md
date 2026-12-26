@@ -3212,7 +3212,9 @@ acknowledgments it acted on.
   counted in `overdue`, and the run exits 4. A journal that cannot be read fails the run, exit 1,
   nothing removed. The journal of no scope is never read: a session of no scope identifier is
   never removed. The PostgreSQL kind does the same in each of its two phases
-  (docs/postgresql-store.md, "Retention by acknowledgment").
+  (docs/postgresql-store.md, "Retention by acknowledgment"). A key settled by a read-back in
+  another session is no longer settled once both sessions are removed; `remove-scope` names it as
+  retired and is not held back by it ("Retiring one scope identifier", below).
 - **`--limit <sessions>`**, 1000 by default, 1 to 10000, or 0 for no limit: at most so many
   sessions a run, any recorded as removed already whose files are left first, then the oldest by
   the later of the seal's time and the acknowledgment's, then by session id; the rest are left
@@ -3242,6 +3244,26 @@ stopped. The scope's refusal journal goes with it, its key and its cursor too, a
 the scope holds no session, as one whose callers were only ever refused: the command writes an
 operator journal entry naming the journal, and says what it removed. An export by scope carries no
 refusal journal, and a full export carries them without their keys.
+
+The scope's action journal goes with it, and the command is refused, naming each key, while a key
+there is pending: dispatched without an answer, or answered uncertain with no read-back in the
+store that resolves it. A key no read-back can settle any more, because its action's session was
+removed under a removal record, is retired instead
+([ADR-0097](../adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)
+§7): where a session-removal record of the scope identifier that verifies under the registry's
+walk names the session of the key's action receipt, or, where records under a removal key name
+it, every one of them holds as retention reads them, and the store holds no directory of that
+session, the key does not hold the command back and is named in a note (*remove-scope: action key
+K in the scope identifier's action journal can no longer be read back: its action's session S was
+removed under a removal record; it does not hold back this command; before the scope identifier is
+used again, check the key's target, ...*). A session recorded as removed whose directory a run cut
+off left still holds its receipts, so its keys are judged as before until `gateway retain` removes
+it; a key whose session is gone with no record that verifies, or with a record under a removal
+key that is refused, stays pending. The scope identifier
+re-created starts with no keys, so a caller that sends a retired key again meets no entry, and the
+write may be sent a second time: **before the scope identifier is used again, check the target of
+each key so named, through the write source itself, for whether its write took effect.** The
+filesystem kind's `gateway store rotate` reads no action journal, and carries the takes alone.
 
 **Upgrading.** A file of version 37 or earlier loads as before. To retain, raise
 `engineVersion` to `"38"` and add the member. A gateway older than this one refuses a
@@ -3475,7 +3497,7 @@ ADR-0054 adds, from engine version 43 (`actScopeVersion` in `go/engine.go`):
 - **The request member `scope`** on `/act` (SPEC.md §6, "`/act`: a scope, a dry-run and
   approvals"). A scoped key is kept in its scope's own journal, `actions/scopes/<hash>/`, which
   `gateway journal compact` compacts by the rule of the journal of none, and `gateway remove-scope`
-  removes once no key there is pending.
+  removes once no key there is pending ("Retiring one scope identifier").
 
 - **The request members `dryRun` and `approvals`** on `/act`, with or without a scoped write
   source (SPEC.md §6). `"dryRun": true` runs the write's checks with no effect and answers a signed

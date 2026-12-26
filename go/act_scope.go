@@ -402,19 +402,15 @@ func scopedActionJournalPath(storeRoot, scope string) string {
 // answer, or answered uncertain with no read-back receipt in the store that
 // resolves it. Each names its key where the journal holds it (the first-scope
 // index, or the action's receipt), and its entry otherwise. An entry that
-// does not read is pending: the call fails closed.
-func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt) ([]string, error) {
+// does not read is pending: the call fails closed. A key retire retires
+// (ADR-0097 §7), its action's session removed under a record and its
+// directory gone, is named in a note of retired instead; nil retires none.
+func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt, retire *keyRetirement) (refused, retired []string, err error) {
 	keys, err := readScopedKeys(storeRoot, scope)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var refused []string
-	for _, k := range keys {
-		if why := k.pendingWhy(all); why != "" {
-			refused = append(refused, fmt.Sprintf("action %s is pending in the scope identifier's action journal: %s; settle it before the scope identifier is removed", k.named, why))
-		}
-	}
-	return refused, nil
+	return keysPending(keys, all, scope, removalPending, retire, fsSessionHeld(storeRoot))
 }
 
 // readScopedKeys reads the scope identifier's journal as the pending rule

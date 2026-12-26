@@ -145,22 +145,26 @@ func (s pgActionSpace) removeScope(string, *removalOutcome) error {
 
 // pendingKeys reads the scope's journal in one snapshot, as
 // pendingScopedKeys reads the directory: each entry in name order, named by
-// its key where the first-scope index or its answer holds it.
-func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt) ([]string, error) {
+// its key where the first-scope index or its answer holds it; a key retire
+// retires, its action's session removed under a record and its series row
+// gone in the same snapshot, named in a note of retired.
+func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement) (refused, retired []string, err error) {
 	view, err := s.k.inScope(scope)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var read *pgJournalRead
 	err = view.transact(pgReadSnapshot, func(tx pgTx) error {
-		var err error
-		read, err = pgReadJournal(tx, view.row)
+		read, err := pgReadJournal(tx, view.row)
+		if err != nil {
+			return err
+		}
+		refused, retired, err = read.pendingAs(all, removalPending, scope, retire, pgSeriesHeld(tx, view.row))
 		return err
 	})
 	if err != nil {
-		return nil, pgActionReadFailed(err)
+		return nil, nil, pgActionReadFailed(err)
 	}
-	return read.pending(all), nil
+	return refused, retired, nil
 }
 
 // pgJournalRead is a scope's journal as read for its pending keys: each
@@ -289,33 +293,28 @@ func (r *pgJournalRead) uncertain() []*vObject {
 	return out
 }
 
-// pending is a refusal for each pending key of the journal read, as
-// pendingScopedKeys words it: dispatched without an answer, or answered
-// uncertain with no read-back among all that resolves it; an entry whose
-// record does not read is pending.
-func (r *pgJournalRead) pending(all []*storedReceipt) []string {
-	return r.pendingAs(all, removalPending)
-}
-
 // pendingWords is how a refusal names the journal a key is pending in, and
-// what the key is to be settled before.
-type pendingWords struct{ journal, before string }
+// what the key is to be settled before; and how the note of a key retired
+// (ADR-0097 §7) names what its target is to be checked before.
+type pendingWords struct{ journal, before, again string }
 
 // removalPending is the words of a scope identifier's removal, as
 // pendingScopedKeys words it.
-var removalPending = pendingWords{"the scope identifier's action journal", "the scope identifier is removed"}
+var removalPending = pendingWords{"the scope identifier's action journal", "the scope identifier is removed", "the scope identifier is used again"}
 
-// pendingAs is pending, the journal and what a key is settled before named
-// by words.
-func (r *pgJournalRead) pendingAs(all []*storedReceipt, words pendingWords) []string {
-	var refused []string
+// pendingAs is a refusal for each pending key of the journal read, of the
+// scope identifier scope ("" for none), as pendingScopedKeys words it,
+// worded by words: dispatched without an answer, or answered uncertain with
+// no read-back among all that resolves it; an entry whose record does not
+// read is pending. A key retire retires, held reading whether the store
+// holds its action's session, is named in a note of retired instead
+// (keysPending).
+func (r *pgJournalRead) pendingAs(all []*storedReceipt, words pendingWords, scope string, retire *keyRetirement, held storeHoldsSession) (refused, retired []string, err error) {
+	keys := make([]actionKeyRead, 0, len(r.entries))
 	for _, e := range r.entries {
-		k := r.keyRead(e, r.answers[e.name])
-		if why := k.pendingWhy(all); why != "" {
-			refused = append(refused, fmt.Sprintf("action %s is pending in %s: %s; settle it before %s", k.named, words.journal, why, words.before))
-		}
+		keys = append(keys, r.keyRead(e, r.answers[e.name]))
 	}
-	return refused
+	return keysPending(keys, all, scope, words, retire, held)
 }
 
 // keyRead is the entry e of the journal read as the pending rule reads it
