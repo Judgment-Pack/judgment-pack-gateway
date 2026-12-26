@@ -204,15 +204,15 @@ func TestAPostgresExportByScopeHoldsItsSessionsAlone(t *testing.T) {
 // scope or to another (a sealed session of no scope whose seal counts a
 // receipt the store no longer holds), and a store whose session of the scope
 // holds a receipt file that fails the signed orders (a genuine receipt of
-// another scope's session filed in it). The sentences are the filesystem
-// kind's (export_scope.go).
+// another scope's session filed in it). The line is the filesystem kind's
+// (export_scope.go; docs/adr/0098, §7).
 func TestAPostgresExportByScopeRefusesWhatItCannotShowToBeOfTheScope(t *testing.T) {
 	t.Run("a session no cut can attribute", func(t *testing.T) {
 		s := newPgScopeExportStore(t)
 		// p1/0, as the owner, in the rows of no scope p1 is of
 		s.db.asOwner(t, `SELECT pg_catalog.set_config('gateway.scope', 'none', true)`,
 			`DELETE FROM gateway.entries WHERE series = 'p1' AND name = '0'`)
-		want := "the store holds sessions an export by scope cannot attribute to the scope or to another: p1; gateway verify --scope names what it finds of each, and nothing was written"
+		want := wantRefusal(refusedFor(refusedSealedNotHeld, "p1"))
 		for _, scope := range []string{pgExportScopeA, pgExportScopeB} {
 			out, err := s.export(t, scope)
 			requireRefused(t, "an export by "+scope+" of a store holding p1 unattributed", out, err, want)
@@ -244,7 +244,7 @@ func TestAPostgresExportByScopeRefusesWhatItCannotShowToBeOfTheScope(t *testing.
 		if err := c.script("COMMIT"); err != nil {
 			t.Fatal(err)
 		}
-		want := "the store holds sessions of the scope with receipt files that fail the signed orders, whose scope an export by scope cannot show: a1/2.json; gateway verify --scope names what it finds of each, the whole store exports them, and nothing was written"
+		want := wantRefusal(refusedFor(refusedOfScopeUnsigned, "a1"))
 		out, err := s.export(t, pgExportScopeA)
 		requireRefused(t, "an export by "+pgExportScopeA+" of a session holding another scope's receipt", out, err, want)
 		// the file is in a session of scope-a: scope-b's cut holds none of it

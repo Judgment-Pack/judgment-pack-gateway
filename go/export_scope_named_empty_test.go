@@ -48,7 +48,7 @@ func TestAnExportByScopeRefusesASessionHoldingNothingThatAHandOverOrTakeUpLineNa
 			if rep.OK || rep.Cut.PassedOverUnnamed != 0 || !slices.Contains(rep.Cut.Unattributed, "left-empty") {
 				t.Fatalf("%s: the verdict by %s does not name the session unattributed: ok %v, %+v", what, scope, rep.OK, rep.Cut)
 			}
-			if err == nil || !strings.Contains(err.Error(), "cannot attribute to the scope or to another: left-empty;") {
+			if err == nil || err.Error() != wantRefusal(refusedFor(refusedOpenOfNoScope, "left-empty")) {
 				t.Fatalf("%s: the export by %s: %v", what, scope, err)
 			}
 			if _, err := os.Lstat(out); !os.IsNotExist(err) {

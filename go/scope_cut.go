@@ -261,6 +261,13 @@ type scopeCut struct {
 	// sessions of the scope by their seals that another scope's rows hold
 	// (ofTheScopeInOtherRows), sorted: the export refuses them.
 	inOtherRows []string
+	// leftOpen are, for an export by scope with --sealed-only, the sessions
+	// of the scope no seal closes that it leaves out and names in its
+	// manifest, sorted by id; leftOpenOfNoScope counts the whole open
+	// sessions of no scope it leaves out and names nowhere (docs/adr/0098,
+	// §3 and §6).
+	leftOpen          []leftOpenSession
+	leftOpenOfNoScope int
 }
 
 // cutOf attributes every session the store holds (holdings, by id; of an

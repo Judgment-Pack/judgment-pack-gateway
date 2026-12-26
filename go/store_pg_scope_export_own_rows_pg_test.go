@@ -122,7 +122,7 @@ func TestAPostgresExportByScopeRefusesItsSessionAnotherScopesRowsHoldBySeal(t *t
 	appendRecords(t, otherInstanceLog(t, s.db), unsaltedSealLine(t, "v2-held", pgExportScopeA, 0))
 	out, err := s.export(t, pgExportScopeA)
 	requireRefused(t, "an export by "+pgExportScopeA+" of its session in scope-b's rows", out, err,
-		"the store holds sessions whose seals name the scope and whose series are held in another scope's rows, which an export by scope does not read: v2-held; the whole store exports them, and nothing was written")
+		wantRefusal(refusedFor(refusedOfScopeInOtherRows, "v2-held")))
 	requireExportsByScope(t, "v2-held in scope-b's rows", s.config, map[string][]string{pgExportScopeB: {"b1"}}, nil)
 	if _, err := s.export(t, ""); err != nil {
 		t.Fatalf("the whole export: %v", err)
@@ -181,7 +181,7 @@ func TestAPostgresExportByScopeRefusesItsSealedSessionNoRowHolds(t *testing.T) {
 	asOwnerIn(t, s.db, row, `DELETE FROM gateway.entries WHERE series = 'b1'`)
 	asOwnerIn(t, s.db, row, `DELETE FROM gateway.series_holders WHERE series = 'b1'`)
 	asOwnerIn(t, s.db, row, `DELETE FROM gateway.series WHERE name = 'b1'`)
-	want := "the store holds sessions an export by scope cannot attribute to the scope or to another: b1; gateway verify --scope names what it finds of each, and nothing was written"
+	want := wantRefusal(refusedFor(refusedSealedNotHeld, "b1"))
 	for _, scope := range []string{pgExportScopeA, pgExportScopeB} {
 		out, err := s.export(t, scope)
 		requireRefused(t, "an export by "+scope+" beside b1 no row holds", out, err, want)

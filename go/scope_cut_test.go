@@ -276,7 +276,7 @@ func TestAnExportByScopeHoldsItsSessionsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := filepath.Join(t.TempDir(), "refused")
-	if _, err := writeExport(in, refused); err == nil || !strings.Contains(err.Error(), "cannot attribute") || !strings.Contains(err.Error(), "p1") {
+	if _, err := writeExport(in, refused); err == nil || err.Error() != wantRefusal(refusedFor(refusedSealedNotHeld, "p1")) {
 		t.Fatalf("an export by scope of a store holding p1 unattributed: %v", err)
 	}
 	if _, err := os.Lstat(refused); !os.IsNotExist(err) {
@@ -292,11 +292,11 @@ func TestAnExportByScopeHoldsItsSessionsAlone(t *testing.T) {
 func TestAnExportByScopeOfAnEarlierStoreCarriesNothingOfAnother(t *testing.T) {
 	storeRoot, regPath, authority := v030Store(t)
 	publicKey := publicOf(ed25519.NewKeyFromSeed(testSeed))
-	for scope, want := range map[string]string{testScope: "receipts carry another scope, or none, which an export by scope would carry: mixed;", otherScope: "cannot attribute to the scope or to another: left-open;"} {
+	for scope, want := range map[string]string{testScope: wantRefusal(refusedFor(refusedOfScopeMixed, "mixed")), otherScope: wantRefusal(refusedFor(refusedOpenSeveral, "left-open"))} {
 		in := exportInputs{authority: authority, keyID: keyIDFor(publicKey), publicKey: publicKey,
 			kind: newFsKind(fsLayout{store: storeRoot, registry: regPath}), storeRoot: storeRoot, scope: scope}
 		out := filepath.Join(t.TempDir(), "export")
-		if _, err := writeExport(in, out); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := writeExport(in, out); err == nil || err.Error() != want {
 			t.Fatalf("an export by %s of the earlier store: %v, want %q", scope, err, want)
 		}
 		if _, err := os.Lstat(out); !os.IsNotExist(err) {
@@ -307,7 +307,7 @@ func TestAnExportByScopeOfAnEarlierStoreCarriesNothingOfAnother(t *testing.T) {
 
 // An export by scope of a store whose session of the scope holds a receipt
 // file that fails the signed orders -- a genuine receipt of another scope
-// copied into it -- is refused, naming the session and the file, and
+// copied into it -- is refused, naming the session (of-scope-unsigned), and
 // nothing is written: the file shows no scope, and the export would carry
 // it and the artifacts it names. A receipt file whose bytes change after
 // the attribution read them is refused before it is written.
@@ -321,7 +321,7 @@ func TestAnExportByScopeRefusesAReceiptFileNotShownToBeOfTheScope(t *testing.T) 
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "export")
-	if _, err := writeExport(in, out); err == nil || !strings.Contains(err.Error(), "fail the signed orders") || !strings.Contains(err.Error(), "a1/2.json") {
+	if _, err := writeExport(in, out); err == nil || err.Error() != wantRefusal(refusedFor(refusedOfScopeUnsigned, "a1")) {
 		t.Fatalf("an export by scope of a session holding another scope's receipt: %v", err)
 	}
 	if _, err := os.Lstat(out); !os.IsNotExist(err) {
@@ -497,7 +497,7 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 				kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope}
 			_, err = writeExport(in, out)
 			if len(rep.Cut.Unattributed) > 0 {
-				if err == nil || !strings.Contains(err.Error(), "cannot attribute") {
+				if err == nil || !strings.HasPrefix(err.Error(), "the export by scope is refused, and nothing was written: ") {
 					t.Fatalf("an export of a cut naming %v unattributed: %v", rep.Cut.Unattributed, err)
 				}
 				if _, err := os.Lstat(out); !os.IsNotExist(err) {
@@ -657,13 +657,13 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 		}
 	}
 
-	refusedBy := func(what, session string) {
+	refusedBy := func(what, reason, session string) {
 		t.Helper()
 		for _, scope := range []string{testScope, otherScope} {
 			in.scope = scope
 			out := filepath.Join(t.TempDir(), "refused")
 			_, err := writeExport(in, out)
-			if err == nil || !strings.Contains(err.Error(), "cannot attribute to the scope or to another: "+session+";") {
+			if err == nil || err.Error() != wantRefusal(refusedFor(reason, session)) {
 				t.Fatalf("%s: the export by %s: %v", what, scope, err)
 			}
 			if _, err := os.Lstat(out); !os.IsNotExist(err) {
@@ -680,7 +680,7 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(empty, "0.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refusedBy("a session holding a receipt file of no scope shown", "left-empty")
+	refusedBy("a session holding a receipt file of no scope shown", refusedOpenUnsigned, "left-empty")
 	if err := os.RemoveAll(empty); err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +703,7 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 		t.Fatalf("remove-artifact: %d %q %q", code, stdout.String(), stderr.String())
 	}
 	emptied("a2")
-	refusedBy("an open session's directory a removal record names, holding no receipt", "a2")
+	refusedBy("an open session's directory a removal record names, holding no receipt", refusedOpenOfNoScope, "a2")
 	if err := os.RemoveAll(filepath.Join(g.storeRoot, "receipts", "a2")); err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +715,7 @@ func TestAnExportByScopePassesOverASessionHoldingNothing(t *testing.T) {
 		t.Fatalf("remove-scope: %d %q %q", code, out, errs)
 	}
 	emptied("b1")
-	refusedBy("a sealed session's directory holding no receipt", "b1")
+	refusedBy("a sealed session's directory holding no receipt", refusedSealedNotHeld, "b1")
 }
 
 // A line of the removal file names a session whatever its length: one past
@@ -755,7 +755,7 @@ func TestALongRemovalLineNamesASessionHoldingNothing(t *testing.T) {
 	}
 	in := exportInputs{authority: vector.Authority, keyID: keyIDFor(publicKey), publicKey: publicKey,
 		kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope}
-	if _, err := writeExport(in, filepath.Join(t.TempDir(), "export")); err == nil || !strings.Contains(err.Error(), "cannot attribute to the scope or to another: s4;") {
+	if _, err := writeExport(in, filepath.Join(t.TempDir(), "export")); err == nil || err.Error() != wantRefusal(refusedFor(refusedOpenOfNoScope, "s4")) {
 		t.Fatalf("the export beside a long removal line naming s4: %v", err)
 	}
 }

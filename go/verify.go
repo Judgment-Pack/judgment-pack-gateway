@@ -1567,40 +1567,10 @@ func verifySessionRead(sessionID, authority string, keys []reachedKey, ret *rete
 	// A receipt that failed is excluded from the reconstruction, so the
 	// sequence and chain are checked over what survived.
 	sort.Slice(valid, func(i, j int) bool { return valid[i].callIndex < valid[j].callIndex })
-	contiguous := true
-	for i, r := range valid {
-		if r.callIndex != int64(i) {
-			contiguous = false
-			break
-		}
-	}
-	if !contiguous {
+	if broken := chainBreak(valid); broken != "" {
 		findings = append(findings, finding{
-			"sessionId": sessionID, "callIndex": nil, "status": "sequence-broken",
+			"sessionId": sessionID, "callIndex": nil, "status": broken,
 		})
-	} else {
-		// A session is of one version (SPEC.md §1.3): a receipt whose version
-		// differs from the head's breaks the chain exactly as a prevSignature
-		// that names the wrong signature does; so does a receipt under a key
-		// the walk of the registry reached before the key of the receipt
-		// before it (§3b), since a session runs forward through a rotation
-		// and never back; and the first break of any kind reports the one
-		// chain-broken.
-		for i, r := range valid {
-			var want string
-			var wantSet bool
-			if i > 0 {
-				want, wantSet = valid[i-1].signature, true
-			}
-			versionDiffers := i > 0 && r.version != valid[0].version
-			keyGoesBack := i > 0 && r.keyPos < valid[i-1].keyPos
-			if r.hasPrev != wantSet || (wantSet && r.prevSignature != want) || versionDiffers || keyGoesBack {
-				findings = append(findings, finding{
-					"sessionId": sessionID, "callIndex": nil, "status": "chain-broken",
-				})
-				break
-			}
-		}
 	}
 	result.findings, result.count = findings, int64(len(names))
 	result.holding.done(result.signatures)
@@ -1612,6 +1582,39 @@ func verifySessionRead(sessionID, authority string, keys []reachedKey, ret *rete
 		}
 	}
 	return result, nil
+}
+
+// chainBreak is what SPEC.md §4 finds of a session's receipts that passed,
+// sorted by callIndex: "" where their indexes are 0 to n-1 and their chain
+// holds, else the one finding, sequence-broken or chain-broken. A sequence
+// with a hole is not walked, so no chain finding follows it. A session is
+// of one version (§1.3): a receipt whose version differs from the head's
+// breaks the chain exactly as a prevSignature that names the wrong signature
+// does; so does a receipt under a key the walk of the registry reached
+// before the key of the receipt before it (§3b), since a session runs
+// forward through a rotation and never back; and the first break of any
+// kind is the one chain-broken. The verdict and an export by scope with
+// --sealed-only (docs/adr/0098, §2, item 3) read a session's chain by it
+// alike.
+func chainBreak(valid []*receipt) string {
+	for i, r := range valid {
+		if r.callIndex != int64(i) {
+			return "sequence-broken"
+		}
+	}
+	for i, r := range valid {
+		var want string
+		var wantSet bool
+		if i > 0 {
+			want, wantSet = valid[i-1].signature, true
+		}
+		versionDiffers := i > 0 && r.version != valid[0].version
+		keyGoesBack := i > 0 && r.keyPos < valid[i-1].keyPos
+		if r.hasPrev != wantSet || (wantSet && r.prevSignature != want) || versionDiffers || keyGoesBack {
+			return "chain-broken"
+		}
+	}
+	return ""
 }
 
 // checkReceipt runs the per-receipt checks in the order SPEC.md §1 lists them:

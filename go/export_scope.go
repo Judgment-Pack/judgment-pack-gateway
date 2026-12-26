@@ -14,7 +14,12 @@ package main
 // shows: the export carries nothing of another scope. A session holding
 // nothing -- no entry, and nothing signed naming it -- is of no scope's
 // export, and is passed over: named in the summary where the store shows it
-// of S, and counted there otherwise (holdingNothing).
+// of S, and counted there otherwise (holdingNothing). With --sealed-only
+// (docs/adr/0098) a session no seal closes is never written: one that could
+// be sealed as it stands is left out, and named in the manifest's leftOpen
+// where it is of S, or counted in its leftOpenOfNoScope where it is of no
+// scope; every other refuses the export. The refusal counts its sessions by
+// reason before it names any (exportRefusal).
 
 import (
 	"bytes"
@@ -38,23 +43,120 @@ var attributionProbe = storeProbe{
 // exportSelection attributes the cut's sessions, and the sealed sessions it
 // does not hold, to in.scope, reading the registry under the gateway's own
 // walk (engineWalk) and the removal records the cut gives (removals, present
-// whether there are any). A walk that does not hold, or a session it cannot
-// attribute, refuses the export. The cut it gives holds the digest of each
+// whether there are any). A walk that does not hold refuses the export, and
+// so does every session the attribution refuses (exportAttribution), in one
+// refusal (exportRefusal). The cut it gives holds the digest of each
 // receipt file's bytes as it judged them (scopeCut.judged), which are the
 // bytes the export writes and takes artifact digests from.
 func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bool) (*scopeCut, error) {
+	sel, refused, err := exportAttribution(in, cut, removals, present)
+	if err != nil {
+		return nil, err
+	}
+	if len(refused) > 0 {
+		return nil, exportRefusal(refused)
+	}
+	return sel, nil
+}
+
+// The reasons an export by scope refuses a session (docs/adr/0098, §7), in
+// the order its refusal counts them. Each session is counted once, under the
+// first that applies.
+const (
+	// no seal loaded; every receipt file passes the signed orders and
+	// carries no scope, or there is none; with --sealed-only, only where
+	// the store shows the session in the scope's rows (PostgreSQL)
+	refusedOpenOfNoScope = "open-of-no-scope"
+	// no seal loaded; a receipt file fails the signed orders, and none that
+	// passes carries the scope
+	refusedOpenUnsigned = "open-unsigned"
+	// no seal loaded; its receipts carry a scope with no salt, several
+	// scopes, or a scope and none, and none carries the scope
+	refusedOpenSeveral = "open-several"
+	// with --sealed-only alone: open, of the scope wholly or of no scope
+	// where the store shows it so, and not whole, or named by a line that
+	// keeps it from being left open
+	refusedOpenNotWhole = "open-not-whole"
+	// a seal loaded; the store holds no receipt of it, and no removal
+	// record matches its seal
+	refusedSealedNotHeld = "sealed-not-held"
+	// a seal loaded; no receipt file of it passes the signed orders
+	refusedSealedUnsigned = "sealed-unsigned"
+	// a seal loaded; receipts pass and do not match it
+	refusedSealedNotWhole = "sealed-not-whole"
+	// of the scope; a receipt file fails the signed orders
+	refusedOfScopeUnsigned = "of-scope-unsigned"
+	// of the scope; a receipt carries another scope or none
+	refusedOfScopeMixed = "of-scope-mixed"
+	// of the scope by a seal of version 2; another scope's rows hold its
+	// series (docs/adr/0093, §2)
+	refusedOfScopeInOtherRows = "of-scope-in-other-rows"
+)
+
+var exportRefusalReasons = []string{
+	refusedOpenOfNoScope, refusedOpenUnsigned, refusedOpenSeveral, refusedOpenNotWhole,
+	refusedSealedNotHeld, refusedSealedUnsigned, refusedSealedNotWhole,
+	refusedOfScopeUnsigned, refusedOfScopeMixed, refusedOfScopeInOtherRows,
+}
+
+// exportRefusalNamed bounds the ids the refusal's line names for each
+// reason; the dry run names every one.
+const exportRefusalNamed = 10
+
+// exportRefusal is the one refusal of an export by scope (docs/adr/0098,
+// §7): the count of each reason with a session, in exportRefusalReasons'
+// order, before any id; then, for each, its ids in the order of their bytes,
+// at most exportRefusalNamed, and how many more.
+func exportRefusal(refused map[string][]string) error {
+	var counts, named []string
+	for _, reason := range exportRefusalReasons {
+		ids := refused[reason]
+		if len(ids) == 0 {
+			continue
+		}
+		counts = append(counts, fmt.Sprintf("%s %d", reason, len(ids)))
+		shown, more := ids, ""
+		if len(ids) > exportRefusalNamed {
+			shown, more = ids[:exportRefusalNamed], fmt.Sprintf(" and %d more", len(ids)-exportRefusalNamed)
+		}
+		named = append(named, reason+": "+strings.Join(shown, ", ")+more)
+	}
+	return fmt.Errorf("the export by scope is refused, and nothing was written: %s; %s; gateway export --dry-run lists every one, and gateway verify --scope over a whole export says what it finds of each",
+		strings.Join(counts, ", "), strings.Join(named, "; "))
+}
+
+// leftOpenSession is a session an export by scope with --sealed-only leaves
+// out and names in its manifest's leftOpen (docs/adr/0098, §3): its receipt
+// files at the cut, the signature of the last, and the servedAt of the first
+// and the last, byte for byte.
+type leftOpenSession struct {
+	sessionID                   string
+	count                       int64
+	head                        string
+	firstServedAt, lastServedAt string
+}
+
+// exportAttribution is exportSelection's reading of the cut: the selection,
+// and each session it refuses by its reason (exportRefusalReasons), each list
+// sorted, the map empty where the export would be written. An error is no
+// reading at all: a store failure, or a walk of the registry that does not
+// hold. With in.sealedOnly, a session no seal closes is left out where it
+// could be sealed as it stands (docs/adr/0098, §2 and §6) and refused
+// otherwise; without it, every reason but open-not-whole is the export's as
+// before, and every session it would carry is carried.
+func exportAttribution(in exportInputs, cut *storeCut, removals []byte, present bool) (*scopeCut, map[string][]string, error) {
 	var log []byte
 	if cut.logPresent {
 		log = cut.log
 	}
 	walk, err := engineWalk(log, heldKey{alg: in.keyAlg, key: in.publicKey})
 	if err != nil {
-		return nil, fmt.Errorf("an export by scope walks the registry: %w", err)
+		return nil, nil, fmt.Errorf("an export by scope walks the registry: %w", err)
 	}
 	records := newRemovalRecords()
 	if present {
 		if records, _, err = scanRecords(bytes.NewReader(removals), walk.keys); err != nil {
-			return nil, fmt.Errorf("removal records: %w", err)
+			return nil, nil, fmt.Errorf("removal records: %w", err)
 		}
 	}
 	// the records under a removal key (SPEC.md §3i), held to the operator
@@ -62,13 +164,13 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// each record to it before it writes the record (removalsOfCut)
 	journal, err := exportOperatorJournal(in, cut)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// a receipt a short-lived key signed is attributed through its
 	// admission, as the export's verifier reads it (ADR-0068 §6)
 	admissions, err := exportAdmissions(cut, in.storeRoot)
 	if err != nil {
-		return nil, fmt.Errorf("key admissions: %w", err)
+		return nil, nil, fmt.Errorf("key admissions: %w", err)
 	}
 	probe := attributionProbe
 	probe.admissions = onceAdmissions(func() []byte { return admissions })
@@ -85,6 +187,12 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 	// keyIDs are the key ids each session's receipts name, which pick the
 	// admissions an export by scope carries
 	keyIDs := map[string]map[string]bool{}
+	// open are, with --sealed-only, the receipts past the signed orders of
+	// each session no seal closes, and signaturesOf the signature each of
+	// its files gives by its stem: what its chain, its hand-over lines and
+	// its leftOpen item are read from (docs/adr/0098, §2 and §3)
+	open := map[string][]*receipt{}
+	signaturesOf := map[string]map[string]string{}
 	nothing := holdingNothing(cut.series, func(series string) int { return len(cut.entries[series]) }, log, removals, walk.seals)
 	for _, series := range cut.series {
 		if nothing[series] {
@@ -94,10 +202,12 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		h, signatures := newScopeHolding(), map[string]string{}
 		named := map[string]bool{}
 		keyIDs[series] = named
+		_, sealed := walk.seals[series]
+		unsealed := in.sealedOnly && !sealed
 		for _, entry := range cut.entries[series] {
 			data, err := cut.entry(series, entry)
 			if err != nil {
-				return nil, fmt.Errorf("receipt %s/%s.json: %w", series, entry, err)
+				return nil, nil, fmt.Errorf("receipt %s/%s.json: %w", series, entry, err)
 			}
 			if signature, ok := topLevelSignature(data); ok {
 				signatures[entry] = signature
@@ -106,7 +216,7 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			// nothing (SPEC.md §3g, §3i), as verify reads it
 			r, status, err := checkReceiptProbed(data, probe, series, entry+".json", in.authority, walk.keys, &retention{stated: stated})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !pastSignedOrders(r, status) {
 				unproven[series] = append(unproven[series], series+"/"+entry+".json")
@@ -114,11 +224,22 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			if r != nil {
 				named[r.keyID] = true
 			}
+			if unsealed && pastSignedOrders(r, status) {
+				open[series] = append(open[series], &receipt{version: r.version, callIndex: r.callIndex, signature: r.signature,
+					prevSignature: r.prevSignature, hasPrev: r.hasPrev, keyPos: r.keyPos, servedAt: r.servedAt})
+			}
 			judged[series+"/"+entry] = sha256.Sum256(data)
 			h.take(r, status)
 		}
 		h.done(signatures)
 		holdings[series] = h
+		if unsealed {
+			signaturesOf[series] = signatures
+		}
+	}
+	// each session's receipts by their callIndex, as SPEC.md §4 walks them
+	for _, receipts := range open {
+		sort.Slice(receipts, func(i, j int) bool { return receipts[i].callIndex < receipts[j].callIndex })
 	}
 	// a sealed session whose series another scope's rows hold, which the
 	// PostgreSQL kind's cut by scope does not read (docs/adr/0093, §2), is
@@ -129,45 +250,109 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 		}
 	}
 	sel := cutOf(in.scope, holdings, walk.seals, ret)
-	if len(sel.Unattributed) > 0 {
-		return nil, fmt.Errorf("the store holds sessions an export by scope cannot attribute to the scope or to another: %s; gateway verify --scope names what it finds of each, and nothing was written",
-			strings.Join(sel.Unattributed, ", "))
+	refused := map[string][]string{}
+	refuse := func(reason, sessionID string) { refused[reason] = append(refused[reason], sessionID) }
+	// whole is, with --sealed-only, whether a session no seal closes could
+	// be sealed as it stands (docs/adr/0098, §2, items 3 and 4)
+	whole := func(string) bool { return false }
+	if in.sealedOnly {
+		whole = leavableOpen(walk, log, removals, holdings, open, signaturesOf)
+	}
+	// A session the attribution can show to be of no scope identifier:
+	// with --sealed-only, one of no scope by its signed receipts, that the
+	// store shows of no scope and could be sealed as it stands, is left out
+	// and counted, never named (docs/adr/0098, §6); every other refuses the
+	// export, which could say in no file a verifier reads that it was left
+	// out (ADR-0042, decision 7).
+	ofNoScope := 0
+	for _, sessionID := range sel.Unattributed {
+		h := holdings[sessionID]
+		if _, sealed := walk.seals[sessionID]; sealed {
+			// each under the first reason of docs/adr/0098, §7, that
+			// applies: a session whose series holds no receipt file is not
+			// held, as one the store holds no series of
+			switch {
+			case h == nil || h.count == 0:
+				refuse(refusedSealedNotHeld, sessionID)
+			case len(h.scopes) == 0 && !h.noScope:
+				refuse(refusedSealedUnsigned, sessionID)
+			default:
+				refuse(refusedSealedNotWhole, sessionID)
+			}
+			continue
+		}
+		// a session no seal closes is held (cutOf); one holding no receipt
+		// file carries none of another scope, and none that fails
+		switch {
+		case h == nil:
+			refuse(refusedOpenOfNoScope, sessionID)
+		case len(unproven[sessionID]) > 0:
+			refuse(refusedOpenUnsigned, sessionID)
+		case len(h.scopes) == 0:
+			// every receipt file passes the signed orders and carries no
+			// scope; on the PostgreSQL kind a series of the scope's rows
+			// is one no gateway writes so
+			_, shown := cut.scopeOf[sessionID]
+			switch {
+			case !in.sealedOnly || h.count == 0 || shown:
+				refuse(refusedOpenOfNoScope, sessionID)
+			case whole(sessionID):
+				ofNoScope++
+			default:
+				refuse(refusedOpenNotWhole, sessionID)
+			}
+		default:
+			refuse(refusedOpenSeveral, sessionID)
+		}
 	}
 	// A session whose seal names the scope, by a digest of version 2, and
 	// whose series another scope's rows hold refuses the export: it is of
 	// the scope, and an export by scope reads the scope's rows and none of
 	// another's, so it cannot carry the session's receipts.
-	if len(sel.inOtherRows) > 0 {
-		return nil, fmt.Errorf("the store holds sessions whose seals name the scope and whose series are held in another scope's rows, which an export by scope does not read: %s; the whole store exports them, and nothing was written",
-			strings.Join(sel.inOtherRows, ", "))
+	for _, sessionID := range sel.inOtherRows {
+		refuse(refusedOfScopeInOtherRows, sessionID)
 	}
 	// A session of the scope holding a receipt file that fails the signed
 	// orders (SPEC.md §1.4, orders 1 to 6) -- one copied into it from another
 	// session among them -- refuses the export: nothing shows what scope it
 	// carries, and written it would carry the file and the artifacts it
-	// names, which may be another scope's.
-	var unsigned []string
-	for _, sessionID := range sel.Sessions {
-		unsigned = append(unsigned, unproven[sessionID]...)
-	}
-	if len(unsigned) > 0 {
-		return nil, fmt.Errorf("the store holds sessions of the scope with receipt files that fail the signed orders, whose scope an export by scope cannot show: %s; gateway verify --scope names what it finds of each, the whole store exports them, and nothing was written",
-			strings.Join(unsigned, ", "))
-	}
-	// A session of the scope holding a receipt the gateway signed of another
-	// scope, or of none -- an earlier release's, which did not hold a
-	// session to one scope -- refuses the export: written whole it would
+	// names, which may be another scope's. So does one holding a receipt the
+	// gateway signed of another scope, or of none -- an earlier release's,
+	// which did not hold a session to one scope: written whole it would
 	// carry what is not of the scope, and written in part its chain would
-	// not hold.
-	var mixed []string
+	// not hold. With --sealed-only, one of the scope wholly that no seal
+	// closes is left out and named where it could be sealed as it stands,
+	// and refuses otherwise: the export then holds no session no seal
+	// closes.
+	written := []string{}
 	for _, sessionID := range sel.Sessions {
-		if h := holdings[sessionID]; h != nil && h.carriesOtherThan(in.scope) {
-			mixed = append(mixed, sessionID)
+		h := holdings[sessionID]
+		_, sealed := walk.seals[sessionID]
+		switch {
+		case len(unproven[sessionID]) > 0:
+			refuse(refusedOfScopeUnsigned, sessionID)
+		case h != nil && h.carriesOtherThan(in.scope):
+			refuse(refusedOfScopeMixed, sessionID)
+		case in.sealedOnly && !sealed && h != nil && whole(sessionID):
+			receipts := open[sessionID]
+			first, last := receipts[0], receipts[len(receipts)-1]
+			sel.leftOpen = append(sel.leftOpen, leftOpenSession{sessionID: sessionID, count: h.count, head: last.signature,
+				firstServedAt: first.servedAt, lastServedAt: last.servedAt})
+		case in.sealedOnly && !sealed && h != nil:
+			refuse(refusedOpenNotWhole, sessionID)
+		default:
+			written = append(written, sessionID)
 		}
 	}
-	if len(mixed) > 0 {
-		return nil, fmt.Errorf("the store holds sessions of the scope whose receipts carry another scope, or none, which an export by scope would carry: %s; the whole store exports them, and nothing was written",
-			strings.Join(mixed, ", "))
+	for reason := range refused {
+		sort.Strings(refused[reason])
+	}
+	// the sessions written are the export's: a session left out is in no
+	// file of it but the manifest's list, and its lines are not kept
+	// (registryOfCut, removalsOfCut)
+	sel.Sessions, sel.kept, sel.leftOpenOfNoScope = written, map[string]bool{}, ofNoScope
+	for _, sessionID := range written {
+		sel.kept[sessionID] = true
 	}
 	sel.judged = judged
 	sel.leftOut = func(removal []byte) map[int64]bool {
@@ -197,7 +382,62 @@ func exportSelection(in exportInputs, cut *storeCut, removals []byte, present bo
 			sel.admitted[keyID] = true
 		}
 	}
-	return sel, nil
+	return sel, refused, nil
+}
+
+// leavableOpen is whether a session no seal closes, whose every receipt file
+// passes the signed orders (its receipts past them by callIndex, open, and
+// the signature each file gives, signaturesOf), could be sealed as it stands (docs/adr/0098,
+// §2, items 3 and 4):
+//   - its callIndex values are exactly 0 to count-1 and its chain holds as
+//     SPEC.md §4 reads it (chainBreak);
+//   - no line of the registry names it, loaded or not, but a hand-over
+//     record or take-up line that loads, and no line of the removal records
+//     names it, each as holdingNothing reads a line (sessionIDOfLine): a seal
+//     line that does not load keeps its session from being left open;
+//   - the hand-over records and take-up lines naming it hold against its
+//     receipts as the verdict holds them (judgeHandovers): a line binds the
+//     count and head the session had when it was written, and only the
+//     receipts show whether it still has them.
+func leavableOpen(walk *registryWalk, log, removals []byte, holdings map[string]*scopeHolding, open map[string][]*receipt, signaturesOf map[string]map[string]string) func(string) bool {
+	loaded := map[int]bool{}
+	for _, h := range walk.handovers {
+		loaded[h.line] = true
+	}
+	barred := map[string]bool{}
+	for at, line := range strings.Split(string(log), "\n") {
+		if id := sessionIDOfLine(line); id != "" && !loaded[at] {
+			barred[id] = true
+		}
+	}
+	for _, line := range strings.Split(string(removals), "\n") {
+		if id := sessionIDOfLine(line); id != "" {
+			barred[id] = true
+		}
+	}
+	// the hand-over judgment of the verdict (SPEC.md §3h), over the cut's
+	// counts and signatures of the sessions no seal closes
+	st := handoverStore{held: map[string]bool{}, counts: map[string]int64{}, signatures: signaturesOf,
+		results: map[string]*sessionResult{}, removed: func(string) bool { return false }}
+	for series := range signaturesOf {
+		h := holdings[series]
+		st.held[series], st.counts[series] = true, h.count
+		st.results[series] = &sessionResult{scopes: h.scopes, noScope: h.noScope}
+	}
+	findings, _ := judgeHandovers(walk, st, false)
+	for _, f := range findings {
+		if id, ok := f["sessionId"].(string); ok {
+			barred[id] = true
+		}
+	}
+	return func(sessionID string) bool {
+		h := holdings[sessionID]
+		receipts := open[sessionID]
+		if h == nil || h.count == 0 || !h.signedAll || int64(len(receipts)) != h.count || barred[sessionID] {
+			return false
+		}
+		return chainBreak(receipts) == ""
+	}
 }
 
 // holdingNothing are the sessions of a store's listing that hold nothing
