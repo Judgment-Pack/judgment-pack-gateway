@@ -1760,14 +1760,15 @@ seed's key, and a registry under a key service's key is refused.
   session was removed under a removal record, is retired instead
   ([ADR-0097](adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)
   §7): where a session-removal record of the scope identifier that verifies under the walk's keys
-  names the session of the key's action receipt, and no row of `gateway.series` holds that
-  session, the key does not hold the call back and is named in a note (*store remove-scope:
+  names the session of the key's action receipt, or, where records under a removal key name it,
+  every one of them holds as `gateway store retain` reads them, against the operator journal,
+  and no row of `gateway.series` holds that session, the key does not hold the call back and is named in a note (*store remove-scope:
   action key K in the scope identifier's action journal can no longer be read back: its action's
   session S was removed under a removal record; it does not hold back this command; before the
   scope identifier is used again, check the key's target, ...*). A session recorded as removed
   whose rows a run cut off left still holds its receipts, so its keys are judged as before until
   `gateway store retain` removes the rows; a key whose session is gone with no record that
-  verifies stays pending. The scope identifier re-created starts with no keys, so a caller that
+  verifies, or with a record under a removal key that is refused, stays pending. The scope identifier re-created starts with no keys, so a caller that
   sends a retired key again meets no entry, and the write may be sent a second time: **before the
   scope identifier is used again, check the target of each key so named, through the write source
   itself, for whether its write took effect.** stderr says `removed the scope identifier's action

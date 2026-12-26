@@ -301,9 +301,38 @@ reads no journal, and prints `unsettled=0`.
   refuse by (`pgScopeActionsPending`, `pendingScopedKeys`), and reuses their wording (§4).
 - **Decided: a key whose evidence was removed under a record is retired.** It stops counting as
   pending for `remove-scope` and `rotate` where both of these hold:
-  - a removal record that verifies under the walk's keys, as these commands read the records
-    today (`scanRecords`), names the session of the key's action receipt; and
-  - no row of `gateway.series` holds that session (on the filesystem kind, no session directory).
+  - the session of the key's action receipt is recorded as removed, by one of the two kinds of
+    record a verifier reads (SPEC.md §1.3a, "A removed session", and §3i):
+    - where no record under a removal key names the session, a session-removal record that loads
+      under the walk's keys, as these commands read the records (`scanRecords`). It is read by
+      step 4's rule (`removalOf`): the signature and final count of the seal the registry holds,
+      under the seal's key or one the walk reached after it, and the record's scope digested to
+      the seal's where the seal names one;
+    - where records under a removal key (ADR-0092) name the session, those alone, and only where
+      every one of them holds. They are held to the judgment by which retention and
+      `remove-scope` already accept them for a session (`keyedReading.judgeSession`, through
+      `removedUnder` and `removedInScope`; `go/remove_scope.go:311`), not to a second one. With
+      the operator journal, a record holds only within the removal range of a run under its key,
+      and only under the statement that run lies in (`runOf`, `go/removal_key.go:841`). A record
+      under a stated removal key that is not the one in force for it, or one that no entry of the
+      journal holds, retires nothing, and beside records that hold it keeps them from retiring
+      the key too ("Several records naming one session"). A line whose signature verifies under
+      no stated removal key is not such a record, and retires nothing either;
+  - and no row of `gateway.series` holds that session (on the filesystem kind, no session
+    directory).
+
+  Three points are stricter than a verifier's reading, so that no record of another scope
+  identifier retires a key (`recordedRemoved`, `go/action_key_retired.go:105`):
+  - the scope identifier the record names is the journal's own, byte for byte, beside its digest
+    to the seal's. A seal of a form that names no scope would otherwise let a record of another
+    scope identifier retire the key;
+  - a session whose seals conflict is never recorded as removed;
+  - a key of the journal of no scope identifier is never retired. No session of no scope is
+    removed under a record (§6), so `rotate` still refuses for such a key.
+
+  On the filesystem kind this rule concerns `gateway remove-scope` alone. That kind's
+  `gateway store rotate` reads no action journal and carries the takes alone, so it holds back for
+  no key and has nothing to lift.
 
   A session recorded as removed whose rows a cut-off run left (`finish`) still holds its receipts.
   Its keys are judged as before until the next run removes its rows. Each retired key is named in
@@ -344,8 +373,9 @@ reads no journal, and prints `unsettled=0`.
     decision 8).
 
   For `remove-scope`, keeping keys past the scope would undo ADR-0054's "starts with no keys".
-- **Still pending:** a key whose session is gone with no removal record that verifies (damage, or a
-  hand edit): fail closed, as today. A key dispatched without an answer is not changed by this.
+- **Still pending:** a key whose session is gone with no removal record that verifies, or with a
+  record under a removal key that the judgment refuses (damage, or a hand edit): fail closed, as
+  today. A key dispatched without an answer is not changed by this.
 - From this change on, retention removes S only once its key is settled or abandoned, but for
   §2's stated limit. So this rule concerns keys settled before both their sessions went, an answer
   that raced a removal, and sessions removed before this change (§8).
@@ -547,6 +577,11 @@ Each on the PostgreSQL kind; those marked (fs) on the filesystem kind too.
     the server's own counts, as test 10.
 18. With §7: after `remove-scope` and after `rotate`, each retired or abandoned key is named in
     the command's notes.
+19. (fs) With §7, under a removal key: a key whose session a run under the removal key removed is
+    retired and named by `remove-scope`, and on the PostgreSQL kind by `rotate`. Beside the run's
+    record, a record naming the session under a removal key stated after the run, which no run
+    wrote, or a copy of the run's record past the journal's entry that holds it, keeps the key
+    pending for each.
 
 ### 12. Mutants worth running
 
@@ -564,6 +599,8 @@ One each, in a scratch copy:
 9. With §7, a key retired while a series row still holds its session: test 14 fails.
 10. With B, an abandonment matched on the entry alone, its answer's digest or attempt not
     compared: test 15 fails.
+11. With §7, a record under a removal key taken as removed by its scope alone, the judgment
+    (`judgeSession`) skipped: test 19 fails.
 
 ### Consequences
 

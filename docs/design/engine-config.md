@@ -3251,13 +3251,15 @@ store that resolves it. A key no read-back can settle any more, because its acti
 removed under a removal record, is retired instead
 ([ADR-0097](../adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)
 §7): where a session-removal record of the scope identifier that verifies under the registry's
-walk names the session of the key's action receipt, and the store holds no directory of that
+walk names the session of the key's action receipt, or, where records under a removal key name
+it, every one of them holds as retention reads them, and the store holds no directory of that
 session, the key does not hold the command back and is named in a note (*remove-scope: action key
 K in the scope identifier's action journal can no longer be read back: its action's session S was
 removed under a removal record; it does not hold back this command; before the scope identifier is
 used again, check the key's target, ...*). A session recorded as removed whose directory a run cut
 off left still holds its receipts, so its keys are judged as before until `gateway retain` removes
-it; a key whose session is gone with no record that verifies stays pending. The scope identifier
+it; a key whose session is gone with no record that verifies, or with a record under a removal
+key that is refused, stays pending. The scope identifier
 re-created starts with no keys, so a caller that sends a retired key again meets no entry, and the
 write may be sent a second time: **before the scope identifier is used again, check the target of
 each key so named, through the write source itself, for whether its write took effect.** The
