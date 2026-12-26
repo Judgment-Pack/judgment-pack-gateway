@@ -39,6 +39,10 @@
 -- (schema version 19) is granted nothing: the migration login, acting as
 -- the owner, writes it, and an instance neither reads nor writes it. The
 -- index of the dispatch claims by scope (schema version 20) needs no grant.
+-- The abandonments of action keys (schema version 21) are granted nothing:
+-- the migration login, acting as the owner, writes them and removes them
+-- with their scope, and an instance neither reads nor writes them, so an
+-- instance cannot abandon a key.
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$

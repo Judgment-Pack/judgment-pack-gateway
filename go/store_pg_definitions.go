@@ -34,6 +34,21 @@ type pgDefinition struct {
 // pgDefinitions are the definitions the schema's migrations make, by
 // table, kind and name.
 var pgDefinitions = []pgDefinition{
+	{"action_abandonments", "column", "answer_digest", `text COLLATE pg_catalog."C"`},
+	{"action_abandonments", "column", "attempt", `integer`},
+	{"action_abandonments", "column", "entry", `text COLLATE pg_catalog."C" NOT NULL`},
+	{"action_abandonments", "column", "holder", `text COLLATE pg_catalog."C"`},
+	{"action_abandonments", "column", "scope", `text COLLATE pg_catalog."C" NOT NULL`},
+	{"action_abandonments", "column", "written", `timestamp with time zone`},
+	{"action_abandonments", "constraint", "action_abandonments_answer_digest_check", `CHECK ((answer_digest ~ '^[0-9a-f]{64}$'::text))`},
+	{"action_abandonments", "constraint", "action_abandonments_attempt_check", `CHECK (((attempt >= 1) AND (attempt <= 16)))`},
+	{"action_abandonments", "constraint", "action_abandonments_entry_check", `CHECK ((entry ~ '^[0-9a-f]{64}$'::text))`},
+	{"action_abandonments", "constraint", "action_abandonments_form_check", `CHECK ((((answer_digest IS NOT NULL) AND (attempt IS NULL) AND (holder IS NULL) AND (written IS NULL)) OR ((answer_digest IS NULL) AND (attempt IS NOT NULL) AND (holder IS NOT NULL) AND (written IS NOT NULL))))`},
+	{"action_abandonments", "constraint", "action_abandonments_holder_check", `CHECK ((holder ~ '^instance-[0-9a-f]{32}$'::text))`},
+	{"action_abandonments", "constraint", "action_abandonments_scope_check", `CHECK (((substr(scope, 1, 6) = 'scope:'::text) AND ((octet_length(scope) >= 7) AND (octet_length(scope) <= 134))))`},
+	{"action_abandonments", "constraint", "action_abandonments_state_key", `UNIQUE NULLS NOT DISTINCT (scope, entry, answer_digest, attempt, holder, written)`},
+	{"action_abandonments", "constraint", "action_abandonments_written_check", `CHECK (isfinite(written))`},
+	{"action_abandonments", "index", "action_abandonments_state_key", `CREATE UNIQUE INDEX action_abandonments_state_key ON gateway.action_abandonments USING btree (scope, entry, answer_digest, attempt, holder, written) NULLS NOT DISTINCT`},
 	{"action_attempts", "column", "attempt", `integer NOT NULL`},
 	{"action_attempts", "column", "closed", `boolean NOT NULL`},
 	{"action_attempts", "column", "delegation", `bytea`},
