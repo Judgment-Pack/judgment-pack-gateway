@@ -200,7 +200,7 @@ func pgScopeReadsSize(t *testing.T, analysed, ordered bool) {
 		},
 		"retention's walk": func(tx pgTx) (int64, error) {
 			n := int64(0)
-			err := retainEachEntry(tx, a, "", func(string, []byte) { n++ })
+			err := retainEachEntry(tx, a, "", func(string, string, []byte) { n++ })
 			return n, err
 		},
 		"retention's payload scan": func(tx pgTx) (int64, error) {

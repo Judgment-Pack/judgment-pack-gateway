@@ -183,10 +183,28 @@ type pgJournalEntry struct {
 // gateway.scope is row: the instance's snapshot (pendingKeys), or the
 // owner's removal transaction (gateway store remove-scope).
 func pgReadJournal(tx pgTx, row string) (*pgJournalRead, error) {
-	r := &pgJournalRead{keys: map[string]string{}, answers: map[string][]byte{}, attempts: map[string]*pgAttempts{}}
-	index, err := tx.exec(`SELECT record FROM gateway.action_key_index WHERE scope = $1`, row)
+	r := &pgJournalRead{answers: map[string][]byte{}}
+	err := r.read(tx, row, false, func(entry string, data []byte) {
+		r.answers[entry] = data
+	})
 	if err != nil {
 		return nil, err
+	}
+	return r, nil
+}
+
+// read reads the journal of the scope row in tx into r: the first-scope
+// index, the entries and whether each is answered, the dispatch claims and
+// the not-dispatched answers, then each answer alone, given to answer and
+// not kept here. byScope reads the dispatch claims by the index on their
+// scope (schema version 20), the planner's table scan turned off for that
+// statement alone, so that the read is of the scope's claims and not of
+// every scope's.
+func (r *pgJournalRead) read(tx pgTx, row string, byScope bool, answer func(entry string, data []byte)) error {
+	r.keys, r.attempts = map[string]string{}, map[string]*pgAttempts{}
+	index, err := tx.exec(`SELECT record FROM gateway.action_key_index WHERE scope = $1`, row)
+	if err != nil {
+		return err
 	}
 	for _, row := range index.rows {
 		if v, err := parseJSON(row[0]); err == nil {
@@ -201,29 +219,38 @@ func pgReadJournal(tx pgTx, row string) (*pgJournalRead, error) {
 			WHERE r.scope = e.scope AND r.entry = e.name AND r.name = 'answer')
 		FROM gateway.action_entries e WHERE e.scope = $1 ORDER BY e.name`, row)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, row := range rows.rows {
 		answered, ok := pgBool(row[1])
 		if !ok {
-			return nil, errPgActionColumn
+			return errPgActionColumn
 		}
 		r.entries = append(r.entries, pgJournalEntry{string(row[0]), answered})
 	}
-	markers, err := tx.exec(`SELECT namespace, attempt::int8, closed FROM gateway.action_attempts WHERE scope = $1`, row)
+	var markers pgRows
+	claims := func() (err error) {
+		markers, err = tx.exec(`SELECT namespace, attempt::int8, closed FROM gateway.action_attempts WHERE scope = $1`, row)
+		return err
+	}
+	if byScope {
+		err = pgPlannerOff(tx, pgNoTableScan, claims)
+	} else {
+		err = claims()
+	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, row := range markers.rows {
 		n, closed, err := pgMarkerColumns(row[1], row[2])
 		if err != nil {
-			return nil, err
+			return err
 		}
 		attemptsOf(r.attempts, string(row[0])).marked(n, closed)
 	}
 	released, err := tx.exec(`SELECT entry, name, data FROM gateway.action_records WHERE scope = $1 AND name <> 'answer' AND name <> 'record-use'`, row)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, row := range released.rows {
 		attemptsOf(r.attempts, string(row[0])).released(string(row[1]), row[2])
@@ -234,15 +261,15 @@ func pgReadJournal(tx pgTx, row string) (*pgJournalRead, error) {
 		if !e.answered {
 			continue
 		}
-		answer, err := tx.exec(`SELECT data FROM gateway.action_records WHERE scope = $1 AND entry = $2 AND name = 'answer'`, row, e.name)
+		read, err := tx.exec(`SELECT data FROM gateway.action_records WHERE scope = $1 AND entry = $2 AND name = 'answer'`, row, e.name)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if len(answer.rows) == 1 {
-			r.answers[e.name] = answer.rows[0][0]
+		if len(read.rows) == 1 {
+			answer(e.name, read.rows[0][0])
 		}
 	}
-	return r, nil
+	return nil
 }
 
 // uncertain is the action receipt of each answer read that is uncertain,
@@ -283,34 +310,39 @@ var removalPending = pendingWords{"the scope identifier's action journal", "the 
 func (r *pgJournalRead) pendingAs(all []*storedReceipt, words pendingWords) []string {
 	var refused []string
 	for _, e := range r.entries {
-		named := "entry " + e.name
-		if key := r.keys[e.name]; key != "" {
-			named = "key " + key
-		}
-		pending := func(why string) {
-			refused = append(refused, fmt.Sprintf("action %s is pending in %s: %s; settle it before %s", named, words.journal, why, words.before))
-		}
-		if !e.answered {
-			// attempt counts a dispatch record that does not read as begun
-			if _, begun, err := attemptsOf(r.attempts, e.name).state(); err == nil && begun {
-				pending("it was dispatched without an answer, or its dispatch record does not read")
-			}
-			continue
-		}
-		saved, err := pgActionRecord(r.answers[e.name], actionJournalResponseLimit)
-		if err != nil {
-			pending("its record does not read")
-			continue
-		}
-		key, uncertain, action := savedActionOf(saved)
-		if key != "" {
-			named = "key " + key
-		}
-		if uncertain && !readBackHeld(action, all) {
-			pending("it is uncertain, and no read-back in the store resolves it")
+		k := r.keyRead(e, r.answers[e.name])
+		if why := k.pendingWhy(all); why != "" {
+			refused = append(refused, fmt.Sprintf("action %s is pending in %s: %s; settle it before %s", k.named, words.journal, why, words.before))
 		}
 	}
 	return refused
+}
+
+// keyRead is the entry e of the journal read as the pending rule reads it
+// (actionKeyRead), answer its answer's bytes where it is answered.
+func (r *pgJournalRead) keyRead(e pgJournalEntry, answer []byte) actionKeyRead {
+	k := actionKeyRead{entry: e.name, named: "entry " + e.name}
+	if key := r.keys[e.name]; key != "" {
+		k.named = "key " + key
+	}
+	if !e.answered {
+		// attempt counts a dispatch record that does not read as begun
+		if _, begun, err := attemptsOf(r.attempts, e.name).state(); err == nil && begun {
+			k.pending = pendingUndispatched
+		}
+		return k
+	}
+	saved, err := pgActionRecord(answer, actionJournalResponseLimit)
+	if err != nil {
+		k.pending = pendingRecordUnread
+		return k
+	}
+	key, uncertain, action := savedActionOf(saved)
+	if key != "" {
+		k.named = "key " + key
+	}
+	k.uncertain, k.at = uncertain, actionPlace(action)
+	return k
 }
 
 // errPgActionColumn refuses rows of the journal whose integer or boolean

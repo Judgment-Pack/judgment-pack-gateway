@@ -16,7 +16,7 @@ import (
 )
 
 // retainSummaryForm is the summary line's one form, as the guides state it.
-var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ empty=\d+ operator=\d+ limit=\d+ due=\d+ deferred=\d+ group=\d+ read=(bounded|whole)$`)
+var retainSummaryForm = regexp.MustCompile(`^(store )?retain: summary removed=\d+ receipts=\d+ payloads=\d+ kept=\d+ unacknowledged=\d+ window=\d+ scope=\d+ empty=\d+ operator=\d+ limit=\d+ due=\d+ deferred=\d+ group=\d+ read=(bounded|whole) unsettled=\d+ overdue=\d+$`)
 
 // lastLine is the last line of what a command said.
 func lastSaid(said string) string {
@@ -56,12 +56,12 @@ func TestRetainExitStatusesAndTheSummaryLine(t *testing.T) {
 		t.Fatalf("the removal: %d %q %q", code, stdout, stderr)
 	}
 	// p1, of no scope, is named by no acknowledgment
-	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0 read=whole", removed[1], removed[2])
+	want := fmt.Sprintf("retain: summary removed=2 receipts=%s payloads=%s kept=1 unacknowledged=1 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0 read=whole unsettled=0 overdue=0", removed[1], removed[2])
 	if last := lastSaid(stderr); last != want || !retainSummaryForm.MatchString(last) || removed[1] != "4" {
 		t.Fatalf("the summary: %q, want %q", last, want)
 	}
 	code, stdout, stderr = runRetain(config, acks, now)
-	if code != 0 || stdout != "" || lastSaid(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0 read=whole" {
+	if code != 0 || stdout != "" || lastSaid(stderr) != "retain: summary removed=0 receipts=0 payloads=0 kept=1 unacknowledged=1 window=0 scope=0 empty=0 operator=0 limit=1000 due=0 deferred=0 group=0 read=whole unsettled=0 overdue=0" {
 		t.Fatalf("a run with nothing left to remove: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -88,17 +88,31 @@ func TestRetainExitStatusOfAnOutcome(t *testing.T) {
 		{"a limit smaller than every citation group", removalOutcome{counts: retainCounts{limit: 1, deferred: 1, group: 2}}, nil, retainExitKept},
 		{"a refusal beside a limit smaller than every group", removalOutcome{refused: []string{"nothing was removed"}, counts: retainCounts{group: 2}}, nil, retainExitRefused},
 		{"sessions deferred, others removed", removalOutcome{removed: 1, counts: retainCounts{limit: 2, deferred: 1}}, nil, 0},
+		{"sessions held back within 7 days of their due date", removalOutcome{removed: 1, counts: retainCounts{unsettled: 2}}, nil, 0},
+		{"a session held back past 7 days", removalOutcome{removed: 1, counts: retainCounts{unsettled: 2, overdue: 1}}, nil, retainExitKept},
+		{"every session held back, one past 7 days", removalOutcome{counts: retainCounts{unsettled: 1, overdue: 1}}, nil, retainExitKept},
+		{"a refusal beside a session held back past 7 days", removalOutcome{refused: []string{"nothing was removed"}, counts: retainCounts{unsettled: 1, overdue: 1}}, nil, retainExitRefused},
 	} {
 		if got := retainExit(tc.out, tc.err); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
 	line := retainSummaryLine(5, retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4, limit: 50, due: 6, deferred: 2, group: 0})
-	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 empty=0 operator=4 limit=50 due=6 deferred=2 group=0 read=whole" || !retainSummaryForm.MatchString("retain: "+line) {
+	if line != "summary removed=5 receipts=12 payloads=3 kept=14 unacknowledged=7 window=2 scope=1 empty=0 operator=4 limit=50 due=6 deferred=2 group=0 read=whole unsettled=0 overdue=0" || !retainSummaryForm.MatchString("retain: "+line) {
 		t.Fatalf("the summary line: %q", line)
 	}
-	if line := retainSummaryLine(0, retainCounts{bounded: true}); !strings.HasSuffix(line, " group=0 read=bounded") || !retainSummaryForm.MatchString("store retain: "+line) {
+	if line := retainSummaryLine(0, retainCounts{bounded: true}); !strings.HasSuffix(line, " group=0 read=bounded unsettled=0 overdue=0") || !retainSummaryForm.MatchString("store retain: "+line) {
 		t.Fatalf("the summary line of a bounded read: %q", line)
+	}
+	// the sessions held back for action keys not settled (ADR-0097 §4):
+	// the line up to read= is the line before them, byte for byte, and the
+	// two members follow it, last; held sessions are in no other member
+	held := retainCounts{receipts: 12, payloads: 3, unacknowledged: 7, window: 2, scope: 1, operator: 4, limit: 50, due: 6, deferred: 2}
+	before := retainSummaryLine(5, held)
+	held.unsettled, held.overdue = 3, 1
+	line = retainSummaryLine(5, held)
+	if line != strings.TrimSuffix(before, " unsettled=0 overdue=0")+" unsettled=3 overdue=1" || !strings.Contains(line, " kept=14 ") || !retainSummaryForm.MatchString("retain: "+line) {
+		t.Fatalf("the summary line of a run that held sessions back: %q", line)
 	}
 }
 

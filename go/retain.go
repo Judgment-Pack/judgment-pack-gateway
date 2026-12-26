@@ -71,9 +71,11 @@ const (
 // without waiting, and nothing was done; retainExitKept where the call
 // committed and kept at least one session past its window for a person to
 // look at, or removed nothing because --limit is smaller than every group
-// of sessions past retention that cite one another (group in the summary).
-// These are retain's own meanings: another command of the CLI may answer 3
-// or 4 for something else.
+// of sessions past retention that cite one another (group in the summary),
+// or held back a session for an action key that needs a person: more than
+// retainOverdue past its due date, or for an answer that does not read
+// (overdue in the summary; ADR-0097 §4). These are retain's own meanings:
+// another command of the CLI may answer 3 or 4 for something else.
 const (
 	retainExitRefused = 1
 	retainExitHeld    = 3
@@ -120,6 +122,14 @@ type retainCounts struct {
 	// alone (ADR-0094 §4): read=bounded; false, read=whole, where it read
 	// every receipt's bytes, as the filesystem kind always does (§7)
 	bounded bool
+	// unsettled is how many sessions past retention under an
+	// acknowledgment the run held back for an action key that is not
+	// settled: each holding the receipt of such a key, and each such a
+	// session cites (ADR-0097 §1); never also in due or deferred, and not
+	// in kept. overdue is how many of them make the run exit 4: held more
+	// than retainOverdue past their due date, or for an answer that does
+	// not read (§4)
+	unsettled, overdue int
 }
 
 // kept is how many sessions the counts keep, whatever the reason.
@@ -132,13 +142,16 @@ func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope 
 // removed nothing, its limit smaller than every citation group. read is
 // bounded where the call read the citations of what it removes by their
 // rows, whole where it read the receipts of every scope (ADR-0094 §7).
+// unsettled and overdue, after read, are the sessions held back for action
+// keys not settled and those of them that make the run exit 4 (ADR-0097
+// §4): the line up to read= is as it was before them.
 func retainSummaryLine(removed int, k retainCounts) string {
 	read := "whole"
 	if k.bounded {
 		read = "bounded"
 	}
-	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s",
-		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read)
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s unsettled=%d overdue=%d",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read, k.unsettled, k.overdue)
 }
 
 // retainLimitOf is the --limit a command was given, retainDefaultLimit
@@ -158,15 +171,16 @@ func retainLimitOf(flags map[string]string) (int, string) {
 }
 
 // retainExit is the exit status of a retention call that ran: the lock held
-// by another, a refusal or a failure, a session kept for a person or a limit
-// smaller than every citation group, or done.
+// by another, a refusal or a failure, a session kept for a person, a limit
+// smaller than every citation group or a session held back past
+// retainOverdue for an action key that needs a person, or done.
 func retainExit(out removalOutcome, err error) int {
 	switch {
 	case err != nil && (errors.Is(err, errRegistryHeld) || errors.Is(err, errRetainLockHeld)):
 		return retainExitHeld
 	case err != nil, len(out.refused) > 0:
 		return retainExitRefused
-	case out.counts.operator > 0, out.counts.group > 0:
+	case out.counts.operator > 0, out.counts.group > 0, out.counts.overdue > 0:
 		return retainExitKept
 	}
 	return 0
@@ -514,6 +528,10 @@ type retentionChoice struct {
 	// stale is each session recorded as removed and gone whose kept line
 	// is still there, which a run cut off between the two left
 	stale []string
+	// held is each session past retention under an acknowledgment the
+	// call held back for an action key not settled (holdBack), out of
+	// take and of order
+	held map[string]bool
 }
 
 // due is every session the call would remove were there no limit: past
@@ -527,27 +545,15 @@ func (c *retentionChoice) due() map[string]bool {
 	return due
 }
 
-// limitTo keeps, of the sessions the call would remove, the first n:
-// those recorded as removed already whose files or rows are left, by
-// session id, then the rest oldest first, by the later of the seal's time
-// and the acknowledgment's, then by session id. The others are left
-// whole, for the next run, and counted as due: the run is the call on the
-// sessions it keeps, judged and refused as that call is, and a run that
-// follows takes up where it stopped. n of 0 is no limit. The cut is then
-// closed under citation (closeOverCitations).
-func (c *retentionChoice) limitTo(n int) {
-	c.kept.limit = n
-	type due struct {
-		session string
-		finish  bool
-		at      time.Time
-	}
-	all := make([]due, 0, len(c.take)+len(c.finish))
+// sortOrder sets order to every session the call would remove were there
+// no limit, in the order limitTo takes them in.
+func (c *retentionChoice) sortOrder() []dueSession {
+	all := make([]dueSession, 0, len(c.take)+len(c.finish))
 	for session := range c.finish {
-		all = append(all, due{session: session, finish: true})
+		all = append(all, dueSession{session: session, finish: true})
 	}
 	for session := range c.take {
-		all = append(all, due{session: session, at: c.since[session]})
+		all = append(all, dueSession{session: session, at: c.since[session]})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		switch {
@@ -562,6 +568,27 @@ func (c *retentionChoice) limitTo(n int) {
 	for i, d := range all {
 		c.order[i] = d.session
 	}
+	return all
+}
+
+// dueSession is one session the call would remove, as limitTo orders them.
+type dueSession struct {
+	session string
+	finish  bool
+	at      time.Time
+}
+
+// limitTo keeps, of the sessions the call would remove, the first n:
+// those recorded as removed already whose files or rows are left, by
+// session id, then the rest oldest first, by the later of the seal's time
+// and the acknowledgment's, then by session id. The others are left
+// whole, for the next run, and counted as due: the run is the call on the
+// sessions it keeps, judged and refused as that call is, and a run that
+// follows takes up where it stopped. n of 0 is no limit. The cut is then
+// closed under citation (closeOverCitations).
+func (c *retentionChoice) limitTo(n int) {
+	c.kept.limit = n
+	all := c.sortOrder()
 	if n < 1 || len(all) <= n {
 		return
 	}
@@ -948,17 +975,25 @@ nothing. On the PostgreSQL kind, gateway store retain removes the rows.
 and 0 for no limit: those recorded as removed already first, then the oldest
 by the later of the seal's time and the acknowledgment's; the rest are left
 for the next run, and so is a session it took that one past retention it
-left cites (deferred). It does not bound what a run reads. Exit status: 0
-removed, or nothing to remove; 1 refused, nothing removed, or failed, where
-a failure after the removal began may leave part of it made, which a second
-run finishes; 2 usage; 3 the registry is held (a gateway serving, or another
-command), taken without waiting, nothing done; 4 removed, and a session kept
-for a person, or nothing removed because every session the limit took was
-deferred (group names the least --limit that takes one). A run that exits 0
-or 4 says last, on stderr, its summary: summary removed=<n> receipts=<n>
-payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n>
-operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole; read
-is whole here, every receipt read.
+left cites (deferred). It does not bound what a run reads.
+A session whose action key the scope identifier's action journal holds
+uncertain, with no read-back in the store that resolves it, is held back
+before the limit's cut, named in the note, with every due session it cites;
+an answer of the journal that does not read holds back every due session of
+its scope identifier. The next run takes such a session once its key is
+settled. Exit status: 0 removed, or nothing to remove; 1 refused, nothing
+removed, or failed, where a failure after the removal began may leave part
+of it made, which a second run finishes; 2 usage; 3 the registry is held (a
+gateway serving, or another command), taken without waiting, nothing done;
+4 removed, and a session kept for a person, or nothing removed because every
+session the limit took was deferred (group names the least --limit that
+takes one), or a session held back more than 7 days past its due date, or
+for an answer that does not read (overdue). A run that exits 0 or 4 says
+last, on stderr, its summary: summary removed=<n> receipts=<n> payloads=<n>
+kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n>
+limit=<n> due=<n> deferred=<n> group=<n> read=whole unsettled=<n>
+overdue=<n>; read is whole here, every receipt read; unsettled counts the
+sessions held back, and overdue those of them that make the run exit 4.
 --acknowledgments-kept reads, as well as or in place of a file, the lines
 the receipt sink signed and the gateway kept (receiptSink.retentionAcks),
 before the registry, and checks each again under the keys pinned now; one
@@ -1304,9 +1339,21 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	}, o.under)
 	guard := &citationGuard{}
 	if len(choice.refused) == 0 {
+		// the sessions an action key not settled holds leave what the call
+		// would remove before the limit's cut (ADR-0097 §3, §5)
+		holds, err := fsRetainHolds(storeRoot, &choice, all, cfg.window, now)
+		if err != nil {
+			return out, fmt.Errorf("the store's action journals could not be read, and nothing was removed: %v", err)
+		}
+		choice.holdBack(holds)
 		choice.limitTo(o.limit)
 		guard.due = choice.due()
 		guard.deferred = choice.closeOverCitations(fsDueCitations(all, guard.due))
+		// a session held back is past retention under an acknowledgment:
+		// it is judged as one the cut left, never as a session not due
+		for session := range choice.held {
+			guard.due[session] = true
+		}
 	}
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.refused) > 0 {
@@ -1321,7 +1368,7 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 		}
 	}
 	if len(choice.take) == 0 && len(choice.finish) == 0 && choice.kept.group == 0 {
-		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")
+		out.notes = append(out.notes, nothingToRetain(choice))
 		return out, nil
 	}
 	plan, refused := planScopeRemoval(storeRoot, all, sessions, walk, ret, func(session string) (string, bool) {
@@ -1439,6 +1486,45 @@ func keyedRemovalsReadBack(o retainOptions, storeRoot string, walk *registryWalk
 		return nil, fmt.Errorf("journal: %v; nothing was removed", err)
 	}
 	return entry, readKeyedRunBack(walk, fsAdmissions(storeRoot), o.registry, removal, lines, journal, entry, sessions, walk.continuation != nil)
+}
+
+// fsRetainHolds is what the action journals of the store hold back of the
+// sessions the call would take (ADR-0097 §5): the journal of each scope
+// identifier that holds one, read as gateway remove-scope reads it
+// (readScopedKeys), its read-backs judged among the receipts the call read
+// already, by the verifier's ladder; nil where no journal holds an entry.
+// A journal that does not read fails the call.
+func fsRetainHolds(storeRoot string, c *retentionChoice, all []*storedReceipt, window time.Duration, now time.Time) (*retainHolds, error) {
+	scopes, _ := c.takenByScope()
+	var journals []retainScopeKeys
+	for _, scope := range scopes {
+		keys, err := readScopedKeys(storeRoot, scope)
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			journals = append(journals, retainScopeKeys{scope: scope, keys: keys})
+		}
+	}
+	if len(journals) == 0 {
+		return nil, nil
+	}
+	due := map[string]bool{}
+	for session := range c.take {
+		due[session] = true
+	}
+	for session := range c.finish {
+		due[session] = true
+	}
+	return c.holdsOf(journals, func(k actionKeyRead) bool { return readBackHeld(k.at, all) }, fsDueCitations(all, due), window, now), nil
+}
+
+// nothingToRetain is the note of a call that found nothing to remove.
+func nothingToRetain(c retentionChoice) string {
+	if c.kept.unsettled > 0 {
+		return "every session past retention under an acknowledgment is held back for an action key that is not settled; nothing was removed"
+	}
+	return "no session is past retention under an acknowledgment; nothing was removed"
 }
 
 // fsDueCitations is, for each session of due, the others of due its
