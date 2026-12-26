@@ -15,10 +15,10 @@ deciders: maintainer
 > than 7 days past its due date. The rule is the one `gateway store remove-scope` and `gateway
 > store rotate` refuse by, in the same words. On the PostgreSQL kind it reads the action journal
 > of each scope that holds a due session, and no receipt beyond what the run reads today. The
-> filesystem kind's `gateway retain` takes the same rule. Two parts are proposed for the
-> maintainer's word: a key whose action receipt's session a removal record names stops counting
-> as pending for scope removal and rotation (§7), and a command that abandons a key that will
-> never settle (§9). Corrects ADR-0094 §2.3 on what a retry does after the removal. Amends
+> filesystem kind's `gateway retain` takes the same rule. Two parts were the maintainer's choice
+> and are decided: a key whose action receipt's session a removal record names stops counting
+> as pending for scope removal and rotation, and is named as retired (§7); and a command abandons
+> a key that will never settle (§9, option B with A's reporting). Corrects ADR-0094 §2.3 on what a retry does after the removal. Amends
 > ADR-0048 (amendment, §3.6), ADR-0086 (slice 5) and ADR-0094 §7.
 
 ## Context and problem statement
@@ -252,11 +252,11 @@ Retention never removes a session of no scope, and refuses or keeps one of sever
 run would remove, and no run reads it. A store whose receipts are all of no scope removes nothing,
 reads no journal, and prints `unsettled=0`.
 
-### 7. One rule for the three commands (proposed, for the maintainer's word)
+### 7. One rule for the three commands
 
 - **The same rule and words.** Retention holds back by the rule `remove-scope` and `rotate`
   refuse by (`pgScopeActionsPending`, `pendingScopedKeys`), and reuses their wording (§4).
-- **Proposed: a key whose evidence was removed under a record stops counting as pending** for
+- **Decided: a key whose evidence was removed under a record stops counting as pending** for
   `remove-scope` and `rotate`. The key's uncertain answer names an action receipt in a session
   that the store's removal records name as removed, a record that verifies under the walk's keys
   as these commands read the records today (`scanRecords`). Each such key is named in a note:
@@ -276,11 +276,11 @@ reads no journal, and prints `unsettled=0`.
 ### 8. Sessions removed before this change
 
 No remedy restores such a key. Its retry stays refused at its evidence, and the caller learns the
-outcome from the target itself. §7, if taken, lifts the refusals of `remove-scope` and `rotate`
-and names each key. Without §7, only an abandonment (§9) would lift them. Retention names no such
+outcome from the target itself. §7 lifts the refusals of `remove-scope` and `rotate`
+and names each key. Retention names no such
 key, since it holds nothing back for it.
 
-### 9. A key that never settles (open: the maintainer's choice)
+### 9. A key that never settles
 
 **Today, nothing settles or abandons a key** except the original caller's retry by key. It needs
 the same issuer and subject (`go/action_execution.go:446`), the request's citations still in the
@@ -311,7 +311,7 @@ still there reads back as before. Sub-choices: whether an approval record is req
 `--approval` file whose digest the entry names, as ADR-0085 lets a policy require one); and
 whether the table alone, with no journal entry, is enough (no format change, a weaker trail).
 
-**Recommendation: A's reporting with B, and C not now.**
+**Decided: A's reporting with B, and C not now.** The maintainer chose it among the three.
 
 - B is the operator's explicit resolution that ends a hold.
 - B also clears what no hold can help: a key dispatched without an answer that blocks
@@ -339,7 +339,7 @@ The change needs a security review before release, because it changes what reten
    retrying, and a write source by never answering a write. Its session stays, and so does every
    due session its action cited, and what they cite in turn. The hold stays inside one scope: an
    action cites only receipts of its own scope (ADR-0054, step 15). It can still hold back
-   sessions holding other callers' receipts in that scope. Under the recommendation the hold has
+   sessions holding other callers' receipts in that scope. Under the decision the hold has
    no time bound. It is named every run, the run exits 4 from day 8, and an abandonment ends it.
    Under C it is bounded.
 2. **A session never removed**, where nobody settles or abandons its key. Its payloads stay with
