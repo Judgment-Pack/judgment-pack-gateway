@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -184,6 +185,17 @@ func TestRetainHoldsBackTheSessionsAHeldSessionCites(t *testing.T) {
 	}
 }
 
+// skipWithoutActionJournals skips a case that plants an action journal by
+// hand: a journal is private directories held by their permission bits,
+// which this platform does not keep (action_journal.go), so the gateway
+// writes none there and a journal read refuses any it is shown.
+func skipWithoutActionJournals(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a planted action journal needs private directories, which this platform does not have (action_journal.go)")
+	}
+}
+
 // plantAnswer writes, in the action journal of scope, the entry named
 // entry with the answer given, as the journal holds one: in private
 // directories, a private file.
@@ -209,6 +221,7 @@ func plantAnswer(t *testing.T, storeRoot, scope, entry, answer string) {
 // sessions, and the run exits 4; a session of another scope goes
 // (ADR-0097 §1, §11 test 7).
 func TestRetainHoldsBackEveryDueSessionOfAScopeWhoseAnswerDoesNotRead(t *testing.T) {
+	skipWithoutActionJournals(t)
 	key := strings.Repeat("5", 64)
 	delivery := `"action":{"delivery":{"key":"` + key + `","outcome":"uncertain"}}`
 	unplaced := "it is uncertain, and its answer names no action receipt by a session and an index"
@@ -243,6 +256,7 @@ func TestRetainHoldsBackEveryDueSessionOfAScopeWhoseAnswerDoesNotRead(t *testing
 // its scope's journal, and is refused, removing nothing (ADR-0097 §6, §11
 // test 11).
 func TestRetainReadsNoJournalForSessionsOfNoScope(t *testing.T) {
+	skipWithoutActionJournals(t)
 	g, config := retainStore(t)
 	p1 := sealOf(t, g.regPath, g.publicKey, "p1")
 	a1 := sealOf(t, g.regPath, g.publicKey, "a1")
@@ -276,6 +290,7 @@ func TestRetainReadsNoJournalForSessionsOfNoScope(t *testing.T) {
 // with overdue=0. A run that exits 4 for a session kept for a person alone
 // says overdue=0 (ADR-0097 §4, §11 test 13).
 func TestRetainExitsKeptOnceASessionIsHeldBackPastSevenDays(t *testing.T) {
+	skipWithoutActionJournals(t)
 	g, config := retainStore(t)
 	a1 := sealOf(t, g.regPath, g.publicKey, "a1")
 	b1 := sealOf(t, g.regPath, g.publicKey, "b1")
