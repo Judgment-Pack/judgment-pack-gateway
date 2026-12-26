@@ -422,6 +422,7 @@ var receiptCallers = map[string]string{
 	"retain.go retain":                                                  "fsAdmissions(cfg.store)",
 	"removal_key_statement.go removalKeyStatement":                      "fsAdmissions(cfg.store)",
 	"remove_scope.go removeScope":                                       "fsAdmissions(o.store)",
+	"action_abandon.go abandonActionKey":                                "fsAdmissions(o.store)",
 	"remove_artifact.go removeArtifact":                                 "fsAdmissions(o.store)",
 	"seal_open.go sealOpen":                                             "fsAdmissions(o.store)",
 	"store_rotate.go storeRotate":                                       "fsAdmissions(o.store)",
@@ -434,7 +435,7 @@ var receiptCallers = map[string]string{
 var registryOnlyCallers = []string{
 	"store.go newRegistryWriterRead", "store_retain.go retainPhase",
 	"store_remove_scope.go beginPgOwnerRemoval", "store_rotate_key_pg.go rotateKeyRows",
-	"removal_key_statement.go statementPhase",
+	"removal_key_statement.go statementPhase", "store_abandon_action_key.go pgAbandonActionKey",
 }
 
 // Every caller that passes receipts passes its store's admissions, and the
