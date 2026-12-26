@@ -19,8 +19,8 @@ package main
 //
 // On the PostgreSQL kind the abandonment is a row of
 // gateway.action_abandonments (schema version 21), which the owner alone
-// writes and reads: the run-time login holds no privilege on it, so an
-// instance cannot abandon a key. The operator journal's entry, written in
+// writes: the run-time login may read its own scope's rows, under row
+// security, and write none, so an instance cannot abandon a key. The operator journal's entry, written in
 // the same transaction, is the trail, not the authority. Its rows go with
 // their scope's journal in gateway store remove-scope.
 //

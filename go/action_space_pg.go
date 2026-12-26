@@ -148,8 +148,8 @@ func (s pgActionSpace) removeScope(string, *removalOutcome) error {
 // its key where the first-scope index or its answer holds it; a key retire
 // retires, its action's session removed under a record and its series row
 // gone in the same snapshot, named in a note of retired; and a key an
-// abandonment of abandoned names, which the instance's login cannot read
-// for itself (gateway.action_abandonments is the owner's alone).
+// abandonment of abandoned names, which the instance's login cannot write
+// (gateway.action_abandonments is the owner's alone to write).
 func (s pgActionSpace) pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement, abandoned actionAbandonments) (refused, retired []string, err error) {
 	view, err := s.k.inScope(scope)
 	if err != nil {

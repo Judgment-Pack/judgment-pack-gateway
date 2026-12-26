@@ -11,9 +11,9 @@ package main
 // since its dispatch may still be under way.
 //
 // The abandonment is a row of gateway.action_abandonments, which the owner
-// alone writes and reads (schema version 21): the row is the authority, so
-// an instance, whose login holds no privilege on the table, cannot abandon
-// a key. The row is made from the journal's own row of the state it names,
+// alone writes (schema version 21): the row is the authority, so an
+// instance, whose login may read its own scope's rows and write none,
+// cannot abandon a key. The row is made from the journal's own row of the state it names,
 // in the statement that inserts it -- the answer by the SHA-256 of its
 // bytes, or the dispatch claim by its attempt, holder and time written --
 // so it names the state the transaction read. The operator journal's entry
@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -130,6 +131,9 @@ func abandonFlagsRefusal(scope, key, by string) string {
 		return `--scope may not be "unscoped": a key of the action journal of no scope is not abandoned`
 	case len(key) > 1024:
 		return "--key is at most 1024 bytes"
+	case strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f }):
+		// the key is said back in a refusal, one line of standard error
+		return "--key holds a control character; name the key by its entry instead"
 	case !isScopeIdentifier(by):
 		return "--by is a label of the form of a scope identifier: " + scopeForm
 	}

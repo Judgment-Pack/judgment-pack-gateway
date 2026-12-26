@@ -41,8 +41,8 @@ type actionSpace interface {
 	// §7), its action's session removed under a record and gone from the
 	// store, is not pending, and is named in a note of retired; nil
 	// retires none. So is a key an abandonment of abandoned names at the
-	// state it is in (ADR-0097 §9); the caller reads them, as the owner on
-	// the PostgreSQL kind.
+	// state it is in (ADR-0097 §9); the caller reads them, from the table
+	// the owner alone writes on the PostgreSQL kind.
 	pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement, abandoned actionAbandonments) (refused, retired []string, err error)
 	// removeScope removes the scope identifier's journal whole, entries and
 	// first scopes together as a reader sees them: a removal that fails part
