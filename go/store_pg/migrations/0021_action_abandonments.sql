@@ -18,10 +18,12 @@
 -- number and the holder and the time written of its gateway.action_attempts
 -- row. A later answer, or a later attempt, matches no row.
 --
--- The row is the authority: the run-time role holds no privilege on the
--- table (grants.sql), so an instance, which holds the signing key and may
--- insert operator-journal entries, can neither write an abandonment nor
--- read one. The journal entry is its trail. gateway store remove-scope
+-- The row is the authority: the run-time role holds SELECT alone on the
+-- table, under its row security by scope (grants.sql), so an instance,
+-- which holds the signing key and may insert operator-journal entries,
+-- cannot write an abandonment; gateway store rotate, which reads the old
+-- database as the run-time login, reads them. The journal entry is its
+-- trail. gateway store remove-scope
 -- deletes a scope's rows with its journal, and a rotation carries none.
 --
 -- The table carries a scope under the policy of every scoped table: row

@@ -567,8 +567,10 @@ adds the table of the action keys an operator abandoned:
   attempt with that claim's `holder` and `written`, as `gateway.action_attempts` holds them. A
   check constraint admits exactly one of the two forms, and no state twice.
 
-Its row security is forced by scope, as the action tables' is. The run-time login holds no
-privilege on it: `gateway store abandon-action-key` writes it, as the migration login acting as
+Its row security is forced by scope, as the action tables' is. The run-time login holds `SELECT`
+alone on it, under that row security, as on `gateway.removal_records`: `gateway store rotate`
+reads the old database as the run-time login, and reads each scope's abandonments there. No
+instance writes it: `gateway store abandon-action-key` writes it, as the migration login acting as
 the owner ("Abandoning an action key", below), and the row is the authority, not the operator
 journal's entry written beside it. No engine configuration version goes with it. Migration 0021 is
 one-way: a gateway whose migrations end at version 20 refuses a database at schema version 21, by
@@ -603,9 +605,10 @@ answer, or a later attempt, matches no abandonment, and the key holds back again
 `gateway store retain` and `gateway store remove-scope` read an abandoned key as not pending, and
 name it in a note. `gateway store remove-scope` deletes the scope's abandonments with its journal
 and counts them (*removed the scope identifier's action journal, with its N abandonment(s)*), so
-none applies to a scope re-created under the identifier. `gateway store rotate` reads the old
-database as the run-time login, which cannot read the table: an abandoned key still refuses a
-rotation, and a rotation carries no abandonment. `/act` does not change: a key sent again after an
+none applies to a scope re-created under the identifier. `gateway store rotate` reads each
+scope's abandonments as the run-time login, so an abandoned key does not refuse the rotation and
+is named in its note (*store rotate: action key K ... was abandoned by an operator ...*); a
+rotation carries no abandonment, and the new database holds none. `/act` does not change: a key sent again after an
 abandonment is answered as before, and a caller that sends it again may write twice.
 
 ## One instance per database
@@ -1444,6 +1447,7 @@ start refuses a table it was not restored on.
 | `gateway.start_lease` (a row for each instance) | SELECT, INSERT, UPDATE | every one: it carries no scope |
 | `gateway.scope_identifiers` (schema version 3: the scope identifiers recorded) | SELECT, INSERT | no scope's: every row is of no scope |
 | `gateway.removal_records` (schema version 5: the removal records) | SELECT | no scope's: every row is of no scope |
+| `gateway.action_abandonments` (schema version 21: the action keys an operator abandoned, ADR-0097) | SELECT | its scope's; the migration login, acting as the owner, writes them |
 | `gateway.rotated` (schema version 7: the mark of a store rotated away from) | SELECT, INSERT | every one: it carries no scope, and holds one row at most |
 | `gateway.key_history` (schema version 8: the key history a store rotation carried into the database) | SELECT | every one: it carries no scope, and holds one row at most |
 | `gateway.session_labels` (schema version 9: each session label and the session id minted for it) | SELECT, INSERT | its namespace's: the scope it is of, or none |

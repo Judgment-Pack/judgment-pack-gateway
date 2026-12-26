@@ -203,3 +203,37 @@ func TestAPostgresStoreRetainRemovesASessionOnceItsKeyIsAbandoned(t *testing.T) 
 		t.Fatalf("the run after: %d %q %q", code, out, said)
 	}
 }
+
+// A rotation reads each scope's abandonments as the run-time login, under
+// the table's row security: an abandoned key holds it back no longer and is
+// named in its note, and the new database holds no abandonment (ADR-0097
+// §9; §11 test 18).
+func TestAPostgresStoreRotationNamesAnAbandonedKeyAndCarriesNoAbandonment(t *testing.T) {
+	b := newPgActionBed(t)
+	b.settledActions(t, "scope-a", "s-a", "a")
+	uncertain := conformEntry(t, conformJournal(t, pgActionSpace{k: b.kind}, "scope-b"), conformOtherKey)
+	if err := uncertain.claimDispatchTaking(1, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("e", 64)
+	if err := uncertain.recordAnswer("s-b", map[string]any{"receipt": map[string]any{"sessionId": "s-b", "callIndex": 0, "signature": key,
+		"action": map[string]any{"delivery": map[string]any{"key": key, "outcome": "uncertain"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	b.release(t, b.kind)
+	if code, _, stderr := b.abandon(t, "scope-b", key, time.Now()); code != 0 {
+		t.Fatalf("the abandonment: %d %q", code, stderr)
+	}
+	target := pgTestDBBeside(t, b.db)
+	code, stdout, stderr := rotatePg(t, b.config, target, b.dir)
+	note := "store rotate: action key " + key + " in the action journal of scope identifier scope-b was abandoned by an operator (abandon-action-key); it does not hold back this command; before the new database serves, check the key's target"
+	if code != 0 || !strings.Contains(stderr, note) || strings.Contains(stderr, "is pending") {
+		t.Fatalf("the rotation with an abandoned key: %d %q %q", code, stdout, stderr)
+	}
+	if n := string(asOwnerIn(t, target, pgRowScope("scope-b"), `SELECT count(*)::text FROM gateway.action_abandonments`).rows[0][0]); n != "0" {
+		t.Fatalf("the new database holds %s abandonment(s)", n)
+	}
+	if n := string(asOwnerIn(t, b.db, pgRowScope("scope-b"), `SELECT count(*)::text FROM gateway.action_abandonments`).rows[0][0]); n != "1" {
+		t.Fatalf("the old database holds %s abandonment(s), want its one", n)
+	}
+}

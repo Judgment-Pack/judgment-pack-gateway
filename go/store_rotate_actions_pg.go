@@ -90,11 +90,14 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk, registry []byte) 
 		}
 		var pending, named []string
 		err := k.ofRow(row).transact(pgReadSnapshot, func(tx pgTx) error {
-			var err error
-			// no abandonment is read: the run-time login holds no privilege
-			// on gateway.action_abandonments, so an abandoned key refuses a
-			// rotation as before
-			pending, named, err = pgScopeActionsPending(tx, row, walk, removals, keyed, admissions, words, nil)
+			// the scope's abandonments, which the run-time login reads under
+			// the table's row security (ADR-0097 §9): an abandoned key holds
+			// nothing back and is named
+			abandoned, err := pgActionAbandonments(tx, row)
+			if err != nil {
+				return err
+			}
+			pending, named, err = pgScopeActionsPending(tx, row, walk, removals, keyed, admissions, words, abandoned)
 			return err
 		})
 		if err != nil {

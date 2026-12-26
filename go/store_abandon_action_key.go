@@ -41,9 +41,8 @@ abandonment is a row of gateway.action_abandonments, which no instance can
 write, and an entry of the operator journal, signed by the key in force, in
 one transaction. It counts while the key's state is the one it names; gateway
 store remove-scope removes it with the scope's journal. Retention and gateway
-store remove-scope then read the key as not pending, and name it; gateway store
-rotate reads the old database by the run-time login, which cannot read the
-row, and stays refused by the key. Refused where the key is not pending, where
+store remove-scope and rotate then read the key as not pending, and name it;
+a rotation carries no abandonment. Refused where the key is not pending, where
 the journal holds no such key, where its state is abandoned already, and where
 its dispatch claim is held by a live instance within the longest bound a
 dispatch may run. Check the key's target, through the write source itself,

@@ -39,10 +39,11 @@
 -- (schema version 19) is granted nothing: the migration login, acting as
 -- the owner, writes it, and an instance neither reads nor writes it. The
 -- index of the dispatch claims by scope (schema version 20) needs no grant.
--- The abandonments of action keys (schema version 21) are granted nothing:
--- the migration login, acting as the owner, writes them and removes them
--- with their scope, and an instance neither reads nor writes them, so an
--- instance cannot abandon a key.
+-- The abandonments of action keys (schema version 21) are SELECT alone,
+-- under the table's row security by scope, as the removal records are: the
+-- migration login, acting as the owner, writes them and removes them with
+-- their scope, so an instance cannot abandon a key; gateway store rotate
+-- reads the old database as the run-time login, and reads them there.
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
@@ -57,6 +58,7 @@ BEGIN
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON gateway.documents TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.start_lease TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.removal_records TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.action_abandonments TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.rotated TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.key_history TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.limit_rates TO %I', runtime);

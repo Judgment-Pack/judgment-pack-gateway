@@ -485,8 +485,10 @@ var pgPrivileges = map[string][]string{
 	"record_takes":      {"SELECT", "INSERT"},
 	// the mark that the references are recorded complete (schema version
 	// 19): nothing, the owner's alone
-	// the abandonments of action keys (schema version 21): nothing, the
-	// owner's alone, so that an instance cannot abandon a key
+	// the abandonments of action keys (schema version 21): SELECT alone,
+	// under row security by scope, so that an instance cannot abandon a key
+	// and store rotate, reading as the run-time login, reads them
+	"action_abandonments": {"SELECT"},
 }
 
 // pgTables are the schema's tables, in the order the start reads them.

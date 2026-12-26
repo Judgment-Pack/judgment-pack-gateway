@@ -30,11 +30,12 @@ func TestSchemaVersionTwentyOneHoldsTheAbandonmentsOfActionKeys(t *testing.T) {
 	if !slices.Contains(pgTables, "action_abandonments") || !slices.Contains(pgScopedTables, "action_abandonments") {
 		t.Fatal("the store's tables do not carry gateway.action_abandonments as a scoped table")
 	}
-	if granted, ok := pgPrivileges["action_abandonments"]; ok {
-		t.Fatalf("the run-time role is to hold %v on gateway.action_abandonments, and is to hold nothing", granted)
+	if granted := pgPrivileges["action_abandonments"]; !slices.Equal(granted, []string{"SELECT"}) {
+		t.Fatalf("the run-time role is to hold %v on gateway.action_abandonments, and is to hold SELECT alone", granted)
 	}
-	if bytes.Contains(set.grants, []byte("gateway.action_abandonments")) {
-		t.Fatal("grants.sql grants the run-time role a privilege on gateway.action_abandonments")
+	if n := bytes.Count(set.grants, []byte("gateway.action_abandonments")); n != 1 ||
+		!bytes.Contains(set.grants, []byte("\n    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.action_abandonments TO %I', runtime);")) {
+		t.Fatal("grants.sql grants the run-time role other than SELECT alone on gateway.action_abandonments")
 	}
 	for _, d := range []pgDefinition{
 		{"action_abandonments", "constraint", "action_abandonments_form_check", `CHECK ((((answer_digest IS NOT NULL) AND (attempt IS NULL) AND (holder IS NULL) AND (written IS NULL)) OR ((answer_digest IS NULL) AND (attempt IS NOT NULL) AND (holder IS NOT NULL) AND (written IS NOT NULL))))`},
@@ -161,18 +162,50 @@ func TestAPostgresStoreHoldsAnAbandonmentToOneOfItsTwoForms(t *testing.T) {
 	}
 }
 
-// The run-time login can neither read nor write an abandonment: the table
-// is the owner's alone, so an instance, which holds the signing key and may
-// append the operator journal, cannot abandon a key (ADR-0097 §10, threat
-// 4; §11 test 15).
+// The run-time login cannot write an abandonment, and reads its scope's
+// alone: it holds SELECT alone, under the table's row security by scope, so
+// an instance, which holds the signing key and may append the operator
+// journal, cannot abandon a key, and store rotate, reading as the run-time
+// login, reads each scope's (ADR-0097 §10, threat 4; §11 test 15).
 func TestAPostgresStoreRuntimeLoginCannotWriteAnAbandonment(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
-	row := pgRowScope("scope-a")
+	row, other := pgRowScope("scope-a"), pgRowScope("scope-b")
+	for _, r := range []string{row, other} {
+		asOwnerIn(t, db, r, `INSERT INTO gateway.action_abandonments (scope, entry, answer_digest) VALUES ($1, pg_catalog.repeat('c', 64), pg_catalog.repeat('d', 64)) RETURNING entry`, r)
+	}
 	c := db.runtimeConn(t)
+	read := func(scope, q string) string {
+		t.Helper()
+		if err := c.script("BEGIN"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := c.script("ROLLBACK"); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, scope); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := c.exec(q)
+		if err != nil {
+			t.Fatalf("the run-time login's %q: %v", q, err)
+		}
+		return string(rows.rows[0][0])
+	}
+	if n := read(row, `SELECT count(*)::text FROM gateway.action_abandonments`); n != "1" {
+		t.Fatalf("the run-time login reads %s row(s) in its scope, want its own one", n)
+	}
+	if n := read(row, `SELECT count(*)::text FROM gateway.action_abandonments WHERE scope = '`+other+`'`); n != "0" {
+		t.Fatalf("the run-time login reads %s row(s) of another scope", n)
+	}
+	if n := read(pgNoScope, `SELECT count(*)::text FROM gateway.action_abandonments`); n != "0" {
+		t.Fatalf("the run-time login reads %s row(s) in no scope", n)
+	}
 	for _, q := range []string{
 		`INSERT INTO gateway.action_abandonments (scope, entry, answer_digest) VALUES ($1, pg_catalog.repeat('a', 64), pg_catalog.repeat('b', 64))`,
-		`SELECT count(*) FROM gateway.action_abandonments WHERE scope = $1`,
+		`UPDATE gateway.action_abandonments SET answer_digest = pg_catalog.repeat('e', 64) WHERE scope = $1`,
 		`DELETE FROM gateway.action_abandonments WHERE scope = $1`,
 	} {
 		if err := c.script("BEGIN"); err != nil {
@@ -189,7 +222,7 @@ func TestAPostgresStoreRuntimeLoginCannotWriteAnAbandonment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := asOwnerIn(t, db, row, `SELECT count(*)::text FROM gateway.action_abandonments`).rows[0][0]; string(n) != "0" {
-		t.Fatalf("the table holds %s rows after the run-time login's writes", n)
+	if n := asOwnerIn(t, db, row, `SELECT count(*)::text FROM gateway.action_abandonments WHERE answer_digest = pg_catalog.repeat('d', 64)`).rows[0][0]; string(n) != "1" {
+		t.Fatalf("the scope holds %s of its row after the run-time login's writes", n)
 	}
 }

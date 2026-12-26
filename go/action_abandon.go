@@ -181,8 +181,9 @@ func fsScopeAbandonments(storeRoot string, registry []byte, walk *registryWalk, 
 }
 
 // pgActionAbandonments are the rows of gateway.action_abandonments of the
-// scope whose rows gateway.scope names in tx (row), read by the owner: the
-// run-time role holds no privilege on the table. A row whose columns do not
+// scope whose rows gateway.scope names in tx (row), by the owner or by the
+// run-time role, which holds SELECT alone under the table's row security.
+// A row whose columns do not
 // read as one of the two forms is errPgActionColumn.
 func pgActionAbandonments(tx pgTx, row string) (actionAbandonments, error) {
 	rows, err := tx.exec(`SELECT entry, answer_digest, attempt::int8, holder, (EXTRACT(EPOCH FROM written) * 1000000)::int8
