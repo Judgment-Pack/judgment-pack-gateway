@@ -53,6 +53,7 @@ var pgDefinitions = []pgDefinition{
 	{"action_attempts", "constraint", "action_attempts_token_digest_check", `CHECK ((token_digest ~ '^sha256:[0-9a-f]{64}$'::text))`},
 	{"action_attempts", "constraint", "action_attempts_written_check", `CHECK (isfinite(written))`},
 	{"action_attempts", "index", "action_attempts_pkey", `CREATE UNIQUE INDEX action_attempts_pkey ON gateway.action_attempts USING btree (namespace, attempt)`},
+	{"action_attempts", "index", "action_attempts_scope_idx", `CREATE INDEX action_attempts_scope_idx ON gateway.action_attempts USING btree (scope)`},
 	{"action_entries", "column", "delegated_scope", `bytea`},
 	{"action_entries", "column", "intent", `bytea`},
 	{"action_entries", "column", "name", `text COLLATE pg_catalog."C" NOT NULL`},

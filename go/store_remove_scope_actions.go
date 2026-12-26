@@ -60,47 +60,7 @@ func pgScopeActionsPending(tx pgTx, row string, keys []reachedKey, removals []by
 // A read of the database that fails is the call's error, never a receipt
 // that does not verify.
 func pgScopeReadBacks(tx pgTx, row string, uncertain []*vObject, keys []reachedKey, admissions admissionLoader, ret *retention) ([]*storedReceipt, error) {
-	var failed error
-	probe := storeProbe{
-		artifact: func(digestHex string) (string, bool, bool) {
-			rows, err := tx.exec(`SELECT pg_catalog.encode(pg_catalog.sha256(data), 'hex') FROM gateway.blobs WHERE scope = $1 AND name = $2`, row, "sha256:"+digestHex)
-			switch {
-			case err != nil:
-				failed = err
-				return "", false, false
-			case len(rows.rows) == 0:
-				return "", false, true
-			}
-			return string(rows.rows[0][0]), true, false
-		},
-		provenance: func(p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
-			return checkDescriptorProvenanceIn(pgTxDescriptorReader(tx, row, &failed), p, authority, source, endpoint, remote, keys)
-		},
-		admissions: admissions,
-	}
-	type place struct{ series, name string }
-	seen := map[place]bool{}
-	var all []*storedReceipt
-	judge := func(series, name string, data []byte) {
-		if seen[place{series, name}] {
-			return
-		}
-		seen[place{series, name}] = true
-		s := &storedReceipt{sessionID: series, fileName: name + ".json", data: data}
-		authority := ""
-		if v, err := parseJSON(data); err == nil {
-			if obj, ok := v.(*vObject); ok {
-				s.parsed = true
-				authority, _ = memberString(obj, "authority")
-				s.digest, _ = memberString(obj, "resultDigest")
-			}
-		}
-		var err error
-		if s.r, s.status, err = checkReceiptProbed(data, probe, series, s.fileName, authority, keys, ret); err != nil && failed == nil {
-			failed = err
-		}
-		all = append(all, s)
-	}
+	j := newPgReceiptJudge(tx, row, keys, admissions, ret)
 	for _, at := range uncertain {
 		session, _ := memberString(at, "sessionId")
 		index, _ := at.get("callIndex")
@@ -112,7 +72,7 @@ func pgScopeReadBacks(tx pgTx, row string, uncertain []*vObject, keys []reachedK
 			return nil, err
 		}
 		if len(rows.rows) == 1 {
-			judge(session, string(canon(index)), rows.rows[0][0])
+			j.judge(session, string(canon(index)), rows.rows[0][0])
 		}
 	}
 	// the gateway writes a read-back's reconciliation member as it signs
@@ -123,12 +83,77 @@ func pgScopeReadBacks(tx pgTx, row string, uncertain []*vObject, keys []reachedK
 		return nil, err
 	}
 	for _, r := range rows.rows {
-		judge(string(r[0]), string(r[1]), r[2])
+		j.judge(string(r[0]), string(r[1]), r[2])
 	}
-	if failed != nil {
-		return nil, failed
+	return j.judged()
+}
+
+// pgReceiptJudge judges receipts of the row scope by the verifier's ladder
+// under keys, the removal records ret holds, and the payloads, captures and
+// key admissions of the store as tx reads them, under the authority each
+// names, as pgScopeReadBacks and gateway store retain read them: each place
+// once, in the order given. A read of the database that fails is the
+// judge's error, never a receipt that does not verify.
+type pgReceiptJudge struct {
+	probe  storeProbe
+	keys   []reachedKey
+	ret    *retention
+	seen   map[[2]string]bool
+	all    []*storedReceipt
+	failed error
+}
+
+func newPgReceiptJudge(tx pgTx, row string, keys []reachedKey, admissions admissionLoader, ret *retention) *pgReceiptJudge {
+	j := &pgReceiptJudge{keys: keys, ret: ret, seen: map[[2]string]bool{}}
+	j.probe = storeProbe{
+		artifact: func(digestHex string) (string, bool, bool) {
+			rows, err := tx.exec(`SELECT pg_catalog.encode(pg_catalog.sha256(data), 'hex') FROM gateway.blobs WHERE scope = $1 AND name = $2`, row, "sha256:"+digestHex)
+			switch {
+			case err != nil:
+				j.failed = err
+				return "", false, false
+			case len(rows.rows) == 0:
+				return "", false, true
+			}
+			return string(rows.rows[0][0]), true, false
+		},
+		provenance: func(p descriptorProvenance, authority, source, endpoint string, remote bool, keys []reachedKey) string {
+			return checkDescriptorProvenanceIn(pgTxDescriptorReader(tx, row, &j.failed), p, authority, source, endpoint, remote, keys)
+		},
+		admissions: admissions,
 	}
-	return all, nil
+	return j
+}
+
+// judge judges the receipt of the series and name given, its bytes data,
+// where that place was not judged already.
+func (j *pgReceiptJudge) judge(series, name string, data []byte) {
+	if j.seen[[2]string{series, name}] {
+		return
+	}
+	j.seen[[2]string{series, name}] = true
+	s := &storedReceipt{sessionID: series, fileName: name + ".json", data: data}
+	authority := ""
+	if v, err := parseJSON(data); err == nil {
+		if obj, ok := v.(*vObject); ok {
+			s.parsed = true
+			authority, _ = memberString(obj, "authority")
+			s.digest, _ = memberString(obj, "resultDigest")
+		}
+	}
+	var err error
+	if s.r, s.status, err = checkReceiptProbed(data, j.probe, series, s.fileName, authority, j.keys, j.ret); err != nil && j.failed == nil {
+		j.failed = err
+	}
+	j.all = append(j.all, s)
+}
+
+// judged is every receipt judged, or the first failure of a read.
+func (j *pgReceiptJudge) judged() ([]*storedReceipt, error) {
+	if j.failed != nil {
+		return nil, j.failed
+	}
+	return j.all, nil
 }
 
 // pgTxDescriptorReader reads a retained capture from the scope's blobs in

@@ -34,7 +34,11 @@ again. It refuses as gateway retain does, and nothing is removed. --timeout
 bounds the signing as well. It exits as gateway retain does; 3
 where the migration's lock is held (store migrate, retain, remove-scope,
 rotate-key or rotate running), tried without waiting, nothing done. --limit
-bounds the sessions a run removes as gateway retain's does.
+bounds the sessions a run removes as gateway retain's does. It holds back a
+session whose uncertain action key is not settled as gateway retain does,
+reading the action journal of each scope identifier holding a session past
+retention, in each transaction; a session of the transaction's cut found held back there
+discards what was signed, and the run is run again.
 --acknowledgments-kept reads the lines the receipt sink signed and the
 gateway kept, in the run's transaction before the registry, and checks each
 again as gateway retain does. --permits is gateway retain's: under
@@ -215,7 +219,8 @@ func (r *retainReadKind) bounded() bool { return r.read && !r.whole }
 // removes, not by the store. A test makes it small.
 var retainPageRows = 256
 
-// retainEachEntry calls fn on each receipt row of the row scope -- of the
+// retainEachEntry calls fn on each receipt row of the row scope, by its
+// series and name -- of the
 // one series where series is not "", of every series otherwise -- in
 // (series, name) order, retainPageRows rows at a time, in the transaction
 // the caller holds under the row scope's row security.
@@ -232,13 +237,13 @@ var retainPageRows = 256
 // chose it where gateway.entries' statistics showed the scope as most of
 // the table, reading every other scope's rows the page passed (#826). The
 // rows and their order are the same: the scope is one in every row.
-func retainEachEntry(tx pgTx, row, series string, fn func(series string, data []byte)) error {
+func retainEachEntry(tx pgTx, row, series string, fn func(series, name string, data []byte)) error {
 	// fn sends no statement: the settings hold for the pages alone
 	return pgPlannerOff(tx, pgInIndexOrder, func() error { return retainPages(tx, row, series, fn) })
 }
 
 // retainPages is retainEachEntry's pages.
-func retainPages(tx pgTx, row, series string, fn func(series string, data []byte)) error {
+func retainPages(tx pgTx, row, series string, fn func(series, name string, data []byte)) error {
 	// the key's columns are COLLATE "C", so ('', '') is below every row
 	afterSeries, afterName := "", ""
 	for {
@@ -254,7 +259,7 @@ func retainPages(tx pgTx, row, series string, fn func(series string, data []byte
 			return err
 		}
 		for _, e := range page.rows {
-			fn(string(e[0]), e[2])
+			fn(string(e[0]), string(e[1]), e[2])
 		}
 		if len(page.rows) < retainPageRows {
 			return nil
@@ -271,9 +276,9 @@ const pgRetainPage = `SELECT series, name, data FROM gateway.entries
 	WHERE scope = $1 AND (scope, series, name) > ($1, $2, $3) ORDER BY scope, series, name LIMIT $4`
 
 // pgRetainCitations reads the citations of the row scope $1 of the sessions
-// named in $2, one a line: by the index on the cited session
-// (entry_citations_cited_idx, schema version 13).
-const pgRetainCitations = `SELECT series, cited FROM gateway.entry_citations
+// named in $2, one a line, each with the receipt that cites: by the index
+// on the cited session (entry_citations_cited_idx, schema version 13).
+const pgRetainCitations = `SELECT series, name, cited FROM gateway.entry_citations
 	WHERE scope = $1 AND cited = ANY (pg_catalog.string_to_array($2, E'\n')) ORDER BY series, name, cited`
 
 // pgRetainHeldPayloads answers which of the payload names given, one a
@@ -515,7 +520,8 @@ var retainRanAgain func(run int)
 // once phase one has chosen and signed, with no transaction open and the
 // migration's lock not held, before phase two begins; retainSeriesHeld
 // runs once the rows of the sessions a run removes are held, before it
-// reads the receipts that may cite them; retainScanned once it has read
+// reads the action journals of their scopes and the receipts that may cite
+// them; retainScanned once it has read
 // them, before it removes anything; retainPayloadsSifted once the
 // payloads' first pass, which holds none of them, is done, before the
 // first is held; retainPayloadHeld once a payload's row is held, before it
@@ -542,17 +548,21 @@ var (
 //     let go at once, so that a run beside another command holding it ends
 //     before it reads or signs anything, exit 3 -- everything the choice
 //     needs: the operator journal, the kept lines, the registry and its
-//     walk, the removal records, the sessions of each scope, the choice and
-//     its --limit cut, the citations and the cut's closure, and each
-//     chosen session's scope, seal and salt. It closes its transaction.
+//     walk, the removal records, the sessions of each scope, the choice,
+//     the action journals of the scopes it would take from and the
+//     citations of every session past retention, the sessions held back
+//     for action keys not settled, its --limit cut and the cut's closure,
+//     and each chosen session's scope, seal and salt. It closes its
+//     transaction.
 //     Where nothing is to be written, its outcome is the run's.
 //  2. With no transaction open, the plan's records are signed, one for each
 //     session taken, then the operator journal's entry naming them
 //     (retainPlan.sign), within the call's deadline.
 //  3. Phase two (retainPhase with the plan) is the transaction that
 //     writes, as before #809: it takes the lock, tried, reads and chooses
-//     again as phase one did, holds the sessions' rows and reads the
-//     citations under the hold. It writes the signed lines only where what
+//     again as phase one did, the sessions phase one held back taken out,
+//     holds the sessions' rows and reads the action journals of their
+//     scopes and the citations under the hold. It writes the signed lines only where what
 //     it chose is what phase one chose (retainPlan.differs); otherwise it
 //     writes nothing and the run lost a race (errRetainChanged), run again
 //     by retainRows. Where it refuses, finds nothing to remove, or fails,
@@ -617,6 +627,9 @@ type retainPlan struct {
 	// bounded is whether the phase read the store's references by their
 	// rows (ADR-0094 §4): its mark of schema version 19 complete
 	bounded bool
+	// holds is what phase one held back for action keys not settled
+	// (ADR-0097 §3), which phase two takes out of its order as it is
+	holds *retainHolds
 
 	// phase one's alone: the walk's keys and the journal's call, which the
 	// signing reads; what was signed, a record and its line for each
@@ -661,6 +674,14 @@ func retainKeyNames(keys []reachedKey) []string {
 		names[i] = k.keyID + " " + k.alg
 	}
 	return names
+}
+
+// heldBack is what phase one held back, nil before phase one has chosen.
+func (p *retainPlan) heldBack() *retainHolds {
+	if p == nil {
+		return nil
+	}
+	return p.holds
 }
 
 // differs is why the plan q phase two chose is not p, the plan phase one
@@ -1076,8 +1097,36 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			return failed(err)
 		}
 	}
+	// The sessions an action key not settled holds back leave what the
+	// call would remove before the --limit cut (ADR-0097 §3). Phase one
+	// reads the journal of each scope identifier holding a session it would
+	// take, then the citations of every session past retention, judges the
+	// read-backs, and takes the held sessions, and those they cite, out.
+	// Phase two takes out what phase one held, and reads the journals and
+	// the citations again once it holds the cut's rows.
+	admissions := onceAdmissions(func() []byte { return admitted })
+	var cited *retainCitationRead
+	holds := signed.heldBack()
+	if one {
+		choice.sortOrder()
+		scopes, _ := choice.takenByScope()
+		journals, err := pgRetainJournals(tx, inScope, scopes)
+		if err != nil {
+			return failed(err)
+		}
+		uncertain := uncertainOf(journals, choice.take, nil)
+		if cited, err = pgRetainReadCitations(tx, inScope, rowScopes, bounded, choice.order, choice.due(), uncertain); err != nil {
+			return failed(err)
+		}
+		resolved, err := pgRetainResolved(tx, inScope, journals, uncertain, cited, bounded, walk.keys, admissions, ret)
+		if err != nil {
+			return failed(err)
+		}
+		holds = choice.holdsOf(journals, resolved, cited.cites, cfg.window, now)
+		plan.holds = holds
+	}
+	choice.holdBack(holds)
 	choice.limitTo(o.limit)
-	due := choice.due()
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		switch {
@@ -1100,7 +1149,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		case !c.broken:
 			c.exec("ROLLBACK")
 		}
-		out.notes = append(out.notes, "no session is past retention under an acknowledgment; nothing was removed")
+		out.notes = append(out.notes, nothingToRetain(choice))
 		return nil, out, nil, nil
 	}
 	// gone is every session the call removes: those it records now, and
@@ -1156,94 +1205,51 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// spell as well, which refuses where a citation would. Where it does
 	// (§4), the rows are every reference, and no receipt's bytes are read
 	// here. A receipt of a session past retention in this call, which the
-	// limit's cut took or left, is not refused on them here: what it names
-	// of those sessions closes the cut (closeOverCitations), and the cut
-	// left is judged on them again below.
-	var refused []string
-	said := map[string]bool{}
-	names := make([][]byte, len(sessions))
-	for i, session := range sessions {
-		names[i] = sessionSpelled(session)
-	}
-	dueNames := make([][]byte, len(choice.order))
-	for i, session := range choice.order {
-		dueNames[i] = sessionSpelled(session)
-	}
-	cites := map[string][]string{}
-	cited := map[[2]string]bool{}
-	cite := func(citer, session string) {
-		if edge := [2]string{citer, session}; citer != session && !cited[edge] {
-			cited[edge] = true
-			cites[citer] = append(cites[citer], session)
+	// limit's cut took or left or an action key held back, is not refused
+	// on them here: what it names of those sessions closes the cut
+	// (closeOverCitations), and the cut left is judged on them again below.
+	// Phase one read them before its cut; phase two reads them under the
+	// cut's holds, after the journals of the cut's scopes: a session of the
+	// cut an action key holds now is a store changed between the phases,
+	// and nothing is written. A session phase one held and phase two finds
+	// settled stays for the next run.
+	if !one {
+		past := choice.due()
+		for session := range choice.held {
+			past[session] = true
 		}
-	}
-	for _, row := range rowScopes {
-		if err := inScope(row); err != nil {
-			return failed(err)
-		}
-		if !bounded {
-			if err := retainEachEntry(tx, row, "", func(series string, data []byte) {
-				if due[series] {
-					if spellsNoOtherSession(data, series) {
-						return
-					}
-					for i, session := range choice.order {
-						if bytes.Contains(data, dueNames[i]) {
-							cite(series, session)
-						}
-					}
-					return
-				}
-				for i, session := range sessions {
-					if bytes.Contains(data, names[i]) {
-						msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
-						said[msg] = true
-						refused = append(refused, msg)
-						return
-					}
-				}
-			}); err != nil {
-				return failed(err)
+		var cutScopes []string
+		inCut := map[string]bool{}
+		for _, session := range sessions {
+			if scope, taken := choice.take[session]; taken && scope != "" && !inCut[scope] {
+				inCut[scope] = true
+				cutScopes = append(cutScopes, scope)
 			}
 		}
-		// the citations of the sessions past retention, by the index on
-		// the cited session: where the rows are every reference, the read
-		// is of those sessions' citations alone, never a scan of the
-		// table's
-		var recorded pgRows
-		read := func() (err error) {
-			recorded, err = tx.exec(pgRetainCitations, row, strings.Join(choice.order, "\n"))
-			return err
-		}
-		if bounded {
-			err = pgPlannerOff(tx, pgNoTableScan, read)
-		} else {
-			err = read()
-		}
+		sort.Strings(cutScopes)
+		journals, err := pgRetainJournals(tx, inScope, cutScopes)
 		if err != nil {
 			return failed(err)
 		}
-		for _, r := range recorded.rows {
-			series, session := string(r[0]), string(r[1])
-			if due[series] {
-				cite(series, session)
-				continue
-			}
-			// a session past retention the cut left, cited from one that
-			// is not: judged by the run that takes it
-			if _, taken := gone[session]; !taken {
-				continue
-			}
-			msg := fmt.Sprintf("a receipt of session %s names session %s, which the call would remove; its citation would no longer resolve", series, session)
-			if !said[msg] {
-				said[msg] = true
-				refused = append(refused, msg)
+		uncertain := uncertainOf(journals, choice.take, gone)
+		if cited, err = pgRetainReadCitations(tx, inScope, rowScopes, bounded, choice.order, past, uncertain); err != nil {
+			return failed(err)
+		}
+		resolved, err := pgRetainResolved(tx, inScope, journals, uncertain, cited, bounded, walk.keys, admissions, ret)
+		if err != nil {
+			return failed(err)
+		}
+		found := choice.holdsOf(journals, resolved, cited.cites, cfg.window, now)
+		for _, session := range sessions {
+			if found.held[session] {
+				return failed(fmt.Errorf("%w: session %s is held back now for an action key that is not settled", errRetainChanged, session))
 			}
 		}
 	}
-	if len(refused) > 0 {
+	if refused := cited.refusals(gone); len(refused) > 0 {
 		return refuse(out.notes, refused)
 	}
+	cites := cited.cites
 	// the cut closed under those citations: a session it took that one past
 	// retention it left cites is deferred with it; every one deferred, the
 	// run removes nothing and says the least --limit that takes one
@@ -1268,8 +1274,15 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		sessions = kept
 	}
 	// what is left of the cut, judged again on the citations of the
-	// sessions past retention: none outside it cites one in it
-	for _, citer := range choice.order {
+	// sessions past retention: none outside it cites one in it, a session
+	// held back among them
+	var refused []string
+	held := make([]string, 0, len(choice.held))
+	for session := range choice.held {
+		held = append(held, session)
+	}
+	sort.Strings(held)
+	for _, citer := range append(append([]string{}, choice.order...), held...) {
 		if _, taken := gone[citer]; taken {
 			continue
 		}
@@ -1342,7 +1355,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		}
 
 		var held int64
-		if err := retainEachEntry(tx, row, session, func(_ string, data []byte) {
+		if err := retainEachEntry(tx, row, session, func(_, _ string, data []byte) {
 			held++
 			if bounded {
 				return

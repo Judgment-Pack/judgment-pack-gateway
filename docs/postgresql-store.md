@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 19 (below) is the last of this release.
+0010. Schema version 20 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -516,12 +516,15 @@ record-references` ("Recording the references") records what its receipts name a
 it. No receipt row changes and nothing is backfilled by the migration. From 19 a read-back
 acquired in another session than the action it reads back records the action's session as a
 citation, in `gateway.entry_citations`, as an action's write records its cites, and its write
-holds the action's series until it commits: a read-back whose action's session was removed,
-while it ran or before it, fails its write. `gateway store retain` does not look for an action
-key still uncertain in a session it removes, so a retry by that key after its session was removed
-is answered `action-reconciliation-unavailable` each time and writes no receipt; before 19 it
-wrote a read-back that `gateway verify` reported `action-reconciliation-unresolved`. No engine configuration version goes with it: no receipt, seal, registry
-line or configuration member changes. Migration 0019 is one-way: a gateway whose migrations end
+holds the action's series until it commits: a read-back whose action's session was removed
+while it ran fails its write, and is answered `action-reconciliation-unavailable`, writing no
+receipt, where before 19 it wrote a read-back that `gateway verify` reported
+`action-reconciliation-unresolved`. A retry that starts after its action's session was removed is
+refused at its evidence, on both kinds, before 19 as after it. From schema version 20 `gateway
+store retain` holds back a session whose uncertain action key is not settled (schema version 20,
+below), so either arises only for a session removed before that release, or under the limit that
+section states. No engine configuration version goes with it: no receipt, seal, registry line or
+configuration member changes. Migration 0019 is one-way: a gateway whose migrations end
 at version 18 refuses a database at schema version 19, by its start and by its `gateway store
 migrate` alike, and going back means restoring a backup. In this order:
 
@@ -533,6 +536,27 @@ migrate` alike, and going back means restoring a backup. In this order:
 4. From then on `gateway store retain` reads only what it removes (`read=bounded` in its summary).
    Until the command completes, retain reads as before, every receipt of every scope, and says so
    (`read=whole`).
+
+Schema version 20 (migration 0020, #839,
+[ADR-0097](adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md))
+adds an index of the dispatch claims by scope:
+
+- `action_attempts_scope_idx`, on `gateway.action_attempts (scope)`.
+
+The table's primary key, `(namespace, attempt)`, is unchanged; before 20 no index of it started
+with the scope, so a read of one scope's dispatch claims read every scope's. `gateway store
+retain` now reads the action journal of each scope identifier that holds a session it would
+remove, and holds back a session whose uncertain action key is not settled ("Retention by
+acknowledgment", *Sessions held back for an action key*); with the index, each scope's read is that
+scope's journal alone. No row changes, and the grants are unchanged: the index needs none. No
+engine configuration version goes with it. The index is made in the migration's transaction,
+which holds `gateway.action_attempts` against writes while it builds: a read of the table, a few
+rows for each action key ever dispatched. Migration 0020 is one-way: a gateway whose migrations
+end at version 19 (v0.58.0 and earlier) refuses a database at schema version 20, by its start and
+by its `gateway store migrate` alike, and going back means restoring a backup. Stop every
+instance and back the database up, then run `gateway store migrate` once before the instances of
+this release start (`"schemaVersion":20`); a store of v0.57.0 takes 18, 19 and 20 in that run,
+and then `gateway store record-references` as schema version 19 says.
 
 ## One instance per database
 
@@ -2042,9 +2066,11 @@ writes take them:
   rows, and refuses by name, as before.
 - **Then the rows.** For each session it deletes the session's label (schema version 9), first,
   then its citation rows; once every removed session's citations are gone, its receipts, its
-  holders and its row, so a removed session may cite another removed with it. It reads and removes
-  no action row (ADR-0086, decision 8), so every action key of the scope is answered after it as
-  before; a key whose answer cites a receipt it removed is refused on a retry, nothing sent. An
+  holders and its row, so a removed session may cite another removed with it. It removes no
+  action row (ADR-0086, decision 8), so every action key of the scope is answered after it as
+  before, and it reads them only to hold back a session whose key is not settled (*Sessions held
+  back for an action key*, below); a key whose answer cites a receipt it removed is refused on a
+  retry, nothing sent. An
   empty series a refused request left holds no receipt and is never sealed, so it is never removed
   here.
 - **The payloads last.** Immediately before its journal entry and its commit, in two passes. The
@@ -2095,6 +2121,46 @@ privileges do not change.
   record-references records them*. The summary carries `read=whole`. That read is what keeps, on
   such a store, a read-back's reference to its action, which no row held before version 19: a
   receipt left that names a removed session in its `reconciliation.action` refuses the run.
+
+**Sessions held back for an action key** (ADR-0097). A key answered uncertain is settled only by a
+read-back in the store that resolves it, and a read-back needs the action's receipt: a session
+removed while it holds such a key leaves the key unsettleable, its retry refused at its evidence.
+So each phase, for each scope identifier that holds a session it would remove, first probes
+whether the scope's action journal holds any entry, which ends the check for most scopes, and
+otherwise reads the journal as `gateway store remove-scope` reads it, one answer held at a time,
+by the scope's indexes (schema version 20). Then, before `--limit` takes its cut:
+
+- **A key answered uncertain** holds back the session its action receipt is in, unless a read-back
+  in the store resolves it, judged in the run's transaction as `gateway verify` judges it, where it
+  is the action's own session or another session: a read-back that names the action and does not
+  resolve it -- another key, contract or scope, or one that does not verify -- settles nothing. The
+  read-backs read are, under `read=bounded`, the session's own receipts that carry a
+  reconciliation and the receipts whose citation rows cite the session, and under `read=whole`
+  those the walk of every receipt finds naming it.
+- **An answer that does not read** -- bytes that do not parse, no `receipt`, `action` or
+  `delivery` object, a place with no `sessionId` or `callIndex`, or a `sessionId` that is not a
+  session's -- names no session it can be held to, so it holds back every session of its scope
+  identifier the run would remove. A journal that cannot be read fails the run, exit 1, nothing
+  removed.
+- **A key dispatched without an answer** is named, and holds nothing back: its retry answers it.
+- **The sessions a held session cites**, directly or through another, are held back with it.
+
+A held session leaves the order before the cut, so the oldest held sessions never fill a run, and
+`group` names a `--limit` that takes a session; it is named in a note, in the words `gateway store
+remove-scope` refuses with, the session in place of what the key is settled before; it is counted
+in `unsettled`, and not in `kept`, `due` or `deferred` ("A scheduled run", below); and the next run
+takes it once its key is settled. Phase two reads the journal again only after it holds the cut's
+series rows: a session of the cut it finds held means the store changed between the phases,
+nothing is written, and the run is run again; a session phase one held and phase two finds settled
+stays for the next run. A session of no scope identifier is never removed, so the journal of no
+scope is never read. The run's read of the journals grows with every key ever answered in each
+scope holding a session it would remove ("What one scope's reads grow with"); a deployment with one
+scope of very many keys runs that scope apart (`--scope`).
+
+The limit it states (ADR-0097 §2): an answer's insert checks its session with no lock, so an answer
+that commits after phase two read the journal can name a session the run then removes. That needs
+a request stalled between its action receipt's write and its answer's insert for longer than its
+session's seal, acknowledgment and window together; its retry is then refused at its evidence.
 
 ### Recording the references
 
@@ -2165,11 +2231,11 @@ something else (`publishers` answers 3).
 
 | Status | When | For the scheduler |
 |---|---|---|
-| 0 | the run removed what it chose, or found nothing to remove; also a run `--limit` stopped | healthy |
+| 0 | the run removed what it chose, or found nothing to remove; also a run `--limit` stopped, and a run that held sessions back for action keys not settled, each within 7 days of its due date | healthy |
 | 1 | refused, with nothing removed; or failed, the reason on stderr. A failure before the commit removed nothing; one whose commit answer was lost may have committed, and says so. A second run with the same acknowledgments finishes it: a session recorded as removed whose rows are left is removed with no record signed again, and one not recorded is judged anew | an alert |
 | 2 | a usage error | an alert: the job is wrong |
 | 3 | another command holds the migration's lock: `gateway store migrate`, another `retain`, `record-references`, `remove-scope`, `rotate-key`, or a rotation. The lock is tried, never waited for; nothing is done | healthy: the next run tries again |
-| 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary) | a warning. The first comes only with `--acknowledgments-kept`: a session whose kept line cannot be used is kept and named, and the run removes the rest; with a file, every fault of the file refuses the whole call (1). The second asks for a run with `--limit` at least `group`, or `--limit 0` |
+| 4 | committed, and at least one session kept for a person to look at, each named on stderr; or nothing removed because `--limit` is smaller than every citation group (`group` in the summary); or a session held back for an action key more than 7 days past its due date, or for an answer that does not read (`overdue` in the summary) | a warning. The first comes only with `--acknowledgments-kept`: a session whose kept line cannot be used is kept and named, and the run removes the rest; with a file, every fault of the file refuses the whole call (1). The second asks for a run with `--limit` at least `group`, or `--limit 0`. The third asks a person to settle the key the notes name. A job tells the three apart by `operator`, `group` and `overdue`, not by the notes, which are capped |
 
 **Output.** Stdout is the records appended, one canonical line each, as before: keep it. Stderr
 names each refusal; each session kept, up to 20 for each reason, then one line counting the rest;
@@ -2179,11 +2245,20 @@ says last, on stderr, one line of this fixed form, every field always there and 
 named:
 
 ```
-store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=<bounded|whole>
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=<bounded|whole> unsettled=<n> overdue=<n>
 ```
 
 `read` is the read the run made ("What a run reads", above): `bounded` where the store records its
 references complete, `whole` where it read every receipt.
+
+`unsettled` counts the sessions held back for action keys not settled (*Sessions held back for an
+action key*, above): those holding the receipt of such a key, and the sessions past retention
+they cite. `overdue` counts those of them that make the run exit 4: held more than 7 days past
+their due date, the later of the seal's time and the acknowledgment's plus the window, each named
+with that date; and held for an answer that does not read. It is never more than `unsettled`.
+From this release the line is the one before it, byte for byte, up to the end of `read=`, with
+` unsettled=<n> overdue=<n>` after it: a job that reads `name=value` pairs gains two members, and
+one that matches the whole line, or anchors after `read=`, must accept them.
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
 another scope identifier than `--scope` names or, under a kept line, of none (`scope`), and kept for
@@ -2560,8 +2635,14 @@ read in the statement that turns them off): what it answers is the same, and onl
 | `gateway store retain`, under `read=whole` only, its walk of every receipt of a scope (whether a receipt cites a session it would remove) | one a page of 256, keyed by `(scope, series, name)` after the last row read, with bitmap scans and sorts off | a scan of the scope's index from the page's start, which stops at its end | that scope's receipts |
 | `gateway store retain`, its walk of one session's receipts | one a page of 256, with bitmap scans and sorts off | a scan of an index from the session's first row, which stops at the page's end | the session's receipts |
 | `gateway store retain`, under `read=whole` only, which payloads a receipt of the scope spells | one a scope, with sequential scans off | the scope's index, or a bitmap of it | that scope's receipts |
+| `gateway store retain`, whether the action journal of a scope holding a session it would remove holds an entry (ADR-0097) | one a scope, in each phase | the entries' primary key, a probe | nothing: one row at most |
+| `gateway store retain`, the action journal of such a scope where it holds an entry | the first-scope index, the entries, the dispatch claims with sequential scans off, the not-dispatched answers, then each answer alone; in each phase | the keys that start with the scope; for the dispatch claims, the index by scope (schema version 20) | every key ever answered in the scope, one answer, at most 16 MiB, held at a time |
+| `gateway store retain`, for a key answered uncertain in a session it would remove, the action's receipt and the read-backs that may resolve it | one probe for the action's receipt; under `read=bounded`, one for the session's receipts that carry a reconciliation, with sequential scans off, and one a citing series for the receipts whose citation rows cite the session, a page of up to 32 MiB at a time; under `read=whole`, the read-backs are those the walk read, and none is read again | a key, or the session's keys | those receipts |
 | A request's read of a receipt, of a session's receipts, or whether one is there | one | a key | the session's receipts at most |
 
+`go/store_retain_holds_pg_test.go` reads the server's own counts of the action tables for a run whose
+scope's journal holds no entry, the probe alone, and for one whose scope holds one key beside another
+scope's 400 dispatch claims, which reads that scope's claims and none of the other's.
 `go/entries_scope_index_pg_test.go` reads the server's own counts of what three of these read (the
 cut's names, retention's walk with pages of 16, and its read of the payloads spelled), for a scope
 of 200 receipts of 1.9 KB in 10 sessions mixed in key order with another scope's: on a table never

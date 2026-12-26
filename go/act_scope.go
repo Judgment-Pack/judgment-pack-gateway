@@ -404,6 +404,24 @@ func scopedActionJournalPath(storeRoot, scope string) string {
 // index, or the action's receipt), and its entry otherwise. An entry that
 // does not read is pending: the call fails closed.
 func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt) ([]string, error) {
+	keys, err := readScopedKeys(storeRoot, scope)
+	if err != nil {
+		return nil, err
+	}
+	var refused []string
+	for _, k := range keys {
+		if why := k.pendingWhy(all); why != "" {
+			refused = append(refused, fmt.Sprintf("action %s is pending in the scope identifier's action journal: %s; settle it before the scope identifier is removed", k.named, why))
+		}
+	}
+	return refused, nil
+}
+
+// readScopedKeys reads the scope identifier's journal as the pending rule
+// reads it (actionKeyRead): each entry in name order, none where the
+// journal is not there. Each answer is read alone, and of it only its key,
+// whether it is uncertain and its action receipt's place are kept.
+func readScopedKeys(storeRoot, scope string) ([]actionKeyRead, error) {
 	path := scopedActionJournalPath(storeRoot, scope)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -448,22 +466,20 @@ func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	var refused []string
+	var read []actionKeyRead
 	for _, e := range entries {
 		name := e.Name()
 		if name == actionIndexDirectory || isStaging(e) || !isLowerHexOfLen(name, 64) {
 			continue
 		}
-		named := "entry " + name
+		k := actionKeyRead{entry: name, named: "entry " + name}
 		if key := keys[name]; key != "" {
-			named = "key " + key
-		}
-		pending := func(why string) {
-			refused = append(refused, fmt.Sprintf("action %s is pending in the scope identifier's action journal: %s; settle it before the scope identifier is removed", named, why))
+			k.named = "key " + key
 		}
 		sub, err := openActionDirectory(root, name)
 		if err != nil {
-			pending("its entry does not read")
+			k.pending = pendingEntryUnread
+			read = append(read, k)
 			continue
 		}
 		claim := &actionClaim{root: sub}
@@ -472,22 +488,37 @@ func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt) ([]string,
 		case readErr == nil:
 			key, uncertain, action := savedActionOf(saved)
 			if key != "" {
-				named = "key " + key
+				k.named = "key " + key
 			}
-			if uncertain && !readBackHeld(action, all) {
-				pending("it is uncertain, and no read-back in the store resolves it")
-			}
+			k.uncertain, k.at = uncertain, actionPlace(action)
 		case errors.Is(readErr, os.ErrNotExist):
 			// attempt counts a dispatch record that does not read as begun
 			if _, begun, err := claim.attempt(); err == nil && begun {
-				pending("it was dispatched without an answer, or its dispatch record does not read")
+				k.pending = pendingUndispatched
 			}
 		default:
-			pending("its record does not read")
+			k.pending = pendingRecordUnread
 		}
 		sub.Close()
+		read = append(read, k)
 	}
-	return refused, nil
+	return read, nil
+}
+
+// actionPlace is, of an action's receipt, what names its place as a
+// read-back names it: its sessionId, callIndex and signature, where it
+// holds them; nil for none. The rest of the answer is let go.
+func actionPlace(receipt *vObject) *vObject {
+	if receipt == nil {
+		return nil
+	}
+	at := newObject()
+	for _, name := range []string{"sessionId", "callIndex", "signature"} {
+		if v, ok := receipt.get(name); ok {
+			at.set(name, v)
+		}
+	}
+	return at
 }
 
 // savedActionOf reads a keyed action's record: its key, whether it was

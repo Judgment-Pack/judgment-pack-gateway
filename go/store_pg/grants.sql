@@ -37,7 +37,8 @@
 -- once and never changes or removes it; the migration login, acting as the
 -- owner, removes them. The mark that the references are recorded complete
 -- (schema version 19) is granted nothing: the migration login, acting as
--- the owner, writes it, and an instance neither reads nor writes it.
+-- the owner, writes it, and an instance neither reads nor writes it. The
+-- index of the dispatch claims by scope (schema version 20) needs no grant.
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$

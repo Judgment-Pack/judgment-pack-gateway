@@ -280,7 +280,7 @@ func TestAPostgresRecordReferencesKeepsWhatAReceiptBeforeThirteenNames(t *testin
 	// before the command: today's read, of every receipt's bytes
 	refused("before the command", true)
 	code, stdout, stderr := f.retainLaterVia(t, f.db.migrator, "s-b1")()
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-b1"}) || !strings.HasSuffix(lastSaid(stderr), " read=whole") || !held(p1) {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-b1"}) || !strings.HasSuffix(lastSaid(stderr), " read=whole unsettled=0 overdue=0") || !held(p1) {
 		t.Fatalf("before the command, the removal of a session whose payload a row spells: %d %q %q (payload held %v)", code, stdout, stderr, held(p1))
 	}
 
@@ -305,7 +305,7 @@ func TestAPostgresRecordReferencesKeepsWhatAReceiptBeforeThirteenNames(t *testin
 	// after it: the rows alone are read
 	refused("after the command", false)
 	code, stdout, stderr = f.retainLaterVia(t, f.db.migrator, "s-b2")()
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-b2"}) || !strings.HasSuffix(lastSaid(stderr), " read=bounded") || strings.Contains(stderr, retainWholeNote) || !held(p2) {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-b2"}) || !strings.HasSuffix(lastSaid(stderr), " read=bounded unsettled=0 overdue=0") || strings.Contains(stderr, retainWholeNote) || !held(p2) {
 		t.Fatalf("after the command, the removal of a session whose payload a row names: %d %q %q (payload held %v)", code, stdout, stderr, held(p2))
 	}
 }
@@ -560,7 +560,7 @@ func TestAPostgresABoundedRetainReadsNoReceiptOfTheSessionsItKeeps(t *testing.T)
 	retain := f.retainLaterVia(t, via, "s-a")
 	mark := tap.mark()
 	code, stdout, stderr := retain()
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), " read=bounded") || strings.Contains(stderr, retainWholeNote) {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"s-a"}) || !strings.HasSuffix(lastSaid(stderr), " read=bounded unsettled=0 overdue=0") || strings.Contains(stderr, retainWholeNote) {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 	units := tap.since(mark)
