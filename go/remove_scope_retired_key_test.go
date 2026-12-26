@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // retiredNote is the note naming key, retired with its action's session,
@@ -78,7 +79,7 @@ func TestAKeyIsRetiredOnlyUnderARecordOfItsScopeWithItsSessionGone(t *testing.T)
 				c.record(&rec)
 			}
 			walk := &registryWalk{seals: map[string]seal{"s1": c.seal}, conflicted: map[string]bool{"s1": c.conflicted}}
-			retire := newKeyRetirement(walk, &removalRecords{sessions: map[string][]sessionRemoval{rec.sessionID: {rec}}})
+			retire := newKeyRetirement(walk, &removalRecords{sessions: map[string][]sessionRemoval{rec.sessionID: {rec}}}, nil)
 			journal, place, held := scope, at, c.held
 			if c.scope == "-" {
 				journal = ""
@@ -250,5 +251,74 @@ func TestRemoveScopeHoldsAKeyWhoseSessionIsNotRemovedUnderARecord(t *testing.T) 
 		if code != 0 || !strings.Contains(stderr, "remove-scope: "+retiredNote(key, "first", removalPending)+"\n") {
 			t.Fatalf("the removal once the directory went: %d %q", code, stderr)
 		}
+	})
+}
+
+// Under a removal key (ADR-0092) a key whose action's session retention
+// removed is retired by the records under that key, read as a verifier
+// reads them: gateway remove-scope names it and removes the scope
+// identifier. A further record naming the session that the reading refuses
+// leaves the key pending: one under a removal key stated after the run,
+// under which no run wrote it, or a copy of the run's record past the
+// operator journal's entry that holds it (ADR-0097 §7). The journal holds
+// the bytes of each run's records by their digest, so a record the reading
+// refuses lies past its last entry.
+func TestRemoveScopeRetiresAKeyUnderARemovalKeysRecord(t *testing.T) {
+	skipWithoutActionJournals(t)
+	key := strings.Repeat("d", 64)
+	removed := func(t *testing.T) (*gatewayService, string, string) {
+		t.Helper()
+		g, config, _ := keyedRetainStore(t)
+		a1, ack, due := a1Due(t, g)
+		permits := writeAcks(t, retentionPermitLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(due)))
+		code, stdout, stderr := runKeyed(config, writeAcks(t, ack), permits, due.Add(time.Minute))
+		if code != 0 || strings.Join(removedSessions(stdout), " ") != "a1" {
+			t.Fatalf("the run under the removal key: %d %q %q", code, stdout, stderr)
+		}
+		// the key's answer, committed after the run, names a1's receipt
+		plantAnswer(t, g.storeRoot, testScope, testNamespace("keyed", testScope),
+			`{"receipt":{"sessionId":"a1","callIndex":0,"signature":"`+a1.signature+`","action":{"delivery":{"key":"`+key+`","outcome":"uncertain"}}}}`)
+		return g, config, strings.TrimSuffix(stdout, "\n")
+	}
+	remove := func(config string) (int, string) {
+		var stdout, stderr bytes.Buffer
+		code := cmdRemoveScopeAt([]string{"--config", config, "--scope", testScope, "--by", "operator-2"}, &stdout, &stderr, fixedStamp(removalStamp))
+		return code, stderr.String()
+	}
+	pending := func(t *testing.T, config string) {
+		t.Helper()
+		code, stderr := remove(config)
+		if code != 1 || !strings.Contains(stderr, "remove-scope: "+unresolvedRefusal(key, removalPending)+"\n") || strings.Contains(stderr, "can no longer be read back") {
+			t.Fatalf("the removal: %d %q", code, stderr)
+		}
+	}
+	t.Run("retired", func(t *testing.T) {
+		_, config, _ := removed(t)
+		code, stderr := remove(config)
+		if code != 0 || !strings.Contains(stderr, "remove-scope: "+retiredNote(key, "a1", removalPending)+"\n") || strings.Contains(stderr, "is pending") {
+			t.Fatalf("the removal: %d %q", code, stderr)
+		}
+	})
+	t.Run("a record under a removal key no run wrote it under", func(t *testing.T) {
+		g, config, record := removed(t)
+		r2 := rkEd(rkSeedOf(rkRemovalKeyText2))
+		if code, _, stderr := runStatement(config, "--public-key", r2.hex); code != 0 {
+			t.Fatalf("the statement of r2: %d %q", code, stderr)
+		}
+		v, err := parseJSON([]byte(record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := appendRemovals(g.storeRoot, false, append(canon(r2.sign(t, sessionRemovalContext, v.(*vObject))), '\n')); err != nil {
+			t.Fatal(err)
+		}
+		pending(t, config)
+	})
+	t.Run("a copy of the run's record past its entry", func(t *testing.T) {
+		g, config, record := removed(t)
+		if err := appendRemovals(g.storeRoot, false, []byte(record+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		pending(t, config)
 	})
 }

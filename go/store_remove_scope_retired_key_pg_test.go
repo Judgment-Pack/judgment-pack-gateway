@@ -6,9 +6,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // rotationPending is the words gateway store rotate names scope-a's journal
@@ -178,5 +181,106 @@ func TestAPostgresStoreRemoveScopeAndRotateHoldAKeyWhoseSessionIsNotRemovedUnder
 		if code != 0 || !strings.Contains(stderr, "store remove-scope: "+retiredNote(key, "first", removalPending)+"\n") {
 			t.Fatalf("the removal once the rows went: %d %q", code, stderr)
 		}
+	})
+}
+
+// underRemovalKey raises the retention configuration to removalKeyVersion,
+// states removal key r1 in the database and names it as
+// retention.removalKey by a seed of its own.
+func (s *pgHoldStore) underRemovalKey(t *testing.T) {
+	t.Helper()
+	rewriteConfig(t, s.config, `"engineVersion":"`+retentionVersion+`"`, `"engineVersion":"`+removalKeyVersion+`"`)
+	if code, stdout, stderr := pgStatement(t, s.db, s.config, "--public-key", statementKey().hex); code != 0 {
+		t.Fatalf("the statement: %d %q %q", code, stdout, stderr)
+	}
+	seed := filepath.Join(t.TempDir(), "removal.seed")
+	if err := os.WriteFile(seed, []byte(hex.EncodeToString(rkSeedOf(rkRemovalKeyText1))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rewriteConfig(t, s.config, `"window":30`, `"removalKey":{"seed":`+jsonText(t, seed)+`,"signingPublicKey":"`+hex.EncodeToString(s.pub)+`"},"window":30`)
+}
+
+// keyedAcks is acks's file and clock, and a permit of each session, stamped
+// a day before the clock.
+func (s *pgHoldStore) keyedAcks(t *testing.T, sessions ...string) (acks, permits string, now time.Time) {
+	t.Helper()
+	acks, now = s.acks(t, sessions...)
+	var lines [][]byte
+	for _, session := range sessions {
+		sealed := sealOf(t, filepath.Join(s.dir, "registry.jsonl"), s.pub, session)
+		lines = append(lines, retentionPermitLine(retentionAckKey, session, sealed.signature, sealed.finalCount, stampOf(now.Add(-24*time.Hour))))
+	}
+	return acks, writeAcks(t, lines...), now
+}
+
+// Under a removal key (ADR-0092) a key whose action's session retention
+// removed is retired by the records under that key, read as a verifier
+// reads them: gateway store remove-scope and gateway store rotate name it.
+// A further record naming the session that the reading refuses leaves the
+// key pending: one under a removal key stated after the run, under which no
+// run wrote it, or a copy of the run's record past the operator journal's
+// entry that holds it (ADR-0097 §7).
+func TestAPostgresStoreRemoveScopeAndRotateRetireAKeyUnderARemovalKeysRecord(t *testing.T) {
+	key := strings.Repeat("e", 64)
+	removed := func(t *testing.T) (*pgHoldStore, string) {
+		t.Helper()
+		s := newPgHoldStore(t)
+		s.readBackElsewhere(t, key)
+		s.underRemovalKey(t)
+		acks, permits, now := s.keyedAcks(t, "first", "retry")
+		code, stdout, stderr := s.retain(acks, now, "--permits", permits)
+		if code != 0 || !sortedEqual(removedSessions(stdout), []string{"first", "retry"}) || !strings.Contains(stdout, `"keyId":"`+statementKey().id+`"`) {
+			t.Fatalf("the run under the removal key: %d %q %q", code, stdout, stderr)
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(stdout, "\n"), "\n") {
+			if jsonMembers(t, line)["sessionId"] == "first" {
+				return s, line
+			}
+		}
+		t.Fatalf("no record of first: %q", stdout)
+		return nil, ""
+	}
+	t.Run("remove-scope", func(t *testing.T) {
+		s, _ := removed(t)
+		code, _, stderr := s.removeScope(t)
+		if code != 0 || !strings.Contains(stderr, "store remove-scope: "+retiredNote(key, "first", removalPending)+"\n") || strings.Contains(stderr, "is pending") {
+			t.Fatalf("the removal: %d %q", code, stderr)
+		}
+	})
+	t.Run("rotate", func(t *testing.T) {
+		s, _ := removed(t)
+		code, _, stderr := rotatePg(t, s.config, pgTestDBBeside(t, s.db), s.dir)
+		if code != 0 || !strings.Contains(stderr, "store rotate: "+retiredNote(key, "first", rotationPending)+"\n") || strings.Contains(stderr, "is pending") {
+			t.Fatalf("the rotation: %d %q", code, stderr)
+		}
+	})
+	pending := func(t *testing.T, s *pgHoldStore) {
+		t.Helper()
+		code, _, stderr := s.removeScope(t)
+		if code != 1 || !strings.Contains(stderr, "store remove-scope: "+unresolvedRefusal(key, removalPending)+"\n") || strings.Contains(stderr, "can no longer be read back") {
+			t.Fatalf("the removal: %d %q", code, stderr)
+		}
+		code, _, stderr = rotatePg(t, s.config, pgTestDBBeside(t, s.db), s.dir)
+		if code != 1 || !strings.Contains(stderr, "store rotate: "+unresolvedRefusal(key, rotationPending)+"\n") || strings.Contains(stderr, "can no longer be read back") {
+			t.Fatalf("the rotation: %d %q", code, stderr)
+		}
+	}
+	t.Run("a record under a removal key no run wrote it under", func(t *testing.T) {
+		s, record := removed(t)
+		r2 := rkEd(rkSeedOf(rkRemovalKeyText2))
+		if code, stdout, stderr := pgStatement(t, s.db, s.config, "--public-key", r2.hex); code != 0 {
+			t.Fatalf("the statement of r2: %d %q %q", code, stdout, stderr)
+		}
+		v, err := parseJSON([]byte(record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.plantRecord(t, canon(r2.sign(t, sessionRemovalContext, v.(*vObject))))
+		pending(t, s)
+	})
+	t.Run("a copy of the run's record past its entry", func(t *testing.T) {
+		s, record := removed(t)
+		s.plantRecord(t, []byte(record))
+		pending(t, s)
 	})
 }

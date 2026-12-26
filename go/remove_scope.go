@@ -290,11 +290,8 @@ func carriesScope(s *storedReceipt, scope string) bool {
 // removedInScope is whether a session-removal record of the scope that
 // loaded names the sealed session (sessionRemoved, its scope besides).
 func removedInScope(ret *retention, sessionID string, s seal, scope string) bool {
-	// records under a removal key, read as a verifier reads them (SPEC.md
-	// §3i): every one naming the session holds, of the scope
 	if ret.keyed.names(sessionID) {
-		got, ok := ret.keyed.scopeOf(sessionID, s)
-		return ok && ret.keyed.judgeSession(sessionID, s) == "" && subtle.ConstantTimeCompare([]byte(got), []byte(scope)) == 1
+		return ret.keyed.removedIn(sessionID, s, scope)
 	}
 	for _, rec := range ret.sessions[sessionID] {
 		if rec.sealSignature == s.signature && rec.finalCount == s.finalCount && rec.keyPos >= s.keyPos &&
@@ -303,6 +300,17 @@ func removedInScope(ret *retention, sessionID string, s seal, scope string) bool
 		}
 	}
 	return false
+}
+
+// removedIn is whether the records under a removal key that name the
+// sealed session record it as removed from the scope identifier scope, read
+// as a verifier reads them (SPEC.md §3i): every one of them holds
+// (judgeSession), and the scope they name, digested to the seal's, is
+// scope byte for byte. gateway remove-scope reads a session so, and the
+// three commands retire a key so (ADR-0097 §7).
+func (k *keyedReading) removedIn(sessionID string, s seal, scope string) bool {
+	got, ok := k.scopeOf(sessionID, s)
+	return ok && k.judgeSession(sessionID, s) == "" && subtle.ConstantTimeCompare([]byte(got), []byte(scope)) == 1
 }
 
 // scopeRemovalPlan is what a call removes: the sessions in byte order, the
@@ -357,10 +365,10 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 	// The scope's action journal goes after its sessions (ADR-0054), and the
 	// call is refused, naming each key, while one there is pending. A key
 	// retired (ADR-0097 §7), its action's session removed under a record
-	// loaded under the walk's keys and its directory gone, is named and
-	// holds nothing back.
+	// loaded under the walk's keys or under a removal key, and its directory
+	// gone, is named and holds nothing back.
 	var actions actionSpace = fsActionSpace{root: storeRoot}
-	pending, retired, err := actions.pendingKeys(o.scope, all, newKeyRetirement(walk, records))
+	pending, retired, err := actions.pendingKeys(o.scope, all, newKeyRetirement(walk, records, ret.keyed))
 	if err != nil {
 		return out, fmt.Errorf("the scope identifier's action journal could not be read, and nothing was removed: %v", err)
 	}

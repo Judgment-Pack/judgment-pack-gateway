@@ -29,9 +29,11 @@ import (
 // (pgScopeReadBacks), and a read-back resolves the key as on the filesystem
 // kind (readBackHeld). A key no read-back resolves whose action's session a
 // session-removal record of the scope, among removals as they load under
-// the walk's keys, names, and no row of gateway.series holds in tx, is
-// retired (ADR-0097 §7): named in a note of retired, and not pending.
-func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []byte, admissions admissionLoader, words pendingWords) (refused, retired []string, err error) {
+// the walk's keys, names, or the records under a removal key of keyed
+// record as removed (keyedReading.removedIn), and no row of gateway.series
+// holds in tx, is retired (ADR-0097 §7): named in a note of retired, and
+// not pending.
+func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []byte, keyed *keyedReading, admissions admissionLoader, words pendingWords) (refused, retired []string, err error) {
 	read, err := pgReadJournal(tx, row)
 	if err != nil {
 		return nil, nil, err
@@ -53,7 +55,7 @@ func pgScopeActionsPending(tx pgTx, row string, walk *registryWalk, removals []b
 	if err != nil {
 		return nil, nil, err
 	}
-	return read.pendingAs(all, words, scope, newKeyRetirement(walk, records), pgSeriesHeld(tx, row))
+	return read.pendingAs(all, words, scope, newKeyRetirement(walk, records, keyed), pgSeriesHeld(tx, row))
 }
 
 // pgScopeReadBacks reads, in tx, the receipts of the scope a read-back of an

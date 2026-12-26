@@ -309,6 +309,17 @@ type pgOwnerRemoval struct {
 	// removals is the removal file as read, which a receipt a removal
 	// judges is read beside
 	removals []byte
+	// registry and journalRows are the registry and the operator journal's
+	// rows as read in the transaction: what the records under a removal key
+	// are read against (keyed)
+	registry, journalRows []byte
+}
+
+// keyed is the reading of the records under a removal key of the removal
+// file, against the registry's walk and the operator journal's rows as the
+// transaction read them, nil where no statement loaded (keyedReadingOf).
+func (r *pgOwnerRemoval) keyed() *keyedReading {
+	return keyedReadingOf(r.walk, r.registry, r.removals, r.journalRows, true)
 }
 
 // beginPgOwnerRemoval begins the transaction; what is the command's verb
@@ -395,12 +406,13 @@ func beginPgOwnerRemoval(dsn pgDSN, roles pgRoles, timeout time.Duration, priv *
 	if err != nil {
 		return nil, r.fail(err)
 	}
-	r.next, r.removals = next, file
+	r.next, r.removals, r.registry = next, file, data
 	// the operator journal, read in the transaction that inserts its entry
 	// with the records (ADR-0056 §5)
-	if r.journal, err = beginPgOperatorJournal(r.tx, engineVersion, priv, r.walk, data, file, stamp); err != nil {
+	if r.journalRows, err = pgJournalFile(r.tx, operatorJournal); err != nil {
 		return nil, r.fail(err)
 	}
+	r.journal = beginPgOperatorJournalFrom(r.journalRows, engineVersion, priv, r.walk, data, file, stamp)
 	begun = true
 	return r, nil
 }
@@ -474,7 +486,7 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	var retired []string
 	if held.actions() {
 		var pending []string
-		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, onceAdmissions(func() []byte { return admitted }), removalPending)
+		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, r.keyed(), onceAdmissions(func() []byte { return admitted }), removalPending)
 		if err != nil {
 			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
 		}

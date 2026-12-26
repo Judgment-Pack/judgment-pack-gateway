@@ -49,13 +49,15 @@ const storeRotateActionsPending = "a key's journal entry is not carried, and its
 // one snapshot of no scope, then each journal, no scope first and each
 // identifier in byte order, in a snapshot of its own view, by the predicate
 // gateway store remove-scope holds a scope to (pgScopeActionsPending),
-// under the registry's walk; and a note for each key retired (ADR-0097 §7).
+// under the registry's walk, the records under a removal key read against
+// registry, the bytes the walk was read from, and the operator journal read
+// in the same snapshot; and a note for each key retired (ADR-0097 §7).
 // The rotation reads them under the start lease, taken in the one-instance
 // mode, so no instance serves and no key is admitted, dispatched or
 // answered there until the lease is released, after the mark.
-func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk) (refused, retired []string, err error) {
+func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk, registry []byte) (refused, retired []string, err error) {
 	var recorded []string
-	var removals, admitted []byte
+	var removals, admitted, journal []byte
 	err = k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
 		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
 		if err != nil {
@@ -65,13 +67,19 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk) (refused, retired
 		if removals, _, err = pgRemovalFile(tx); err != nil {
 			return err
 		}
-		admitted, err = pgAdmissionLines(tx)
+		if admitted, err = pgAdmissionLines(tx); err != nil {
+			return err
+		}
+		// the operator journal, which the records under a removal key are
+		// read against (keyedReadingOf)
+		journal, err = pgJournalFile(tx, operatorJournal)
 		return err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	admissions := onceAdmissions(func() []byte { return admitted })
+	keyed := keyedReadingOf(walk, registry, removals, journal, true)
 	for _, row := range append([]string{pgNoScope}, recorded...) {
 		words := pendingWords{"the action journal of no scope identifier", "the store is rotated", "the new database serves"}
 		if row != pgNoScope {
@@ -80,7 +88,7 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk) (refused, retired
 		var pending, named []string
 		err := k.ofRow(row).transact(pgReadSnapshot, func(tx pgTx) error {
 			var err error
-			pending, named, err = pgScopeActionsPending(tx, row, walk, removals, admissions, words)
+			pending, named, err = pgScopeActionsPending(tx, row, walk, removals, keyed, admissions, words)
 			return err
 		})
 		if err != nil {
@@ -94,9 +102,9 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk) (refused, retired
 // pgRefuseActionsPending refuses the rotation, nothing sealed, written or
 // marked, while a key of the database k keeps is pending, each named on
 // said; each key retired (ADR-0097 §7) is named on said first, and holds
-// nothing back.
-func pgRefuseActionsPending(k *pgKind, walk *registryWalk, said io.Writer) error {
-	pending, retired, err := pgActionsPendingAtRotation(k, walk)
+// nothing back. registry is the bytes walk was read from.
+func pgRefuseActionsPending(k *pgKind, walk *registryWalk, registry []byte, said io.Writer) error {
+	pending, retired, err := pgActionsPendingAtRotation(k, walk, registry)
 	if err != nil {
 		return fmt.Errorf("the old database's action journal could not be read: %v; nothing was sealed, written or marked", err)
 	}

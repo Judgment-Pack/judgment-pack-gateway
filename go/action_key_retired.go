@@ -13,7 +13,10 @@ package main
 //   - a session-removal record that loaded under the walk's keys, as these
 //     commands read the removal records (scanRecords), names the session of
 //     the key's action receipt, of the journal's own scope identifier, by
-//     its seal as the registry holds it; and
+//     its seal as the registry holds it; or, where records under a removal
+//     key (ADR-0092) name the session, every one of them holds as a
+//     verifier reads them, of that scope identifier (keyedReading.removedIn,
+//     as gateway remove-scope reads a removed session); and
 //   - the store no longer holds that session: no row of gateway.series on
 //     the PostgreSQL kind, no session directory on the filesystem kind.
 //
@@ -37,20 +40,24 @@ import (
 
 // keyRetirement is what a command that removes a scope identifier's journal
 // or rotates the store reads to retire a key: the registry's seals as its
-// walk loaded them, and the session-removal records that loaded under the
-// walk's keys, by the session each names. nil retires no key.
+// walk loaded them, the session-removal records that loaded under the
+// walk's keys, by the session each names, and the records under a removal
+// key as a verifier reads them (nil where no statement loaded). nil retires
+// no key.
 type keyRetirement struct {
 	walk    *registryWalk
 	records map[string][]sessionRemoval
+	keyed   *keyedReading
 }
 
-// newKeyRetirement is the retirement of the walk and the records loaded
-// under its keys, nil where either is missing.
-func newKeyRetirement(walk *registryWalk, records *removalRecords) *keyRetirement {
+// newKeyRetirement is the retirement of the walk, the records loaded under
+// its keys and the reading of those under a removal key, nil where the walk
+// or the records are missing.
+func newKeyRetirement(walk *registryWalk, records *removalRecords, keyed *keyedReading) *keyRetirement {
 	if walk == nil || records == nil {
 		return nil
 	}
-	return &keyRetirement{walk: walk, records: records.sessions}
+	return &keyRetirement{walk: walk, records: records.sessions, keyed: keyed}
 }
 
 // storeHoldsSession is whether the store still holds the session: a row of
@@ -89,12 +96,19 @@ func (r *keyRetirement) retiredAt(scope string, at *vObject, held storeHoldsSess
 // holds for it, under the key the seal loaded under or one the walk reached
 // after it, and, where the seal names a scope, the record's scope digested
 // to the seal's; and besides, the record's scope identifier the journal's,
-// byte for byte, and the session's seal not in conflict. A record of another
-// scope identifier, or of another seal, retires nothing.
+// byte for byte, and the session's seal not in conflict. Where records
+// under a removal key name the session, they alone are read, as gateway
+// remove-scope and retention read them (removedInScope, removedUnder): the
+// session is recorded as removed only where every one holds (removedIn). A
+// record of another scope identifier, or of another seal, retires nothing,
+// nor does one under a removal key that the reading refuses.
 func (r *keyRetirement) recordedRemoved(session, scope string) bool {
 	s, sealed := r.walk.seals[session]
 	if !sealed || r.walk.conflicted[session] {
 		return false
+	}
+	if r.keyed.names(session) {
+		return r.keyed.removedIn(session, s, scope)
 	}
 	for _, rec := range r.records[session] {
 		if rec.sealSignature == s.signature && rec.finalCount == s.finalCount && rec.keyPos >= s.keyPos &&
