@@ -2160,7 +2160,8 @@ without `signature`. It loads when its `keyId` names a key the walk of §3b reac
 verifies under that key, and its key is the entry before's or one the walk reached after it. The
 operator journal, `operator`, holds one entry for each call of `retain`, `store retain`,
 `remove-scope`, `store remove-scope`, `remove-artifact`, `seal-open` and `store rotate` that changed
-the store, of the kinds of ADR-0056, section 4. It also holds an entry for each re-read of the
+the store, of the kinds of ADR-0056, section 4, and one for each action key an operator abandoned
+(`abandon-action-key`, `store abandon-action-key`; ADR-0097, section 9). It also holds an entry for each re-read of the
 engine configuration's platforms (ADR-0064, section 8), and one for each seal of a held session
 within the grace after its scope's removal (ADR-0078, section 4), of the kinds below.
 
@@ -2199,7 +2200,16 @@ in a refusal journal, or a refusal body in `operator`, does not load.
 | `refusal-journal-reset` | `journal reset --unscoped`, `store journal-reset --unscoped` | `by`, `refusalJournalBytes` (the positive byte count of the removed journal) and `refusalJournalDigest` (its SHA-256, 64 hex) |
 | `identity-keys-reread` | a re-read of the identity keys (ADR-0064 amendment) | `outcome` (either `"applied"` or `"refused"`), `added` and `removed` (each an array of nonempty key ids in byte order without duplicates, a replaced key's id in both), `keyFile` (the SHA-256 of the file read, 64 hex) and `reason` (one of the identity re-read's fixed sentences, present exactly on refusal) |
 | `front-keys-reread` | a re-read of the MCP front's keys (ADR-0075 section 6) | The same members as `identity-keys-reread`, with the front's key ids, key file digest and fixed refusal sentences |
+| `abandon-action-key` | `abandon-action-key`, `store abandon-action-key` (ADR-0097, section 9), signed by the signing key in force | `by`; `scope`, the scope identifier whose action journal holds the key; `entry`, the key's entry name, 64 lowercase hex; and exactly one state of the key: `answerDigest`, the SHA-256 of its answer's bytes (64 lowercase hex), for a key answered uncertain or whose answer does not read; or `attempt`, an integer from 1 to 16, its last begun attempt, for a key dispatched without an answer, beside which, on the PostgreSQL kind, `holder`, the claim's instance (`instance-` and 32 lowercase hex), and `written`, the claim's time written in whole microseconds since 1970-01-01T00:00:00Z (an integer from 0 to 2⁵³−1), both present or neither. An entry with both states, neither, or a `holder` or `written` without the other or beside `answerDigest`, does not load |
 | `descriptor-repin` | a descriptor repin (ADR-0073 section 8) | `outcome` (either `"applied"` or `"refused"`), `repinned` (an array, empty exactly on refusal, in platform byte order with no platform repeated, each entry of exactly `platform`, `scope`, `from` and `to`, the latter two each a descriptor provenance pair), `overlapSeconds` (0 to 86400), `config` (the SHA-256 of the file read, 64 hex) and `reason` (one of the repin's fixed sentences, present exactly on refusal) |
+
+**An earlier verifier, and an abandonment.** The gateway of v0.58.0 and earlier, in Go and in
+TypeScript, holds `abandon-action-key` to no kind it knows: it finds the entry `journal-entry-forged`,
+and fails the store, and passes nothing this release fails. A verifier reads the entry as the trail of
+an abandonment and no more: on the PostgreSQL kind the abandonment counts only from the owner's row
+of `gateway.action_abandonments` (ADR-0097, section 9), and on the filesystem
+kind the gateway counts the entry where the journal's chain and signatures hold and no later entry
+of kind `remove-scope` names its scope.
 
 1. **`journal-entry-forged`.** A complete line, one that ends in `0x0A`, does not load. That is, one of
    these is true:

@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 387 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 392 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -351,7 +351,13 @@ the same entry refused with the caller identity key file's reason, which is not 
 signed again (`journal-entry-forged`, at ordinal 1). The `v3-journal-descriptor-repin` vector is
 `v3-journal-holds` with a second operator entry, a repin's (ADR-0073 §8), its pairs written by
 hand: one platform repinned from one snapshot and statement to another under the same binding,
-with `overlapSeconds` 300 (no finding, `journal-from`). They cover: a valid sealed version 3 session; an action receipt whose
+with `overlapSeconds` 300 (no finding, `journal-from`). The five `v3-journal-abandon-action-key*`
+vectors are `v3-journal-holds` with three more operator entries, an operator's abandonments of an
+action key (ADR-0097 §9), as the gateway's writer writes them: one by an answer's digest, one by an
+attempt with its claim's holder and time written, and one by an attempt alone (no finding,
+`journal-from`); and the last of them changed to name no state, to name both an answer's digest and
+an attempt, to carry a holder with no time written, and to name attempt 17, each signed again
+(`journal-entry-forged`, at ordinal 3). They cover: a valid sealed version 3 session; an action receipt whose
 citation and decision record both resolve; `citation-unresolved` for a wrong
 signature; `malformed` for the right signature cited in another case, since a
 cited signature has the form §1.2a gives it; `decision-record-mismatch`,

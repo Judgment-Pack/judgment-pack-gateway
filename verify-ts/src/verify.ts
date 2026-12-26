@@ -2232,7 +2232,16 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // a statement of the removal key (ADR-0092, §3i): who wrote it, its
   // ordinal, and the SHA-256 of its line without its 0x0A
   ["removal-key", new Map([["by", true], ["statement", true], ["statementDigest", true]])],
+  // an action key abandoned by an operator (ADR-0097 section 9): who, the
+  // scope identifier, the key's entry, and the one state abandoned, its
+  // answer's digest or its attempt, with the attempt's holder and time
+  // written on the PostgreSQL kind
+  ["abandon-action-key", new Map([["by", true], ["scope", true], ["entry", true], ["answerDigest", false], ["attempt", false], ["holder", false], ["written", false]])],
 ]);
+
+// The most attempts a key's dispatch takes (go/action_journal.go,
+// actionDispatchAttempts): an abandonment's attempt is from 1 to this.
+const actionDispatchAttempts = 16;
 
 // The fixed sentences a refused identity key re-read gives as its reason, as
 // the gateway writes them (go/identity_reread.go).
@@ -2751,7 +2760,20 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
       case "refusalJournalDigest":
       case "config":
       case "keyFile":
+      case "entry":
+      case "answerDigest":
         holds = hexOf(m, 64) !== undefined;
+        break;
+      case "attempt": {
+        const n = countOf(m);
+        holds = n !== null && n >= 1 && n <= actionDispatchAttempts;
+        break;
+      }
+      case "holder":
+        holds = m.type === "string" && /^instance-[0-9a-f]{32}$/.test(m.value);
+        break;
+      case "written":
+        holds = countOf(m) !== null;
         break;
       case "outcome":
         holds = m.type === "string" && (m.value === "applied" || m.value === "refused");
@@ -2811,6 +2833,17 @@ function journalBodyOf(body: ObjectValue): Omit<JournalEntry, "ordinal" | "previ
   // (ADR-0059 section 8, amending ADR-0056 section 4), as gateway verify reads it
   if ((member(body, "refusalJournalBytes") === undefined) !== (member(body, "refusalJournalDigest") === undefined)) {
     return null;
+  }
+  // an abandonment names exactly one state: an answer's digest or an
+  // attempt, and a holder and a time written both or neither, only beside an
+  // attempt (ADR-0097 section 9), as gateway verify reads it
+  if (kind === "abandon-action-key") {
+    const byDigest = member(body, "answerDigest") !== undefined;
+    const byAttempt = member(body, "attempt") !== undefined;
+    const withHolder = member(body, "holder") !== undefined;
+    if (byDigest === byAttempt || withHolder !== (member(body, "written") !== undefined) || (withHolder && !byAttempt)) {
+      return null;
+    }
   }
   return e;
 }
