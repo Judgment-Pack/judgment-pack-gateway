@@ -70,6 +70,6 @@ func TestAPostgresExportByScopeRefusesAnEmptySeriesARemovalRecordNames(t *testin
 	out := filepath.Join(t.TempDir(), "refused")
 	_, err = exportEngine(b.config, out, nil, "scope-a")
 	requireRefused(t, "an export by scope-a beside its empty series a removal record names", out, err,
-		"the store holds sessions an export by scope cannot attribute to the scope or to another: e-named; gateway verify --scope names what it finds of each, and nothing was written")
+		wantRefusal(refusedFor(refusedOpenOfNoScope, "e-named")))
 	requireExportsByScope(t, "a record names scope-a's empty series", b.config, map[string][]string{"scope-b": {"s-b"}}, nil)
 }

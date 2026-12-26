@@ -2334,7 +2334,11 @@ covered by no admission. Order 4 then verifies the receipt under `admittedKey`, 
 admitted the key for the window. The window bounds the `servedAt` a receipt claims, not the time it
 was signed. A key copied out of a gateway's memory signs receipts dated inside its window after the
 window has ended. The registry (§4) finds the sessions such receipts make or lengthen
-(`unregistered-session`, `count-exceeds-seal`), and a verifier of single receipts (§5a) cannot. A
+(`unregistered-session`, `count-exceeds-seal`), and a verifier of single receipts (§5a) cannot. An
+export by scope made with `--sealed-only` (§5a) names, and does not find, a session such receipts
+make: it is open and whole, so it is left out and named in `leftOpen`, its `lastServedAt` inside
+the copied key's window however late its receipts were made. A consumer that needs the finding
+reads the verdict of the whole store, or of an export made without the option. A
 receipt carried into the specification's dialect is checked there under one profile key and is
 refused when an admitted key signed it (ADR-0068, section 10).
 
@@ -3280,16 +3284,35 @@ its rows hold the series of a session the registry seals that those rows do not.
 whose series another scope's rows hold is of another scope, unless its seal names S by a digest
 of version 2; a sealed session no row holds is attributed by §4 as above.
 
-The export is refused before anything is written, naming the sessions in each case:
+The export is refused before anything is written where the gateway's own reading of its registry
+finds anything (§3b). It is refused too, before anything is written and in one line that names the
+sessions, where a session is one of these, each session counted once, under the first reason in
+this order that applies:
 
-- where the gateway's own reading of its registry finds anything (§3b);
-- where a session is unattributed, other than one that holds nothing (below);
-- where a session of S holds a receipt past §1.4's first six orders that carries another scope
-  or none, which only a release before ADR-0036 mints, and which the export would otherwise
-  carry.
-- where a session of S holds a receipt file failing one of §1.4's first six orders;
-- on the PostgreSQL kind, where a session whose seal names S by a digest of version 2 has its
-  series held in another scope's rows, which the export does not read.
+| Reason | The session |
+|---|---|
+| `open-of-no-scope` | no seal loaded; every receipt file of it passes §1.4's orders 1 to 6 and carries no scope, or it holds none and a line names it; with `--sealed-only`, only a session that holds none, or one whose series S's rows hold on the PostgreSQL kind (below) |
+| `open-unsigned` | no seal loaded; a receipt file fails orders 1 to 6, and none that passes carries S |
+| `open-several` | no seal loaded; its receipts carry a scope with no salt, or several scopes, or a scope and none, and none carries S, which only a release before ADR-0036 or ADR-0042 mints |
+| `open-not-whole` | with `--sealed-only` only: an open session that cannot be left out as it stands (below) |
+| `sealed-not-held` | a seal loaded; the store holds no receipt file of it, and no removal record matches its seal |
+| `sealed-unsigned` | a seal loaded; no receipt file of it passes orders 1 to 6 |
+| `sealed-not-whole` | a seal loaded; receipts pass but do not match its seal: its count, its head, a file that fails, or no receipt carrying the scope a salted seal names |
+| `of-scope-unsigned` | of S; a receipt file fails orders 1 to 6 |
+| `of-scope-mixed` | of S; a receipt past orders 1 to 6 carries another scope or none, which only a release before ADR-0036 mints, and which the export would otherwise carry |
+| `of-scope-in-other-rows` | on the PostgreSQL kind, its seal names S by a digest of version 2, and another scope's rows hold its series, which the export does not read |
+
+The first seven reasons, but for `open-not-whole`, are the sessions §4 leaves unattributed, other
+than one that holds nothing (below). The line, on standard error, opens `export: the export by
+scope is refused, and nothing was written: `. It gives the count of each reason with a session, as
+`<reason> <n>`, separated by `, `, in the table's order, up to the first `; `. Then, for each such
+reason, it gives `<reason>: ` and the session ids under it, sorted by their UTF-8 bytes, at most
+ten, and then ` and <n> more` where there are more. It ends `; gateway export --dry-run lists every
+one, and gateway verify --scope over a whole export says what it finds of each`. The exit status is
+1, standard output is empty, and no directory is left. The line names sessions, never files: of a
+session of S holding a receipt file that fails orders 1 to 6, it names the session under
+`of-scope-unsigned`, and the verdict by scope names the file. The ids are not complete beyond ten
+for a reason; the dry run lists every one (below).
 
 An export by scope also holds every line of kind `removal-key` of the registry, as it holds the
 rotations, and the records under a removal key of its sessions that hold when read with the store's
@@ -3314,6 +3337,87 @@ no verifier takes it for the choice. `gateway export --check --scope-export <dir
 export's files against its manifest and finds `not-a-scope-export`, `{path: "manifest.json",
 status}`, where the manifest names no scope; its answer then carries `"scopeExport": {"scope":
 S}`. It checks the files alone: the verdict is `gateway verify --scope-export`'s.
+
+**Leaving the open sessions out.** `gateway export --scope S --sealed-only` leaves out the sessions
+of S that no seal closes and that could be sealed as they stand, and names each in the manifest
+(`docs/adr/0098`). A session of the cut is **open** where the cut holds at least one receipt file
+of it and no seal that the export's walk of the registry loaded closes it. An open session is left
+out, and named, where all of these hold:
+
+1. It is of S: a receipt file of it passes §1.4's orders 1 to 6 and carries S.
+2. All of it is of S: every receipt file of it passes orders 1 to 6 and carries S.
+3. It is whole: its `callIndex` values are exactly 0 to count − 1, and its chain holds as §4 reads
+   it: each `prevSignature`, the head's version, and no key going back.
+4. Nothing else names it, and its hand-over lines hold: no line of the registry names it, whether
+   it loads or not, but a hand-over record or a take-up line of either kind that loads (§3h); no
+   line of the removal records names it; and where such a record or line names it, §3h's
+   judgment of those lines over the cut's receipt counts and signatures, as §4 makes it, finds
+   nothing of the session. A line names a session as it does for a session that holds nothing
+   (below).
+
+An open session that meets items 1 and 2 and fails item 3 or 4 is refused, `open-not-whole`. A seal
+line that does not load (forged, torn, or of a version the export does not read) fails item 4, so
+damaging a seal does not hide a session. An open session that fails item 1 or 2 is refused as
+without the option, but for one of no scope (below). A session whose seal loaded is carried, or
+refused, as without the option, whole or not. A session left out is left out whole: no receipt,
+artifact, key admission, registry line or removal record of it is written. The artifact orders, 7
+and 8, are not read of it.
+
+With the option, the manifest carries `leftOpen`, beside `scope`: an array of one object for each
+session left out, `{"count", "firstServedAt", "headSignature", "lastServedAt", "sessionId"}`, its
+members in canonical order (§1.1), in the order of the sessions' ids by their UTF-8 bytes, each
+session once and none of them in `sessions`. `count` is the number of receipt files the cut holds
+of the session, an integer of at least 1; `headSignature` is the `signature` of its receipt at
+count − 1; `firstServedAt` and `lastServedAt` are the `servedAt` of its receipts at 0 and at count
+− 1, byte for byte. `[]` says the option was given and no session was left out. Without the option
+the member is absent, and the export is byte for byte what it is without the option.
+
+With the option, an open session the store shows of no scope (on the PostgreSQL kind, its series is
+in the rows of no scope; on the filesystem kind, its receipts alone show it), every receipt file of
+which passes orders 1 to 6 and carries no scope, and which meets items 3 and 4, is left out too,
+and counted, not named: the manifest carries `leftOpenOfNoScope`, the number of such sessions, an
+integer of at least 1, present only beside `leftOpen` and absent where it would be 0. No file of
+the export, and not the summary the command prints, holds its id. One that fails item 3 or 4 is
+refused, `open-not-whole`; one on the PostgreSQL kind whose series is in S's rows while its
+receipts carry no scope is refused, `open-of-no-scope`. The summary carries `leftOpen`, the number
+of sessions left out, and `leftOpenOfNoScope`, as the manifest carries it.
+
+Neither member is signed, as no member of the manifest is, and `exportVersion` stays `"1"`. A
+`gateway export --check` of a release before them refuses a manifest holding either (`manifest:
+unknown member "leftOpen"`) and gives no answer. No verifier reads them: `gateway verify
+--scope-export` and verify-ts's `verify --scope-export` read an export made with the option as any
+export, and it verifies `ok` because it does not hold the open sessions, not because the list names
+them. `ok` says nothing of the sessions `leftOpen` names, whose receipts no verifier saw.
+
+`gateway export --check` holds both members to this form: a manifest whose `leftOpen` is out of
+order, names a session twice, names one `sessions` names, holds an item of another form, or stands
+without `scope`, or whose `leftOpenOfNoScope` is not an integer of at least 1 or stands without
+`leftOpen`, is one it cannot read, and it gives no answer. It then reads the export's files by
+their bytes, checking no signature, and finds `left-open-held` at `store/receipts/<id>` for each
+session `leftOpen` names whose directory is there, and `left-open-named` at `registry`, and at
+`store/artifact-removals.jsonl`, where a line of that file names a session `leftOpen` names: once
+for each file, however many of the sessions its lines name. Each is a finding of its answer, and
+`ok` is then false. It has nothing to check `leftOpenOfNoScope` against. With `--scope-export` its
+answer's `scopeExport` carries `leftOpen`, the number of items, and `leftOpenOfNoScope` where the
+manifest has it. Nothing in the export finds an entry deleted from the list, a count, head or time
+changed, an added entry that names nothing the export holds, or a changed `leftOpenOfNoScope`
+(`docs/adr/0098`, §11): a consumer that keeps the earlier exports compares them, and the whole
+store's verdict finds each open session `unregistered-session`.
+
+**A dry run.** `gateway export --config <engine.json> --scope S [--sealed-only] --dry-run` makes no
+directory, writes no file, and takes no `--out`. It reads the cut, the registry and the removal
+records as the export does, and attributes them with the same code, so it refuses a session, under
+the same reason, exactly where the export would refuse it on attribution. It does not read the
+descriptor snapshots the configuration pins, nor judge where an export directory would be made,
+both of which the export does before it writes, and it reads none of the bytes the export reads
+again as it writes them; the export may still fail at any of these. It prints one canonical JSON
+object: `dryRun` (`true`), `scope`, `sessions` (the number of sessions the export would write),
+`leftOpen` (with the option, the list the manifest would carry), `leftOpenOfNoScope`, `passedOver`
+and `passedOverUnnamed`, each as the export gives it and absent where the export would leave it
+out, and `refused`, which maps each reason of the table to every session id under it, sorted, with
+no bound, and is `{}` where the export would be written. It exits 0 where it read and attributed
+the cut, whether or not the export would be refused, and 1, with a line on standard error, where it
+could not. It signs nothing, and has nothing to do with the dry-run receipt of §1.2c.
 
 A session **holds nothing** where the store holds it with no receipt file and no line of the
 registry and no removal record names it: no seal, no hand-over record or take-up line (§3h), no
@@ -3341,11 +3445,14 @@ Every rotation is kept and the walk found nothing, so the walk of the export's r
 the pinned key reaches each line it holds under the key it reached it under in the registry.
 Against its own registry the export, read with `--scope-export`, therefore verifies by S as the
 store does by S, and whole to the same findings, but for the operator journal's observations, the
-`scopeExport` member, a record left out as above, and a session it passed over: the store's
-verdict by S passes it over too and counts it in `cut.passedOverUnnamed`, while the export holds
-nothing of it, so its verdict counts none.
+`scopeExport` member, a record left out as above, a session it passed over, and, with
+`--sealed-only`, a session it left out: the store's verdict by S passes over a session the export
+passed over too and counts it in `cut.passedOverUnnamed`, while the export holds nothing of it, so
+its verdict counts none; and the store's verdict finds a session left out `unregistered-session`,
+while the export holds nothing of it.
 That registry shows that each seal it holds is the gateway's. It does not show that the store
-held no other session of S: that rests on the exporter's attribution, which a reader of the
+held no other session of S, nor, with `--sealed-only`, what the sessions `leftOpen` names hold:
+that rests on the exporter's attribution, which a reader of the
 export alone cannot repeat, since a seal of version 3 names its scope only over a salt carried
 in receipts the export does not hold. A reader holding the gateway's registry (§5a.3) checks
 that each of the export's registry lines is one of it, in order. Run against that registry, a

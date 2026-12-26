@@ -885,7 +885,14 @@ is not `ok`. The export refuses it. Neither leaves it out. An open session of no
 no salt, so until it is sealed it is unattributed for every scope identifier: one caller's
 abandoned session blocks another scope's export, and that scope's verdict is not `ok`, until the
 session is sealed by `/seal`, or by `gateway seal-open` or `sealOpenAtStart` for a session this
-process does not hold. An export by scope carries nothing of
+process does not hold. With `--sealed-only` the export leaves out instead an open session of the
+scope that could be sealed as it stands, naming it in its manifest's `leftOpen`, and a whole open
+session of no scope, counting it in `leftOpenOfNoScope`; it refuses every other open session
+of the scope or of no scope.
+Neither member is signed, and no verifier reads them: such an export is `ok` because it does not
+hold those sessions, and says nothing of what they hold
+([ADR-0098](docs/adr/0098-an-export-by-scope-may-leave-its-open-sessions-out-and-name-each-in-its-manifest.md)).
+An export by scope carries nothing of
 another scope beyond the key's rotations. It does not establish that the store held no other
 session of the scope: that is the exporter's attribution over the whole store. A reader of the
 export alone cannot repeat it, since a seal of version 3 that is left out names its scope only

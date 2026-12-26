@@ -157,7 +157,7 @@ func pgEmptySeriesExports(t *testing.T, severalMode bool) {
 	o := filepath.Join(t.TempDir(), "refused")
 	_, err = exportEngine(config, o, nil, "scope-a")
 	requireRefused(t, "an export by scope-a beside its series holding an entry", o, err,
-		"the store holds sessions an export by scope cannot attribute to the scope or to another: a-failed; gateway verify --scope names what it finds of each, and nothing was written")
+		wantRefusal(refusedFor(refusedOpenUnsigned, "a-failed")))
 	requireExportsByScope(t, "beside scope-a's unattributed series", config, map[string][]string{"scope-b": {"b1"}}, nil)
 }
 

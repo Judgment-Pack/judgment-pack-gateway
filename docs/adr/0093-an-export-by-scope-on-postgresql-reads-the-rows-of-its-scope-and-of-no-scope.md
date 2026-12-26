@@ -135,6 +135,10 @@ attributes by signed bytes, as before.
 - The manifest and every file are the same for a store whose rows are as the gateway writes them:
   the same sessions are of S, the same artifacts, the same registry lines. No manifest member is
   added.
+
+  *Amended by ADR-0098 (#841):* this holds of an export made without `--sealed-only`. With it,
+  the manifest carries `leftOpen`, and `leftOpenOfNoScope` where it is not 0; neither is signed,
+  and no verifier reads them.
 - `passedOver` is unchanged: it names a session that holds nothing in S's row.
 - `passedOverUnnamed` counts the sessions that hold nothing in the rows of no scope alone. Another
   scope's empty series is not read, so it is not counted. SPEC.md §5a ("a series of another

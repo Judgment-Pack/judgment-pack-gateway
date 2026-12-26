@@ -381,7 +381,7 @@ one. It is reached in exactly the cases it is reached today and, with the option
 
 | Reason | The session |
 |---|---|
-| `open-of-no-scope` | no seal loaded; every receipt file passes orders 1 to 6 and carries no scope; with the option, only on the PostgreSQL kind where S's rows hold its series (§6 takes up every other) |
+| `open-of-no-scope` | no seal loaded; every receipt file passes orders 1 to 6 and carries no scope; with the option, only a session that holds no receipt file and a line names, or one whose series S's rows hold on the PostgreSQL kind (§6 takes up every other) |
 | `open-unsigned` | no seal loaded; a receipt file fails orders 1 to 6, and none that passes carries S |
 | `open-several` | no seal loaded; its receipts carry a scope with no salt, or several scopes, or a scope and none, and none carries S |
 | `open-not-whole` | with the option only: open; meets items 1 and 2 of §2, or every receipt file passes orders 1 to 6 and carries no scope where the store shows it of no scope (§6); and fails item 3 or 4 |
@@ -399,7 +399,9 @@ alone, so the order decides only the order of the line.
 
 The `open-*` reasons other than `open-not-whole`, and the `sealed-*` reasons, split today's one
 unattributed refusal by the place in `attribute` that gives it: `go/scope_cut.go:191` is
-`sealed-not-held`; `:210` and `:215` are `sealed-unsigned` or `sealed-not-whole`; `:218` is
+`sealed-not-held`; `:210` and `:215` are `sealed-not-held` where the store holds no receipt file
+of the session (on the PostgreSQL kind, an empty series under a seal), and otherwise
+`sealed-unsigned` or `sealed-not-whole`; `:218` is
 `open-of-no-scope`, `open-unsigned` or `open-several`; `:222` is `open-several`. `open-several` is
 minted only by a release before ADR-0036 or ADR-0042.
 
