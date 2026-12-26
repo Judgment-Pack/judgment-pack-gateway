@@ -79,6 +79,9 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk, registry []byte) 
 		return nil, nil, err
 	}
 	admissions := onceAdmissions(func() []byte { return admitted })
+	// the statements load through the admissions first, as every reader
+	// loads them, so none verify refuses retires a key
+	walk.admitStatements(admissions)
 	keyed := keyedReadingOf(walk, registry, removals, journal, true)
 	for _, row := range append([]string{pgNoScope}, recorded...) {
 		words := pendingWords{"the action journal of no scope identifier", "the store is rotated", "the new database serves"}

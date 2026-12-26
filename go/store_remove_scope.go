@@ -318,7 +318,11 @@ type pgOwnerRemoval struct {
 // keyed is the reading of the records under a removal key of the removal
 // file, against the registry's walk and the operator journal's rows as the
 // transaction read them, nil where no statement loaded (keyedReadingOf).
-func (r *pgOwnerRemoval) keyed() *keyedReading {
+// The statements are loaded through the key admissions first, as every
+// reader loads them (admitStatements), so a statement naming an admitted
+// key, which verify refuses, counts for nothing here either.
+func (r *pgOwnerRemoval) keyed(admissions admissionLoader) *keyedReading {
+	r.walk.admitStatements(admissions)
 	return keyedReadingOf(r.walk, r.registry, r.removals, r.journalRows, true)
 }
 
@@ -486,7 +490,8 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	var retired []string
 	if held.actions() {
 		var pending []string
-		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, r.keyed(), onceAdmissions(func() []byte { return admitted }), removalPending)
+		admissions := onceAdmissions(func() []byte { return admitted })
+		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, r.keyed(admissions), admissions, removalPending)
 		if err != nil {
 			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
 		}
