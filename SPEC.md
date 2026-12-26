@@ -3291,7 +3291,7 @@ this order that applies:
 
 | Reason | The session |
 |---|---|
-| `open-of-no-scope` | no seal loaded; every receipt file of it passes §1.4's orders 1 to 6 and carries no scope, or it holds none and a line names it; with `--sealed-only`, only on the PostgreSQL kind where S's rows hold its series (below) |
+| `open-of-no-scope` | no seal loaded; every receipt file of it passes §1.4's orders 1 to 6 and carries no scope, or it holds none and a line names it; with `--sealed-only`, only a session that holds none, or one whose series S's rows hold on the PostgreSQL kind (below) |
 | `open-unsigned` | no seal loaded; a receipt file fails orders 1 to 6, and none that passes carries S |
 | `open-several` | no seal loaded; its receipts carry a scope with no salt, or several scopes, or a scope and none, and none carries S, which only a release before ADR-0036 or ADR-0042 mints |
 | `open-not-whole` | with `--sealed-only` only: an open session that cannot be left out as it stands (below) |

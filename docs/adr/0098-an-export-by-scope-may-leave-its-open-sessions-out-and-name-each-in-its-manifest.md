@@ -381,7 +381,7 @@ one. It is reached in exactly the cases it is reached today and, with the option
 
 | Reason | The session |
 |---|---|
-| `open-of-no-scope` | no seal loaded; every receipt file passes orders 1 to 6 and carries no scope; with the option, only on the PostgreSQL kind where S's rows hold its series (§6 takes up every other) |
+| `open-of-no-scope` | no seal loaded; every receipt file passes orders 1 to 6 and carries no scope; with the option, only a session that holds no receipt file and a line names, or one whose series S's rows hold on the PostgreSQL kind (§6 takes up every other) |
 | `open-unsigned` | no seal loaded; a receipt file fails orders 1 to 6, and none that passes carries S |
 | `open-several` | no seal loaded; its receipts carry a scope with no salt, or several scopes, or a scope and none, and none carries S |
 | `open-not-whole` | with the option only: open; meets items 1 and 2 of §2, or every receipt file passes orders 1 to 6 and carries no scope where the store shows it of no scope (§6); and fails item 3 or 4 |

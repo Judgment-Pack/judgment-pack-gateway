@@ -887,7 +887,8 @@ abandoned session blocks another scope's export, and that scope's verdict is not
 session is sealed by `/seal`, or by `gateway seal-open` or `sealOpenAtStart` for a session this
 process does not hold. With `--sealed-only` the export leaves out instead an open session of the
 scope that could be sealed as it stands, naming it in its manifest's `leftOpen`, and a whole open
-session of no scope, counting it in `leftOpenOfNoScope`; it refuses every other open session.
+session of no scope, counting it in `leftOpenOfNoScope`; it refuses every other open session
+of the scope or of no scope.
 Neither member is signed, and no verifier reads them: such an export is `ok` because it does not
 hold those sessions, and says nothing of what they hold
 ([ADR-0098](docs/adr/0098-an-export-by-scope-may-leave-its-open-sessions-out-and-name-each-in-its-manifest.md)).
