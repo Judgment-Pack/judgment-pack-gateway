@@ -934,7 +934,7 @@ func TestTheStartHoldsTheSchemaToTheDefinitionsItCarries(t *testing.T) {
 		{"a column printed otherwise", changed, "the column data of gateway.entries is not the one the store's migrations make, bytea NOT NULL"},
 		{"an index beside them", append(slices.Clone(pgDefinitions), pgDefinition{"entries", "index", "another", "CREATE INDEX another ON gateway.entries USING btree (name)"}), "gateway.entries holds the index another, which the store's migrations do not make"},
 		{"one read twice", append(slices.Clone(pgDefinitions), pgDefinitions[pkey]), "gateway.log_records holds the constraint log_records_pkey twice"},
-		{"none read", nil, "gateway.action_attempts holds no column attempt"},
+		{"none read", nil, "gateway.action_abandonments holds no column answer_digest"},
 	} {
 		err := pgDefinitionsHold(tc.held)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
