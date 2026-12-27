@@ -553,9 +553,11 @@ var pgScopedTables = []string{"action_abandonments", "action_attempts", "action_
 var pgScopeRowKeyed = []string{"series", "session_labels", "blobs", "capture_pins", "documents", "limit_rates", "action_entries", "action_records", "action_attempts", "action_key_index", "entry_citations"}
 
 // pgScopeRowScanned are the tables of pgScopeRowKeyed with no index that
-// leads with the column scope: the citations, whose indexes lead with the
-// series and with the cited session (0013). Migration 0022's refusal reads
-// each of them in one pass, not by a walk of its scopes.
+// leads with the column scope at schema version 22: the citations, whose
+// indexes there lead with the series and with the cited session (0013).
+// Migration 0022's refusal reads each of them in one pass, not by a walk of
+// its scopes; it runs before migration 0025 makes the citations' index by
+// scope, in the same transaction.
 var pgScopeRowScanned = map[string]bool{"entry_citations": true}
 
 // pgScopeRowsVersion is the schema version whose migration keys the rows of

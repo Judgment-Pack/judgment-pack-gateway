@@ -2164,7 +2164,7 @@ operator journal, `operator`, holds one entry for each call of `retain`, `store 
 `remove-scope`, `store remove-scope`, `remove-artifact`, `seal-open` and `store rotate` that changed
 the store, of the kinds of ADR-0056, section 4, and one for each action key an operator abandoned
 (`abandon-action-key`, `store abandon-action-key`; ADR-0097, section 9), and one for each scope
-identifier an operator released (`release-scope`, `store release-scope`; ADR-0095, section 8). It also holds an entry for each re-read of the
+identifier an operator released (`store release-scope`; ADR-0095, section 8). It also holds an entry for each re-read of the
 engine configuration's platforms (ADR-0064, section 8), and one for each seal of a held session
 within the grace after its scope's removal (ADR-0078, section 4), of the kinds below.
 

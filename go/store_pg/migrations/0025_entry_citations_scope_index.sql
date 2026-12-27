@@ -1,0 +1,24 @@
+-- The PostgreSQL storage kind, schema version 25: an index of the receipts'
+-- citations by scope (docs/postgresql-store.md, "Schema version 25";
+-- ADR-0095, amendment of 2026-12-27).
+--
+-- gateway.entry_citations is keyed by (series, name, cited), and its one
+-- other index is on cited (0013); neither leads with the scope. From schema
+-- version 22 its column scope refers to the scope's row of
+-- gateway.scope_rows (entry_citations_scope_row_fkey), so the check of that
+-- key at the delete of a scope's row -- gateway store remove-scope's step
+-- 10, under the start lease's lock and the log's append lock -- read every
+-- citation of every scope. This index holds every row by scope, so that
+-- check, and the removal's count and delete of one scope's citations, read
+-- that scope's citations alone.
+--
+-- No row changes, and the primary key stays. The grants are unchanged: an
+-- index needs none. The index is made in the migration's transaction, which
+-- holds the table's lock until it commits; the migration runs with every
+-- instance stopped, as every migration does.
+--
+-- The migration is one-way: a gateway whose migrations end at version 24
+-- refuses a database at this version, at its start and at its gateway store
+-- migrate.
+
+CREATE INDEX entry_citations_scope_idx ON gateway.entry_citations (scope);

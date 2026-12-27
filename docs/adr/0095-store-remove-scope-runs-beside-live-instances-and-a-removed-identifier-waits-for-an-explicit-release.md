@@ -1155,6 +1155,30 @@ As built (§17 item 4):
   is closed by the record's mapping of `scope_rows_identifier_fkey` to the named refusal, not by a
   second read; mutant 5 is the loss of both.
 
+## Amendment (2026-12-27): an index of the citations by scope
+
+A release review found that step 10, the delete of the scope's row of `gateway.scope_rows`, read
+every citation of every scope. Every key of the scope's rows checks that delete (§1), and the key
+of `gateway.entry_citations` (`entry_citations_scope_row_fkey`) had no index to check it by: the
+table's primary key starts with the series, and its other index is on the cited session
+(migration 0013). The delete runs under the start lease's lock and the log's append lock (§3,
+steps 7 and 9), which every scope's seals, hand-overs, take-ups and starts need, so §3's "seals of
+every scope wait for the removal's last moments alone" did not hold of a store with many
+citations: beside 2,000,000 citations of another scope the check took 178 ms, the ten other keys'
+checks 3 ms or less each. The bound of 2 seconds (§3) bounds lock waits, not this read.
+
+1. Schema version 25 (migration 0025) makes `entry_citations_scope_idx` on
+   `gateway.entry_citations (scope)`. With it the same check took 0.5 ms, and the removal's count
+   and delete of the scope's citations read that scope's citations alone. No row changes, no grant
+   goes with it, and no engine version is added; a gateway whose migrations end at 24 refuses the
+   database at 25.
+2. Every table keyed to `gateway.scope_rows` now has an index whose first column is `scope`, and
+   `go/store_pg_citations_scope_index_pg_test.go` holds that from the live catalog of a migrated
+   database, so a table keyed later without one fails it.
+3. Migration 0022's check of the rows of scopes not recorded still reads `gateway.entry_citations`
+   in one pass: it runs before migration 0025, in the same transaction, where the index is not yet
+   there.
+
 ## More information
 
 - #767 (this record); #764 (retention left running); #839 (ADR-0097); #841 (ADR-0098).

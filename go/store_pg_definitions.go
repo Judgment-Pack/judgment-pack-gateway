@@ -152,6 +152,7 @@ var pgDefinitions = []pgDefinition{
 	{"entry_citations", "constraint", "entry_citations_series_name_fkey", `FOREIGN KEY (series, name) REFERENCES gateway.entries(series, name) DEFERRABLE INITIALLY DEFERRED`},
 	{"entry_citations", "index", "entry_citations_cited_idx", `CREATE INDEX entry_citations_cited_idx ON gateway.entry_citations USING btree (cited)`},
 	{"entry_citations", "index", "entry_citations_pkey", `CREATE UNIQUE INDEX entry_citations_pkey ON gateway.entry_citations USING btree (series, name, cited)`},
+	{"entry_citations", "index", "entry_citations_scope_idx", `CREATE INDEX entry_citations_scope_idx ON gateway.entry_citations USING btree (scope)`},
 	{"journal_records", "column", "follows", `bigint GENERATED ALWAYS AS (NULLIF(ordinal, 0) - 1) STORED`},
 	{"journal_records", "column", "journal", `text COLLATE pg_catalog."C" NOT NULL`},
 	{"journal_records", "column", "line", `bytea NOT NULL`},
