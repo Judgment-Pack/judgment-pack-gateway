@@ -12,8 +12,9 @@
 -- The column is added with no default, so every row there before reads
 -- NULL: its age is not known, and no run clears it. The default is set
 -- after, and applies to the rows inserted from then on alone. Neither
--- statement rewrites or scans the table: each is a change of the catalog,
--- made under the table's lock for as long as that takes.
+-- statement rewrites or scans the table: each is a change of the catalog.
+-- The first takes the table's ACCESS EXCLUSIVE lock, which the migration's
+-- transaction holds to its commit, through the index's build.
 --
 -- series_made_idx holds the rows whose time made is known, in the order the
 -- sweep reads them: a run reads the rows older than the window by it alone,

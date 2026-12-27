@@ -736,10 +736,12 @@ below):
 - The index `series_made_idx`, on `(scope, made, name)` where `made` is known, is what a run
   reads its candidates by: a run that finds none reads the index alone.
 
-Neither column statement rewrites or scans the table: each is a change of the catalog, made under
-the table's lock for as long as that takes. The index's build reads the table once, under a lock
-that holds writes to it off for that read, and indexes no row, since every row there reads NULL;
-on a large table that read is the migration's one cost that grows with it.
+Neither column statement rewrites or scans the table: each is a change of the catalog. The index's
+build reads the table once and indexes no row, since every row there reads NULL. The first
+statement takes the table's ACCESS EXCLUSIVE lock, and the migration's transaction holds it to its
+commit, through the build: no reader or writer of `gateway.series` runs until then. The cost is
+one pass over `gateway.series`, with every instance stopped, the migration's one cost that grows
+with the table.
 Interrupted, its transaction leaves schema version 22 as it was, and a rerun runs it whole.
 Migration 0023 is one-way: a gateway whose migrations end at version 22 refuses a database at
 schema version 23, by its start and by its `gateway store migrate` alike, and going back means

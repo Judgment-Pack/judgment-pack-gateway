@@ -319,17 +319,19 @@ today.
 
 ### 8. Cost
 
-The migration: two catalog updates, no rewrite and no scan, each under the table's ACCESS
-EXCLUSIVE lock for as long as the catalog change takes, after the transactions already reading
-the table end, and the build of `series_made_idx` on `(scope, made, name) WHERE made IS NOT NULL`,
-which reads the table once under a SHARE lock and indexes no row (every row there reads NULL).
+The migration, one transaction: two catalog updates, no rewrite and no scan, and the build of
+`series_made_idx` on `(scope, made, name) WHERE made IS NOT NULL`, which reads the table once and
+indexes no row (every row there reads NULL). The first update takes the table's ACCESS EXCLUSIVE
+lock once the transactions already reading the table end, and the transaction holds it to its
+commit, through the build: no reader or writer of `gateway.series` runs until then. The cost is one
+pass over `gateway.series`, with every instance stopped, as every migration runs.
 A sweep: for each scope row, a scan of `series_made_idx` to the window's bound, each row's
-conditions of §1.1--§1.4 probed by key; where a page has candidates, before the lock, one pass
-over the registry, the removal records and the journals, per scope row an index probe of
-citations and labels for the page's names, and one pass over the action rows of the series'
-scope and of no scope; under the lock, the tails by key, the hold, the re-read and a pass over
-the action rows that reads the bytes of the recent ones alone. Each read is the database's: no
-bytes cross the connection, and each row is read once with one pattern of the page's names.
+conditions of §1.1--§1.4 probed by key; where a page has candidates, before the lock, one pass over
+the registry, the removal records and the journals, per scope row an index probe of citations and
+labels for the page's names, one pass over the action rows of the series' scope and of no scope, and
+a pass over them that reads the bytes of the recent ones alone; under the lock, the tails by key,
+the hold, the re-read by key and the removal. Each read is the database's: no bytes cross the
+connection, and each row is read once with one pattern of the page's names.
 
 Measured on one server (PostgreSQL 16, a test container) with 302,000 series rows, 150,000 receipts,
 200,000 action rows of the scope and 400,000 journal lines: a run that finds no candidate read two
