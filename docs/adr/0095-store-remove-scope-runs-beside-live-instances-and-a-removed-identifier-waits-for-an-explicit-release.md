@@ -28,9 +28,9 @@ deciders: maintainer
 
 ## Decided
 
-The maintainer decided points 1 to 3 on #767, and points 4, 7 and 8 on this record. Points 5 and 6
-are decided as this record proposed them. The record follows all eight; the alternative to each of
-points 4 to 8 is under "Options not taken", with the reason.
+The maintainer decided points 1 to 3 on #767, and points 4, 7, 8 and 9 on this record. Points 5 and
+6 are decided as this record proposed them. The record follows all nine; the alternative to each of
+points 4 to 9 is under "Options not taken", with the reason.
 
 1. **What holds the removal against live instances is in the database:** the scope's key (its
    row) and a removal mark. Not the start lease.
@@ -53,6 +53,9 @@ points 4 to 8 is under "Options not taken", with the reason.
    once the identifier is recorded again its writes pass the key.
 8. **The PostgreSQL kind only** (§13). The filesystem kind is out of this record, with an issue of
    its own.
+9. **A request of the scope that arrives while its removal runs is refused at once** (§2), by a
+   try of the scope's advisory key in the transaction's own settings statement. It does not wait
+   on the scope's row and holds no connection. The keys stay the authority.
 
 ## Context and problem statement
 
@@ -932,6 +935,13 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
 - **An advisory lock per scope, shared by writes, as the hold.** The check a write made before its
   transaction is stale, as ADR-0072 option D found, and a statement that skips it is not held. §2
   takes one inside each transaction, beside the key, only to refuse at once.
+- **Requests of the scope wait on its row while the removal runs** (the alternative to decided
+  point 9). No new lock. Each waits up to its lock timeout holding a connection, so traffic for the
+  scope during a long removal can use up an instance's pool and stall other scopes, and can mark
+  the shared count unreachable for all.
+- **A short lock timeout for every scoped write** (the other alternative to point 9). Writers of a
+  scope being removed fail quickly, but so does ordinary brief contention on a busy scope, which
+  succeeds today.
 - **The mark committed first, in a short transaction, and the rows deleted in a second.** Writers of
   the scope would fail at once instead of waiting. It is not sound with the keys. The scope's row of
   `gateway.scope_rows` is what every key refers to, so it cannot be deleted while a row of the scope
