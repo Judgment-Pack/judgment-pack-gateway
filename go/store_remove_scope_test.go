@@ -271,13 +271,14 @@ func TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt(t *testing.T) {
 	}
 }
 
-// Each DELETE is held to the count read before the records were signed: a
-// row of the scope that goes between the read and the DELETE -- here a
-// document a second connection removes, its row locked before the read and
-// its removal committed while the DELETE waits for it -- refuses the call,
-// and the transaction rolls back: every other row of the scope, its row of
-// the scope identifiers, and no record, as they were.
-func TestPostgresRemoveScopeRefusesRowsThatChangeWhileItRemoves(t *testing.T) {
+// The documents are the one table of the scope's rows whose DELETE is not
+// held to the count read (ADR-0095 §3, step 5): the run-time role removes
+// a document without inserting, which no key holds, so a document a second
+// connection removes -- its row locked before the read and its removal
+// committed while the removal's DELETE waits for it -- is waited for, and
+// the removal goes on, saying what its own DELETE removed. Every other
+// DELETE is held to its count (TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt).
+func TestPostgresRemoveScopeWaitsForADocumentRemovedWhileItRemoves(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
 	dir := tempDirAt(t, 0o700)
@@ -356,18 +357,25 @@ func TestPostgresRemoveScopeRefusesRowsThatChangeWhileItRemoves(t *testing.T) {
 	if err := other.script("COMMIT"); err != nil {
 		t.Fatal(err)
 	}
+	// the documents go uncounted (ADR-0095 §3, step 5): the run-time role
+	// removes one without inserting, which no key holds, so the removal
+	// waited for that DELETE and says what its own removed
 	got := <-finished
-	if got.code != 1 || got.stdout != "" || got.stderr != "store remove-scope: the scope's rows changed while they were removed; nothing was removed\n" {
+	if got.code != 0 || !strings.Contains(got.stdout, `"kind":"scope-removal"`) ||
+		got.stderr != "store remove-scope: removed 1 session(s), 1 sealed, holding 1 receipt(s), 1 payload(s), and 0 document(s)\n" {
 		t.Fatalf("the removal: %d %q %q", got.code, got.stdout, got.stderr)
 	}
-	if after := scopeRows(); after != before-1 {
-		t.Fatalf("the scope holds %d rows, and held %d with the document the second connection removed", after, before)
+	if before == 0 {
+		t.Fatal("the scope held no row before the removal")
+	}
+	if after := scopeRows(); after != 0 {
+		t.Fatalf("the scope holds %d rows after its removal", after)
 	}
 	pgInScopeOn(t, c, pgNoScope, func() {
-		if n := pgCount(t, c, `SELECT count(*)::int8 FROM gateway.removal_records`); n != 0 {
+		if n := pgCount(t, c, `SELECT count(*)::int8 FROM gateway.removal_records`); n != 2 {
 			t.Errorf("%d record(s) kept", n)
 		}
-		if got := pgColumn(t, c, `SELECT identifier FROM gateway.scope_identifiers`); !slices.Equal(got, []string{row}) {
+		if got := pgColumn(t, c, `SELECT state FROM gateway.scope_identifiers`); !slices.Equal(got, []string{"removed"}) {
 			t.Errorf("the scope identifiers recorded: %v", got)
 		}
 	})

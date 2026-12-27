@@ -217,6 +217,9 @@ type refusalScope struct {
 	tally     [dropCauses]atomic.Int64
 	limits    [5]atomic.Int64
 	minute    atomic.Int64
+	// storeRemoved is a scope a write found removed from the store
+	// (discard): nothing more of it is written, entry or tally
+	storeRemoved atomic.Bool
 
 	// the writer's alone
 	since        time.Time
@@ -379,6 +382,21 @@ func (j *refusalJournals) retire(s *refusalScope) <-chan struct{} {
 	default:
 	}
 	return done
+}
+
+// discard takes s, the journal of a scope a write found removed from the
+// store (ADR-0095 §6), out of the writer's walk with nothing more of it
+// written: its queue is left unwritten and its tally is not written, since
+// the removal took its key, its records and its cursor. A record handed
+// off to it later is never written either.
+func (j *refusalJournals) discard(s *refusalScope) {
+	s.storeRemoved.Store(true)
+	j.orderMu.Lock()
+	defer j.orderMu.Unlock()
+	j.order = slices.DeleteFunc(j.order, func(x *refusalScope) bool { return x == s })
+	if j.scopes[s.key] == s {
+		delete(j.scopes, s.key)
+	}
 }
 
 // settleRetiring is the writer's step for the scopes retiring: each whose
@@ -651,6 +669,9 @@ func (j *refusalJournals) sign(s *refusalScope, end refusalEnd, body *vObject) (
 }
 
 func (j *refusalJournals) writeRefusal(s *refusalScope, body *vObject) {
+	if s.storeRemoved.Load() {
+		return
+	}
 	if s.closed || s.refusalsFull {
 		s.drop(dropJournalFull)
 		return
@@ -732,7 +753,7 @@ func (s *refusalScope) tallyBody(from, to time.Time) (*vObject, func()) {
 }
 
 func (j *refusalJournals) writeTally(s *refusalScope, now time.Time) {
-	if s.closed {
+	if s.closed || s.storeRemoved.Load() {
 		return
 	}
 	body, restore := s.tallyBody(s.since, now)
