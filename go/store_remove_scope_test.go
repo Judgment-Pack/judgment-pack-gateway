@@ -193,7 +193,7 @@ func TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt(t *testing.T) {
 		}
 	})
 	pgInScopeOn(t, c, pgNoScope, func() {
-		if got := pgColumn(t, c, `SELECT identifier FROM gateway.scope_identifiers ORDER BY identifier`); !slices.Equal(got, []string{pgRowScope("scope-b")}) {
+		if got := pgColumn(t, c, `SELECT identifier || ' ' || state FROM gateway.scope_identifiers ORDER BY identifier`); !slices.Equal(got, []string{pgRowScope("scope-a") + " removed", pgRowScope("scope-b") + " live"}) {
 			t.Errorf("the scope identifiers recorded: %v", got)
 		}
 		if got := pgColumn(t, c, `SELECT name FROM gateway.series`); !slices.Equal(got, []string{"s-none"}) {
@@ -228,9 +228,14 @@ func TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt(t *testing.T) {
 		t.Fatalf("the scope identifier is in the export's %v", held)
 	}
 
-	// a second run removes nothing and keeps no record
-	if code, stdout, stderr := remove(); code != 0 || stdout != "" || stderr != "store remove-scope: no row of the scope identifier is in the store; nothing was removed\n" {
+	// a second run removes nothing and keeps no record: the identifier is
+	// marked, since the first
+	marked := db.fingerprint(t)
+	if code, stdout, stderr := remove(); code != 0 || stdout != "" || stderr != pgSecondRemoval(t, db, "scope-a") {
 		t.Fatalf("a second run: %d %q %q", code, stdout, stderr)
+	}
+	if db.fingerprint(t) != marked {
+		t.Fatal("a second removal changed the database")
 	}
 	// the gateway starts again on the store, and the run-time role holds
 	// what it held, no DELETE on a table but documents
@@ -238,9 +243,15 @@ func TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the start naming the marked identifier is refused by name, and
+	// starts once it is released
+	if _, err := startEngineOnKind(cfg, testSeed, sources, nil, &said); err == nil || !strings.Contains(err.Error(), "scope-removed: the scope identifier scope-a was removed from this store at ") {
+		t.Fatalf("the start after the removal: %v", err)
+	}
+	releaseScopeOf(t, db, writeConnection(t, db.migrator), filepath.Join(dir, "gateway.seed"), "scope-a")
 	again, err := startEngineOnKind(cfg, testSeed, sources, nil, &said)
 	if err != nil {
-		t.Fatalf("the start after the removal: %v", err)
+		t.Fatalf("the start after the release: %v", err)
 	}
 	again.stop(&said)
 	after := pgRuntimeGrants(t, db)

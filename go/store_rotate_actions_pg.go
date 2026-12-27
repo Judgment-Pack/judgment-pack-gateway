@@ -295,7 +295,7 @@ func pgCarryActions(tx pgTx, c *pgCarriedActions) error {
 	// there either, and no holder of it (ADR-0095 §7)
 	for _, m := range c.marked {
 		if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at)
-			VALUES ($1, $2, 'removed', TIMESTAMPTZ 'epoch' + $3::int8 * INTERVAL '1 microsecond') ON CONFLICT (identifier) DO NOTHING`, pgNoScope, m.row, m.removedAt); err != nil {
+			VALUES ($1, $2, 'removed', TIMESTAMPTZ 'epoch' + $3::int8 * INTERVAL '1 microsecond') ON CONFLICT DO NOTHING`, pgNoScope, m.row, m.removedAt); err != nil {
 			return err
 		}
 	}

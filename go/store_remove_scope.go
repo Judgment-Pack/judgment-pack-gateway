@@ -4,8 +4,11 @@ package main
 // §6, "Removing one scope identifier's records"; docs/postgresql-store.md,
 // "Removing one scope identifier's rows"): one scope identifier's rows
 // removed from the PostgreSQL storage kind -- its sessions, receipts,
-// payloads and documents -- with its row of gateway.scope_identifiers, and
-// the removal recorded, in one transaction.
+// payloads and documents -- its row of gateway.scope_identifiers marked
+// removed (ADR-0095 §3), and the removal recorded, in one transaction. A
+// start, a re-read or a descriptor capture naming a marked identifier is
+// refused by name until gateway store release-scope releases it
+// (store_release_scope.go); a second removal of it changes nothing.
 //
 // The transaction is the migration's: the migration login, SET ROLE to the
 // owner for the transaction alone, under the migration's advisory lock, so
@@ -56,8 +59,9 @@ import (
 const storeRemoveScopeUsage = `usage:
   gateway store remove-scope (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> (--seed <file> | --config <engine.json>) --scope <identifier> --by <label> [--timeout <seconds>]
 Removes one scope identifier's rows from the PostgreSQL storage kind -- its
-sessions, receipts, payloads, documents and action journal -- and its row of
-the scope identifiers recorded, as the migration login acting as the owner role, in
+sessions, receipts, payloads, documents and action journal -- and marks its
+record removed, so no start or re-read records it again until gateway store
+release-scope releases it, as the migration login acting as the owner role, in
 one transaction that holds the migration's lock and the start lease: a
 gateway serving the database refuses it. The removal is recorded in the same
 transaction, signed by the key in force: given --config, the key service's

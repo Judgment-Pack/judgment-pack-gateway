@@ -46,6 +46,22 @@ removal still runs: stop it first. The release is an entry of the operator
 journal, signed by the key in force, in the same transaction. --by is a
 label, recorded and not checked. Prints the entry inserted, as its line.`
 
+// errReleaseOnTheFilesystemKind is the refusal of a configuration of the
+// filesystem kind, whose gateway store remove-scope marks nothing (gateway
+// #852).
+var errReleaseOnTheFilesystemKind = errors.New("the engine configuration names the filesystem kind, which marks no scope identifier removed: a start there begins a removed scope anew; nothing was released")
+
+// configOfTheFilesystemKind is whether the configuration at path reads and
+// names the filesystem kind; one that does not read is left to the call.
+func configOfTheFilesystemKind(path string) bool {
+	data, err := readBounded(path, maxEngineConfigBytes)
+	if err != nil {
+		return false
+	}
+	cfg, err := parseEngineConfig(data)
+	return err == nil && cfg.storage == nil
+}
+
 // errReleaseLockHeld is the migration's lock held by another command.
 var errReleaseLockHeld = errors.New("the migration's lock on the database is held: gateway store migrate, retain, remove-scope, rotate-key, rotate, record-references, abandon-action-key or another release-scope is running there; nothing was released")
 
@@ -92,6 +108,12 @@ func cmdStoreReleaseScopeAt(args []string, stdout, stderr io.Writer, stamp func(
 	if !ok {
 		return 2
 	}
+	// a configuration of the filesystem kind is refused before the
+	// connection is read, which it does not name
+	if flags["--config"] != "" && configOfTheFilesystemKind(flags["--config"]) {
+		fmt.Fprintln(stderr, command+":", errReleaseOnTheFilesystemKind)
+		return 1
+	}
 	spec, code := storeConnectionSpec(flags, command, stderr)
 	if code != 0 {
 		return code
@@ -129,7 +151,7 @@ func storeReleaseScope(spec *storageSpec, o storeReleaseOptions) ([]byte, string
 			return nil, "", err
 		}
 		if cfg.storage == nil {
-			return nil, "", errors.New("the engine configuration names the filesystem kind, which marks no scope identifier removed: a start there begins a removed scope anew (docs/postgresql-store.md, \"Releasing a removed scope identifier\"); nothing was released")
+			return nil, "", errReleaseOnTheFilesystemKind
 		}
 		seedPath, o.keyVersion, o.keyPub, o.keyAlg = cfg.seed, cfg.signingKeyVersion, cfg.signingPublicKey, cfg.signingKeyAlgorithm
 	}
