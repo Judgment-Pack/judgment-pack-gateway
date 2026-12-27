@@ -1090,13 +1090,14 @@ As built (§17 item 4):
 
 - `pgHoldEveryInstance` and the `start-lease-held` refusal are gone from `store remove-scope`, with
   no flag; `migrate`, `rotate-key` and `journal-reset` keep them. The transaction's `lock_timeout`
-  is its `--timeout`, so no wait of the removal outlasts its caller.
+  is its `--timeout` to step 7 and 2 seconds from there (below), so no wait of the removal outlasts
+  its caller.
 - §3's order is one transaction; a dropped connection after any of its ten steps leaves every table
   as it was, and a run after it completes (`TestPostgresRemoveScopeCutOffAtEachStepLeavesTheStoreAndRunsAgain`).
   Whether the call marks is decided after step 2's holds: an identifier recorded between the first
   reads and the key is held and marked, and one recorded live whose row is not there runs the
   removal again and, after three, removes nothing (`TestPostgresRemoveScopeDecidesItsMarkAfterItsHolds`).
-  A change at step 7 or 8, or a deadlock, runs it again (`TestPostgresRemoveScopeRunsAgainOnAChangeAndStopsAfterThree`,
+  A change at step 8 (the registry's or the operator journal's), or a deadlock, runs it again (`TestPostgresRemoveScopeRunsAgainOnAChangeAndStopsAfterThree`,
   `TestPostgresRemoveScopeBesideASealAndAHandOver`). Documents and the shared rate's row go
   uncounted, as §3 says.
 - The re-read's two reads of the state: the read moves under a hold. A re-read holds its added
