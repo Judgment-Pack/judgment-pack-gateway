@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 21 (below) is the last of this release.
+0010. Schema version 22 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -577,6 +577,65 @@ one-way: a gateway whose migrations end at version 20 refuses a database at sche
 its start and by its `gateway store migrate` alike, and going back means restoring a backup. Stop
 every instance and back the database up, then run `gateway store migrate` once before the
 instances of this release start (`"schemaVersion":21`).
+
+Schema version 22 (migration 0022, #767,
+[ADR-0095](adr/0095-store-remove-scope-runs-beside-live-instances-and-a-removed-identifier-waits-for-an-explicit-release.md)
+§1) holds every row of a scope to the record of its scope identifier:
+
+- `gateway.scope_rows`, one row of no scope for each scope identifier recorded live, and the row
+  `'none'`. Its key on `(row, state)` refers to `gateway.scope_identifiers (identifier, state)`,
+  and two checks hold its `state` to `'live'` for an identifier and to none for `'none'`, so a row
+  of the table is there only while its identifier's record is live.
+- A foreign key from the `scope` column of ten tables to it, named `<table>_scope_row_fkey`:
+  `gateway.series`, `gateway.session_labels`, `gateway.blobs`, `gateway.capture_pins`,
+  `gateway.documents`, `gateway.limit_rates`, `gateway.action_entries`, `gateway.action_records`,
+  `gateway.action_attempts` and `gateway.action_key_index`. A receipt and a session's holder are
+  held through their session's key to `gateway.series`. A row of a scope whose row is not there is
+  refused, whoever writes it, and the row of a scope is not removed while any of those tables
+  holds a row of the scope.
+- `state` (`'live'` or `'removed'`, `'live'` by default) and `removed_at` on
+  `gateway.scope_identifiers`, a check holding `removed_at` set exactly where the state is
+  `'removed'`, and a unique key on `(identifier, state)` the scope rows' key refers to. Nothing of
+  this release writes `'removed'`: every identifier stays live, and a removal deletes it as before.
+- `gateway.scope_removal_holders`, of no scope, which this release does not write.
+
+The run-time login now inserts the columns `scope` and `identifier` of `gateway.scope_identifiers`
+alone, and holds no `UPDATE` or `DELETE` there; it inserts a scope's row of `gateway.scope_rows`
+and reads `gateway.scope_removal_holders` ("What the run-time login may do", below). A start, a
+platform re-read and a descriptor capture record each identifier and insert its row in one
+transaction, before any row of the scope; a re-read makes an added scope's shared rate row
+(`limits.shared`) once the scope is recorded. `gateway store rotate` makes the row of each
+identifier it carries in the new database before any row of its scope. `gateway store
+remove-scope` deletes the scope's row before its identifier's. No engine configuration version
+goes with it.
+
+The migration inserts the row `'none'` and a live row for each identifier recorded, recorded and
+never written alike, then adds each key and validates it. Before it changes anything it reads
+each of the ten tables for a row of a scope that `gateway.scope_identifiers` does not record. No
+gateway writes such a row (each records the identifier first, #447), but a store restored in
+part, or written to by hand, may hold one; the migration is then refused, nothing changed, naming
+the table and the scope identifier:
+
+```text
+store: gateway.blobs holds a row of the scope identifier "team-b", which gateway.scope_identifiers does not record; ...
+```
+
+Where the rows are to stay, record the identifier as the owner, a row of no scope
+(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ('none', 'scope:team-b')`, with
+`gateway.scope` set to `'none'` for the transaction); otherwise remove them. Then run the migration
+again.
+
+Its cost: the check walks each table's index on the scope, one probe a scope; the validation reads
+each of the ten tables once, whole, from its heap (the data of a large blob, kept out of line, is
+not read). Measured on PostgreSQL 16 with the database in memory, a store of 1.5 GB holding two
+million sessions, two million blobs of 200 bytes and a million dispatch claims of 1000 scopes
+migrated in under a second, the check taking 63 ms of it. On disk, plan for one sequential read of
+the ten tables, which `pg_relation_size` of each bounds; the migration's
+transaction holds them against writes until it commits, and every instance is stopped. Migration
+0022 is one-way: a gateway whose migrations end at version 21 refuses a database at schema version
+22, by its start and by its `gateway store migrate` alike, and going back means restoring a
+backup. Stop every instance and back the database up, then run `gateway store migrate` once before
+the instances of this release start (`"schemaVersion":22`).
 
 #### Abandoning an action key
 
@@ -1452,7 +1511,9 @@ start refuses a table it was not restored on.
 | `gateway.secrets` | SELECT, INSERT | every one |
 | `gateway.schema_migrations` | SELECT | every one |
 | `gateway.start_lease` (a row for each instance) | SELECT, INSERT, UPDATE | every one: it carries no scope |
-| `gateway.scope_identifiers` (schema version 3: the scope identifiers recorded) | SELECT, INSERT | no scope's: every row is of no scope |
+| `gateway.scope_identifiers` (schema version 3: the scope identifiers recorded; schema version 22: each one's state) | SELECT, and INSERT of the columns `scope` and `identifier` alone (schema version 22; INSERT of every column before) | no scope's: every row is of no scope |
+| `gateway.scope_rows` (schema version 22: the row of each scope identifier recorded live, which every row of the scope refers to, ADR-0095) | SELECT, INSERT | no scope's: every row is of no scope |
+| `gateway.scope_removal_holders` (schema version 22: written by no command of this release, ADR-0095) | SELECT | no scope's: every row is of no scope |
 | `gateway.removal_records` (schema version 5: the removal records) | SELECT | no scope's: every row is of no scope |
 | `gateway.action_abandonments` (schema version 21: the action keys an operator abandoned, ADR-0097) | SELECT | its scope's; the migration login, acting as the owner, writes them |
 | `gateway.rotated` (schema version 7: the mark of a store rotated away from) | SELECT, INSERT | every one: it carries no scope, and holds one row at most |
@@ -1467,7 +1528,8 @@ start refuses a table it was not restored on.
 | `gateway.references_recorded` (schema version 19: the mark that the store records its references complete, ADR-0094) | none | none: the migration login, acting as the owner, writes it |
 
 Append-only by privilege: nothing but a document, the start lease's rows and a scope's shared rate are changed once written,
-and nothing but a document is removed; a scope identifier, once recorded, stays, and a removal
+and nothing but a document is removed; a scope identifier, once recorded, stays, with its state and
+its row of `gateway.scope_rows`, and a removal
 record is the run-time login's to read alone. Rows leave otherwise only by `gateway store
 remove-scope`, as the migration login acting as the owner ("Removing one scope identifier's
 rows"), which changes none of these privileges. The login holds no

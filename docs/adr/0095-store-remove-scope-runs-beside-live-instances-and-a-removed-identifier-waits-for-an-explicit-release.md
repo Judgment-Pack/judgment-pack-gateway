@@ -990,13 +990,32 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
 - That no write transaction takes a session row's lock before a key check on its scope's row.
   `createIndexed`, `claimSeries` and its take-up, `/act`'s admission and the action journal's writes
   were read; each takes them in §3's order or one alone. The build surveys every write and pins it.
-- Whether a start writes anything of a scope (its refusal journal's key in `gateway.secrets`, a
-  rate row) before it records the scope. §7 needs the record first; the build confirms the order.
 - How the verifier reads a hand-over record or take-up line naming a session the store lacks and no
   record names. §5 keeps one from being written; the build states which finding one would be.
 - The status a receipt write refused after its source ran is answered with today, on which §6's
   answer builds.
-- How long migration 0022's validation of ten keys takes on a large store. Not measured.
+
+Established by the build of §17 item 1 (tests in `go/store_pg_scope_rows_pg_test.go`, PostgreSQL
+16):
+
+- A key's check waits on the scope's row held `FOR UPDATE` by another transaction (a
+  `lock_timeout` ends it with `55P03`, not at once), and at READ COMMITTED fails with `23503`
+  naming the key once that transaction deletes the row and commits; where it rolls back, the write
+  goes in. At REPEATABLE READ the same check would fail `40001` instead; no writer of the gateway
+  runs at that level against these tables.
+- The scope row's `INSERT ... ON CONFLICT DO NOTHING` answers at once, inserting nothing, while
+  another transaction only holds the row `FOR UPDATE`. Where that transaction has deleted the row
+  and marked the identifier, the insert waits for it (`55P03` under a `lock_timeout`), and once it
+  commits the insert is refused `23503` by `scope_rows_identifier_fkey`.
+- A start records its scopes before it writes anything of them: the views are recorded
+  (`scopeViews`) before the shared rates make their rows, and the refusal journals' keys are rows
+  of no scope. A platform re-read made an added scope's rate row before it recorded the scope; the
+  build moves the row after the record, or the key would refuse it and the shared count would fall
+  back to counting alone.
+- Migration 0022 on a store held in memory, 1.5 GB with two million sessions, two million blobs of
+  200 bytes and a million dispatch claims of 1000 scopes: under a second in all, 63 ms of it the
+  check for rows of a scope not recorded. On disk the validation is one sequential read of each of
+  the ten tables' heaps.
 
 ## More information
 
