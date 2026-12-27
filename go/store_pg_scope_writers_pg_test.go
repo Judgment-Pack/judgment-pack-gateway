@@ -511,7 +511,8 @@ func TestAPostgresAJudgedLineHoldsItsSession(t *testing.T) {
 // scope by a caller granted it is scope_revoked with the store's sentence,
 // and a /seal of its session too; a caller of every source is answered as
 // for a source never configured and a session not held; and the other
-// scope is served throughout, by the same pool (test 1).
+// scope is served throughout, by the same pool (test 1), a call and a seal
+// of it while its key is held answered 503 with Retry-After.
 func TestAPostgresAnInstanceServesAScopeFoundRemovedNoMore(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -590,6 +591,11 @@ func TestAPostgresAnInstanceServesAScopeFoundRemovedNoMore(t *testing.T) {
 	status, header, out := postFull(t, server, "/acquire", acquireBodyFor("s-b", "screening-b", "scope-b"), tokenB)
 	if status != http.StatusServiceUnavailable || header.Get("Retry-After") == "" || fmt.Sprint(out["error"]) != errScopeBeingRemoved.Error() || fmt.Sprint(out["code"]) != storeUnavailableCode {
 		t.Fatalf("a call of a scope being removed: %d %v %v", status, header, out)
+	}
+	// and its seal, answered as the call is, the session left open
+	status, header, out = postFull(t, server, "/seal", `{"session":"s-b"}`, tokenB)
+	if status != http.StatusServiceUnavailable || header.Get("Retry-After") == "" || fmt.Sprint(out["error"]) != errScopeBeingRemoved.Error() || fmt.Sprint(out["code"]) != storeUnavailableCode {
+		t.Fatalf("a seal of a scope being removed: %d %v %v", status, header, out)
 	}
 	release()
 	if code, out := authed(t, server, "/acquire", acquireBodyFor("s-b", "screening-b", "scope-b"), tokenB); code != http.StatusOK {

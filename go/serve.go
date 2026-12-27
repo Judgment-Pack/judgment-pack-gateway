@@ -3525,6 +3525,12 @@ func (g *gatewayService) sealHeld(sessionID string, reach scopeReach) (*vObject,
 		if errors.As(err, new(sealMayBeWritten)) {
 			state.sealed = true
 		}
+		// a seal refused while a removal of its scope holds the scope's key
+		// appended nothing, and is the store's to ask again: answered as an
+		// acquisition so refused is, 503 with Retry-After (ADR-0095 §2)
+		if faultOf(err) == faultScopeRemoving {
+			return nil, nil, err
+		}
 		return nil, nil, badRequest{err}
 	}
 	sealAppendedHook(sessionID)
