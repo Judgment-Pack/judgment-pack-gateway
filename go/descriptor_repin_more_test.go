@@ -70,6 +70,33 @@ func TestARepinOfAnOwnerDeclaredBinding(t *testing.T) {
 	}
 }
 
+// A repin moves the live source alone (#702): another source of the platform
+// that would change with the binding, whether it is derived differently or
+// not derived at all, refuses it, and one that stays as it is does not.
+func TestARepinRefusesAnotherSourceThatWouldChangeWithTheBinding(t *testing.T) {
+	pair := repinPair{from: platformConfig{name: "tickets", binding: "sha256:a"}, to: platformConfig{name: "tickets", binding: "sha256:a"}}
+	live := sourceSpec{shape: "mcp", descriptorProvenance: &descriptorProvenance{}}
+	other := sourceSpec{shape: "mcp", tools: []string{"read"}}
+	held := func(derived map[string]sourceSpec) *rereadRefusal {
+		current := map[string]sourceSpec{"tickets/live": live, "tickets/other": other}
+		return repinHeld(pair, nil, nil, current, derived)
+	}
+	if r := held(map[string]sourceSpec{"tickets/live": live, "tickets/other": other}); r != nil {
+		t.Fatalf("a source that stays as it is: %+v", r)
+	}
+	changed := other
+	changed.tools = []string{"read", "close"}
+	for name, derived := range map[string]map[string]sourceSpec{
+		"derived differently": {"tickets/live": live, "tickets/other": changed},
+		"not derived":         {"tickets/live": live},
+	} {
+		r := held(derived)
+		if r == nil || r.reason != reasonRepinBinding || !r.repin || !strings.Contains(r.detail, "platform tickets: its source tickets/other would change with the binding") {
+			t.Fatalf("%s: %+v", name, r)
+		}
+	}
+}
+
 // A signer's coded session refusal reaches the caller through the front
 // (#702): the tool result carries isError, the signer's status and
 // sentence, and its code, and the front's line names the code; a code the

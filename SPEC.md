@@ -3561,7 +3561,9 @@ between the session's directory and its first receipt. A verdict by scope passes
 over by the same rule (§4): it reports nothing of it, counts it in `cut.passedOverUnnamed`, and
 names it in no list, as the verifier reads a store's directory, which shows no scope of it. A
 session holding a receipt file, whatever its bytes, is attributed as above, by the export and by
-the verdict alike.
+the verdict alike. Whether a session holds nothing is judged against the store's removal file, so
+a removal file that cannot be read gives no verdict by scope where the store lists a session with
+no receipt file (§1.3a), as it gives none anywhere the removal records are read.
 
 Every rotation is kept and the walk found nothing, so the walk of the export's registry from
 the pinned key reaches each line it holds under the key it reached it under in the registry.
@@ -3660,8 +3662,8 @@ HTTP: the gateway terminates no TLS on either form.
 | POST   | `/head`     | From engine configuration version 69 (ADR-0090): `{session, scope}`, read as `/seal` reads them → `{count, headSignature, state}` and nothing else: `count` the receipts the store holds for the session, `headSignature` the `signature` member of the receipt at `count − 1` (`null` where there is none), the value its next receipt names as `prevSignature` and its seal as `headSignature`, and `state` `"open"`, `"sealed"` or `"held-elsewhere"` (another live instance holds it, where gateway instances serve one store beside one another). A caller whose answer to an `/acquire` was lost reads it to learn whether the call was made. It is admitted as `/seal` is, in `/seal`'s order; a namespace the caller does not reach, one no source `/acquire` reads from serves, and a label not there are each answered `400` `no such session: <label>`, the same bytes, the first two with nothing read. It writes nothing, claims no session and takes none up, at any instance; the store is read after the registry, in one read-only snapshot on the PostgreSQL kind, by primary key, never the whole chain. A database that fails the read is `503` `store_unavailable`; any other failed read is refused, never answered a count. Below the version, and from flags, the path is answered as any path not served. |
 
 **Request limits (engine configuration version 44, ADR-0057).** Where the configuration carries
-`limits` (`docs/design/engine-config.md`), any route but `/publickey`, `/publickey/history` and `/ready`
-may answer **`429`** with `Retry-After: 1` and
+`limits` (`docs/design/engine-config.md`), any route but `/publickey`, `/publickey/history`, `/ready` and, where a key ring serves it,
+`/publickey/admission/{keyId}` may answer **`429`** with `Retry-After: 1` and
 `{"error":"limit: the gateway has as many requests in flight that are not yet tied to a scope as it is allowed; send it again after Retry-After","code":"limit_reached","limit":"gateway-in-flight"}`
 while the gateway-wide cap is full, before its token is read. From version 68, where `limits` sets
 `total`, any such route may likewise answer **`429`** with `Retry-After: 1` and

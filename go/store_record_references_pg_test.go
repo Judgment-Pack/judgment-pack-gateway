@@ -469,6 +469,32 @@ func TestAPostgresRecordReferencesIsNeverCompleteAfterACutOrARefusal(t *testing.
 	}
 }
 
+// A store rotated away from whose mark is complete is refused by the rotation
+// alone: the refusal does not end by saying the store does not record its
+// references complete, which would be untrue of it.
+func TestAPostgresRecordReferencesOnARotatedStoreDoesNotDenyItsCompleteMark(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	if code, said := runRecordReferences(t, db, db.migrator); code != 0 {
+		t.Fatalf("the run that completes the mark: %d %q", code, said)
+	}
+	want := pgMark(t, db)
+	if !strings.HasPrefix(want, "complete") {
+		t.Fatalf("the mark before the rotation: %q", want)
+	}
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.rotated (continuation, rotated_at) VALUES ($1, $2::timestamptz)`, strings.Repeat("ab", 32), recordedAt.Format(time.RFC3339))
+	code, said := runRecordReferences(t, db, db.migrator)
+	if code != 1 || !strings.Contains(said, "the store was rotated away from") {
+		t.Fatalf("a run on a database rotated away from: %d %q", code, said)
+	}
+	if strings.Contains(said, "does not record its references complete") {
+		t.Fatalf("a refusal of a store whose mark is complete says it is not: %q", said)
+	}
+	if got := pgMark(t, db); got != want {
+		t.Fatalf("the mark after the refusal: %q, want %q", got, want)
+	}
+}
+
 // Every page run twice changes nothing the second time: the citations and
 // the pins are inserted on conflict nothing, and a payload is set only
 // where none is recorded.

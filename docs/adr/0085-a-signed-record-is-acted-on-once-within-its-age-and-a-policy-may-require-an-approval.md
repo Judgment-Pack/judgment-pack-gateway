@@ -172,6 +172,14 @@ Each is `400` as the policy's other refusals are, and enters the refusal journal
   and open a record again, and a store restored from an older backup has forgotten the takes since.
 - Bad, because single use counts from when the policy sets it: a record acted on before is not
   known to have been.
+- Bad, because a reload that removes `singleUse` and sets it again, or a platform renamed, opens a
+  record again: a take is of the record, the platform and the tool, and the policy's own members are
+  not what it is kept under.
+- Bad, because the takes are never removed: neither `gateway journal compact` nor a scope's removal
+  takes one, so `actions/used/` grows by one file for each record a key acts on, and an operator
+  counts that growth with the store's other files.
+- Bad, because a gateway below engine version 67 does not know the takes: a store it rotates does
+  not carry them, and the records then open again in the new store.
 - Bad, because the members do nothing on the PostgreSQL kind until `/act` is served there.
 - Revisit when `/act` is served on the PostgreSQL kind.
 

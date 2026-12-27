@@ -31,10 +31,12 @@ func (db *pgTestDB) runtimeConn(t testing.TB) *pgConn {
 	return c
 }
 
-// fingerprint is the database's schema, its roles' attributes, memberships
-// and settings, and its migrations' records, as lines read by the admin
-// login: two reads that differ in nothing the migration could change read
-// the same.
+// fingerprint is the database's schema, its own three roles' attributes,
+// memberships and settings, and its migrations' records, as lines read by
+// the admin login: two reads that differ in nothing the migration could
+// change read the same. The roles of another database on a shared server,
+// and what is set for them, are no part of it: a test running there at the
+// same time changes them.
 func (db *pgTestDB) fingerprint(t testing.TB) string {
 	t.Helper()
 	c, err := pgConnect(db.inDB, time.Now().Add(time.Minute))
@@ -64,16 +66,43 @@ func (db *pgTestDB) fingerprint(t testing.TB) string {
 		UNION ALL SELECT 'policy ' || tablename || ' ' || policyname || ' ' || permissive || ' ' || cmd || ' ' || roles::text || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '') FROM pg_policies WHERE schemaname = 'gateway'
 		UNION ALL SELECT 'schema ' || nspname || ' ' || pg_get_userbyid(nspowner) || ' ' || coalesce(nspacl::text, '') FROM pg_namespace
 		UNION ALL SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-		UNION ALL SELECT 'role ' || rolname || ' ' || rolsuper || rolinherit || rolcreaterole || rolcreatedb || rolcanlogin || rolreplication || rolbypassrls FROM pg_roles
-		UNION ALL SELECT 'member ' || pg_get_userbyid(roleid) || ' ' || pg_get_userbyid(member) || ' ' || admin_option || inherit_option || set_option FROM pg_auth_members
-		UNION ALL SELECT 'setting ' || setdatabase || ' ' || setrole || ' ' || array_to_string(setconfig, ',') FROM pg_db_role_setting
+		UNION ALL SELECT 'role ' || rolname || ' ' || rolsuper || rolinherit || rolcreaterole || rolcreatedb || rolcanlogin || rolreplication || rolbypassrls FROM pg_roles WHERE rolname = ANY (string_to_array($1, ','))
+		UNION ALL SELECT 'member ' || pg_get_userbyid(roleid) || ' ' || pg_get_userbyid(member) || ' ' || admin_option || inherit_option || set_option FROM pg_auth_members WHERE pg_get_userbyid(roleid) = ANY (string_to_array($1, ',')) OR pg_get_userbyid(member) = ANY (string_to_array($1, ','))
+		UNION ALL SELECT 'setting ' || setdatabase || ' ' || setrole || ' ' || array_to_string(setconfig, ',') FROM pg_db_role_setting WHERE pg_get_userbyid(setrole) = ANY (string_to_array($1, ',')) OR setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
 		UNION ALL SELECT 'database ' || datname || ' ' || pg_get_userbyid(datdba) || ' ' || coalesce(datacl::text, '') FROM pg_database WHERE datname = current_database()
-		UNION ALL ` + migrations + `) lines`)
+		UNION ALL `+migrations+`) lines`, strings.Join([]string{db.roles.owner, db.roles.runtime, db.migRole}, ","))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.script("ROLLBACK")
 	return string(rows.rows[0][0])
+}
+
+// The fingerprint reads the database's own roles and what is set for them: a
+// role made, changed and set for beside it, as another test does on a shared
+// server, changes nothing it reads.
+func TestTheFingerprintIsNotChangedByAnotherDatabasesRoles(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	before := db.fingerprint(t)
+	other := "gw_other_" + pgTestRandom(t, 6)
+	c, err := pgConnect(db.admin, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	if err := c.script(`CREATE ROLE ` + other + ` LOGIN; ALTER ROLE ` + other + ` SET statement_timeout = '7s'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cc, err := pgConnect(db.admin, time.Now().Add(time.Minute)); err == nil {
+			cc.script(`DROP ROLE IF EXISTS ` + other)
+			cc.close()
+		}
+	})
+	if after := db.fingerprint(t); after != before {
+		t.Fatalf("another database's role changed the fingerprint:\n%s\n%s", before, after)
+	}
 }
 
 // The migration applies the schema once: a second run applies nothing and
