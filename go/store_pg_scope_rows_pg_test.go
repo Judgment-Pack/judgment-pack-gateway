@@ -392,7 +392,7 @@ func TestAPostgresStoreMigrationToTwentyTwoRefusesARowOfAScopeNotRecorded(t *tes
 			switch w.table {
 			case "capture_pins":
 				if !db.super {
-					t.Skip("a pin of a scope no blob is of is written past its key by a superuser alone")
+					t.Skip(pgSkipNoSuperuser) // a pin of a scope no blob is of is written past its key by a superuser alone
 				}
 				pgWritePastTheKeys(t, db, w.insert, x)
 			case "entry_citations":
