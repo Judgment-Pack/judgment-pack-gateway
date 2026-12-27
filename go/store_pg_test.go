@@ -856,6 +856,35 @@ func TestThePostgresKindRefusesToStartOutsideItsConditions(t *testing.T) {
 	})
 }
 
+// A table's triggers disabled -- ALTER TABLE ... DISABLE TRIGGER ALL, which
+// a superuser alone may run on the triggers the server makes for a foreign
+// key -- turn its keys' checks off and leave every definition as the
+// migrations made it. The start refuses the store by the table's name, and
+// so does the migration, which rolls back; with the triggers enabled again
+// both hold.
+func TestAPostgresTableWhoseKeyTriggersAreDisabledIsRefused(t *testing.T) {
+	db := newPgTestDB(t)
+	db.skipUnlessSuperuser(t)
+	db.migrate(t)
+	db.asAdmin(t, "ALTER TABLE gateway.entries DISABLE TRIGGER ALL")
+	want := "the triggers by which the server checks the keys of gateway.entries are not all enabled"
+	kind, err := openPgKind(pgOptions{dsn: db.runtime})
+	if err == nil {
+		kind.close()
+		t.Fatalf("the kind started; want a refusal saying %q", want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("the start was refused as %q, want %q", err, want)
+	}
+	if _, err := migratePostgres(db.migrator, pgShippedMigrations(), db.roles, time.Minute); err == nil ||
+		!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "the migration was rolled back") {
+		t.Fatalf("the migration: %v, want a refusal saying %q", err, want)
+	}
+	db.asAdmin(t, "ALTER TABLE gateway.entries ENABLE TRIGGER ALL")
+	db.migrate(t)
+	db.open(t, nil)
+}
+
 // The privileges the start holds the run-time login to on each table are
 // every privilege the server knows of a table: MAINTAIN besides from
 // PostgreSQL 17 (#440), which a server before it refuses by name.

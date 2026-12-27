@@ -3446,23 +3446,36 @@ interface ProjectedItem {
 }
 
 // projectionReadable is whether journals/ holds the projection as a regular
-// file and neither of the operator journal's files.
+// file and neither of the operator journal's files. Any of the three that
+// cannot be looked at for a reason other than its absence is no verdict,
+// naming which it is, as the reference gives.
 function projectionReadable(dir: string): boolean {
   try {
-    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(path.join(dir, projectionFile)).isFile()) {
+    if (!fs.lstatSync(dir).isDirectory()) {
       return false;
     }
   } catch {
     return false;
   }
-  for (const name of ["operator.jsonl", "operator.pending"]) {
+  const look = (name: string, role: string): fs.Stats | undefined => {
     try {
-      fs.lstatSync(path.join(dir, name));
-      return false;
+      return fs.lstatSync(path.join(dir, name));
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        return false;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
       }
+      throw new NoVerdict(`journal: ${role} cannot be looked at: ${(err as Error).message}`);
+    }
+  };
+  if (look(projectionFile, "the operator journal's projection")?.isFile() !== true) {
+    return false;
+  }
+  for (const [name, role] of [
+    ["operator.jsonl", "the operator journal"],
+    ["operator.pending", "the operator journal's staged entry"],
+  ] as const) {
+    if (look(name, role) !== undefined) {
+      return false;
     }
   }
   return true;

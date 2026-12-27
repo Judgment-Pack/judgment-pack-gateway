@@ -292,6 +292,9 @@ func migratePostgresThen(dsn pgDSN, set pgMigrationSet, roles pgRoles, timeout t
 		if err := pgDefinitionsHold(definitions); err != nil {
 			return failed(fmt.Errorf("%w; the migration was rolled back", err))
 		}
+		if err := pgKeyTriggersHold(pgTx{c}); err != nil {
+			return failed(fmt.Errorf("%w; the migration was rolled back", err))
+		}
 	}
 	if then != nil {
 		if err := then(pgTx{c}); err != nil {
@@ -771,7 +774,8 @@ const pgScopePolicy = `(scope = current_setting('gateway.scope'::text, true))`
 // table with a column scope, and on each of those one policy, the scope's,
 // for every command and every role; on no other table any policy; and
 // every column, constraint and index of the tables as the migrations made
-// it, with none beside them (pgDefinitions).
+// it, with none beside them (pgDefinitions); and every trigger by which the
+// server checks the tables' keys enabled (pgKeyTriggersHold).
 func pgSchemaHolds(tx pgTx) error {
 	objects, err := tx.exec(`SELECT c.relname, c.relkind::text,
 		EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'scope' AND NOT a.attisdropped),
@@ -852,11 +856,35 @@ func pgSchemaHolds(tx pgTx) error {
 			return fmt.Errorf("store: gateway.%s holds no scope policy", table)
 		}
 	}
+	if err := pgKeyTriggersHold(tx); err != nil {
+		return err
+	}
 	definitions, err := pgDefinitionsOf(tx)
 	if err != nil {
 		return err
 	}
 	return pgDefinitionsHold(definitions)
+}
+
+// pgKeyTriggersHold holds every internal trigger on a table of the schema
+// gateway -- the triggers by which the server checks the tables' foreign
+// keys -- to enabled as the server makes them (tgenabled 'O'). A superuser's
+// ALTER TABLE ... DISABLE TRIGGER ALL turns a key's checks off while the key
+// stays defined and its definition reads the same, so the definitions alone
+// do not see it. The refusal names the table.
+func pgKeyTriggersHold(tx pgTx) error {
+	rows, err := tx.exec(`SELECT c.relname FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'gateway' AND t.tgisinternal AND t.tgenabled <> 'O'
+		ORDER BY c.relname LIMIT 1`)
+	if err != nil {
+		return err
+	}
+	if len(rows.rows) == 1 {
+		table := string(rows.rows[0][0])
+		return fmt.Errorf("store: the triggers by which the server checks the keys of gateway.%s are not all enabled, so its keys are not held; a superuser enables them with ALTER TABLE gateway.%s ENABLE TRIGGER ALL", table, table)
+	}
+	return nil
 }
 
 func pgAppliedMigrationsTx(tx pgTx) ([]pgRecord, error) {

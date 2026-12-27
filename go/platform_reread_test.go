@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,8 +244,26 @@ func (h *rereadRig) write(text string) {
 	if err := os.WriteFile(next, []byte(text), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
-	if err := os.Rename(next, h.path); err != nil {
-		h.t.Fatal(err)
+	renameOver(h.t, next, h.path)
+}
+
+// renameOver puts the file at from in to's place by a rename. On Windows a
+// rename over a file that another handle holds open without delete sharing
+// is refused with "Access is denied", and a watcher reading the file to
+// digest it holds it so for a moment (#845); there the rename is tried
+// again for a short bounded time. Elsewhere it is tried once.
+func renameOver(t testing.TB, from, to string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := os.Rename(from, to)
+		if err == nil {
+			return
+		}
+		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
