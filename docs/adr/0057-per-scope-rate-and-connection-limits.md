@@ -831,6 +831,40 @@ caller chose to present. No reason for B was found.
 SPEC.md's request-limits paragraph and §11.8 say what one share is. So do
 `docs/design/engine-config.md` ("Request limits") and `docs/postgresql-store.md`.
 
+## Amendment (2026-12-27): a reservation sender is charged before its standing is read (gateway #862)
+
+Decision 3 of the amendment above left one read before step 8a: a reservation sender that is the
+subject, with a token that reaches several scopes, had its standing read from the issuing host
+(SPEC.md §11.8) and was charged only after it. A request its share then refused had already sent
+one standing read to the host, which no limit counted. A caller over its share could so make the
+gateway send the host one read for every refused request. The read counts no call at the host,
+but it is an outbound request all the same.
+
+1. **Where the charge sits.** The scope is knowable before the read. The sender table says who the
+   token is from the configuration alone, the scope a sender names is held to (a), (b) and (c) of
+   §11.8 before the read, and step 8's scope step and the write reach read the configuration
+   alone. So, for a sender whose token reaches several scopes, step 8a's charge is now made once
+   those are held and before the standing is read, to the scope step 8 holds and by the identity
+   the amendment above keys. A request over its share is refused `429`, `refusedAt: "limit"`, as
+   before, and the host is not read.
+2. **Charged once.** It is the request's one charge: step 8a makes none after it. The charge stays
+   all or nothing within its scope. A request that step 8 or the write reach would refuse is not
+   charged early: it reads the standing and is refused as before, so no other answer, and no
+   refusal's order, changes.
+3. **A refusal after the charge keeps it.** A request charged early and then refused for its
+   standing (`action-key-unauthenticated` or `standing-unknown`) keeps the request it spent, as
+   every request charged at step 3a or 8a keeps its charge whatever refuses it after: a share is
+   spent by requests sent, not by requests served. Its in-flight slot is given back when the
+   request ends, on every path. Before, such a request was charged nothing; under an unchanged
+   configuration a subject whose standing is refused may now spend its share where it did not.
+4. **Tests.** The subject as a reservation sender over its share, with a token of several scopes,
+   is refused `caller-rate` and leaves the host's read count and the scope's own state unchanged; a
+   request refused for its standing after the charge spends its share, and the next is refused with
+   no read; nothing is held in flight after any of them. The tests of the amendment above pass
+   unchanged. The mutants: the early charge removed, and a second charge at step 8a.
+
+SPEC.md's request-limits paragraph and §11.8 say where the charge sits.
+
 ## More information
 
 Gateway #507; ADR-0054 decision 6 and its acceptance; ADR-0026, ADR-0029, ADR-0035, ADR-0036,
