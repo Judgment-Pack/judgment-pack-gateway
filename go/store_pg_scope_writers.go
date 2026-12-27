@@ -136,11 +136,16 @@ func (k *pgKind) scopeRowGone(c *pgConn) (bool, error) {
 // names: gateway.scope set to the session's scope for the read, that scope's
 // advisory key tried shared, and the setting put back to no scope before
 // the append. A try refused is faultScopeRemoving. A session whose row is
-// not there is faultScopeRemoved, told to the pool: every line a writer
-// appends names a session the store holds (a seal refuses a session with a
-// call in flight, and one that wrote no receipt is not kept past its call),
-// so a row not there is one a removal took. A session of no scope, whose
-// scope's row is never removed, is not read.
+// not there is not by that alone one a removal took: the store's retention
+// (gateway store retain) deletes the series of a sealed session beside the
+// instances, and an instance keeps that session sealed in memory, so a seal
+// asked of it again names a series that is gone. There the scope's own row
+// is read, in the same transaction under no scope, as a series key's
+// refusal reads it (scopeRefusal): only a row not there is
+// faultScopeRemoved, told to the pool; with the row there the append goes
+// on to its judgment, which answers as it did before the scope was read. A
+// refusal names the scope it is of (judgedScopeRefusal). A session of no
+// scope, whose scope's row is never removed, is not read.
 func (k *pgKind) pgJudgedRow(tx pgTx, sessions []judgedSession) error {
 	for _, s := range sessions {
 		if s.scope == "" {
@@ -159,7 +164,7 @@ func (k *pgKind) pgJudgedRow(tx pgTx, sessions []judgedSession) error {
 			return errors.New("store: the scope's advisory key's try did not read")
 		}
 		if held, ok := pgBool(tried.rows[0][1]); !ok || !held {
-			return pgScopeRemoving("append")
+			return &judgedScopeRefusal{scope: s.scope, err: pgScopeRemoving("append")}
 		}
 		series, err := tx.exec(`SELECT 1 FROM gateway.series WHERE scope = $1 AND name = $2`, row, s.id)
 		if err != nil {
@@ -168,10 +173,31 @@ func (k *pgKind) pgJudgedRow(tx pgTx, sessions []judgedSession) error {
 		if _, err := tx.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
 			return err
 		}
-		if len(series.rows) == 0 {
+		if len(series.rows) != 0 {
+			continue
+		}
+		// the key held shared, no removal of the scope runs beside this
+		// read: a row there stays there until the append ends
+		scoped, err := tx.exec(`SELECT 1 FROM gateway.scope_rows WHERE "row" = $1`, row)
+		if err != nil {
+			return err
+		}
+		if len(scoped.rows) == 0 {
 			k.pool.recorded.removedFromStore(row)
-			return pgScopeRemoved("append")
+			return &judgedScopeRefusal{scope: s.scope, err: pgScopeRemoved("append")}
 		}
 	}
 	return nil
 }
+
+// judgedScopeRefusal is a judged append refused by the scope of one of the
+// sessions its line names (pgJudgedRow): the scope removed from the store,
+// or being removed. A batch of several sessions' lines leaves that scope's
+// out and is appended again (appendHandoverBatch).
+type judgedScopeRefusal struct {
+	scope string
+	err   error
+}
+
+func (e *judgedScopeRefusal) Error() string { return e.err.Error() }
+func (e *judgedScopeRefusal) Unwrap() error { return e.err }

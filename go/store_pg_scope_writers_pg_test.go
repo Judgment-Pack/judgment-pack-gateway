@@ -616,3 +616,67 @@ func TestTheStoresRemovalOfAScopeIsAnsweredScopeRevoked(t *testing.T) {
 		t.Fatalf("the refusal journal's class: %s", class)
 	}
 }
+
+// A seal asked again of a session the store's retention removed (gateway
+// store retain deletes the rows of a sealed session beside the instances,
+// and leaves its scope's row): the judged read finds no series and reads
+// the scope's row, there, so the scope is not marked removed. The seal is
+// answered as the seal again of a session whose rows are there (the
+// registry holds its seal); the scope is served still, and nothing is said
+// on stderr.
+func TestAPostgresASealAgainOfASessionRetentionRemovedLeavesItsScopeServed(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	t.Setenv(envSourceHelper, "1")
+	helper := sourceSpec{argv: []string{os.Args[0]}, env: helperEnv}
+	scoped := helper
+	scoped.scope = "scope-a"
+	_, started, server := scopedServiceStart(t, db, dir, map[string]sourceSpec{"screening-a": scoped})
+	g := started.service
+	g.scopeAnswers = true
+	var said syncBuffer
+	g.reports = newDiagnosticStream(func() io.Writer { return &said })
+	issuer := newIssuer(t)
+	id := identityFor(t, issuer)
+	id.callers = callerScopes{entries: map[string]callerEntry{subjectA: {grants: map[string]bool{"scope-a": true}}}}
+	g.identity = &id
+	token := tokenFor(t, issuer, subjectA, []any{"scope-a"})
+	for _, session := range []string{"s-a", "s-c"} {
+		if code, out := authed(t, server, "/acquire", acquireBodyFor(session, "screening-a", "scope-a"), token); code != http.StatusOK {
+			t.Fatalf("/acquire %s: %d %v", session, code, out)
+		}
+		if code, out := authed(t, server, "/seal", `{"session":"`+session+`"}`, token); code != http.StatusOK {
+			t.Fatalf("/seal %s: %d %v", session, code, out)
+		}
+	}
+	// s-a's rows as retention leaves them: its label, citations, receipts,
+	// holders and series gone, its scope's row there
+	row := pgRowScope("scope-a")
+	for _, table := range []string{"session_labels", "entry_citations", "entries", "series_holders"} {
+		asOwnerIn(t, db, row, `DELETE FROM gateway.`+table+` WHERE scope = $1 AND series = $2`, row, "s-a")
+	}
+	if gone := asOwnerIn(t, db, row, `DELETE FROM gateway.series WHERE scope = $1 AND name = $2 RETURNING name`, row, "s-a"); len(gone.rows) != 1 {
+		t.Fatalf("the series removed: %d rows", len(gone.rows))
+	}
+	// the seal again of the session whose rows are there, and of the one
+	// whose rows retention removed, answered alike
+	for _, session := range []string{"s-c", "s-a"} {
+		code, out := authed(t, server, "/seal", `{"session":"`+session+`"}`, token)
+		if code != http.StatusBadRequest || fmt.Sprint(out["error"]) != errSessionAlreadySealed.Error()+": "+session {
+			t.Fatalf("/seal %s again: %d %v", session, code, out)
+		}
+	}
+	if g.removals.removedFromStore("scope-a") || started.kind.pool.recorded.wasRemoved(row) {
+		t.Fatal("the scope was marked removed")
+	}
+	if code, out := authed(t, server, "/acquire", acquireBodyFor("s-a2", "screening-a", "scope-a"), token); code != http.StatusOK {
+		t.Fatalf("the scope after the seal: %d %v", code, out)
+	}
+	if !g.reports.flush(5 * time.Second) {
+		t.Fatal("stderr did not flush")
+	}
+	if said.String() != "" {
+		t.Fatalf("stderr:\n%s", said.String())
+	}
+}
