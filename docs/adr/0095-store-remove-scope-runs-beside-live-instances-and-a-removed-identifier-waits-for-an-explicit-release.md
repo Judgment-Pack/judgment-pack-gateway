@@ -1104,7 +1104,8 @@ As built (§17 item 4):
   the record, so a removal's exclusive request waits for the record; a key a removal holds refuses
   the re-read before its entry, and in practice the added scope's set-up, whose read of the scope's
   sessions tries the key, refuses it first (`TestAPostgresARereadHoldsItsAddedScopesFromItsReadToItsRecord`).
-  An instance of an earlier release holds no such key: for it the window stays as §17 item 4 left it.
+  No instance of an earlier release runs at schema version 22 (§1's rule, enforced by the start's
+  check of the schema version), so none re-reads without the hold.
 - §6's teardown runs once the scope's last session is dropped, and again at every later drop: the
   scope's limiter, its part of the shared count, its refusal journal (discarded, no tally, nothing
   written after) and its sources' tokens (`TestTheTeardownOfAScopeRemovedFromTheStoreLeavesNothingOfIt`).

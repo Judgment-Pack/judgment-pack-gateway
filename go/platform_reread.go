@@ -1944,10 +1944,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	// reads each identifier's state again, in the transaction that inserts,
 	// and refuses a marked one: the backstop of the read above. The keys
 	// held from before that read keep a removal beside a live instance from
-	// marking one in between; an instance of an earlier release holds none,
-	// and a mark landing there refuses its re-read here, after its applied
-	// entry, which a refused entry then follows, its refusal journal keys
-	// drawn above left in gateway.secrets, unused (ADR-0095 §17, item 4)
+	// marking one in between (ADR-0095 §17, item 4); were a mark to land
+	// there, it would refuse the re-read here, after its applied entry,
+	// which a refused entry would then follow
 	if len(record) > 0 {
 		if rereadBeforeRecord != nil {
 			rereadBeforeRecord()

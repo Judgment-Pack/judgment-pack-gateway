@@ -687,11 +687,9 @@ A write of a scope at version 22:
 beside serving instances"): these are the answers its callers meet. They are met too where a
 scope's rows went by another hand. A database restored to a time before a scope's row existed is
 one: the scope's first write marks it removed on the instance. A restart, once the scope is
-recorded again, serves it. An instance of an earlier release beside a removal is held by the keys
-alone: its writes of the scope are refused by them, but it tries no key, so its calls wait for the
-removal's row locks instead of being refused at once, its seals are caught by the removal's late
-read of the registry, and its re-read holds no key across its two reads of a mark. Run every
-instance of one database at this release before removing a scope beside them.
+recorded again, serves it. No instance of an earlier release runs beside a removal: each refuses a
+database at schema version 22 at its start, and the migration to it runs with every instance
+stopped, so every instance beside a removal tries the scope's key.
 
 The migration inserts the row `'none'` and a live row for each identifier recorded, recorded and
 never written alike, then adds each key and validates it. Before it changes anything it reads
