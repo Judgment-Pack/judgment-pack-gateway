@@ -534,7 +534,7 @@ func TestOperatorJournalSealOpenNamesItsSeals(t *testing.T) {
 }
 
 // A full export carries the journal, whole, and its verdict observes it; an
-// export by scope carries none.
+// export by scope carries none, only its projection.
 func TestOperatorJournalExport(t *testing.T) {
 	g, config := journalStore(t)
 	run, _ := retainA1(t, g, config)
@@ -564,8 +564,14 @@ func TestOperatorJournalExport(t *testing.T) {
 	if _, err := exportEngine(config, scoped, nil, testScope); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(scoped, "store", journalsDir)); !os.IsNotExist(err) {
-		t.Fatalf("an export by scope carries a journal: %v", err)
+	// no journal: its projection alone, here one hidden item for the entry
+	// that names no scope (ADR-0096)
+	held, err := os.ReadDir(filepath.Join(scoped, "store", journalsDir))
+	if err != nil || len(held) != 1 || held[0].Name() != projectionFile {
+		t.Fatalf("an export by scope carries a journal: %v %v", err, held)
+	}
+	if lines := projectionLines([]byte(readFile(t, filepath.Join(scoped, "store", journalsDir, projectionFile)))); len(lines) != 2 || !strings.HasPrefix(string(lines[0]), `{"hidden":`) {
+		t.Fatalf("the projection: %q", lines)
 	}
 }
 

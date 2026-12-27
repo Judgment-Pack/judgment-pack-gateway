@@ -279,7 +279,7 @@ func TestAPostgresSealOpenWritesItsJournalEntryAfterItsSeals(t *testing.T) {
 // reads it as it reads the filesystem kind's file: the journal holds and is
 // observed, an altered entry is journal-entry-forged, the journal removed
 // is journal-missing under --require-journal, and an export by scope
-// carries none.
+// carries none, only its projection, which holds.
 func TestAPostgresExportCarriesTheJournalAndVerifyReadsItAsTheFilesystemKinds(t *testing.T) {
 	db, dir, config, pub := pgJournalService(t, false)
 	if code, stdout, stderr, _ := pgJournalRetain(t, db, dir, config, pub, "s-a"); code != 0 {
@@ -327,7 +327,19 @@ func TestAPostgresExportCarriesTheJournalAndVerifyReadsItAsTheFilesystemKinds(t 
 	if _, err := exportEngine(config, scoped, nil, "scope-a"); err != nil {
 		t.Fatalf("export by scope: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(scoped, "store", journalsDir)); !os.IsNotExist(err) {
-		t.Fatalf("an export by scope carries a journal: %v", err)
+	// no journal: its projection alone, from the rows, which verifies read
+	// as an export by scope and meets --require-journal operator (ADR-0096)
+	held, err := os.ReadDir(filepath.Join(scoped, "store", journalsDir))
+	if err != nil || len(held) != 1 || held[0].Name() != projectionFile {
+		t.Fatalf("an export by scope carries a journal: %v %v", err, held)
+	}
+	requireExportChecks(t, scoped)
+	rep, err := verifyScopeExportPin(filepath.Join(scoped, "store"), filepath.Join(scoped, "registry"), "gateway:test", "", "", heldKey{alg: algEd25519, key: pub}, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.requireJournals([]string{operatorJournal})
+	if said := journalSaid(rep); !rep.OK || strings.Join(said, ",") != "journal-projected" {
+		t.Fatalf("the export by scope's verdict: %v %v", said, rep.Findings)
 	}
 }
