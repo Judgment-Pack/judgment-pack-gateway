@@ -256,6 +256,11 @@ const protectionRequestLimits = "request-limits"
 
 const limitsPerInstance = "counted by this instance alone; under several instances each one counts its own"
 
+// limitsPerCallerShare is what one per-caller share is (ADR-0057's
+// amendment of 2026-12-27, gateway #619), said where some scope of the
+// report has perCaller.
+const limitsPerCallerShare = "each caller has one perCaller share in each scope: a token's issuer and subject, whether it sends as itself or as a reservation sender, and a delegated request's actor apart from its subject"
+
 // limitsShared is how the limits are counted under limits.shared
 // (ADR-0061): the bounds of the shared count, and, where the serving
 // instance reports it, the live instances and whether the database answers.
@@ -318,16 +323,25 @@ func requestLimitsLines(in postureInput) []postureLine {
 		}
 	}
 	counts := fmt.Sprintf("%d of the %d scopes %s have a request rate and an in-flight cap", full, len(keys), whose)
+	// what one per-caller share is, where a scope of the report counts
+	// callers; nothing where none does, so such a line reads as before
+	rest := before
+	for _, e := range entries {
+		if e.perCaller != nil {
+			rest = limitsPerCallerShare + "; " + before
+			break
+		}
+	}
 	switch {
 	case len(entries) == 0:
-		return line(postureNotEnforced, fmt.Sprintf("none of the %d scopes %s is limited; %s; %s", len(keys), whose, before, counting))
+		return line(postureNotEnforced, fmt.Sprintf("none of the %d scopes %s is limited; %s; %s", len(keys), whose, rest, counting))
 	case in.callerScopes != "checked":
 		// any caller can spend any scope's share
-		return line(posturePartial, fmt.Sprintf("%s, and callers are not held to their scopes, so any caller can spend any scope's share; %s; %s", counts, before, counting))
+		return line(posturePartial, fmt.Sprintf("%s, and callers are not held to their scopes, so any caller can spend any scope's share; %s; %s", counts, rest, counting))
 	case full == len(keys):
-		return line(postureEnforced, fmt.Sprintf("%s, and callers are held to their scopes; %s; %s", counts, before, counting))
+		return line(postureEnforced, fmt.Sprintf("%s, and callers are held to their scopes; %s; %s", counts, rest, counting))
 	}
-	return line(posturePartial, fmt.Sprintf("%s; %s; %s", counts, before, counting))
+	return line(posturePartial, fmt.Sprintf("%s; %s; %s", counts, rest, counting))
 }
 
 // limitsPosture is the posture member: one entry for each scope of the

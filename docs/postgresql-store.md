@@ -1343,7 +1343,8 @@ records itself as the session's holder when it admits the call, before the sourc
   instances admit at most B + ceil(W/T) + N·b (B the burst, T the interval, N the instances), and
   never more than the rate over time: at 6000 a minute (T = 10 ms, b = 10) with a burst of 50 on
   three instances, at most 50 + 100 + 30 = 180 in any one second. In flight
-  and per caller each instance holds ceil(limit/N), with N the live rows of `gateway.start_lease`
+  and per caller (one share for each identity in a scope, held in the instance's memory and in no
+  row) each instance holds ceil(limit/N), with N the live rows of `gateway.start_lease`
   counted by the start beside its lease (a count that fails fails the start) and every 10 seconds
   after (a later count that fails keeps the last N), at most cap + N − 1 in all. Where a refill
   fails other than by a held row, or

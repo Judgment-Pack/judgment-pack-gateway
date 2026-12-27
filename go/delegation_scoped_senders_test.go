@@ -393,11 +393,11 @@ func TestDelegationScopedReservationPostureLine(t *testing.T) {
 }
 
 // Under the request limits (gateway #618 review): a reservation sender whose
-// token reaches several scopes is charged at step 8a, as the delegated
-// sender it is, to the scope it names and was admitted to; never before its
-// scope is held. A scope that exists nowhere, and one that exists but the
-// sender does not reach, are answered with the scope step's sentence and
-// move no scope's tally. A sender whose token reaches one scope alone is
+// token reaches several scopes is charged at step 8a, by its own token (the
+// share its direct requests take, gateway #619), to the scope it names and
+// was admitted to; never before its scope is held. A scope that exists
+// nowhere, and one that exists but the sender does not reach, are answered
+// with the scope step's sentence and move no scope's tally. A sender whose token reaches one scope alone is
 // charged to that scope at step 3a, before its body is read, whatever it
 // names, as any caller of one scope is.
 func TestAReservationSenderUnderLimitsIsChargedToTheScopeItNames(t *testing.T) {
@@ -459,8 +459,8 @@ func TestAReservationSenderUnderLimitsIsChargedToTheScopeItNames(t *testing.T) {
 		t.Fatalf("the admitted request moved %v, want the scope it names alone", m)
 	}
 	callers := l.scopes[testScope].callers
-	if _, ok := callers[limitCallerKeyOf("delegated", testIssuerURL, testOperator)]; !ok || len(callers) != 1 {
-		t.Fatalf("the scope's callers: %v, want the operator as a delegated sender alone", callers)
+	if _, ok := callers[limitCallerKeyOf(limitCallerToken, testIssuerURL, testOperator)]; !ok || len(callers) != 1 {
+		t.Fatalf("the scope's callers: %v, want the operator by its own token alone", callers)
 	}
 	again := postSenderRaw(t, b.delegationHarness, b.body("s-op", "tickets-a", jsonText(t, testScope), key, reservation), both)
 	if again.status != http.StatusTooManyRequests || !strings.Contains(again.body, `"refusedAt":"limit"`) {
