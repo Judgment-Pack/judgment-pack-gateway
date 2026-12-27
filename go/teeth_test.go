@@ -2475,6 +2475,7 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-scope-export-holding-its-journal", "v3-scope-export-permit-early", "v3-scope-export-permit-forged",
 		"v3-scope-export-permit-missing", "v3-scope-export-projection-beside-journal",
 		"v3-scope-export-projection-holds", "v3-scope-export-projection-read-whole",
+		"v3-scope-export-projection-remove-scope-holds", "v3-scope-export-projection-removed-scope-seal",
 		"v3-scope-export-session-retained", "v3-scope-export-session-retained-without-the-option",
 		"v3-session-removed-record-with-a-permit", "v3-session-removed-record-with-an-acknowledgment",
 		"v3-session-retained-acknowledgment-as-permit", "v3-session-retained-acknowledgment-before-the-seal",
@@ -2772,7 +2773,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{526, 139, 506, 3, 36, 202, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{532, 141, 511, 3, 36, 207, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

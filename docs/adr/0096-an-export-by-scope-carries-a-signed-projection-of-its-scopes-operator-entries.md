@@ -402,6 +402,34 @@ item 2.
 13. `v3-scope-export-projection-required-absent`: `journal-missing`.
 14. `v3-scope-export-projection-beside-journal`: `journal-unknown`.
 
+As built, `TestProjectionVectorsAreWritten` writes them from three journals on
+`v3-cut-two-scopes`, each made by the gateway's own code and exported by `gateway export --scope`'s
+writer under a fixed salt and time: three `abandon-action-key` entries, of another scope, S and
+another (vectors 1 and 4 to 9, 14 and five below); a `removed-scope-seal` entry of S between two
+of another scope (3); and an `abandon-action-key` entry of another scope followed by the entry
+`gateway store remove-scope` makes, its range a session-removal record and S's scope-removal
+record (2, 11, 12, 13). Where the vectors depart from the list above:
+
+- Vector 1's own item is an `abandon-action-key` entry, not a `retain` one. Each kind of §1 is
+  restated alike; `TestProjectionKeepsEveryOwnEntry` keeps a `retain` entry.
+- Vector 10 stays a Go test, `TestVerifyProjectionKeyIsTheLast`. The base's registry reaches one
+  key, and a projection signed by the key rotated from needs a registry that reaches two, which
+  no store vector of two scopes holds. The second verifier is not held to that check by the
+  corpus.
+- Vector 11's own `remove-scope` item has a `removalDigest` that is not its range's. Beside it,
+  `v3-scope-export-projection-mismatch` has an own item whose `registryFrom` lies past the
+  registry, and `v3-scope-export-projection-offset-decreases` one whose `registryFrom` lies before
+  the statement's `journalFrom`, so both verifiers are held to the offsets' order.
+- Vector 12's own `remove-scope` item is taken away, so S's scope-removal record lies in no own
+  range.
+- Vector 13 is the removal journal's export without the file: `journal-missing` is reported only
+  where the store shows a journaled command's writes (ADR-0056 §6), and its removal file's records
+  are such writes. The same file taken from the first journal's export, whose store shows none, is
+  `v3-scope-export-projection-absent`: no finding.
+- Further vectors: `statement-of-another-scope` (a statement naming another scope beside an own
+  item of S, `scope`) and `read-whole` (the export read as a whole store, `journal-projected`,
+  which does not meet `--require-journal operator`).
+
 The existing `v3-scope-export-*` vectors stay unchanged, as older gateways' exports.
 
 **Tests that must fail without their safeguard.** Each safeguard below is on a signing,
@@ -414,7 +442,7 @@ verification or scope boundary, and one mutant is checked for each:
 | `TestProjectionKeepsEveryOwnEntry`: each own entry of the journal is an own item | fold an own entry into a hidden run |
 | `TestProjectionRunsAreSalted`: two exports of one store give different run digests and heads | no salt |
 | `TestVerifyProjectionSignature` (the corpus "forged" vectors) | skip the signature check |
-| `TestVerifyProjectionKeyIsTheLast` (rotated-key vector) | accept any reached key |
+| `TestVerifyProjectionKeyIsTheLast` (vector 10, a Go test) | accept any reached key |
 | `TestVerifyProjectionScope` (other-scope vector) | drop the scope check |
 | `TestVerifyProjectionBinding` (older-cut vector) | drop the registry or removal binding |
 | `TestVerifyProjectionAdjacentHidden` | admit adjacent hidden items |
