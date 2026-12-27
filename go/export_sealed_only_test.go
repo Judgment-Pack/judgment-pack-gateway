@@ -10,8 +10,12 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -593,7 +597,7 @@ func TestAnExportBySealedOnlyRefusesOnOneLineAndTheDryRunListsEveryOne(t *testin
 		t.Helper()
 		// what the dry run may not change: the store and its registry, and
 		// the configuration's directory
-		store, beside := treeOf(t, filepath.Dir(g.storeRoot)), treeOf(t, filepath.Dir(config))
+		store, beside := namesAndBytesUnder(t, filepath.Dir(g.storeRoot)), namesAndBytesUnder(t, filepath.Dir(config))
 		code, stdout, stderr := run("--config", config, "--scope", testScope, "--sealed-only", "--dry-run")
 		if code != 0 || stderr != "" {
 			t.Fatalf("the dry run: exit %d, %q %q", code, stdout, stderr)
@@ -601,8 +605,8 @@ func TestAnExportBySealedOnlyRefusesOnOneLineAndTheDryRunListsEveryOne(t *testin
 		if left, err := os.ReadDir(here); err != nil || len(left) != 0 {
 			t.Fatalf("the dry run made %v: %v", left, err)
 		}
-		sameTree(t, "the store and its registry by a dry run", treeOf(t, filepath.Dir(g.storeRoot)), store)
-		sameTree(t, "the configuration directory by a dry run", treeOf(t, filepath.Dir(config)), beside)
+		sameNamesAndBytes(t, "the store and its registry by a dry run", namesAndBytesUnder(t, filepath.Dir(g.storeRoot)), store)
+		sameNamesAndBytes(t, "the configuration directory by a dry run", namesAndBytesUnder(t, filepath.Dir(config)), beside)
 		return stdout
 	}
 	out := filepath.Join(t.TempDir(), "export")
@@ -765,5 +769,40 @@ func TestTheSealedOnlyAndDryRunUsage(t *testing.T) {
 		if code := cmdExport(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
 			t.Errorf("%q: exit %d, %q %q", args, code, stdout.String(), stderr.String())
 		}
+	}
+}
+
+// namesAndBytesUnder is every name under dir with what it holds, for telling
+// a tree unchanged; a dir that is not there is an empty tree. It reads no
+// mode, so it holds on every platform the tests run on.
+func namesAndBytesUnder(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		if d.IsDir() {
+			tree[rel] = "dir"
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		tree[rel] = fmt.Sprintf("%x", sha256.Sum256(raw))
+		return nil
+	})
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+func sameNamesAndBytes(t *testing.T, what string, got, want map[string]string) {
+	t.Helper()
+	if !maps.Equal(got, want) {
+		t.Fatalf("%s changed:\n got %v\nwant %v", what, got, want)
 	}
 }
