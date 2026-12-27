@@ -1802,9 +1802,9 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		}
 		if g.refusals != nil && g.kind != nil {
 			// on a kind that records its scopes, the journal is begun once
-			// the scope is recorded, below: its key is drawn into the
-			// store, and a scope the record refuses leaves none there
-			// (ADR-0095 §7)
+			// no added identifier is found marked removed, below: its key
+			// is drawn into the store, and an add of a marked identifier
+			// leaves none there (ADR-0095 §7)
 			journalLater = append(journalLater, laterJournal{key, s})
 		} else if g.refusals != nil {
 			// a remove-scope run cut off for this scope is completed first,
@@ -1884,6 +1884,32 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			return refusal(reasonChecks, err)
 		}
 	}
+	// an added identifier marked removed (ADR-0095 §7) is refused before
+	// the entry, so the journal holds one refused entry for the re-read and
+	// no applied one, and before any refusal journal draws its key
+	if len(record) > 0 {
+		marked, err := g.kind.(*pgKind).markedAmong(record)
+		if err != nil {
+			discard()
+			return refusal(reasonRecord, err)
+		}
+		if marked != nil {
+			discard()
+			return refusal(reasonRecord, markedPlatformRefusal(d.added, marked.scope))
+		}
+	}
+	// each added scope's refusal journal on a kind that records its scopes,
+	// begun once no added identifier is found marked, before the entry: a
+	// journal that cannot begin refuses the re-read with nothing applied
+	for _, later := range journalLater {
+		rs, err := g.refusals.newScope(later.key, g.refusals.clock())
+		if err != nil {
+			discard()
+			return refusal(reasonSetup, err)
+		}
+		later.s.journal = rs
+		c.refusals = append(c.refusals, rs)
+	}
 	// the journal's entry, durably, before anything is swapped
 	body := withInFlightChanged(rereadBody(rereadApplied, d.added, d.removed, digest, ""), cfg.version, d.inFlightChanged)
 	if err := g.appendRereadEntry(body); err != nil {
@@ -1896,7 +1922,15 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		out.journalAttempted = true
 		return out
 	}
-	// the scope-id record, the store write a start makes for a scope
+	// the scope-id record, the store write a start makes for a scope. It
+	// reads each identifier's state again, in the transaction that inserts,
+	// and refuses a marked one: the backstop of the read above. Until
+	// gateway store remove-scope runs beside a live instance (ADR-0095 §17,
+	// part 4) no mark can land between the two reads, as a removal waits for
+	// every instance to stop; once it can, a mark landing there refuses the
+	// re-read here, after its applied entry, which a refused entry then
+	// follows, and the refusal journal keys drawn above stay in
+	// gateway.secrets, unused, for an add that is never applied.
 	if len(record) > 0 {
 		if err := g.kind.(*pgKind).recordScopes(record); err != nil {
 			discard()
@@ -1906,17 +1940,6 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			}
 			return refusal(reasonRecord, err)
 		}
-	}
-	// each added scope's refusal journal on a kind that records its scopes,
-	// begun once its scope is recorded
-	for _, later := range journalLater {
-		rs, err := g.refusals.newScope(later.key, g.refusals.clock())
-		if err != nil {
-			discard()
-			return refusal(reasonSetup, err)
-		}
-		later.s.journal = rs
-		c.refusals = append(c.refusals, rs)
 	}
 	// each added scope's shared rate, made ready before the swap, once its
 	// scope is recorded; a lease that fails is no refusal (prepareScope)

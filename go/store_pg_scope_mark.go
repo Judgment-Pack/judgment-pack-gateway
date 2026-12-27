@@ -89,3 +89,38 @@ func (e *errScopeMarkedRemoved) Error() string {
 func scopeOfRow(row string) string {
 	return strings.TrimPrefix(row, pgScopePrefix)
 }
+
+// markedAmong is the first of scopes, in the order given, whose identifier
+// the store records marked removed, nil where none is, read in a snapshot
+// that writes nothing. A platform re-read reads it before its entry, so an
+// add of a marked identifier is refused, and journaled, as a refused
+// re-read alone (ADR-0095 §7); the record reads the state again in the
+// transaction that inserts, and refuses there too.
+func (k *pgKind) markedAmong(scopes []string) (*errScopeMarkedRemoved, error) {
+	var rows []string
+	for _, scope := range scopes {
+		view, err := k.inScope(scope)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, view.row)
+	}
+	var marked *errScopeMarkedRemoved
+	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
+		for _, row := range rows {
+			mark, err := pgReadScopeMark(tx, row)
+			if err != nil {
+				return err
+			}
+			if mark.removed {
+				marked = &errScopeMarkedRemoved{scope: scopeOfRow(row), at: mark.removedAt}
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, pgFailure("record-scopes", false, err)
+	}
+	return marked, nil
+}

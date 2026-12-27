@@ -917,9 +917,11 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
    and a marked one refuses the whole record, rolled back, by name; the record is made after the
    start's row of the lease is live, so its one read is step 9's second. A record that finds no
    row after its insert, a release having deleted a marked one between the two, inserts once more.
-   An identifier never recorded is not marked, the refusal journal of one alone among them. The
-   re-read begins an added scope's refusal journal after the record, on the PostgreSQL kind. The
-   release refuses only a holder whose row of the lease is live, and with every instance stopped
+   An identifier never recorded is not marked, the refusal journal of one alone among them. A
+   re-read reads its added identifiers' state before its entry, on the PostgreSQL kind, and refuses
+   a marked one there, so the journal holds the refused entry alone; it then begins the added
+   scopes' refusal journals, and the record after the entry reads the state again. The release
+   refuses only a holder whose row of the lease is live, and with every instance stopped
    at a removal none is recorded: step 9's insert of the holders, and the teardown of §6, are part
    4's. `gateway store release-scope --config` of the filesystem kind is refused, saying no
    identifier is marked there (#852).

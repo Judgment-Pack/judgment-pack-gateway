@@ -205,9 +205,8 @@ func rereadPgSecret(t *testing.T, h *rereadRig, scopeKey string) []byte {
 }
 
 // An add refused after its scope was set up, then applied: the scope's
-// gateway.limit_rates row is the one the refused add made, if it made one;
-// the refused add drew no refusal journal key, which is begun after the
-// record, and the applied add's key is the one the store holds.
+// gateway.limit_rates row is the one the refused add made, and its refusal
+// journal's key is the one the refused add read or made.
 func TestAPostgresPlatformRereadAddedAgainReusesItsRowAndKey(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -229,10 +228,8 @@ func TestAPostgresPlatformRereadAddedAgainReusesItsRowAndKey(t *testing.T) {
 	rows := func() int {
 		return len(asOwnerIn(t, db, pgRowScope(callerScopeB), `SELECT scope FROM gateway.limit_rates WHERE scope = $1`, pgRowScope(callerScopeB)).rows)
 	}
-	// the refusal journal is begun once the scope is recorded, after the
-	// entry (ADR-0095 §7): the add refused at the entry draws no key
 	refusedRows, refusedKey := rows(), rereadPgSecret(t, h, callerScopeB)
-	if refusedRows > 1 || len(refusedKey) != 0 || h.g.limiter.scopeOf(callerScopeB) != nil {
+	if refusedRows > 1 || len(refusedKey) != 32 || h.g.limiter.scopeOf(callerScopeB) != nil {
 		t.Fatalf("after the refused add: %d rows, a key of %d bytes", refusedRows, len(refusedKey))
 	}
 	rereadAppendCut = nil
@@ -243,8 +240,8 @@ func TestAPostgresPlatformRereadAddedAgainReusesItsRowAndKey(t *testing.T) {
 		t.Fatalf("the scope's rate rows after the applied add: %d", n)
 	}
 	s := h.g.limiter.scopeOf(callerScopeB)
-	if s == nil || s.journal == nil || len(s.journal.secret) != 32 || !bytes.Equal(rereadPgSecret(t, h, callerScopeB), s.journal.secret) {
-		t.Fatal("the applied add's refusal journal key is not the one the store holds")
+	if s == nil || s.journal == nil || !bytes.Equal(s.journal.secret, refusedKey) || !bytes.Equal(rereadPgSecret(t, h, callerScopeB), refusedKey) {
+		t.Fatal("the applied add's refusal journal key is not the refused add's")
 	}
 }
 

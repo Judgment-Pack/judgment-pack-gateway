@@ -356,7 +356,8 @@ func TestAPostgresARereadAddingARemovedScopeIsRefusedAndDrawsNoKey(t *testing.T)
 	h, _ := f.pgInstance(t, path)
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at) VALUES ($1, $2, 'removed', '2026-12-01T00:00:00Z') RETURNING identifier`, pgNoScope, pgRowScope(callerScopeB))
 	before := pgScopeRecords(t, db)
-	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+`,"refusalJournal":{}`, "alpha", "beta"))
+	text := f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+`,"refusalJournal":{}`, "alpha", "beta")
+	h.write(text)
 	said := h.reread()
 	if !strings.Contains(said, "reread: refused: "+reasonRecord) || !strings.Contains(said, "platform beta: a scope identifier its member scope") ||
 		!strings.Contains(said, "gateway store release-scope releases it") || strings.Contains(said, callerScopeB) {
@@ -370,6 +371,18 @@ func TestAPostgresARereadAddingARemovedScopeIsRefusedAndDrawsNoKey(t *testing.T)
 	}
 	if got := pgScopeRecords(t, db); got != before || h.g.limiter.scopeOf(callerScopeB) != nil {
 		t.Fatalf("the refused add changed the records:\n%s", got)
+	}
+	// the journal holds one entry for the configuration, the refused one:
+	// the add is refused before its applied entry is appended
+	_, bodies := journalBodiesOf(t, pgRowsFile(t, db, "journal_records"))
+	var outcomes []any
+	for _, body := range bodies {
+		if body["kind"] == platformRereadKind && body["config"] == rereadDigest([]byte(text)) {
+			outcomes = append(outcomes, body["outcome"])
+		}
+	}
+	if len(outcomes) != 1 || outcomes[0] != rereadRefused {
+		t.Fatalf("the journal's entries for the configuration: %v", outcomes)
 	}
 }
 
