@@ -698,7 +698,7 @@ with `"scopeExport": true`, `s1` `session-retained`, and `retention-permit-early
 `retention-permit-missing` or `retention-permit-forged` for a permit that fails, each stating
 `scopeExport`, `{"operatorJournal": "not-checked"}`, in `expected`; the same store without the
 option, `journal-missing`; and a store that holds its journal read with the option, the journal
-judged, `{"operatorJournal": "checked"}`. The eighteen `v3-scope-export-projection-*` are
+judged, `{"operatorJournal": "checked"}`. The nineteen `v3-scope-export-projection-*` are
 `v3-cut-two-scopes` with an operator journal, exported by `scope-a` as the gateway's writer
 writes it, under a fixed salt and time (ADR-0096). Thirteen are of a journal of three abandonments, of `scope-b`, `scope-a` and
 `scope-b`: the export holds `store/journals/operator.projection.jsonl`, a hidden item, the
