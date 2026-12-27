@@ -3675,7 +3675,10 @@ them), `/seal`, from version 69 `/head` (charged as `/seal` is), and `/verify` m
 `caller-rate`, `caller-in-flight` and `callers`, each with its fixed sentence (ADR-0057, decision 3),
 which names no scope; `/act` adds `"refusedAt": "limit"`, at step 3a (after `storage`, before the body,
 for a caller of one scope) or step 8a (after the scope step, before the session is looked up). A
-`/verify` is charged to every scope its caller reaches, all or nothing. Nothing is minted, journaled,
+`/verify` is charged to every scope its caller reaches, all or nothing. `caller-rate` and
+`caller-in-flight` are of one share for each identity in a scope, whichever step charges it: a
+request made with a token is counted by that token's issuer and subject, whether it is sent as itself
+or as a reservation sender (§11.8), and a delegated request by its actor, apart from its subject. Nothing is minted, journaled,
 stored or forwarded for such an answer. From version 56 a throttled source's `429` carries `source_throttled`.
 `/posture` adds the `request-limits` line, the `limits` member and `unauthenticatedRefusals`, the
 first two judged over the caller's own scopes.
@@ -6231,8 +6234,9 @@ learns nothing of a scope it does not reach. Where it does reach the scope (c), 
 requester or an operator can still tell from the answer whether (a) and (b) hold, that is whether
 the subject's entry grants the scope. That is by design: the sender already reaches the scope, and
 learns only whether the subject's entry grants it too. Under the request limits a sender whose
-token reaches several scopes is charged at step 8a, as a delegated sender, to the scope it is
-admitted to; one whose token reaches one scope alone is charged to that scope at step 3a. Admitted, the
+token reaches several scopes is charged at step 8a to the scope it is admitted to; one whose token
+reaches one scope alone is charged to that scope at step 3a. Either way it is counted by its own
+token, in the one per-caller share its direct requests take in that scope. Admitted, the
 sender reaches that identifier's sources alone (§6), and the key's namespace is the actor's, derived
 as before. The table holds as written within that one scope: evidence and read-back only, never a
 dispatch or a reservation; `action-key-actor-only`, `action-key-scope-conflict` and

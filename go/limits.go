@@ -231,8 +231,9 @@ func takeSlot(held *atomic.Int64, most int64) bool {
 type limitCallerKey [sha256.Size]byte
 
 // limitCallerKeyOf is a SHA-256 over a domain-separated, length-prefixed
-// encoding of the kind ("token" or "delegated"), the issuer and the subject
-// (ADR-0057, decision 2).
+// encoding of the namespace (limitCallerToken or limitCallerActor), the
+// issuer and the subject (ADR-0057, decision 2, as amended for gateway
+// #619).
 func limitCallerKeyOf(kind, issuer, subject string) limitCallerKey {
 	h := sha256.New()
 	h.Write([]byte("judgment-pack gateway request-limit caller v1\x00"))

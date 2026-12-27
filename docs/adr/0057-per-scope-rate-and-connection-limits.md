@@ -305,6 +305,9 @@ issuer and the subject.
   Two actors for one subject each get their own share, and no actor spends its subject's own direct
   share.
 - A reservation sender (§11.8) is keyed by itself in the same way.
+- **2026-12-27** (gateway #619, the amendment below): the first part names the namespace, not the
+  kind of request. A reservation sender is keyed by its token, as its direct requests are, so one
+  identity has one share in a scope whichever step charges it; an actor is keyed `actor`.
 - With no identity there is no caller: the scope's limits hold, and `perCaller` is refused at load.
 
 **When the RFC 0030 scope binding is built** (ADR-0054 decision 1), a chain bound to one scope
@@ -737,6 +740,96 @@ once: the sum of the scopes' caps grows with each scope added. From engine versi
 SPEC.md's request-limits paragraph and its code table name `total-in-flight` from version 68. The
 design note is `docs/design/engine-config.md`, "Request limits" and "In-flight values changed at a
 re-read (engine version 68)".
+
+## Amendment (2026-12-27): one per-caller share for each identity in a scope, whichever step charges it (gateway #619)
+
+Decision 2 keyed the caller by "the kind (`token` or `delegated`), the issuer and the subject", and
+took the kind from whether the request carried a delegated sender. A reservation sender (SPEC.md
+§11.8: the subject, the issuing host's requester or an operator, sending a `reservation` with its
+own token) carries one, so it was keyed `delegated`, with its token's issuer and subject, while the
+same token's direct requests were keyed `token`. A token that reaches one scope alone is charged at
+step 3a, before the reservation is read, so it was keyed `token` either way. A token that reaches
+several is charged at step 8a, after the reservation is read, so its reservation requests were
+keyed `delegated`. One identity therefore had two per-caller shares in one scope, and could send up
+to twice its `perCaller` by sending some requests as itself and some as a reservation sender, or by
+choosing between a token of one scope and one of several. Gateway #596 made this reachable for
+scoped keys.
+
+Two options were weighed: (A) one share for each identity in a scope, whichever step charges it;
+(B) two shares on purpose, both named in `/posture`. **A is chosen.** A reservation sender is
+authenticated by its own token alone: the sender table only says which of the three that token's
+principal is (`senderOf`). It is the same principal as the token's direct requests, and decision 2
+keys "the identity the request is authenticated as". Under B the configured `perCaller` would be
+half of what one identity may send, and which share a request spent would depend on the token the
+caller chose to present. No reason for B was found.
+
+1. **The key.** It is still a SHA-256 over a domain-separated, length-prefixed encoding of three
+   parts. The first part now names the namespace the other two are in, never the kind of request:
+   - `token`: a principal of the configured issuer, by its token's `iss` and `sub`. That is every
+     request made with a token the identity verifies, whether it is sent as itself or as a
+     reservation sender. A reservation sender is keyed by its own issuer and subject, its token's,
+     not by the reservation's `sub`.
+   - `actor`: a delegated request's actor, by its credential's issuing host (`host`, a flat token)
+     and the leaf's agent (§11.4), as decision 2 keyed it under `delegated`. An issuing host names
+     these, not the identity's issuer. Without the namespace, an actor would share a bucket with a
+     token principal wherever the host's flat token were also the issuer's string and the agent
+     were also a subject, so one could starve the other. Two actors of one subject still each have
+     their own share, and no actor spends its subject's.
+2. **"The same identity" is the same bytes on both paths.** Nothing is normalized anywhere. The
+   identity holds `iss` to the configured issuer byte for byte and reads `sub` as signed, through
+   the canonical parser: no case folding, no trimming, and invalid UTF-8 refused. The sender table
+   copies both from the verified token unchanged and compares them byte for byte. So one principal
+   cannot split into two shares by a spelling. Two subjects that differ only in case or whitespace
+   are two principals here, as they are to the grants and to the sender table, and they keep two
+   shares. Every token principal has the configured issuer, so two of them differ in their subject.
+   The length prefixes keep apart every split of the same bytes between issuer and subject.
+3. **The step order is unchanged.** A token of one scope is charged at the route's first step (step
+   3a on `/act`). A token of several is charged at the route's scope step (step 8a on `/act`). Both
+   charge the same share. No share is charged before the scope is known, since a share belongs to a
+   scope; open question 6 keeps a per-caller bound across scopes out. Step 8a is the request's
+   first and only charge: the gateway-wide slot was given back at the token, and the charge is all
+   or nothing within its scope. So a refusal there leaves nothing taken and nothing to give back,
+   and no session, label, key or journal has been read. One thing does come before step 8a for a
+   reservation sender that is the subject and whose token reaches several scopes: its standing is
+   read from the issuing host (§11.8). That was so before this amendment. The read reserves nothing,
+   counts no call at the host, and there is nothing of it to give back.
+4. **Shared limits (ADR-0061).** Per-caller state stays in each instance's memory, at
+   ⌈limit/N⌉ under `shared`. No row holds a caller key: `gateway.limit_rates` has one row per scope,
+   for its rate alone. There is nothing to migrate and no row is left behind. An upgraded instance
+   starts with every caller's bucket full, as every start does (decision 6). During a rolling
+   replacement, instances of both releases may serve one database, and each counts its own callers
+   as its release does. An instance of the earlier release still gives such an identity up to two
+   shares of ⌈limit/N⌉ of its own, and one of this release gives one, so the sum only falls as the
+   instances are replaced. No schema step or stop-all is needed.
+5. **The answers are unchanged.** The sentences, the codes, `refusedAt` and `Retry-After` stay as
+   they are, and `Retry-After` comes from the identity's one bucket or cap. A caller learns only its
+   own share's state: that its direct requests and its reservation requests spend one share in a
+   scope. Nothing of another caller or another scope enters any answer.
+6. **Memory.** One identity holds one of a scope's 4096 entries, not up to two. The bound and the
+   sweep are unchanged.
+7. **No version gate.** `perCaller` keeps its meaning: the share of the identity the request is
+   authenticated as. Under an unchanged configuration, an identity that sends in one scope both as
+   itself and as a reservation sender with a token of several scopes may now be refused
+   `caller-rate` or `caller-in-flight` where it was served before. It never gets less than the share
+   it was configured to have. The release notes say so. No other answer changes, and no receipt,
+   record or row changes form.
+8. **`/posture`.** Where some scope of the report has `perCaller`, the `request-limits` line's
+   reason adds `each caller has one perCaller share in each scope: a token's issuer and subject,
+   whether it sends as itself or as a reservation sender, and a delegated request's actor apart from
+   its subject`. Where none does, the line is unchanged, byte for byte.
+9. **Tests.** One identity sending both kinds of request in one scope, in every order and with
+   tokens of one scope and of several, is refused `caller-rate` at its second request, and the
+   scope's own state does not move. The same holds under `shared`. Principals that differ only in
+   issuer, only in subject, or in case or whitespace have separate keys, and so does an actor and a
+   token principal with the same two strings. The same identity in two scopes has two shares.
+   `TestAReservationSenderUnderLimitsIsChargedToTheScopeItNames` asserted the operator's key as
+   `delegated`, the key this amendment changes. It now asserts `token`, and nothing else in it
+   changes. No other existing test changes. The mutants: the kind of request put back into the key,
+   the issuer dropped, the subject dropped, the namespace dropped, the scope dropped and the step 8a
+   charge skipped. Each makes a named test fail.
+
+SPEC.md's request-limits paragraph and §11.8 say what one share is. So do
+`docs/design/engine-config.md` ("Request limits") and `docs/postgresql-store.md`.
 
 ## More information
 
