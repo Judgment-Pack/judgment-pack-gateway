@@ -929,7 +929,15 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
    point 4); the order of §3 runs beside instances: the scope's key and row at step 2, the sessions,
    the late registry and lease, the holders, the reruns; the guide's removal section. Safe: every
    hold, read, answer and mark it relies on is merged; until it merges, a removal still needs every
-   instance stopped.
+   instance stopped. Two points part 3 leaves to it. The removal decides whether it marks
+   (`marks := mark.recorded`, `go/store_remove_scope.go:676`) from the state it read before the
+   holds and the counts; beside instances a start can record the identifier and write a session
+   after that read, and the removal would delete the rows but neither its row of
+   `gateway.scope_rows` nor the mark. Part 4 decides it after step 2's holds. And a re-read's two
+   reads of the state, before its entry and in the record after it, can then see a mark land
+   between them: the re-read is refused after its applied entry, a refused entry follows it, and
+   the added scopes' refusal journal keys stay unused in `gateway.secrets`. Part 4 says whether that
+   stands or the read moves under a hold.
 
 
 ### Consequences

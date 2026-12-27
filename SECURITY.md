@@ -1251,16 +1251,20 @@ database holds, of every scope, to those bytes, and is refused otherwise.
 On the PostgreSQL kind `gateway store remove-scope` marks the scope identifier
 removed (ADR-0095 §3, §7). The run-time login holds no `UPDATE` or `DELETE` on
 `gateway.scope_identifiers` and inserts only its `scope` and `identifier`
-columns, so no instance, caller or start clears or sets the mark, and a start,
-a platform re-read or a descriptor capture naming the identifier is refused. A
+columns, so no instance, caller or start clears or sets the mark, and a start, a
+platform re-read or a descriptor capture naming the identifier is refused. A
 restart, a retention run or a rotation releases nothing: a rotation carries the
 mark. Only `gateway store release-scope`, as the migration login, deletes it,
 with its signed `release-scope` entry in the operator journal in the same
 transaction, and is refused while an instance live at the removal still runs,
-since such an instance may hold the scope's old sessions in memory. After a
-release a caller may send again an action key the removal retired or
-abandoned, and the scope identifier begins with no key: check the key's
-target, through the write source itself, before the release.
+since such an instance may hold the scope's old sessions in memory. A holder
+refuses the release while its row of the start lease is live, so an instance
+that keeps running, or a party with the run-time login that keeps a lease row
+renewed, holds the release back: that is by design, and stopping the instance,
+or ending its login, ends it. After a release a caller may send again an action
+key the removal retired or abandoned, and the scope identifier begins with no
+key: check the key's target, through the write source itself, before the
+release.
 
 A dispatch claim and a take hold only as long as the database keeps its
 acknowledged commits. A failover that loses some can lose a claim, and the next

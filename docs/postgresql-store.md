@@ -2025,6 +2025,13 @@ release. A restart, a retention run, `gateway seal-open`, `gateway store rotate-
 `gateway store rotate` release nothing; a rotation carries each mark with its time to the new
 database, and no holder of it.
 
+An identifier removed by v0.58.0 or earlier has no record and no mark: those versions deleted the
+record. A start or re-read whose configuration names it records it anew and begins the scope with
+no session, label, action key or abandonment of it, as before. Such an identifier has a
+`remove-scope` entry in the operator journal and no mark: `gateway store release-scope` of it says
+it is not marked. Check the key of an action the removal retired or abandoned, through the write
+source itself, before naming the identifier again.
+
 An export by a marked scope identifier writes what the store holds of it (its removal records),
 and its stderr adds *the scope identifier is marked removed since <time> and is not released*;
 the manifest is unchanged, and `--sealed-only` leaves nothing open. `gateway export --check`
@@ -2062,6 +2069,13 @@ names it begins it with no session, label, action key or abandonment. An action 
 named as retired or abandoned may be sent again by its caller: check its target, through the
 write source itself, first*. A verifier of v0.58.0 or earlier finds the entry
 `journal-entry-forged` and fails the store.
+
+Let a descriptor capture of the scope end before a release: a capture holds no row of the start
+lease, so the release does not see one that recorded the scope before the removal and writes on,
+and after the release and a later start's record it would write into the scope begun anew. An
+instance that found the scope removed, by a write of it refused, keeps refusing every write of it,
+and every re-read or capture naming it, until it restarts: the release does not reach its memory.
+Restart such an instance to serve the scope again.
 
 On the filesystem kind nothing is marked: a start there begins a removed scope anew, and `gateway
 store release-scope --config` of a configuration of that kind is refused, saying so (#852).
