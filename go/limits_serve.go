@@ -141,17 +141,41 @@ func writeLimitFailure(w http.ResponseWriter, err error, refusedAt string, coded
 	_, _ = w.Write(payload)
 }
 
+// The namespaces of a caller key (ADR-0057's amendment of 2026-12-27,
+// gateway #619): the first part says whose names the issuer and subject
+// are, never the kind of request.
+const (
+	// limitCallerToken is a principal of the configured issuer, by its
+	// token's iss and sub, sent as itself or as a reservation sender
+	limitCallerToken = "token"
+	// limitCallerActor is a delegated request's actor, by its issuing
+	// host's flat token and its leaf's agent, which the host names
+	limitCallerActor = "actor"
+)
+
 // limitCallerOfRequest is the key of the identity the request is
-// authenticated as: a delegated request's authenticated sender, or the
-// token's issuer and subject; nil with no identity.
+// authenticated as, one for each identity whichever step charges it; nil
+// with no identity. A request made with a token is keyed by that token's
+// issuer and subject, whether it is sent as itself or as a reservation
+// sender (SPEC.md §11.8), whose caller carries the reservation's sub
+// beside the sender's own token: one share, not two. A delegated request's
+// actor is keyed by itself, in a namespace of its own, so it neither spends
+// its subject's share nor shares one with a token principal of the same two
+// strings.
 func limitCallerOfRequest(who *caller) *limitCallerKey {
 	if who == nil {
 		return nil
 	}
-	k := limitCallerKeyOf("token", who.issuer, who.subject)
-	if who.delegated != nil {
-		k = limitCallerKeyOf("delegated", who.delegated.issuer, who.delegated.subject)
+	kind, issuer, subject := limitCallerToken, who.issuer, who.subject
+	if d := who.delegated; d != nil {
+		// a reservation sender's issuer and subject are its own token's
+		// (senderOf); an actor's are its host's and its agent's
+		issuer, subject = d.issuer, d.subject
+		if d.kind == "actor" {
+			kind = limitCallerActor
+		}
 	}
+	k := limitCallerKeyOf(kind, issuer, subject)
 	return &k
 }
 

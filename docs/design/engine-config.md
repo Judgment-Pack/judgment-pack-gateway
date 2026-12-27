@@ -3791,7 +3791,11 @@ configuration may carry a top-level `limits` member. Below that version it is re
 - **An entry** has at least one of `requestsPerMinute` (1 to 600000) with `burst` (1 to 10000),
   given together as a token bucket; `inFlight` (1 to 4096), the scope's requests counted and not yet
   answered; and `perCaller`, the same three for each caller within the scope, keyed by the identity
-  the request is authenticated as (a delegated request by its authenticated sender).
+  the request is authenticated as. Each identity has one share in each scope, whichever step charges
+  it (ADR-0057's amendment of 2026-12-27): a request made with a token is counted by that token's
+  issuer and subject, whether it is sent as itself or as a reservation sender (SPEC.md §11.8), and a
+  delegated request by its actor, apart from its subject. Issuer and subject are compared byte for
+  byte, as the identity reads them.
 - **`beforeScope`** is `{"inFlight": n}`, 1 to 65536, the gateway-wide cap on requests not yet tied to
   a scope. Without it, a configured `limits` holds **1024**. Every route is under it but `/publickey`
   and `/publickey/history`, and from version 65 `/ready`; `/registry` is under it. A request takes a slot when its headers have
@@ -3831,8 +3835,11 @@ configuration may carry a top-level `limits` member. Below that version it is re
 - **`/posture`** adds a `request-limits` line, a `limits` member (each reached scope's effective
   values) and `unauthenticatedRefusals` (the requests refused at the gateway-wide cap or answered
   `401` since start, which names no scope and is given to every caller). The line and the member are
-  judged over the scopes of the sources the caller reaches alone. `gateway posture` gives the line
-  and the member over every scope, and no count.
+  judged over the scopes of the sources the caller reaches alone. Where one of those scopes has
+  `perCaller`, the line's reason says what one share is: `each caller has one perCaller share in each
+  scope: a token's issuer and subject, whether it sends as itself or as a reservation sender, and a
+  delegated request's actor apart from its subject`. `gateway posture` gives the line and the member
+  over every scope, and no count.
 - **Counted by each instance alone, without `shared`.** N instances admit up to N times each limit,
   so an operator running several instances sets each limit divided by N, or gives `shared`.
 - **`shared`** (engine version 51, `sharedLimitsVersion`; ADR-0061) is `true` or `false`. `true`
