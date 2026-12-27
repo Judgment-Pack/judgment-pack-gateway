@@ -515,7 +515,7 @@ session's receipts then carry two instances' clocks, perhaps out of order. ADR-0
   is the call's answer. The front's window counts the call once; the signer counts each request by
   its own limits.
 - **What the caller is told.** The result names the new session as every result does, and a member
-  `resentFrom` names the refused one. A diagnostics line says so. `docs/mcp-clients.md` states it,
+  `resentFrom` names the refused one. A diagnostics line says so. `docs/design/mcp-server.md` states it,
   so a caller that verifies a run by session joins the two.
 - **Why it is safe.** Both refusals come before the source runs (SPEC.md §6, `/acquire`;
   `go/open_sessions.go:74-78`), so nothing ran or was minted. A freshly drawn session cannot be held
@@ -542,6 +542,7 @@ session's receipts then carry two instances' clocks, perhaps out of order. ADR-0
 | A stolen line | It is open on `/registry` and grants nothing. A take-up reads lines only from the registry, never from a caller. A copy appended to the registry is a replay (first row). |
 | Two instances take up at once | Step 6: appends are one at a time under the registry's lock, and the second finds the first's take-up line. Step 7's turn as well. The second is answered `409`. |
 | A take-up beside a seal after an interruption | They meet at the turn, and the second gives way (decision 3). A take-up refuses a seal appended before its line (step 6). |
+| A record or take-up line appended after a seal's read of the session | The seal's append reads the registry under its lock and refuses where it holds a record or take-up line naming the session that the seal did not judge: the session is not sealed, is named, and the next `gateway seal-open` judges it again (`refusalSealLinesChanged`, `go/seal_open.go`). |
 | A take-up while the releaser still writes, or a holder cut off from the database | The settle and the fence (step 1). A holder that cannot write writes no record (decision 3). Calls meanwhile are answered `503` `session_handing_over` where the holder marked its row. |
 | The taker crashes between its writes | The take-up line comes first (step 6), so every later take-up refuses, and the session is sealed after the interruption (decision 4, "Why the take-up line is written first"). |
 | A record used a second time after a later holder crashed | Step 3: the later holder's take-up line names it. Step 4 as well, where the table is whole. |
@@ -610,7 +611,7 @@ owner nor a failover could fork refuses handed-over sessions.
 |---|---|---|---|
 | 1 | This record | small | — |
 | 2 | The drain and `GET /ready`: `storage.drainSeconds`, the gate's drain state, the sentence of `instance_stopping`, SPEC.md §6's route table, `docs/postgresql-store.md` | medium, about 500–700 lines with tests | 1 |
-| 3 | The resend at the front, and the relay of `session_handing_over` without a resend: `go/mcp.go`, `resentFrom`, `docs/mcp-clients.md` | small, about 300–400 | 1 |
+| 3 | The resend at the front, and the relay of `session_handing_over` without a resend: `go/mcp.go`, `resentFrom`, `docs/design/mcp-server.md` | small, about 300–400 | 1 |
 | 4 | Both lines and their order in SPEC.md (its own commit, leading), with `session_handing_over` and the `/seal` take-up in §6; both verifiers and the shared walk, with the nine findings of decision 2 and `handed-over`; the corpus vectors; `gateway conform` | large, about 1,800–2,500 with vectors | 1 |
 | 5 | Schema version 15: migration 0015, `stopping_since` and `stopping_seconds` on `gateway.start_lease`, the takeover and the new row's take writing them NULL, the start's check of the definitions, `docs/postgresql-store.md` | medium, about 300–450 | 1 |
 | 6 | The stopping mark with its bound and `session_handing_over`; writing the records at the drain's end and their delivery; `storage.handOver`; `docs/postgresql-store.md`, with the database's duties of decision 1 | medium, about 750–950 | 2, 4 and 5 merged |

@@ -1162,6 +1162,10 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	// the lease records whether the instance reads sessions by label: the
 	// instances on one database read them one way (admitBeside, ADR-0051)
 	kind.instance.labels = versionAtLeast(cfg.version, labelsVersion)
+	// and how it counts the request limits, with limits.shared or without
+	// and under it the values of each scope its platforms serve: the
+	// instances on one database count them one way (admitBeside, ADR-0100)
+	kind.instance.sharedLimits, kind.instance.sharedScopeNames = sharedLimitsRecord(cfg.limits, platformsScopeKeys(cfg.platforms))
 	// storage.handOver: answered session_handing_over where the holder's row
 	// is marked (ADR-0084, decision 4)
 	kind.handOver = cfg.storage.handOver

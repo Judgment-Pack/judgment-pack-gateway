@@ -692,6 +692,10 @@ func sealOpenPostgresHeld(o sealOpenOptions, stamp func() string, said io.Writer
 	// (admitBeside, ADR-0091)
 	kind.instance = instanceForKey(&spec, sig.publicKey(), o.authority, o.engineVersion)
 	kind.instance.labels = o.labels
+	// and its limits member's record, as a start of it records (ADR-0100)
+	if o.sharedLimits != "" {
+		kind.instance.sharedLimits, kind.instance.sharedScopeNames = o.sharedLimits, o.sharedScopeNames
+	}
 	// storage.handOver: the sealer records its turn of each series a taker
 	// could take up, as a start of this configuration does
 	// (pgSealOpenStore.takeable)

@@ -174,7 +174,10 @@ var errPgClosed = &pgTransportError{"the store is closed"}
 // carried nothing for about a minute without either end being told, and the
 // keepalive (pgKeepAlive) only finds that out when something is sent; a
 // connection that is not handed out after this long is not asked to carry a
-// transaction it may not be there to carry.
+// transaction it may not be there to carry. It is also what covers a
+// connection dropped silently, where nothing answers and nothing resets:
+// that connection holds its BEGIN until the operation's deadline, and the
+// retry of transact is then skipped, since none of the deadline is left.
 const pgIdleBound = 60 * time.Second
 
 func (p *pgPool) clock() time.Time {

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -440,6 +441,32 @@ func TestTheFrontTokenLineQuotesNothingOfTheToken(t *testing.T) {
 	}
 }
 
+// A flood of refused front tokens writes the signer's line for each category
+// once in the refusal log's window, not one line each (ADR-0074).
+func TestTheFrontTokenLineIsWrittenOnceForEachCategoryInAWindow(t *testing.T) {
+	f := newFrontFixture(t, nil)
+	said := &syncBuffer{}
+	f.g.reportsOut = said
+	now := time.Now()
+	refused := func(header map[string]any) {
+		t.Helper()
+		token := f.issuer.mint(t, "ec-1", header, frontClaims(now))
+		if status, _, _ := hopSend(t, f.front, http.MethodPost, "/acquire", map[string][]string{frontAuthorizationHeader: {"Bearer " + token}}, ""); status != http.StatusUnauthorized {
+			t.Fatalf("%v: %d", header, status)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		refused(map[string]any{"kid": "kid-quoted-nowhere"})
+	}
+	refused(map[string]any{"alg": "RS512"})
+	if !f.g.reports.flush(5 * time.Second) {
+		t.Fatal("the diagnostics were not delivered")
+	}
+	if n := strings.Count(said.String(), "a request's front token refused"); n != 2 {
+		t.Fatalf("%d lines for 21 refused tokens of two categories, want 2: %q", n, said.String())
+	}
+}
+
 // The second listener is served with the bounds of a listener off
 // loopback, on loopback too.
 func TestTheFrontListenersBoundsApplyOnLoopback(t *testing.T) {
@@ -805,5 +832,26 @@ func TestTheMainListenerRefusesAProofForTheSignerURL(t *testing.T) {
 	}
 	if status, _ := h.present(t, "/acquire", h.acquireBody("u3", "query"), cred); status != http.StatusOK {
 		t.Fatalf("the main listener's own URL: %d", status)
+	}
+}
+
+// A full table gives up its ended entries: a run of distinct lines does
+// not silence the lines that come after its window.
+func TestTheFrontTokenLinesTableGivesUpEndedEntries(t *testing.T) {
+	n := &frontRefusalNotes{}
+	t0 := time.Unix(1700000000, 0)
+	for i := 0; i < frontRefusalCategories; i++ {
+		if !n.due("line "+strconv.Itoa(i), t0) {
+			t.Fatalf("line %d was not due in an empty table", i)
+		}
+	}
+	if n.due("another", t0.Add(time.Second)) {
+		t.Fatal("a line past the table's bound was written inside the window")
+	}
+	if !n.due("another", t0.Add(refusalLogWindow)) {
+		t.Fatal("a new line stayed silenced after the window of the lines that filled the table")
+	}
+	if len(n.at) > frontRefusalCategories {
+		t.Fatalf("the table holds %d entries", len(n.at))
 	}
 }

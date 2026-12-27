@@ -468,6 +468,12 @@ type sealOpenOptions struct {
 	// start lease records it, so it is admitted beside the instances that
 	// serve at the configuration's version (admitBeside)
 	labels bool
+	// sharedLimits and sharedScopeNames are the configuration's record of
+	// how it counts the request limits (ADR-0100): on the PostgreSQL kind
+	// the command's row records it, so it is admitted beside the instances
+	// of its limits member (admitBeside)
+	sharedLimits     string
+	sharedScopeNames map[string]string
 }
 
 // sink is the receipt sink the command delivers to before it seals, nil
@@ -541,6 +547,7 @@ func parseSealOpen(args []string) (sealOpenOptions, string) {
 		o.keyHistoryVersion = cfg.keyHistoryVersion
 		o.store, o.registry, o.authority, o.seedNames, o.storage, o.receiptSink = cfg.store, cfg.registry, cfg.authority, []string{cfg.seed}, cfg.storage, cfg.receiptSink
 		o.labels = versionAtLeast(cfg.version, labelsVersion)
+		o.sharedLimits, o.sharedScopeNames = sharedLimitsRecord(cfg.limits, platformsScopeKeys(cfg.platforms))
 		// the seed by the name it resolves to as well, as serve --config
 		// looks for a rotation under way beside both
 		if resolved, err := filepath.EvalSymlinks(cfg.seed); err == nil && resolved != cfg.seed {

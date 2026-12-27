@@ -769,12 +769,14 @@ front's identity token and two routes alone** (and, from engine version 65, the 
 [docs/design/engine-config.md](docs/design/engine-config.md), "The MCP front in a unit of its own").
 With `mcp.signer`, which requires `identity` and is refused beside `witness`, `serve` binds
 `mcp.signer.listen` beside the main `listen`, which stays on loopback beside `mcp`. That listener
-holds every request under the gateway-wide cap with no route passed by its path, then checks
-`Gateway-Front-Authorization` before the method, the path or the body is read: a token of the
-configured issuer under keys read from a file, the front's audience alone, its subject, and a
-lifetime of at most an hour. A refusal is `401` with no challenge and the connection closed. Only
-`POST /acquire` and `POST /seal` are served there, and each is then held to its caller's token as
-on the main listener. The one request answered there before that check is, from engine version 65,
+holds a slot of a pool of its own (64, apart from the gateway-wide cap) across the check of
+`Gateway-Front-Authorization`, which comes before the method, the path or the body is read: a token
+of the configured issuer under keys read from a file, the front's audience alone, its subject, and a
+lifetime of at most an hour. A refusal is `401` with no challenge and the connection closed, and a
+request the pool is full for is refused `429`. Only `POST /acquire` and `POST /seal` are served
+there (any other route is `404`); a request that has them then holds a slot of the gateway-wide cap,
+with no route passed by its path, and each route is held to its caller's token as on the main
+listener. The one request answered there before that check is, from engine version 65,
 `GET /ready` (and `HEAD`), with no token and the answer the main listener gives for the same state
 of the instance (ADR-0084, amending ADR-0075 §2): any other method or path, `/ready` with another
 method included, is held to the front's token first, as before. The front's identity is never a caller, on either listener. The gateway
@@ -1073,6 +1075,22 @@ a forged live row already can, or to have a start at another version admitted be
 changes what an instance signs, admits or answers once it serves; the second removes the
 assurance that the instances serving read one configuration version. Hold the run-time login's
 password by the gateway's instances alone.
+
+**The start lease's limits record holds the instances of one database to one way of counting the
+request limits; it is a record the instances keep, not a guard against the run-time login.** From
+schema version 24 (ADR-0100) each row of `gateway.start_lease` records whether its instance counts
+the limits together (`limits.shared`) and, where it does, a digest of the values of each scope its
+platforms serve. A start in the several-instances mode, or a `gateway seal-open` of such a
+configuration, is refused `instance-mismatch` beside a live row of the other `limits.shared`, of
+other values for a scope both serve, or of none, under the lease's lock; a re-read under
+`limits.shared` that adds a scope writes its own row under that lock, and is refused beside a row
+that counts the scope otherwise. The refusal names the instance and the scope, never a value or a
+digest, and is an operator's start refusal that no caller reads. The run-time login holds UPDATE
+on that table, so any holder of it, or the owner role, can rewrite a live row's record: to refuse
+every start beside the row until it expires, or to have a start of other values admitted beside
+it, which lets the instances together admit more than one configuration's limit. That is the reach
+it has over the engine version; it cannot make an instance count by values other than its own
+configuration's. Hold the run-time login's password by the gateway's instances alone.
 
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in

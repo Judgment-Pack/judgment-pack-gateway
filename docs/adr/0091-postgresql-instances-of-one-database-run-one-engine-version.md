@@ -63,7 +63,8 @@ where instances already meet under one lock.
    transaction advisory lock and before a row is taken, so of two starts at once the second reads
    the first's committed row. It follows the comparisons of the mode, the key id, the authority,
    the reading of sessions and the key history, which keep their sentences. In the one-instance
-   mode nothing changes: a live row already refuses a start there, by the mode.
+   mode nothing changes: a live row already refuses a start there, by the mode. *(ADR-0100 adds,
+   after it, the comparison of how the instances count the request limits.)*
 4. **A row from before.** A row written before schema version 17 reads NULL. The migration runs
    with every instance stopped (it holds every row of the lease and is refused while one is live),
    so no such row is live after it; the next take over it writes the taker's version.

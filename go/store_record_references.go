@@ -143,6 +143,13 @@ func cmdStoreRecordReferencesAt(args []string, _, stderr io.Writer, now func() t
 		return 1
 	}
 	if err != nil {
+		// a store rotated away from is refused before its mark is read: what
+		// the mark says is not this run's to say
+		var rotated storeRotatedError
+		if errors.As(err, &rotated) {
+			fmt.Fprintf(stderr, "%s: %v\n", command, err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "%s: %v; the store does not record its references complete\n", command, err)
 		if errors.Is(err, errRecordLockHeld) {
 			return 3

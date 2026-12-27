@@ -8,7 +8,9 @@ package main
 // its two routes alone.
 
 import (
+	"bufio"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -175,6 +177,8 @@ func TestTheFrontListenerHoldsEveryRequestButReadyToItsTokenAsBefore(t *testing.
 		{http.MethodGet, "/ready/"}, {http.MethodGet, "/ready/x"}, {http.MethodGet, "//ready"},
 		{http.MethodGet, "/Ready"}, {http.MethodGet, "/readyz"}, {http.MethodGet, "/ready%2f"},
 		{http.MethodHead, "/ready/"}, {http.MethodHead, "//ready"},
+		{http.MethodGet, "/./ready"}, {http.MethodGet, "/%2e/ready"}, {http.MethodGet, "/%2E/ready"}, {http.MethodGet, "/ready/."},
+		{http.MethodHead, "/./ready"}, {http.MethodGet, "/x/../ready"},
 		{http.MethodPost, "/acquire"}, {http.MethodPost, "/seal"}, {http.MethodGet, "/acquire"},
 		{http.MethodGet, "/posture"}, {http.MethodGet, "/publickey"}, {http.MethodGet, "/registry"},
 		{http.MethodGet, keyHistoryRoute}, {http.MethodPost, "/act"}, {http.MethodPost, "/verify"},
@@ -205,6 +209,41 @@ func TestTheFrontListenerHoldsEveryRequestButReadyToItsTokenAsBefore(t *testing.
 		got := ask(t, with.front, c.method, c.target, tokenOf(with))
 		if got.status != http.StatusNotFound || !strings.Contains(got.body, `"code":"`+codeFrontRouteNotServed+`"`) {
 			t.Errorf("%s %s with the front's token: %s", c.method, c.target, got)
+		}
+	}
+}
+
+// A request target in absolute form is read by its path: /ready so spelled
+// is answered as /ready is, with no token, and every other path so spelled,
+// /ready spelled with a dot segment among them, is held to the front's token
+// as ever.
+func TestTheFrontListenerReadsAnAbsoluteFormTargetByItsPath(t *testing.T) {
+	f := newReadyFront(t, true)
+	f.g.beginDrain(7)
+	raw := func(method, target string) reply {
+		t.Helper()
+		conn, err := net.Dial("tcp", f.front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, method+" "+target+" HTTP/1.1\r\nHost: other.example\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return reply{status: resp.StatusCode, header: resp.Header, closed: resp.Close, body: string(body)}
+	}
+	if got, want := raw(http.MethodGet, "http://other.example/ready"), ask(t, f.front, http.MethodGet, "/ready", nil); !sameAnswer(got, want) || got.status != http.StatusServiceUnavailable {
+		t.Fatalf("/ready in absolute form:\n  %s\nwhere it is in origin form\n  %s", got, want)
+	}
+	for _, target := range []string{"http://other.example/./ready", "http://other.example/%2e/ready", "http://other.example//ready", "http://other.example/acquire", "http://other.example/posture"} {
+		if got := raw(http.MethodGet, target); got.status != http.StatusUnauthorized || !strings.Contains(got.body, `"code":"`+codeFrontIdentityMissing+`"`) {
+			t.Errorf("GET %s with no token: %s", target, got)
 		}
 	}
 }

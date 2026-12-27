@@ -208,7 +208,7 @@ func pgScopeReadsSize(t *testing.T, analysed, ordered bool) {
 			return n, err
 		},
 		"retention's payload scan": func(tx pgTx) (int64, error) {
-			left, err := retainUnspelled(tx, func(string) error { return nil }, [][2]string{{a, payload}})
+			left, err := retainUnspelled(tx, func(string) error { return nil }, [][2]string{{a, payload}}, "")
 			return int64(len(left)), err
 		},
 	}
