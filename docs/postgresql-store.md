@@ -3139,11 +3139,12 @@ The kind's tests take a server from the environment:
   `postgresql` sets it and runs the tests twice, in two legs side by side, each against the pinned
   image in a service container of its own, with synthetic credentials: as a superuser
   (`postgresql · superuser`), failing if any test skipped, and as a login that may make roles and
-  databases and nothing more, CREATEROLE and CREATEDB (`postgresql · non-superuser`). Four cases need a superuser to
+  databases and nothing more, CREATEROLE and CREATEDB (`postgresql · non-superuser`). Seven cases need a superuser to
   set up -- BYPASSRLS on the run-time login, for the migration and for the start, a setting of
-  `gateway.scope` stored on the run-time role, and an index of the store's marked not valid -- and
-  the second run skips those four, by one
-  message, and fails on any other skip (ADR-0031, "Consequences").
+  `gateway.scope` stored on the run-time role, an index of the store's marked not valid, and rows
+  the store's keys refuse, written past them -- and the second run skips those seven, by one
+  message, and fails on any other skip (ADR-0031, "Consequences"); `.github/workflows/ci.yml`
+  holds the count.
 
 Locally, one throwaway container from the same image, on loopback, kept for every run and removed
 with its volumes at the end. Its data directory is a tmpfs, so the image's data volume is never

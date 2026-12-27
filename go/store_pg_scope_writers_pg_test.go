@@ -78,8 +78,12 @@ func pgWaitForLockWaiter(t *testing.T, db *pgTestDB, kind string) {
 	t.Helper()
 	until := time.Now().Add(10 * time.Second)
 	for time.Now().Before(until) {
-		rows := pgTestQuery(t, db.inDB, `SELECT pg_catalog.count(*) FROM pg_catalog.pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND ($1 = '' OR wait_event = $1)`, kind)
+		// pg_locks shows every backend's locks to any login, where
+		// pg_stat_activity shows another role's waits to a superuser or a
+		// member of pg_monitor alone; its pid and database are shown to all
+		rows := pgTestQuery(t, db.inDB, `SELECT pg_catalog.count(*) FROM pg_catalog.pg_locks l
+			JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+			WHERE NOT l.granted AND a.datname = pg_catalog.current_database() AND ($1 = '' OR l.locktype = $1)`, kind)
 		if n, _ := pgInt8(rows.rows[0][0]); n > 0 {
 			return
 		}
@@ -133,25 +137,31 @@ func TestAPostgresWriteOfAScopeWhoseRowIsGoneIsRefusedByItsKey(t *testing.T) {
 		}
 	}
 	for i, w := range pgScopeRowWrites {
-		scope := fmt.Sprintf("scope-w%d", i)
-		view := pgRecordedView(t, kind, scope)
-		pgDropScope(t, db, scope)
-		query, args := w.insert, []any{view.row}
-		if w.table == "capture_pins" {
-			// the pin's blob, there past the keys, so the pin's key to its
-			// blob passes and its key to the scope's row is the one checked
-			pgWritePastTheKeys(t, db, pgScopeRowWrites[2].insert, view.row)
-		}
-		if w.table == "entry_citations" {
-			query, args = `INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, 'keyed-' || pg_catalog.md5($2), 'citing', 'keyed-' || pg_catalog.md5($2))`, []any{view.row, live.row}
-		}
-		wantScopeRemoved(t, "a row of "+w.table, pgWriteIn(view, query, args...))
-		if n := pgRowsIn(t, db, w.table, scope); n != 0 {
-			t.Fatalf("a row of %s was written: %d", w.table, n)
-		}
-		if kind.pool.recorded.holds(view.row) || !kind.pool.recorded.wasRemoved(view.row) {
-			t.Fatalf("%s: the scope is still recorded", w.table)
-		}
+		t.Run(w.table, func(t *testing.T) {
+			if w.table == "capture_pins" && !db.super {
+				t.Skip(pgSkipNoSuperuser) // a pin of a scope whose row is gone has its blob only past the keys, written by a superuser alone
+			}
+			scope := fmt.Sprintf("scope-w%d", i)
+			view := pgRecordedView(t, kind, scope)
+			pgDropScope(t, db, scope)
+			query, args := w.insert, []any{view.row}
+			if w.table == "capture_pins" {
+				// the pin's blob, there past the keys, so the pin's key to
+				// its blob passes and its key to the scope's row is the one
+				// checked
+				pgWritePastTheKeys(t, db, pgScopeRowWrites[2].insert, view.row)
+			}
+			if w.table == "entry_citations" {
+				query, args = `INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, 'keyed-' || pg_catalog.md5($2), 'citing', 'keyed-' || pg_catalog.md5($2))`, []any{view.row, live.row}
+			}
+			wantScopeRemoved(t, "a row of "+w.table, pgWriteIn(view, query, args...))
+			if n := pgRowsIn(t, db, w.table, scope); n != 0 {
+				t.Fatalf("a row of %s was written: %d", w.table, n)
+			}
+			if kind.pool.recorded.holds(view.row) || !kind.pool.recorded.wasRemoved(view.row) {
+				t.Fatalf("%s: the scope is still recorded", w.table)
+			}
+		})
 	}
 	// the scope removed is written no more, with nothing sent: the pool's
 	// connections closed, its write is still the removal's answer, where
