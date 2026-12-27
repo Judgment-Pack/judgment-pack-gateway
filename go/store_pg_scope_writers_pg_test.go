@@ -11,11 +11,13 @@ package main
 // held by a connection of the test's own (pgHoldScopeKey).
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -678,5 +680,67 @@ func TestAPostgresASealAgainOfASessionRetentionRemovedLeavesItsScopeServed(t *te
 	}
 	if said.String() != "" {
 		t.Fatalf("stderr:\n%s", said.String())
+	}
+}
+
+// A stop's hand-over batch naming a session of a scope whose row is gone,
+// or of one whose removal holds its key (ADR-0095 §6), is appended again
+// without that scope's sessions: the stop hands over the other scope's
+// session and the session of no scope, says each one it left out and why,
+// and the registry holds no record of it. A scope being removed is not
+// marked removed by the stop.
+func TestAPostgresStopHandsOverTheOtherScopesSessionsBesideAScopeRemoved(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir := tempDirAt(t, 0o700)
+	_, cfg := stopPgConfig(t, db, dir, "engine.json", "")
+	stopOf := func(s *kindStart, server *httptest.Server) string {
+		t.Helper()
+		var said syncBuffer
+		signal, stopped, done := stopPgAtSignal(s, cfg, &said)
+		signal()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatalf("the stop did not end serving: %s", said.String())
+		}
+		server.Close()
+		s.afterServing(true, 0, stopped, cfg.storage.operation, &said)
+		var stopSaid bytes.Buffer
+		s.stop(&stopSaid)
+		return said.String()
+	}
+	var saidA bytes.Buffer
+	a, serverA := takeupPgInstance(t, cfg, &saidA)
+	gone := takeupPgAcquire(t, serverA, `{"session":"t-a","source":"screening-a","scope":"scope-a","arguments":{"q":"x"}}`)
+	other := takeupPgAcquire(t, serverA, `{"session":"t-b","source":"screening-b","scope":"scope-b","arguments":{"q":"x"}}`)
+	plain := takeupPgAcquire(t, serverA, `{"session":"t-p","source":"plain","arguments":{"q":"x"}}`)
+	pgDropScope(t, db, "scope-a")
+	said := stopOf(a, serverA)
+	got := handedOverIn(t, []byte(pgRegistryText(t, db)))
+	if len(got) != 2 || got[other].count != 1 || got[plain].count != 1 || got[gone].sessionID != "" ||
+		!strings.Contains(said, "stop: session "+gone+" is left open, to be sealed after the interruption: "+errHandoverScopeRemoved.Error()) ||
+		strings.Contains(said, "could not be appended") {
+		t.Fatalf("the records beside a scope removed: %+v\n%s", got, said)
+	}
+
+	var saidB bytes.Buffer
+	b, serverB := takeupPgInstance(t, cfg, &saidB)
+	removing := takeupPgAcquire(t, serverB, `{"session":"t-b2","source":"screening-b","scope":"scope-b","arguments":{"q":"x"}}`)
+	plain2 := takeupPgAcquire(t, serverB, `{"session":"t-p2","source":"plain","arguments":{"q":"x"}}`)
+	release := pgHoldScopeKey(t, db, "scope-b")
+	said = stopOf(b, serverB)
+	release()
+	got = handedOverIn(t, []byte(pgRegistryText(t, db)))
+	if len(got) != 3 || got[plain2].count != 1 || got[removing].sessionID != "" ||
+		!strings.Contains(said, "stop: session "+removing+" is left open, to be sealed after the interruption: "+errHandoverScopeRemoving.Error()) ||
+		strings.Contains(said, "could not be appended") {
+		t.Fatalf("the records beside a scope being removed: %+v\n%s", got, said)
+	}
+	if b.kind.pool.recorded.wasRemoved(pgRowScope("scope-b")) {
+		t.Fatal("a removal in progress marked the scope removed")
+	}
+	if rows := asOwnerIn(t, db, pgRowScope("scope-b"), `SELECT 1 FROM gateway.series WHERE scope = $1 AND name = $2`, pgRowScope("scope-b"), removing); len(rows.rows) != 1 {
+		t.Fatal("the session of a scope being removed is not as it was")
 	}
 }
