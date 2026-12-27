@@ -268,6 +268,10 @@ type scopeCut struct {
 	// §3 and §6).
 	leftOpen          []leftOpenSession
 	leftOpenOfNoScope int
+	// walk is, for an export by scope, the registry's walk its attribution
+	// read, its statements admitted: what the operator journal is judged
+	// under before its projection is signed (ADR-0096 §4).
+	walk *registryWalk
 }
 
 // cutOf attributes every session the store holds (holdings, by id; of an

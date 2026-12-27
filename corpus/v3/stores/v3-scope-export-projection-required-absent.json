@@ -1,0 +1,31 @@
+{
+  "authority": "gateway:corpus",
+  "expected": {
+    "findings": [
+      {
+        "journal": "operator",
+        "status": "journal-missing"
+      }
+    ],
+    "observations": [
+      {
+        "observation": "session-removed",
+        "sessionId": "s1"
+      }
+    ],
+    "ok": false,
+    "scopeExport": {
+      "operatorJournal": "not-checked"
+    }
+  },
+  "files": {
+    "artifact-removals.jsonl": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-removal\",\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"scopeSalt\":\"6d88bffd12059d7b737f0ac69c72478ee534f807c1d57705574b1ea969e32b63\",\"sealSignature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\",\"sessionId\":\"s1\",\"signature\":\"651c84118eed8702ba1956cea35ceccb51ae1f2313cbf3c794df56644768896e2ede0e310183461c1234f5ddc174cdb4b60181f9b51f119180da93e9d7d3b70a\"}\n{\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"scope-removal\",\"openSessions\":0,\"payloads\":0,\"receipts\":2,\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"sealedSessions\":1,\"signature\":\"e4058194fa07e582968b2e3c652c0b9c74d60a3fbd7715c80bdd4ebdc6c6e71ced5515ab6f8cbee221bae20b833fc11f7e8737a64572d3247375d03f68da8709\"}\n"
+  },
+  "name": "v3-scope-export-projection-required-absent",
+  "note": "v3-scope-export-projection-remove-scope-holds without its projection, read with --scope-export and --require-journal operator: the removal file holds records a journaled command writes (ADR-0056 §6), so the journal the reading requires is journal-missing.",
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"scopeDigest\":\"sha256:b3fc80f054d33c995d825b71c562fa16387085919a72c710cce56ad26960d4c0\",\"sealVersion\":\"3\",\"sealedAt\":\"2026-11-18T00:00:01Z\",\"sessionId\":\"s1\",\"signature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\"}\n",
+  "requireJournal": [
+    "operator"
+  ],
+  "scopeExport": true
+}

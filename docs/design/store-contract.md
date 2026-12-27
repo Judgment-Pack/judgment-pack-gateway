@@ -260,8 +260,9 @@ refuses a session, under the same reason, exactly where the export would refuse 
 and prints one JSON object: the sessions the export would write, counted, the list `leftOpen` it
 would carry, and under `refused` every session id of each reason, with no bound. It does not read
 the descriptor snapshots the configuration pins, nor judge where the export directory would be
-made, and it reads no file's bytes a second time as the export does when it writes them, so an
-export may still be refused where its dry run was not.
+made, nor judge the operator journal or sign its projection, and it reads no file's bytes a
+second time as the export does when it writes them, so an export may still be refused where its
+dry run was not.
 
 It takes no `--observations` (a journal is of the custody, of no scope), writes no decision
 records (an action receipt carries no scope), and no descriptor snapshots (a platform's pins are
@@ -269,7 +270,24 @@ of the configuration). It carries nothing of another scope beyond the key's rota
 verifies it, whole or by its scope, against its own registry, with `gateway verify
 --scope-export`, which reads it as the export it is: it holds no operator journal, so a statement
 of a removal key does not ask for one, and the verdict says the journal was not checked (SPEC.md
-§4, "An export by scope read as one"). Without the option, a cut holding such a statement is
+§4, "An export by scope read as one").
+
+Where the store's operator journal holds an entry, the export carries
+`store/journals/operator.projection.jsonl` in its place (SPEC.md §3f; ADR-0096): one line for each
+entry whose body names the scope (`retain --scope`, `remove-scope`, `removed-scope-seal`,
+`abandon-action-key`), its offsets and ranges restated in the export's own registry and removal
+file; one salted digest for each run of other entries, whatever its length; and a statement signed
+by the key in force, binding the export's registry and removal file. The salt is drawn afresh for
+each export. On the filesystem kind the journal is read before the cut, on the PostgreSQL kind in
+the cut's own snapshot, and the whole journal is judged as `gateway verify` judges it, against the
+store's registry and removal file, before anything is written: a journal with a finding, a signer
+that is not the key in force, a signer that cannot sign and a random source that fails each refuse
+the export, naming the cause. The export then judges its own projection against the files it wrote.
+With `--sealed-only` the projection is written the same way, over the lines the export keeps. Read
+with `--scope-export`, the projection meets `--require-journal operator`, and its findings are
+`journal-projection-forged`, `-scope`, `-stale` and `-mismatch`; one that holds is observed as
+`journal-projected`. A store holding the file, as a restore of an export by scope does, is refused
+by every export, by the file's name. Without the option, a cut holding such a statement is
 `journal-missing`: the manifest naming the scope is not signed, so no verifier takes it for the
 choice. Its completeness is the exporter's attribution (SPEC.md §5a).
 

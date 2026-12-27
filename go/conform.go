@@ -466,9 +466,6 @@ func (inProcess) canon(source string) ([]byte, bool) {
 }
 
 func (inProcess) verify(storeRoot, registryPath, authority, decisionRecords, supplied, scope string, scopeExport, ordinarySealsOnly bool, requireJournal []string, previous string, pin heldKey) (contractVerdict, error) {
-	if scopeExport && contains(requireJournal, operatorJournal) {
-		return contractVerdict{}, errors.New("an export by scope holds no operator journal to require")
-	}
 	rep, err := verifierByReading(ordinarySealsOnly, scope, scopeExport, previous)(storeRoot, registryPath, authority, decisionRecords, supplied, pin)
 	if err != nil {
 		return contractVerdict{}, err

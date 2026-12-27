@@ -1122,14 +1122,11 @@ export function verifyStore(
     throw new NoVerdict("a verdict by scope reads no decision records");
   }
   // An export by scope holds no action receipt and no operator journal
-  // (§5a): read as one, the store takes no decision records, and no
-  // requirement of the operator journal.
+  // (§5a): read as one, the store takes no decision records; the operator
+  // journal's projection meets a requirement of the journal (ADR-0096).
   const scopeExport = options.scopeExport === true;
   if (scopeExport && decisionRecordsPath !== undefined) {
     throw new NoVerdict("an export by scope reads no decision records: it holds no action receipt");
-  }
-  if (scopeExport && (options.requireJournal ?? []).includes("operator")) {
-    throw new NoVerdict("an export by scope holds no operator journal: it takes no requirement of one");
   }
   refuseUnsupportedPlatform();
   // The key pinned, with its algorithm (ADR-0053 §11): 32 raw bytes of an
@@ -1319,7 +1316,7 @@ export function verifyStore(
   // §4 step 9: the store's journals (ADR-0056 §6), and --require-journal.
   // A verdict by scope reads its scope's refusal journal alone (ADR-0059 §8).
   const onlyJournal = options.scope === undefined ? undefined : refusalJournalName(options.scope);
-  const journals = judgeJournals(root, registryPath, keys, continuation !== null, options.requireJournal ?? [], statements, scopeExport, onlyJournal);
+  const journals = judgeJournals(root, registryPath, keys, continuation !== null, options.requireJournal ?? [], statements, scopeExport, options.scope, onlyJournal);
   const retention: Retention = { removals: loaded.removals, supplied: options.artifacts };
   // §4 step 4: a sealed session a session-removal record names, by its id,
   // its seal's signature and count, under the seal's key or one the walk
@@ -3300,6 +3297,7 @@ function judgeJournals(
   required: readonly string[],
   statements: RemovalKeyLines,
   scopeExport: boolean,
+  scope: string | undefined,
   only?: string,
 ): { findings: Finding[]; observations: Finding[]; operator: OperatorJudgment | undefined; operatorHeld: boolean; registry: Buffer; removal: Buffer } {
   const findings: Finding[] = [];
@@ -3322,7 +3320,13 @@ function judgeJournals(
   // a known name that is not a regular file (a link, a directory, a pipe)
   // is not read either, and is named with the rest rather than read as no
   // journal
+  // the operator journal's projection is read where journals/ holds no
+  // operator journal (ADR-0096 §5); beside one it is a file of no journal
+  const projectable = projectionReadable(dir);
   for (const e of entries) {
+    if (e.name === projectionFile && projectable) {
+      continue;
+    }
     if (!isKnownJournalFile(e.name) || !e.isFile()) {
       findings.push([["status", "journal-unknown"], ["file", e.name]]);
     }
@@ -3353,6 +3357,21 @@ function judgeJournals(
       if (j.torn > 0) {
         observations.push([["observation", "journal-torn-tail"], ["journal", "operator"], ["removalFrom", BigInt(j.tornAt)], ["bytes", BigInt(j.torn)]]);
       }
+    }
+  }
+  // the projection, judged against the export alone (ADR-0096 §5)
+  let projected = false;
+  if (!held.has("operator") && projectable) {
+    const got = readUnder(root, "journals", projectionFile);
+    if (typeof got === "string") {
+      throw new NoVerdict(`journals/${projectionFile} cannot be read`);
+    }
+    projected = true;
+    const p = judgeProjection(got, registry, removal, keys, scope);
+    if ("status" in p) {
+      findings.push([["status", p.status], ["journal", "operator"]]);
+    } else {
+      observations.push([["observation", "journal-projected"], ["journal", "operator"], ["scope", p.scope], ["registryFrom", BigInt(p.registryFrom)], ["removalFrom", BigInt(p.removalFrom)]]);
     }
   }
   // each refusal journal, judged alone: it binds nothing in the store
@@ -3394,12 +3413,245 @@ function judgeJournals(
     held.add("operator");
     findings.push([["status", "journal-missing"], ["journal", "operator"]]);
   }
+  // read as an export by scope, the projection meets a requirement of the
+  // operator journal (ADR-0096 §5)
   for (const name of required) {
-    if (!held.has(name) && (evidence || isRefusalJournalName(name))) {
+    if (!held.has(name) && !(name === "operator" && projected && scopeExport) && (evidence || isRefusalJournalName(name))) {
       findings.push([["status", "journal-missing"], ["journal", name]]);
     }
   }
   return { findings, observations, operator, operatorHeld, registry, removal };
+}
+
+// --- the operator journal's projection (SPEC.md §3f; ADR-0096) -------------
+
+const projectionFile = "operator.projection.jsonl";
+const projectionPrefix = "judgment-pack-gateway/journal-projection/1:";
+// the kinds whose body can name a scope by its top-level scope member: an
+// entry of one is the scope's own where it names the scope
+const projectedKinds: ReadonlySet<string> = new Set(["retain", "remove-scope", "removed-scope-seal", "abandon-action-key"]);
+const projectionItemMembers = ["alg", "at", "body", "entry", "keyId"];
+const projectionMembers = ["projection", "projectionVersion", "scope", "salt", "head", "items", "journalFrom", "registry", "removals", "at", "keyId", "alg", "signature"];
+
+type ProjectionJudgment = { readonly status: string } | { readonly scope: string; readonly registryFrom: number; readonly removalFrom: number };
+
+interface ProjectedItem {
+  readonly hidden: boolean;
+  readonly entry?: Omit<JournalEntry, "ordinal" | "previous" | "keyPos">;
+  readonly scope?: string;
+}
+
+// projectionReadable is whether journals/ holds the projection as a regular
+// file and neither of the operator journal's files.
+function projectionReadable(dir: string): boolean {
+  try {
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(path.join(dir, projectionFile)).isFile()) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  for (const name of ["operator.jsonl", "operator.pending"]) {
+    try {
+      fs.lstatSync(path.join(dir, name));
+      return false;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// canonicalObject is a line read as one canonical JSON object within the
+// journal's bound, or null.
+function canonicalObject(line: Buffer): ObjectValue | null {
+  if (line.length > journalLineBound) {
+    return null;
+  }
+  const v = parseOr(line, () => null);
+  if (v === null || v.type !== "object" || hasDuplicate(v)) {
+    return null;
+  }
+  const canon = canonical(v);
+  return canon !== null && Buffer.from(canon).equals(line) ? v : null;
+}
+
+// projectionItemOf is an item line as it loads: a hidden item, or an own
+// item of a projected kind whose body loads as an operator entry's.
+function projectionItemOf(line: Buffer): ProjectedItem | null {
+  const v = canonicalObject(line);
+  if (v === null) {
+    return null;
+  }
+  if (member(v, "hidden") !== undefined) {
+    return onlyMembers(v, ["hidden"]) && hexOf(member(v, "hidden"), 64) !== undefined ? { hidden: true } : null;
+  }
+  const at = str(member(v, "at"));
+  const body = member(v, "body");
+  if (!onlyMembers(v, projectionItemMembers) || at === undefined || !isEntryInstant(at) || hexOf(member(v, "entry"), 64) === undefined ||
+    hexOf(member(v, "keyId"), 32) === undefined || recordAlg(v, "alg") === null || body?.type !== "object") {
+    return null;
+  }
+  const e = journalBodyOf(body);
+  if (e === null || !projectedKinds.has(e.kind)) {
+    return null;
+  }
+  return { hidden: false, entry: e, scope: str(member(body, "scope")) };
+}
+
+interface ProjectionStatement {
+  readonly v: ObjectValue;
+  readonly scope: string;
+  readonly items: string;
+  readonly keyId: string;
+  readonly signature: string;
+  readonly registryFrom: number;
+  readonly removalFrom: number;
+  readonly files: readonly (readonly [number, string])[];
+}
+
+// projectionStatementOf is the statement line as it loads: exactly its
+// members, each of its form.
+function projectionStatementOf(line: Buffer): ProjectionStatement | null {
+  const v = canonicalObject(line);
+  if (v === null || !onlyMembers(v, projectionMembers) || str(member(v, "projection")) !== "operator" || str(member(v, "projectionVersion")) !== "1") {
+    return null;
+  }
+  const scope = str(member(v, "scope"));
+  const at = str(member(v, "at"));
+  const items = hexOf(member(v, "items"), 64);
+  const keyId = hexOf(member(v, "keyId"), 32);
+  const signature = hexOf(member(v, "signature"), 128);
+  const from = member(v, "journalFrom");
+  if (scope === undefined || !isScopeIdentifier(scope) || hexOf(member(v, "salt"), 64) === undefined || hexOf(member(v, "head"), 64) === undefined ||
+    items === undefined || at === undefined || !isEntryInstant(at) || keyId === undefined || signature === undefined ||
+    from?.type !== "object" || !onlyMembers(from, ["registryFrom", "removalFrom"])) {
+    return null;
+  }
+  const registryFrom = countOf(member(from, "registryFrom"));
+  const removalFrom = countOf(member(from, "removalFrom"));
+  if (registryFrom === null || removalFrom === null) {
+    return null;
+  }
+  const files: (readonly [number, string])[] = [];
+  for (const name of ["registry", "removals"]) {
+    const o = member(v, name);
+    if (o?.type !== "object" || !onlyMembers(o, ["bytes", "digest"])) {
+      return null;
+    }
+    const n = countOf(member(o, "bytes"));
+    const digest = hexOf(member(o, "digest"), 64);
+    if (n === null || digest === undefined) {
+      return null;
+    }
+    files.push([n, digest]);
+  }
+  return { v, scope, items, keyId, signature, registryFrom, removalFrom, files };
+}
+
+// removalLineObjects is each complete line of the removal file that reads
+// as a JSON object: where it begins and ends, its kind and its scope.
+function removalLineObjects(removal: Buffer): { from: number; to: number; kind: string | undefined; scope: string | undefined }[] {
+  const out: { from: number; to: number; kind: string | undefined; scope: string | undefined }[] = [];
+  let at = 0;
+  for (;;) {
+    const i = removal.indexOf(0x0a, at);
+    if (i < 0) {
+      return out;
+    }
+    const v = parseOr(removal.subarray(at, i), () => null);
+    if (v !== null && v.type === "object") {
+      out.push({ from: at, to: i + 1, kind: str(member(v, "kind")), scope: str(member(v, "scope")) });
+    }
+    at = i + 1;
+  }
+}
+
+// judgeProjection is ADR-0096 §5's four checks, in order, against the
+// export alone: the first that fails is the finding.
+function judgeProjection(data: Buffer, registry: Buffer, removal: Buffer, keys: readonly ReachedKey[], scope: string | undefined): ProjectionJudgment {
+  const forged = { status: "journal-projection-forged" };
+  // 1. its form and signature
+  const { lines, torn } = splitLines(data);
+  if (torn !== 0 || lines.length < 2) {
+    return forged;
+  }
+  const items: ProjectedItem[] = [];
+  const itemBytes: Buffer[] = [];
+  for (const line of lines.slice(0, -1)) {
+    const item = projectionItemOf(line);
+    if (item === null || (item.hidden && items.length > 0 && items[items.length - 1]!.hidden)) {
+      return forged;
+    }
+    items.push(item);
+    itemBytes.push(line, Buffer.from("\n"));
+  }
+  const st = projectionStatementOf(lines[lines.length - 1]!);
+  if (st === null || st.items !== sha256Hex(Buffer.concat(itemBytes))) {
+    return forged;
+  }
+  const keyPos = keys.findIndex((k) => k.keyId === st.keyId);
+  const alg = recordAlg(st.v, "alg");
+  if (keyPos < 0 || alg === null || keys[keyPos]!.alg !== alg) {
+    return forged;
+  }
+  const payload: ObjectValue = { type: "object", members: st.v.members.filter((m) => m.name !== "signature") };
+  if (!signed(keys[keyPos]!, alg, projectionPrefix, payload, st.signature)) {
+    return forged;
+  }
+  // 2. the scope
+  const outOfScope = { status: "journal-projection-scope" };
+  if (scope !== undefined && st.scope !== scope) {
+    return outOfScope;
+  }
+  if (items.some((item) => !item.hidden && item.scope !== st.scope)) {
+    return outOfScope;
+  }
+  const records = removalLineObjects(removal);
+  if (records.some((r) => r.kind === "scope-removal" && r.scope !== st.scope)) {
+    return outOfScope;
+  }
+  // 3. this export, at the key in force
+  const [[registryBytes, registryDigest], [removalBytes, removalDigest]] = st.files as [readonly [number, string], readonly [number, string]];
+  if (registryBytes !== registry.length || registryDigest !== sha256Hex(registry) || removalBytes !== removal.length || removalDigest !== sha256Hex(removal) || keyPos !== keys.length - 1) {
+    return { status: "journal-projection-stale" };
+  }
+  // 4. what it says holds
+  const mismatch = { status: "journal-projection-mismatch" };
+  if (st.registryFrom > registry.length || st.removalFrom > removal.length) {
+    return mismatch;
+  }
+  let registryAt = st.registryFrom;
+  let cursor = st.removalFrom;
+  const held: [number, number][] = [];
+  for (const item of items) {
+    const e = item.entry;
+    if (e === undefined) {
+      continue;
+    }
+    if (e.registryFrom > registry.length || e.registryFrom < registryAt || e.removalFrom > removal.length || e.removalFrom < cursor) {
+      return mismatch;
+    }
+    registryAt = e.registryFrom;
+    if (e.removal) {
+      const end = e.removalFrom + e.removalBytes;
+      if (end > removal.length || sha256Hex(removal.subarray(e.removalFrom, end)) !== e.removalDigest) {
+        return mismatch;
+      }
+      cursor = end;
+      if (e.kind === "remove-scope") {
+        held.push([e.removalFrom, end]);
+      }
+    }
+  }
+  for (const r of records) {
+    if (r.kind === "scope-removal" && r.from >= st.removalFrom && !held.some(([from, to]) => r.from >= from && r.to <= to)) {
+      return mismatch;
+    }
+  }
+  return { scope: st.scope, registryFrom: st.registryFrom, removalFrom: st.removalFrom };
 }
 
 // judgeRefusalJournal is §4 step 9 on one refusal journal: at most one

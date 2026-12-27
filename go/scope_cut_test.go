@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -494,8 +495,17 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 			_, rep := verdict(storeRoot, registryPath, vector.ScopeExport)
 			out := filepath.Join(t.TempDir(), "export")
 			in := exportInputs{authority: vector.Authority, keyID: keyIDFor(publicKey), publicKey: publicKey,
-				kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope}
+				kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope,
+				signer: newSigningKey(newSeedSigner(corpusSeed(t)))}
 			_, err = writeExport(in, out)
+			// a store holding a projection, as an export by scope does, is
+			// refused by every export, by the file's name (ADR-0096)
+			if _, statErr := os.Lstat(filepath.Join(storeRoot, journalsDir, projectionFile)); statErr == nil {
+				if !errors.Is(err, errUnknownJournal) {
+					t.Fatalf("an export of a store holding a projection: %v", err)
+				}
+				return
+			}
 			if len(rep.Cut.Unattributed) > 0 {
 				if err == nil || !strings.HasPrefix(err.Error(), "the export by scope is refused, and nothing was written: ") {
 					t.Fatalf("an export of a cut naming %v unattributed: %v", rep.Cut.Unattributed, err)
@@ -552,7 +562,12 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := verdict(filepath.Join(restored, "store"), filepath.Join(restored, "registry"), true); !bytes.Equal(got, cutWant) {
+			// where the store holds an operator journal, the export holds its
+			// projection in its place, which holds (ADR-0096)
+			_, statErr := os.Lstat(filepath.Join(restored, "store", journalsDir, projectionFile))
+			projected := statErr == nil
+			_, gotRep := verdict(filepath.Join(restored, "store"), filepath.Join(restored, "registry"), true)
+			if got := marshalWithoutProjected(t, gotRep, projected); !bytes.Equal(got, cutWant) {
 				t.Fatalf("the restored export's verdict by scope differs from the store's:\nstore:    %s\nrestored: %s", cutWant, got)
 			}
 			// verified whole, the export gives the same verdict, but for the cut
@@ -560,6 +575,7 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
+			marshalWithoutProjected(t, whole, projected)
 			rep.Cut = nil
 			want, err := rep.marshal()
 			if err != nil {
@@ -771,12 +787,11 @@ func TestTheScopeOptionsOnTheCommandLine(t *testing.T) {
 		{"--scope", "", "store", "registry", "gateway:test"},
 		{"--scope"},
 		// --scope-export after --scope, before every other option, never
-		// requiring the operator journal nor with decision records
+		// with decision records; it may require the operator journal, which
+		// the export's projection meets (ADR-0096)
 		{"--ordinary-seals-only", "--scope-export", "store", "registry", "gateway:test"},
 		{"--scope-export", "--scope", testScope, "store", "registry", "gateway:test"},
 		{"--scope-export", "--scope-export", "store", "registry", "gateway:test"},
-		{"--scope-export", "--require-journal", "operator", "store", "registry", "gateway:test"},
-		{"--scope", testScope, "--scope-export", "--require-journal", "operator", "store", "registry", "gateway:test"},
 		{"--scope-export", "store", "registry", "gateway:test", "records"},
 	} {
 		if code := cmdVerify(args); code != 2 {
@@ -819,6 +834,31 @@ func asExportByScope(rep *report) *report {
 	out.Observations = kept
 	out.ScopeExport = &scopeExportReading{OperatorJournal: "not-checked"}
 	return &out
+}
+
+// marshalWithoutProjected is a verdict with its journal-projected
+// observation left out, there exactly once where projected and not at all
+// where not, as marshalled.
+func marshalWithoutProjected(t *testing.T, rep *report, projected bool) []byte {
+	t.Helper()
+	var kept []finding
+	seen := 0
+	for _, o := range rep.Observations {
+		if o["observation"] == "journal-projected" {
+			seen++
+			continue
+		}
+		kept = append(kept, o)
+	}
+	if want := map[bool]int{false: 0, true: 1}[projected]; seen != want {
+		t.Fatalf("the verdict observes the projection %d times, want %d", seen, want)
+	}
+	rep.Observations = kept
+	out, err := rep.marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // keyedFindingsOf is the sessions a verdict finds a record under a removal

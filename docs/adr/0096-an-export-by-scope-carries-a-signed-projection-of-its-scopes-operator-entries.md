@@ -121,6 +121,7 @@ Every other entry is **hidden**. The kinds are the bodies `bodyLoads` admits
 | `retain` under a removal key (ADR-0092) | its `scope` is S | Its body is `retain`'s (`keyedEntryBody`, `go/retain_removal_key.go:424-434`) |
 | `remove-scope` | its `scope` is S | It is another scope's removal |
 | `removed-scope-seal` (`go/scope_answers.go:26`) | its `scope` is S | It is another scope's seal |
+| `abandon-action-key` (ADR-0097 §9, `go/action_abandon.go:99`) | its `scope` is S | It is another scope's abandonment |
 | `remove-artifact` | never | No `scope`. Its range may hold records of several scopes' sessions |
 | `seal-open`, `store-rotate` | never | `seals` counts and digests every scope's open sessions |
 | `store-continued` | never | `previousJournalBytes` measures the whole earlier journal |
@@ -154,8 +155,20 @@ this order:
   (ADR-0056 §2).
 - `body` is the entry's body with four members restated in the export's files (below). Every
   other member is carried byte for byte: `by`, `scope`, `acknowledgments`, `acknowledgedBy`,
-  `sessions`, `refusalJournalBytes`, `refusalJournalDigest`, `session`, `removedAt` and
-  `graceSeconds`. Each is S's own.
+  `sessions`, `refusalJournalBytes`, `refusalJournalDigest`, `session`, `removedAt`,
+  `graceSeconds`, and an abandonment's `entry`, `answerDigest`, `attempt`, `holder` and `written`.
+  Each is S's own. On the PostgreSQL kind an abandonment of a begun attempt names its row's
+  `holder`, the name of the gateway instance whose dispatch claim held S's action key, and
+  `written`, the microseconds since the Unix epoch at which that attempt was written: the export's
+  holder learns which instance dispatched S's action, and when, and nothing of another scope.
+- `refusalJournalBytes` and `refusalJournalDigest` are the length and SHA-256 of S's refusal journal
+  as a `remove-scope` call removed it (ADR-0059 §8). That section keeps that journal out of an
+  export by scope because its writer's lag and `queue-full` counts move with other scopes' load,
+  and left the projection to this record. The length moves with that load too, since a record the
+  shared queue drops is not written; it is carried all the same, because it is the one trace of
+  S's journal's removal, and without it S's holder would not see that one was removed. This
+  decides what ADR-0059 §8 left open and does not amend it: the journal itself is still not
+  carried.
 
 No `ordinal`, `previous` or entry signature is carried.
 
@@ -218,10 +231,23 @@ salt and the cut's two files, so a holder of those can rebuild every item line a
   `go/export.go:216`). A removal key never signs a projection.
 - **What it cannot be replayed as.** Not as a journal entry, since the context differs and the
   statement has no `journal` or `ordinal` to load as one. Not as another scope's projection,
-  since `scope` is signed. Not as another export's, since the registry, the removal file and a
-  fresh salt are signed.
+  since `scope` is signed. Not as the projection of an export whose registry or removal file
+  differs, since both files are signed by length and digest.
+- **What it is not bound to.** Nothing else of the export: not its receipts, its manifest, which is
+  unsigned, or its time. A projection is `stale` only where the cut's registry or removal file
+  differs. Two exports of S whose two files are byte for byte the same, as where only entries that
+  write neither file (an `abandon-action-key` or a `removed-scope-seal`) were made between them,
+  accept each other's projection: the earlier export's projection placed in the later one holds,
+  `journal-projected`, and the entries made between the two are not seen. That is no more than
+  presenting the earlier export whole, which nothing prevents. A reader who needs the journal as of
+  a time asks for an export made after it and reads the statement's `at`, which is signed: an
+  earlier projection carries the earlier `at`. The verdict does not compare `at` with anything.
+  `TestProjectionOfAnEarlierExportOfTheSameCutHolds` pins this.
 - **The tie to the journal.** It is `head`: the salted digest of the last line. A count would
   disclose; the salt keeps two projections of one journal from showing that they share a head.
+  So two exports' heads cannot be compared: each export draws its own salt, one journal gives a
+  head for each, and a reader of an export holds no journal line to compute one. A holder of the
+  whole journal checks a head against it; a reader of two exports compares their statements' `at`.
 
 ### 4. What `gateway export --scope S` does
 
@@ -371,11 +397,12 @@ item 2.
 
 | Who | Today | After | What holds it |
 |---|---|---|---|
-| Holder of A's export, about B | nothing of the journal | That at least one entry not A's lies before A's first item, between two of A's items, or after the last: one bit per gap. That the journal is not empty | One hidden item per maximal run; the salt |
+| Holder of A's export, about B | nothing of the journal | That at least one entry not A's lies before A's first item, between two of A's items, or after the last: one bit per gap. That the journal is not empty. Where S was removed with its refusal journal, that journal's length, which moves a little with B's load (§1) | One hidden item per maximal run; the salt |
 | … what they do not learn | — | How many hidden entries; their kinds, scopes, times, sizes; any file length of the store; whether a run grew between two of A's exports | §1, restating, the salt |
 | Holder of A's export, about A | nothing: A's runs are not carried | A's own entries, their times, `by`, counts and acknowledging keys, checked against the export's files | §2, §5 check 4 |
 | Without the key: make, edit, reorder, truncate or re-scope a projection | — | Fails: `forged` or `scope` | §3 |
-| Without the key: replay B's, or an older one of A's, or a journal line | — | Fails: `stale`, `scope` or `forged` | §3 |
+| Without the key: replay B's, or an older one of A's into an export whose registry or removal file differs, or a journal line | — | Fails: `stale`, `scope` or `forged` | §3 |
+| Without the key: place an older projection of A's in a later export of A whose registry and removal file are byte for byte the older's | — | Undetected by the verdict: `journal-projected`, and A's entries made between the two are not seen. It is presenting the older export. The statement's signed `at` is the older one's; the heads cannot be compared | §3 |
 | Without the key: delete the file and its manifest line | — | Undetected without `--require-journal operator`; `journal-missing` with it and `--scope-export` | §5, absent |
 | The operator, who holds the key: omit or add an own entry, or fold one into a hidden run | — | Undetected by A's holder, except a scope-removal record of S with no own item (`mismatch`). Detected by a holder of the whole journal rebuilding the items with the salt, `head` and the runs. This is the limit ADR-0056 states for the whole journal: it is the operator's account under the operator's key | §2, §5 check 4 |
 | The operator: export with an older gateway, so no projection | — | Detected only under `--require-journal operator` | §5 |
@@ -402,6 +429,34 @@ item 2.
 13. `v3-scope-export-projection-required-absent`: `journal-missing`.
 14. `v3-scope-export-projection-beside-journal`: `journal-unknown`.
 
+As built, `TestProjectionVectorsAreWritten` writes them from three journals on
+`v3-cut-two-scopes`, each made by the gateway's own code and exported by `gateway export --scope`'s
+writer under a fixed salt and time: three `abandon-action-key` entries, of another scope, S and
+another (vectors 1 and 4 to 9, 14 and five below); a `removed-scope-seal` entry of S between two
+of another scope (3); and an `abandon-action-key` entry of another scope followed by the entry
+`gateway store remove-scope` makes, its range a session-removal record and S's scope-removal
+record (2, 11, 12, 13). Where the vectors depart from the list above:
+
+- Vector 1's own item is an `abandon-action-key` entry, not a `retain` one. Each kind of §1 is
+  restated alike; `TestProjectionKeepsEveryOwnEntry` keeps a `retain` entry.
+- Vector 10 stays a Go test, `TestVerifyProjectionKeyIsTheLast`. The base's registry reaches one
+  key, and a projection signed by the key rotated from needs a registry that reaches two, which
+  no store vector of two scopes holds. The second verifier is not held to that check by the
+  corpus.
+- Vector 11's own `remove-scope` item has a `removalDigest` that is not its range's. Beside it,
+  `v3-scope-export-projection-mismatch` has an own item whose `registryFrom` lies past the
+  registry, and `v3-scope-export-projection-offset-decreases` one whose `registryFrom` lies before
+  the statement's `journalFrom`, so both verifiers are held to the offsets' order.
+- Vector 12's own `remove-scope` item is taken away, so S's scope-removal record lies in no own
+  range.
+- Vector 13 is the removal journal's export without the file: `journal-missing` is reported only
+  where the store shows a journaled command's writes (ADR-0056 §6), and its removal file's records
+  are such writes. The same file taken from the first journal's export, whose store shows none, is
+  `v3-scope-export-projection-absent`: no finding.
+- Further vectors: `statement-of-another-scope` (a statement naming another scope beside an own
+  item of S, `scope`) and `read-whole` (the export read as a whole store, `journal-projected`,
+  which does not meet `--require-journal operator`).
+
 The existing `v3-scope-export-*` vectors stay unchanged, as older gateways' exports.
 
 **Tests that must fail without their safeguard.** Each safeguard below is on a signing,
@@ -414,7 +469,7 @@ verification or scope boundary, and one mutant is checked for each:
 | `TestProjectionKeepsEveryOwnEntry`: each own entry of the journal is an own item | fold an own entry into a hidden run |
 | `TestProjectionRunsAreSalted`: two exports of one store give different run digests and heads | no salt |
 | `TestVerifyProjectionSignature` (the corpus "forged" vectors) | skip the signature check |
-| `TestVerifyProjectionKeyIsTheLast` (rotated-key vector) | accept any reached key |
+| `TestVerifyProjectionKeyIsTheLast` (vector 10, a Go test) | accept any reached key |
 | `TestVerifyProjectionScope` (other-scope vector) | drop the scope check |
 | `TestVerifyProjectionBinding` (older-cut vector) | drop the registry or removal binding |
 | `TestVerifyProjectionAdjacentHidden` | admit adjacent hidden items |
@@ -477,6 +532,10 @@ Further tests:
 - How often, on the filesystem kind, an export beside a serving gateway is refused by §4's
   judging and must be run again.
 - The cost of judging the whole journal at each export by scope on a large store.
+- That a projection is of the latest export of its scope. The statement binds the cut's registry
+  and removal file only (§3). Binding the other files the manifest lists, or a time the verdict
+  checks the statement's `at` against, would find an earlier projection placed in a later export
+  of the same two files. It is a possible later change, under a new `projectionVersion`.
 
 ## More information
 

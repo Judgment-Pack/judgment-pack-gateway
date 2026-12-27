@@ -42,7 +42,10 @@ The maintainer accepted this record with these answers, each folded into the bod
    entry signed under a key since rotated from is checked through the key history (ADR-0055).
 4. **`retain` records the configured key ids** in `acknowledgedBy`, as the stderr summary prints them.
 5. **An export by scope carries no journal.** Its entries name other scopes, so carrying them would
-   disclose across scopes. A projection of the journal by scope is issue #588.
+   disclose across scopes. A projection of the journal by scope is issue #588. As amended by
+   ADR-0096: it carries `store/journals/operator.projection.jsonl` in the journal's place, the
+   scope's own entries restated in the export's files, one salted digest for each run of others,
+   and a statement signed by the key in force (SPEC.md §3f). It still carries no journal.
 
 The open item, what an older reader does with an export that holds the journal, is answered in
 section 7: a reader of v0.38.0 refuses it.

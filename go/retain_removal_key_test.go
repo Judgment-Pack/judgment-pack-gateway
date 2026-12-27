@@ -142,9 +142,16 @@ func TestRetainUnderTheRemovalKeySignsWithItAndTheStoreVerifies(t *testing.T) {
 	if rep, _ := journalVerdict(t, g, operatorJournal); !rep.OK {
 		t.Fatalf("the store's verdict: %v", rep.Findings)
 	}
+	// the export by scope signs its journal's projection with the gateway's
+	// key, whose seed the run did not open (ADR-0096)
+	seed, err := loadSeed(cfg.seed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "export")
 	in := exportInputs{authority: g.authority, keyID: keyIDFor(g.publicKey), publicKey: g.publicKey,
-		kind: newFsKind(fsLayout{store: g.storeRoot, registry: g.regPath}), storeRoot: g.storeRoot, scope: testScope}
+		kind: newFsKind(fsLayout{store: g.storeRoot, registry: g.regPath}), storeRoot: g.storeRoot, scope: testScope,
+		signer: newSigningKey(newSeedSigner(seed))}
 	if _, err := writeExport(in, out); err != nil {
 		t.Fatalf("export: %v", err)
 	}

@@ -93,6 +93,10 @@ type report struct {
 	// store holds none: what a record under a removal key's run is read
 	// from (SPEC.md §3i)
 	operator *journalJudgment
+	// scope is --scope, "" for none, and projected whether step 9 judged an
+	// export by scope's projection of the operator journal (ADR-0096 §5)
+	scope     string
+	projected bool
 }
 
 // scopeExportReading is what a verdict read with --scope-export says of the
@@ -829,7 +833,7 @@ func verifyReading(storeRoot, registryPath, authority, decisionRecords string, s
 	if 2*len(pin.key) != publicKeyHexLen(pin.alg) {
 		return nil, fmt.Errorf("public key must be %d bytes", publicKeyHexLen(pin.alg)/2)
 	}
-	rep := &report{OK: true, Findings: []finding{}, scopeExport: scopeExport}
+	rep := &report{OK: true, Findings: []finding{}, scopeExport: scopeExport, scope: scope}
 
 	sessions, err := listSessions(storeRoot)
 	if err != nil {
