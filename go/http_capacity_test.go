@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -11,8 +13,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,8 +24,13 @@ import (
 	"time"
 )
 
-// Opt in explicitly. Each cell has a fresh filesystem store, one source,
-// and independent session chains. No external source or real credential is used.
+// Opt in explicitly. Each cell has a fresh store, one source, and
+// independent session chains. The store is a filesystem store unless
+// GATEWAY_CAPACITY_STORE=postgres, which gives each cell its own database on
+// the server GATEWAY_TEST_POSTGRES_DSN names, made as the PostgreSQL tests
+// make theirs, with GATEWAY_CAPACITY_PG_CONNECTIONS (1 to 64) as the pool's
+// size where set and the kind's default where not. No external source or real
+// credential is used.
 func TestHTTPAcquisitionCapacity(t *testing.T) {
 	mode := os.Getenv("GATEWAY_CAPACITY")
 	if mode == "" {
@@ -30,6 +39,7 @@ func TestHTTPAcquisitionCapacity(t *testing.T) {
 	if mode != "smoke" && mode != "measure" {
 		t.Fatal("unknown capacity mode")
 	}
+	capacityStore(t)
 	adapter := buildAdapterInto(t, t.TempDir(), "adapter-http")
 	if os.Getenv("GATEWAY_CAPACITY_SANDBOX") == "1" {
 		buildAdapterInto(t, filepath.Dir(adapter), "adapter-sandbox")
@@ -56,6 +66,50 @@ func TestHTTPAcquisitionCapacity(t *testing.T) {
 		})
 	}
 }
+
+// capacityStore is the kind GATEWAY_CAPACITY_STORE names: "" or "filesystem",
+// or "postgresql" (or "postgres"), which needs the tests' server.
+func capacityStore(t *testing.T) string {
+	t.Helper()
+	switch kind := os.Getenv("GATEWAY_CAPACITY_STORE"); kind {
+	case "", "filesystem":
+		return "filesystem"
+	case "postgres", "postgresql":
+		if os.Getenv(pgTestDSNVariable) == "" {
+			t.Fatalf("GATEWAY_CAPACITY_STORE=%s needs %s, the server the PostgreSQL tests use", kind, pgTestDSNVariable)
+		}
+		return "postgresql"
+	default:
+		t.Fatalf("unknown GATEWAY_CAPACITY_STORE %q", kind)
+		return ""
+	}
+}
+
+// capacityPostgres makes the cell's own database, migrated, and the
+// configuration's storage member naming its run-time login by a connection
+// file, with the pool's size set where GATEWAY_CAPACITY_PG_CONNECTIONS says. It
+// returns the member and the directory that holds the cell's seed, connection
+// file and decision records, held as the engine holds them.
+func capacityPostgres(t *testing.T) (storage, dir string) {
+	t.Helper()
+	db := newPgTestDB(t)
+	db.migrate(t)
+	dir = tempDirAt(t, 0o700)
+	connection := filepath.Join(dir, "connection")
+	if err := os.WriteFile(connection, []byte(pgTestURL(db.runtime)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storage = `{"kind":"postgresql","connection":{"file":"` + abs(t, connection) + `"}`
+	if text := os.Getenv("GATEWAY_CAPACITY_PG_CONNECTIONS"); text != "" {
+		if n, err := strconv.Atoi(text); err != nil || n < 1 || n > 64 {
+			t.Fatalf("GATEWAY_CAPACITY_PG_CONNECTIONS %q is not 1 to 64", text)
+		}
+		storage += `,"connections":` + text
+	}
+	return storage + `}`, dir
+}
+
+var capacityStoreMembers = regexp.MustCompile(`"store":"[^"]*","registry":"[^"]*"`)
 
 func measureHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode string) {
 	runHTTPCell(t, adapter, size, workers, sessions, mode, nil)
@@ -123,9 +177,23 @@ func runHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode
 	} else {
 		platform = platformJSONFor(t, "records", ref, "engine-docs", "", "live")
 	}
-	cfg, sources, err := load(t, atVersion(t, version, catalog, `,"adapters":"`+abs(t, filepath.Dir(adapter))+`"`, platform))
+	config := atVersion(t, version, catalog, `,"adapters":"`+abs(t, filepath.Dir(adapter))+`"`, platform)
+	store, pool := capacityStore(t), "n/a"
+	var postgresDir, postgresStorage string
+	if store == "postgresql" {
+		// the filesystem kind's two paths give way to the kind's own member
+		postgresStorage, postgresDir = capacityPostgres(t)
+		if !capacityStoreMembers.MatchString(config) {
+			t.Fatal("the configuration names no store and registry to replace")
+		}
+		config = capacityStoreMembers.ReplaceAllLiteralString(config, `"storage":`+postgresStorage)
+	}
+	cfg, sources, err := load(t, config)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if store == "postgresql" {
+		pool = strconv.Itoa(cfg.storage.connections)
 	}
 	spec := sources["records/live"]
 	// The disposable credential belongs to the test account. A real
@@ -153,9 +221,24 @@ func runHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode
 	}
 	issuer := newIssuer(t)
 	id := identityFor(t, issuer)
-	svc, err := buildService(cfg.store, testSeed, cfg.authority, cfg.registry, engineServeOptions(cfg, sources, nil))
+	var svc *gatewayService
+	var started *kindStart
+	var lines bytes.Buffer
+	if store == "postgresql" {
+		// serve --config's own start on the kind: the start lease taken and
+		// the registry walked
+		started, err = startEngineOnKind(cfg, testSeed, sources, nil, &lines)
+		if err == nil {
+			svc = started.service
+		}
+	} else {
+		svc, err = buildService(cfg.store, testSeed, cfg.authority, cfg.registry, engineServeOptions(cfg, sources, nil))
+	}
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start: %v %s", err, lines.String())
+	}
+	if started != nil {
+		defer started.stop(&lines)
 	}
 	defer func() {
 		svc.cancel()
@@ -310,7 +393,7 @@ func runHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode
 		t.Logf("phase=%s staged_syncs=%d staged_sync_ms_per_read=%.3f", phase, syncCalls.Load()-baselineCalls, float64(syncNanos.Load()-baselineTime)/1e6/float64(len(times)))
 		slices.Sort(times)
 		pct := func(p int) float64 { return float64(times[(len(times)*p-1)/100]) / 1e6 }
-		t.Logf("phase=%s sessions=%d offered=%d bytes=%d workers/session=%d counts=%v elapsed=%.3f rps=%.2f p50_ms=%.2f p95_ms=%.2f TLS_connections=%d", phase, sessions, workers*sessions, size, workers, totals, elapsed.Seconds(), float64(len(times))/elapsed.Seconds(), pct(50), pct(95), connections.Load()-before)
+		t.Logf("phase=%s sessions=%d offered=%d bytes=%d workers/session=%d counts=%v elapsed=%.3f rps=%.2f p50_ms=%.2f p95_ms=%.2f TLS_connections=%d store=%s pool=%s", phase, sessions, workers*sessions, size, workers, totals, elapsed.Seconds(), float64(len(times))/elapsed.Seconds(), pct(50), pct(95), connections.Load()-before, store, pool)
 	}
 	if mode == "smoke" {
 		run("smoke", 0, 2)
@@ -331,16 +414,50 @@ func runHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode
 		counts[0]++
 		t.Logf("phase=refresh elapsed_ms=%.2f", float64(latency)/1e6)
 	}
-	for i, n := range counts {
+	// The filesystem kind's store is read in place. The PostgreSQL kind's is
+	// exported, as an operator exports it, and the export is read and
+	// verified in its place.
+	storeRoot, registryPath := svc.storeRoot, svc.regPath
+	if store == "postgresql" {
+		seedPath := filepath.Join(postgresDir, "gateway.seed")
+		records := filepath.Join(postgresDir, "decisions")
+		if err := os.WriteFile(seedPath, []byte(hex.EncodeToString(testSeed)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(records, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		exportConfig := filepath.Join(postgresDir, "engine.json")
+		text := `{"engineVersion":"24","authority":"` + cfg.authority + `","seed":"` + abs(t, seedPath) + `","storage":` + postgresStorage + `,` +
+			`"decisionRecords":"` + abs(t, records) + `","listen":"127.0.0.1:8787","catalog":"` + abs(t, postgresDir, "catalog") + `","platforms":{}}`
+		if err := os.WriteFile(exportConfig, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range counts {
 		session := fmt.Sprintf("probe-%d", i)
 		if status, _ := authed(t, server, "/seal", `{"session":"`+session+`"}`, tokens[i]); status != 200 {
 			t.Fatalf("seal: %d", status)
 		}
+	}
+	if store == "postgresql" {
+		// the export is made beside the working directory: the kind keeps
+		// no directory an export could be inside of
+		t.Chdir(postgresDir)
+		out := filepath.Join(postgresDir, "export")
+		if _, err := exportEngine(filepath.Join(postgresDir, "engine.json"), out, nil, ""); err != nil {
+			t.Fatalf("export: %v", err)
+		}
+		requireExportChecks(t, out)
+		storeRoot, registryPath = filepath.Join(out, "store"), filepath.Join(out, "registry")
+	}
+	for i, n := range counts {
+		session := fmt.Sprintf("probe-%d", i)
 		id, err := svc.labels.labelSession("", session)
 		if err != nil || id == "" {
 			t.Fatalf("label %q: missing receipt session: %v", session, err)
 		}
-		receipts, err := os.ReadDir(filepath.Join(cfg.store, "receipts", id))
+		receipts, err := os.ReadDir(filepath.Join(storeRoot, "receipts", id))
 		if err != nil || len(receipts) != n {
 			t.Fatalf("session %d: %d receipts, want %d: %v", i, len(receipts), n, err)
 		}
@@ -349,7 +466,13 @@ func runHTTPCell(t *testing.T, adapter string, size, workers, sessions int, mode
 	if hits.Load() != 0 {
 		t.Fatal("provider request count differs from acquisition count")
 	}
-	if report, err := verifyWithRegistry(svc.storeRoot, svc.regPath, cfg.authority, svc.publicKey); err != nil || !report.OK {
+	if store == "postgresql" {
+		if verdict := restoredVerdict(t, filepath.Dir(storeRoot), cfg.authority, svc.publicKey); !bytes.Contains(verdict, []byte(`"ok":true`)) {
+			t.Fatalf("the export does not verify: %s", verdict)
+		}
+		return
+	}
+	if report, err := verifyWithRegistry(storeRoot, registryPath, cfg.authority, svc.publicKey); err != nil || !report.OK {
 		t.Fatalf("verification: %v %v", err, report)
 	}
 }
