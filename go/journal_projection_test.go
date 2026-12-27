@@ -308,6 +308,40 @@ func TestVerifyProjectionScope(t *testing.T) {
 	}
 }
 
+// A projection binds the cut's registry and removal file, and nothing
+// else of the export: an earlier export's projection, placed in a later
+// export of the same scope whose cut files are byte for byte the earlier
+// one's, holds, and the own entry written between the two is not seen.
+// Its head is no help to the reader of the two: each export salts it
+// afresh, so one journal gives two heads. The limit is ADR-0096 §3's.
+func TestProjectionOfAnEarlierExportOfTheSameCutHolds(t *testing.T) {
+	key := corpusKey(t)
+	earlier := newProjectionFixture(t, key, pAbandon(otherScope), pRetain(testScope))
+	later := newProjectionFixture(t, key, pAbandon(otherScope), pRetain(testScope), pAbandon(testScope))
+	before, after := earlier.project(t, testScope, fixedSalt(8)), later.project(t, testScope, fixedSalt(9))
+	if n, m := len(projectionLines(before)), len(projectionLines(after)); m != n+1 {
+		t.Fatalf("the later projection holds %d lines, the earlier %d", m, n)
+	}
+	if got := projectionFindingOf(t, before, nil, nil, later.keys, testScope); got != "" {
+		t.Fatalf("the earlier projection beside the later export's files: %q", got)
+	}
+	if got := projectionFindingOf(t, before, []byte("{}\n"), nil, later.keys, testScope); got != "journal-projection-stale" {
+		t.Fatalf("the earlier projection beside other cut files: %q", got)
+	}
+	headOf := func(data []byte) string {
+		lines := projectionLines(data)
+		st, ok := projectionStatementOf(lines[len(lines)-1])
+		if !ok {
+			t.Fatal("the statement does not load")
+		}
+		v, _ := st.obj.get("head")
+		return string(canon(v))
+	}
+	if headOf(earlier.project(t, testScope, fixedSalt(8))) == headOf(earlier.project(t, testScope, fixedSalt(9))) {
+		t.Fatal("one journal under two salts gives one head")
+	}
+}
+
 // A projection binds the export's registry and removal file: read against
 // any other, it is stale.
 func TestVerifyProjectionBinding(t *testing.T) {

@@ -2352,6 +2352,18 @@ whole journal checks each `entry` and the `head` against it, and a reader of the
 not. A store holding the file is refused by `gateway export`, by the file's name, as a store
 holding any journal the exporter cannot read.
 
+**What a projection is bound to.** The statement binds the export's registry and removal file, by
+length and digest, and nothing else of the export: not its receipts, its manifest or its time. A
+projection is `journal-projection-stale` only where one of those two files differs. Two exports
+of one scope whose registry and removal files are byte for byte the same, as where only entries
+that write neither file (an `abandon-action-key`, a `removed-scope-seal`) were made between them,
+accept each other's projection: the earlier export's projection placed in the later export holds,
+`journal-projected`, and the entries made between the two are not seen. Two statements' `head`s
+cannot be compared: each export draws its own salt, so one journal gives a different `head` in
+each, and a reader of an export holds no journal line to compute one. A reader who needs the
+journal as of a time asks for an export made after it and reads the statement's `at`, which is
+signed: an earlier projection carries the earlier `at`. The verdict compares `at` with nothing.
+
 **An earlier verifier, and a projection.** The gateway of v0.58.0 and earlier, in Go and in
 TypeScript, does not know the file: it finds it `journal-unknown` and fails the export, passing
 nothing this release fails, and it refuses `--scope-export` with `--require-journal operator` as

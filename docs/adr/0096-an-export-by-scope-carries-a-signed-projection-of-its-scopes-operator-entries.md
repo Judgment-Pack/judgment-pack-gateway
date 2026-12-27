@@ -218,10 +218,23 @@ salt and the cut's two files, so a holder of those can rebuild every item line a
   `go/export.go:216`). A removal key never signs a projection.
 - **What it cannot be replayed as.** Not as a journal entry, since the context differs and the
   statement has no `journal` or `ordinal` to load as one. Not as another scope's projection,
-  since `scope` is signed. Not as another export's, since the registry, the removal file and a
-  fresh salt are signed.
+  since `scope` is signed. Not as the projection of an export whose registry or removal file
+  differs, since both files are signed by length and digest.
+- **What it is not bound to.** Nothing else of the export: not its receipts, its manifest, which is
+  unsigned, or its time. A projection is `stale` only where the cut's registry or removal file
+  differs. Two exports of S whose two files are byte for byte the same, as where only entries that
+  write neither file (an `abandon-action-key` or a `removed-scope-seal`) were made between them,
+  accept each other's projection: the earlier export's projection placed in the later one holds,
+  `journal-projected`, and the entries made between the two are not seen. That is no more than
+  presenting the earlier export whole, which nothing prevents. A reader who needs the journal as of
+  a time asks for an export made after it and reads the statement's `at`, which is signed: an
+  earlier projection carries the earlier `at`. The verdict does not compare `at` with anything.
+  `TestProjectionOfAnEarlierExportOfTheSameCutHolds` pins this.
 - **The tie to the journal.** It is `head`: the salted digest of the last line. A count would
   disclose; the salt keeps two projections of one journal from showing that they share a head.
+  So two exports' heads cannot be compared: each export draws its own salt, one journal gives a
+  head for each, and a reader of an export holds no journal line to compute one. A holder of the
+  whole journal checks a head against it; a reader of two exports compares their statements' `at`.
 
 ### 4. What `gateway export --scope S` does
 
@@ -375,7 +388,8 @@ item 2.
 | … what they do not learn | — | How many hidden entries; their kinds, scopes, times, sizes; any file length of the store; whether a run grew between two of A's exports | §1, restating, the salt |
 | Holder of A's export, about A | nothing: A's runs are not carried | A's own entries, their times, `by`, counts and acknowledging keys, checked against the export's files | §2, §5 check 4 |
 | Without the key: make, edit, reorder, truncate or re-scope a projection | — | Fails: `forged` or `scope` | §3 |
-| Without the key: replay B's, or an older one of A's, or a journal line | — | Fails: `stale`, `scope` or `forged` | §3 |
+| Without the key: replay B's, or an older one of A's into an export whose registry or removal file differs, or a journal line | — | Fails: `stale`, `scope` or `forged` | §3 |
+| Without the key: place an older projection of A's in a later export of A whose registry and removal file are byte for byte the older's | — | Undetected by the verdict: `journal-projected`, and A's entries made between the two are not seen. It is presenting the older export. The statement's signed `at` is the older one's; the heads cannot be compared | §3 |
 | Without the key: delete the file and its manifest line | — | Undetected without `--require-journal operator`; `journal-missing` with it and `--scope-export` | §5, absent |
 | The operator, who holds the key: omit or add an own entry, or fold one into a hidden run | — | Undetected by A's holder, except a scope-removal record of S with no own item (`mismatch`). Detected by a holder of the whole journal rebuilding the items with the salt, `head` and the runs. This is the limit ADR-0056 states for the whole journal: it is the operator's account under the operator's key | §2, §5 check 4 |
 | The operator: export with an older gateway, so no projection | — | Detected only under `--require-journal operator` | §5 |
@@ -505,6 +519,10 @@ Further tests:
 - How often, on the filesystem kind, an export beside a serving gateway is refused by §4's
   judging and must be run again.
 - The cost of judging the whole journal at each export by scope on a large store.
+- That a projection is of the latest export of its scope. The statement binds the cut's registry
+  and removal file only (§3). Binding the other files the manifest lists, or a time the verdict
+  checks the statement's `at` against, would find an earlier projection placed in a later export
+  of the same two files. It is a possible later change, under a new `projectionVersion`.
 
 ## More information
 
