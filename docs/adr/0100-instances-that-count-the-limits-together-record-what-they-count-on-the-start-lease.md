@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-27
 deciders: maintainer
 ---
@@ -16,7 +16,7 @@ deciders: maintainer
 >   `limits.shared`, beside a live row that counts a scope this instance serves by other values,
 >   and beside a live row that records nothing. A re-read under `limits.shared` that adds a scope
 >   writes its row first, and is refused where a live instance counts that scope by other values.
-> - **Part 2 (gateway #629), proposed here and built in a change of its own.** An instance that
+> - **Part 2 (gateway #629), proposed here and not in force: it is to be built in a change of its own.** An instance that
 >   counts alone marks its row, and the instances still sharing lease each scope's rate less the
 >   alone instances' shares. The mark covers an instance that can still write its row; one that
 >   cannot is held by the start lease's own rule, which stops it serving within 25 seconds. The
