@@ -121,6 +121,7 @@ Every other entry is **hidden**. The kinds are the bodies `bodyLoads` admits
 | `retain` under a removal key (ADR-0092) | its `scope` is S | Its body is `retain`'s (`keyedEntryBody`, `go/retain_removal_key.go:424-434`) |
 | `remove-scope` | its `scope` is S | It is another scope's removal |
 | `removed-scope-seal` (`go/scope_answers.go:26`) | its `scope` is S | It is another scope's seal |
+| `abandon-action-key` (ADR-0097 §9, `go/action_abandon.go:99`) | its `scope` is S | It is another scope's abandonment |
 | `remove-artifact` | never | No `scope`. Its range may hold records of several scopes' sessions |
 | `seal-open`, `store-rotate` | never | `seals` counts and digests every scope's open sessions |
 | `store-continued` | never | `previousJournalBytes` measures the whole earlier journal |
@@ -154,8 +155,20 @@ this order:
   (ADR-0056 §2).
 - `body` is the entry's body with four members restated in the export's files (below). Every
   other member is carried byte for byte: `by`, `scope`, `acknowledgments`, `acknowledgedBy`,
-  `sessions`, `refusalJournalBytes`, `refusalJournalDigest`, `session`, `removedAt` and
-  `graceSeconds`. Each is S's own.
+  `sessions`, `refusalJournalBytes`, `refusalJournalDigest`, `session`, `removedAt`,
+  `graceSeconds`, and an abandonment's `entry`, `answerDigest`, `attempt`, `holder` and `written`.
+  Each is S's own. On the PostgreSQL kind an abandonment of a begun attempt names its row's
+  `holder`, the name of the gateway instance whose dispatch claim held S's action key, and
+  `written`, the microseconds since the Unix epoch at which that attempt was written: the export's
+  holder learns which instance dispatched S's action, and when, and nothing of another scope.
+- `refusalJournalBytes` and `refusalJournalDigest` are the length and SHA-256 of S's refusal journal
+  as a `remove-scope` call removed it (ADR-0059 §8). That section keeps that journal out of an
+  export by scope because its writer's lag and `queue-full` counts move with other scopes' load,
+  and left the projection to this record. The length moves with that load too, since a record the
+  shared queue drops is not written; it is carried all the same, because it is the one trace of
+  S's journal's removal, and without it S's holder would not see that one was removed. This
+  decides what ADR-0059 §8 left open and does not amend it: the journal itself is still not
+  carried.
 
 No `ordinal`, `previous` or entry signature is carried.
 
@@ -384,7 +397,7 @@ item 2.
 
 | Who | Today | After | What holds it |
 |---|---|---|---|
-| Holder of A's export, about B | nothing of the journal | That at least one entry not A's lies before A's first item, between two of A's items, or after the last: one bit per gap. That the journal is not empty | One hidden item per maximal run; the salt |
+| Holder of A's export, about B | nothing of the journal | That at least one entry not A's lies before A's first item, between two of A's items, or after the last: one bit per gap. That the journal is not empty. Where S was removed with its refusal journal, that journal's length, which moves a little with B's load (§1) | One hidden item per maximal run; the salt |
 | … what they do not learn | — | How many hidden entries; their kinds, scopes, times, sizes; any file length of the store; whether a run grew between two of A's exports | §1, restating, the salt |
 | Holder of A's export, about A | nothing: A's runs are not carried | A's own entries, their times, `by`, counts and acknowledging keys, checked against the export's files | §2, §5 check 4 |
 | Without the key: make, edit, reorder, truncate or re-scope a projection | — | Fails: `forged` or `scope` | §3 |
