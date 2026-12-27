@@ -156,9 +156,15 @@ func rotatedMark(line []byte) string {
 	return rotatedMarkPrefix + hex.EncodeToString(sum[:])
 }
 
+// storeRotatedError is the refusal of a store marked rotated away from; a
+// command that would say what it left of its own work can tell it by type.
+type storeRotatedError string
+
+func (e storeRotatedError) Error() string { return string(e) }
+
 // errStoreRotated is the refusal of a store marked rotated away from.
 func errStoreRotated(mark string) error {
-	return fmt.Errorf("the store was rotated away from (%s): nothing starts on it or appends to it again; start the gateway on the store it was rotated to", mark)
+	return storeRotatedError(fmt.Sprintf("the store was rotated away from (%s): nothing starts on it or appends to it again; start the gateway on the store it was rotated to", mark))
 }
 
 // keyHistoryDigestOf is what a store continuation names of the key history
