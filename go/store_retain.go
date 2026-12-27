@@ -481,7 +481,9 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 		var cause error
 		out, cause, err = retainRun(c, roles, o, cfg, pins, acks, priv, stamp, now, deadline)
 		if run == retainRuns || cause == nil || c.broken || !retainRaced(cause) {
-			return out, err
+			// a run that committed, or found nothing due, clears the empty
+			// series rows no one names (ADR-0099)
+			return retainSweepOf(c, roles, o, cfg, acks, out, err, deadline), err
 		}
 		if retainRanAgain != nil {
 			retainRanAgain(run + 1)

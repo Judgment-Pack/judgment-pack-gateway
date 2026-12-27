@@ -273,6 +273,9 @@ the maintainer (below).
    *Amended 2026-11-13 (#430, ADR-0032, decision 4): the start lease's statements read the
    database's clock (`clock_timestamp()`), and no other statement does (the same test); a
    store-contract lease still expires by the gateway's clock.*
+   *Amended 2026-12-27 (#816, ADR-0099 §2): a series row's time made (schema version 23) is the
+   database's, the default of its column, and `gateway store retain`'s sweep reads it with the
+   lease's expiry in one statement; no other statement does (the same test).*
 
 10. **More than one gateway on one database.** Safe now: every contract operation is atomic in the
     database, so two gateways on one database lose no write, never take one index of a series or

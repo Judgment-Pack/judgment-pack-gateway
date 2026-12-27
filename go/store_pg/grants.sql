@@ -53,6 +53,10 @@
 -- migration login, acting as the owner, removes it with its scope. The
 -- instances live at a scope's removal (schema version 22) are SELECT alone:
 -- the migration login, acting as the owner, writes them.
+-- A series row's time made (schema version 23) is written by the column's
+-- default alone: the INSERT on gateway.series names the columns scope, name
+-- and holder, and the migration login, acting as the owner, removes an
+-- empty row no one names (ADR-0099).
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
@@ -63,7 +67,9 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA gateway FROM %I', runtime);
     EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA gateway TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.schema_migrations TO %I', runtime);
-    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins, gateway.action_entries, gateway.action_records, gateway.action_attempts, gateway.action_key_index, gateway.record_takes TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins, gateway.action_entries, gateway.action_records, gateway.action_attempts, gateway.action_key_index, gateway.record_takes TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.series TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT INSERT (scope, name, holder) ON gateway.series TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.scope_identifiers TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT INSERT (scope, identifier) ON gateway.scope_identifiers TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.scope_rows TO %I', runtime);

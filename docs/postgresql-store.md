@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 22 (below) is the last of this release.
+0010. Schema version 23 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -720,6 +720,27 @@ transaction holds them against writes until it commits, and every instance is st
 22, by its start and by its `gateway store migrate` alike, and going back means restoring a
 backup. Stop every instance and back the database up, then run `gateway store migrate` once before
 the instances of this release start (`"schemaVersion":22`).
+
+Schema version 23 (migration 0023, #816,
+[ADR-0099](adr/0099-store-retain-clears-the-empty-series-rows-a-refused-first-call-leaves.md) §2)
+adds `gateway.series.made`, the time the database made each session's row, so that `gateway store
+retain` can clear the empty rows a refused first call leaves ("Clearing the empty sessions",
+below):
+
+- The column is added with no default, so every row there before the migration reads NULL: its
+  age is not known, and no run clears it. Its default, `clock_timestamp()`, is set after, and
+  applies to the rows inserted from then on alone.
+- The run-time role's INSERT on `gateway.series` is narrowed to the columns `scope`, `name` and
+  `holder` ("What the run-time login may do"): no instance writes a row's age, and a start
+  refuses a run-time login that may.
+
+Neither statement rewrites or scans the table: each is a change of the catalog, made under the
+table's lock for as long as that takes, so the migration's cost does not grow with the table.
+Interrupted, its transaction leaves schema version 22 as it was, and a rerun runs it whole.
+Migration 0023 is one-way: a gateway whose migrations end at version 22 refuses a database at
+schema version 23, by its start and by its `gateway store migrate` alike, and going back means
+restoring a backup. Stop every instance and back the database up, then run `gateway store migrate`
+once before the instances of this release start (`"schemaVersion":23`).
 
 #### Abandoning an action key
 
@@ -1589,7 +1610,7 @@ start refuses a table it was not restored on.
 | Table | Privileges | Rows a transaction sees and writes |
 |---|---|---|
 | `gateway.blobs` (the retained artifacts) | SELECT, INSERT | its scope's |
-| `gateway.series` (the sessions; from schema version 6, the instance that made each) | SELECT, INSERT | its scope's |
+| `gateway.series` (the sessions; from schema version 6, the instance that made each; schema version 23: the time each was made) | SELECT, and INSERT of the columns `scope`, `name` and `holder` alone (schema version 23; INSERT of every column before) | its scope's |
 | `gateway.series_holders` (schema version 6: the instance that took up a session) | SELECT, INSERT | its scope's |
 | `gateway.entries` (the receipts) | SELECT, INSERT | its scope's |
 | `gateway.documents` (documents and leases) | SELECT, INSERT, UPDATE, DELETE | its scope's |
@@ -2657,6 +2678,42 @@ payload of their scope than the one they retain and the captures they pin: such 
 by retain's read of the bytes, and not by the read of the rows the mark turns on. They are
 counted, not refused.
 
+### Clearing the empty sessions
+
+A first call of a session is admitted before its source runs, and in the several-instances mode
+the admission makes the session's row of `gateway.series`; a keyed write of `/act` makes it in
+either mode. Where the call is then refused -- the source fails, the write is not dispatched --
+the row stays, holding no receipt, and no instance removes it. An export by scope and a verdict by
+scope pass such a session over and count it (`passedOverUnnamed`).
+
+From schema version 23, a run of `gateway store retain` whose removal committed, or that found
+nothing due, then clears each such row
+([ADR-0099](adr/0099-store-retain-clears-the-empty-series-rows-a-refused-first-call-leaves.md)):
+a row of the run's scope identifier (`--scope`), or of every live one and of no scope, that holds
+no receipt, that no seal closes, made longer ago than `retention.window` by the database's clock,
+whose instance's row of the start lease is not live, and that nothing names: no take-up of the
+session, no citation of it and no label naming it in any scope, no action row of its scope or of
+no scope that spells its id, no kept acknowledgment of it and none the run was given, and no line
+of the registry, removal record or journal line that spells it. A row made before schema version
+23 has no known age and is never cleared. Nothing is signed for a cleared row and the operator
+journal takes no entry: the count is the summary line's `cleared` alone.
+
+The run holds the migration's lock for the sweep, tried without waiting. It clears at most 64 rows
+a transaction, each holding the registry's append lock while it reads the registry's last lines
+and removes its rows, and it skips any row an instance holds at that moment. Where the lock is
+held by another command when the sweep tries it, the run says `store retain: the empty series were
+not cleared: the migration's lock is held; a later run clears them`, its summary says `cleared=0`
+and its exit is unchanged. Where a statement fails, the transaction that failed removes nothing,
+the run says `store retain: the empty series were not cleared:` and the error, its summary counts
+the rows the transactions before it cleared, and it exits 1; the next run starts over.
+
+An instance whose first receipt finds its session's row gone -- cleared while the source ran --
+makes the row again and writes the receipt into it, so no receipt is refused for a row a sweep
+cleared. After a sweep, an export by scope and a verdict by scope count fewer sessions passed over
+and export the same sessions; `gateway store remove-scope` has fewer rows to remove. The
+filesystem kind clears nothing, and its summary says `cleared=0`. `gateway store retain` has no
+dry run, for its removal or for this sweep.
+
 ### A scheduled run
 
 `gateway store retain` is made to be run by a scheduler
@@ -2683,7 +2740,7 @@ says last, on stderr, one line of this fixed form, every field always there and 
 named:
 
 ```
-store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=<bounded|whole> unsettled=<n> overdue=<n>
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=<bounded|whole> unsettled=<n> overdue=<n> cleared=<n>
 ```
 
 `read` is the read the run made ("What a run reads", above): `bounded` where the store records its
@@ -2697,6 +2754,11 @@ with that date; and held for an answer that does not read. It is never more than
 From this release the line is the one before it, byte for byte, up to the end of `read=`, with
 ` unsettled=<n> overdue=<n>` after it: a job that reads `name=value` pairs gains two members, and
 one that matches the whole line, or anchors after `read=`, must accept them.
+
+`cleared` counts the empty sessions' rows the run cleared ("Clearing the empty sessions", below).
+From schema version 23 the line is the one before it, byte for byte, up to the end of `overdue=`,
+with ` cleared=<n>` after it: a job that matches the whole line, or anchors after `overdue=`, must
+accept it.
 
 `kept` is the sum of the four reasons after it: named by no acknowledgment, within the window, of
 another scope identifier than `--scope` names or, under a kept line, of none (`scope`), and kept for

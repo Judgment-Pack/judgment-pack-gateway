@@ -17,8 +17,9 @@ deciders: maintainer
 > its end, `cleared=<n>`; no operator-journal entry and no removal record is written, and the exit
 > codes keep their meaning. The filesystem kind is unchanged and says `cleared=0`. Decided by the
 > maintainer (#816): the rule, that the count is in the summary line alone, and that it needs a
-> column for a row's age and touches the write path. Amends ADR-0048 (amendment of 2026-12-22,
-> the summary line), ADR-0094 §2 (what a run reads) and ADR-0097 §4 (the line's last members).
+> column for a row's age and touches the write path. Amends ADR-0031 (decision 9, the database's clock),
+> ADR-0048 (amendment of 2026-12-22, the summary line), ADR-0094 §2 (what a run reads) and ADR-0097
+> §4 (the line's last members).
 
 ## Context and problem statement
 
@@ -116,6 +117,14 @@ owner's rows (an import) are aged from their insert.
 The sweep compares `made` with the database's clock, never the gateway's: the two are read by
 the same server in the same statement, so a skewed host clock moves nothing.
 
+**The database's clock (amends ADR-0031, decision 9).** Receipt and seal times stay the
+gateway's. A series row's time made is a third time the kind takes from the database, beside the
+start lease's expiry and the shared rates' buckets, for the same reason: it is judged against a
+lease's expiry, which is the database's, and a time the run-time login wrote would be one it could
+back-date. The column's default, set by migration 0023, is the one schema file that names the
+clock, and the sweep's conditions (`pgSweepConditions`) the one statement that reads it; the test
+that holds the kind to no other clock (`TestThePostgresKindReadsNoDatabaseClock`) pins both.
+
 ### 3. What "named by nothing" reads, table by table
 
 The sweep reads as the migration login acting as the owner, under forced row security, with
@@ -130,7 +139,7 @@ The sweep reads as the migration login acting as the owner, under forced row sec
 | label | `session_labels`, every scope row | `series = ANY(page)`, by its unique key |
 | action row | `action_records.data`, `action_key_index.record`, `action_entries` (intent, delegated scope), the series' scope and no scope | the bytes hold the name as a JSON string, `"<name>"` |
 | acknowledgment | `documents` of no scope; the run's own acknowledgments | the kept acknowledgment's document name; the session ids of the run's lines |
-| signed line | `log_records` (the registry), `removal_records`, `journal_records` | every JSON string of every line equal to the name, or the line's `sessionId` as §1.1's parser reads it |
+| signed line | `log_records` (the registry), `removal_records`, `journal_records` | the bytes hold the name as a JSON string, `"<name>"` |
 
 A citation and a label are read in every scope row (every row of `gateway.scope_identifiers`,
 whatever its state, and no scope), since the foreign key of a citation crosses scopes and a label
@@ -140,17 +149,20 @@ said. Action rows are read in the series' scope and in no scope: an action's rec
 into a session of its journal's scope (ADR-0086). Should an action of another scope name the
 session, its later receipt finds the row gone and makes it again (§4); nothing is refused.
 
-Session ids match `^[A-Za-z0-9._-]{1,128}$`, so a name spelled as a JSON string needs no escape;
-the gateway writes none. A line that spells it with an escape is matched where it is the line's
-`sessionId`; one that spells it with an escape elsewhere is not, which the gateway never writes.
-A string that merely contains the name is not a match; a string equal to it in any member is,
-which keeps more than the export's reading (ADR-0042 reads `sessionId` alone) and never less.
+Session ids match `^[A-Za-z0-9._-]{1,128}$`, so a name spelled as a JSON string needs no escape,
+and canonical JSON writes none: the bytes `"<name>"` are in every line that holds the name as a
+string, in any member. The match is of those bytes, read by the database (`position`), so a
+string equal to the name in any member keeps the row, which keeps more than the export's reading
+(ADR-0042 reads `sessionId` alone) and never less. A string that merely contains the name does
+not, and neither does a name spelled with an escape, which no gateway writes. A record of the
+registry is one or more whole lines, so no name is split between two records.
 
-The signed lines are read once in a run that finds a candidate, and a run that finds none reads
-none of them. In each page's transaction the registry's records past the offset read are read
-again, under the registry's append lock (`pgLogAppendLock`), and the removal records and journal
-lines past the ordinals read: a seal, a hand-over or a journal line committed before the page's
-removal is seen there.
+A page reads the signed lines whole, holding no lock, and notes where each ended: the registry's
+last offset, each journal's last ordinal and the last removal record's. It then takes the
+registry's append lock (`pgLogAppendLock`), held to its commit, and reads again what was appended
+past those ends, before it holds any row: a seal, a hand-over or a journal line committed before
+the page's removal is seen there, and a seal appended after it waits for the page's commit. A
+page that finds no candidate reads none of them.
 
 ### 4. The writer and the sweep
 
@@ -210,9 +222,10 @@ drops; nothing that verifies a store reads it.
 The sweep runs once a run's removal transaction committed, or found nothing due, with the run's
 own migration-login connection: never after a refusal, an error or a held lock. With `--scope S`
 it clears rows of S's scope row alone; with no `--scope`, of every scope identifier's row whose
-state is `live`, and of no scope. It works in pages of at most 256 rows, each page a
-transaction of READ COMMITTED that checks the schema version again, and holds the migration's
-lock at session level across them. It reads the window from the configuration the run was given.
+state is `live`, and of no scope. It holds the migration's lock at session level across its
+pages, and reads the schema version and the rotation mark once it holds it (no migration and no
+rotation runs while it does). It works in pages of at most 64 rows, each page one transaction of
+READ COMMITTED. It reads the window from the configuration the run was given.
 
 The summary line gains one member at its end:
 
@@ -246,8 +259,8 @@ today.
   statements in other scope rows read citations and labels of the page's names by index, and
   only the count is said. With `--scope`, no other scope's row is removed.
 * **A large store.** A run that finds no candidate costs one indexed probe per scope row. One
-  that finds candidates reads the signed lines once, and each page scans the action rows of its
-  scope for its names; §8 records the cost.
+  that finds candidates scans, in each page, the signed lines and the action rows of its scope
+  for its names; §8 records the cost.
 * **A stale schema-22 gateway beside schema 23.** It is refused by the schema version rule; a
   schema-22 store that is not migrated is never swept (the sweep needs the column) and still
   starts, migrates and serves as before.
@@ -258,8 +271,11 @@ The migration: two catalog updates, no rewrite and no scan, each under the table
 EXCLUSIVE lock for as long as the catalog change takes, after the transactions already reading
 the table end. A sweep: for each scope row, an index scan of `series` filtered by the conditions
 of §1.1--§1.4; where a page has candidates, per scope row an index probe of citations and labels
-for the page's names, a scan of the scope's action rows for them, and one read of the registry,
-the removal records and the journals for the run, then the tail of each per page.
+for the page's names, a scan of the scope's action rows for them, and a scan of the registry,
+the removal records and the journals for them, then of what was appended past their ends under
+the registry's append lock. Each scan is the database's: no bytes cross the connection, and the
+cost is that of reading each row once with a `position` for each of the page's names. Instances'
+appends to the registry wait for a page from its tail read to its commit.
 
 ### 9. Test obligations
 
@@ -296,7 +312,7 @@ dropped; the run-time column grant widened to the table.
 * Good: the run-time login loses the power to write a row's age, and the write path survives a
   missing row it could not survive before.
 * Bad: a row made before schema 23 is never cleared by this rule.
-* Bad: a run that finds candidates reads the whole registry, removal records and journals once.
+* Bad: each page that finds candidates scans the whole registry, removal records and journals.
 * Neutral: nothing signed changes; an export made before a sweep and one made after differ in
   `passedOverUnnamed` alone.
 

@@ -1533,6 +1533,20 @@ func TestAPostgresLogRefusesARecordAnywhereButAtItsEnd(t *testing.T) {
 // grant moved elsewhere is noticed.
 func pgGrantsOfVersion(t *testing.T, grants []byte, version int) []byte {
 	t.Helper()
+	// before version 23 the series were SELECT and INSERT on the table, in
+	// the one list
+	if version < 23 {
+		for _, change := range []struct{ text, was string }{
+			{"\n    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.series TO %I', runtime);" +
+				"\n    EXECUTE pg_catalog.format('GRANT INSERT (scope, name, holder) ON gateway.series TO %I', runtime);", ""},
+			{"gateway.blobs, gateway.entries", "gateway.blobs, gateway.series, gateway.entries"},
+		} {
+			if !bytes.Contains(grants, []byte(change.text)) {
+				t.Fatalf("the grants do not hold %q: the test names the grants of version 23 where they are not", change.text)
+			}
+			grants = bytes.Replace(grants, []byte(change.text), []byte(change.was), 1)
+		}
+	}
 	// before version 22 the scope identifiers were SELECT and INSERT on the
 	// table, in the one list, and neither the scope rows nor the holders
 	// were there

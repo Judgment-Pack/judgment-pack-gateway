@@ -267,6 +267,7 @@ var pgDefinitions = []pgDefinition{
 	{"secrets", "constraint", "secrets_pkey", `PRIMARY KEY (name)`},
 	{"secrets", "index", "secrets_pkey", `CREATE UNIQUE INDEX secrets_pkey ON gateway.secrets USING btree (name)`},
 	{"series", "column", "holder", `text COLLATE pg_catalog."C"`},
+	{"series", "column", "made", `timestamp with time zone DEFAULT clock_timestamp()`},
 	{"series", "column", "name", `text COLLATE pg_catalog."C" NOT NULL`},
 	{"series", "column", "scope", `text COLLATE pg_catalog."C" NOT NULL`},
 	{"series", "constraint", "series_holder_check", `CHECK ((holder ~ '^instance-[0-9a-f]{32}$'::text))`},

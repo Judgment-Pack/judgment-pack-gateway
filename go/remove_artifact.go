@@ -283,6 +283,9 @@ type removalOutcome struct {
 	// ackSum is, where a retention call read kept lines in its transaction
 	// (the PostgreSQL kind), the SHA-256 of the acknowledgments it acted on
 	ackSum string
+	// sweepErr is why gateway store retain's sweep of the empty series
+	// rows did not run to its end, its removal committed (ADR-0099 §6)
+	sweepErr error
 }
 
 // storedReceipt is one file of the store's receipts: where it is, its bytes,

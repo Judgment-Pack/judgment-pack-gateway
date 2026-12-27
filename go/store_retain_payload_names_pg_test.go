@@ -126,7 +126,7 @@ func TestAPostgresStoreRetainReadsNoReceiptForAPayloadNoRowHolds(t *testing.T) {
 		t.Fatalf("store retain: %d %q %q", code, stdout, stderr)
 	}
 	// the read said as it was: whole, in one line and the summary's member
-	if !strings.HasSuffix(lastSaid(stderr), " read=whole unsettled=0 overdue=0") || strings.Count(stderr, "store retain: "+retainWholeNote+"\n") != 1 {
+	if !strings.HasSuffix(lastSaid(stderr), " read=whole unsettled=0 overdue=0 cleared=0") || strings.Count(stderr, "store retain: "+retainWholeNote+"\n") != 1 {
 		t.Fatalf("a whole read was said otherwise: %q", stderr)
 	}
 	if reads.spelled != 0 || reads.judged != 0 || reads.holds != 0 || reads.blobs != 1 {

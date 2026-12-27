@@ -112,6 +112,11 @@ func (h *signerHolder) switchTo(k *signingKey) { h.current.Store(k) }
 // read and its keyId set, before it is signed.
 var afterReceiptKeyChosen func()
 
+// afterSeriesMade, where a test sets it, runs once a receipt's session is
+// made or found there, before its receipt is written, with whether this
+// call made it.
+var afterSeriesMade func(session string, made bool)
+
 // ownKey is the gateway's key now: its signer's, which a rotation while
 // serving switches whole (registryWriter.rotateTo); the key at start for a
 // service made without a store.
