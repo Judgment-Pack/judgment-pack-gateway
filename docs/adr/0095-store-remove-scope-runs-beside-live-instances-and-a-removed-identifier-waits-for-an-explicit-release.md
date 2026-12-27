@@ -885,6 +885,14 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
    instance: the scope dropped from memory and `scope_revoked`. Safe: no removal runs beside an
    instance yet, so the read finds every row it reads, and the mapping changes only the answer to
    refusals that cannot yet arise.
+
+   As built: a lease of `limits.shared` refused by the try (`faultScopeRemoving`) is busy and tried
+   again, not the scope out, since the removal may roll back; only `faultScopeRemoved` takes the
+   scope out of the shared count. A hand-over record naming several sessions is refused whole where
+   one is refused. §6's teardown of the scope's limiter scope, shared refill, refusal journal and
+   cached tokens is left to part 4, with the removal that makes it reachable. A platform re-read
+   begins an added scope's refusal journal, and so draws its key into `gateway.secrets`, before it
+   records the scope; part 3 moves that after the record, or test 8's "nothing changed" fails.
 3. **The mark and the release.** The removal marks the identifier instead of deleting it; a start, a
    re-read and a capture are refused by name; a second removal answers as §3 says; a rotation
    carries the state; `gateway store release-scope` and the `release-scope` kind (SPEC.md §3f, both
