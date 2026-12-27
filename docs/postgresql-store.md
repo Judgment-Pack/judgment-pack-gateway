@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 23 (below) is the last of this release.
+0010. Schema version 24 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -747,6 +747,28 @@ Migration 0023 is one-way: a gateway whose migrations end at version 22 refuses 
 schema version 23, by its start and by its `gateway store migrate` alike, and going back means
 restoring a backup. Stop every instance and back the database up, then run `gateway store migrate`
 once before the instances of this release start (`"schemaVersion":23`).
+
+Schema version 24 (migration 0024, #630,
+[ADR-0100](adr/0100-instances-that-count-the-limits-together-record-what-they-count-on-the-start-lease.md))
+adds `gateway.start_lease.shared_limits`, how the instance that holds each row counts the request
+limits ("Several instances on one database", below):
+
+- `off` where the instance's configuration does not set `limits.shared`, and otherwise `1` and, for
+  each scope its platforms serve, a digest of the scope's key and a digest of what the shared count
+  reads of it: whether it is limited, its rate, burst and in-flight cap, and its per-caller values.
+  The gateway-wide cap (`beforeScope`) and `limits.total` are each instance's own and are not
+  recorded. The check holds the column to that form.
+- Every take of a row writes it, in either mode; a re-read under `limits.shared` that adds a scope
+  writes it again on the instance's own row. The grants are unchanged: the run-time role holds
+  UPDATE on the table already.
+- The column is added with no default, so a row there before reads NULL. The migration runs with
+  every instance stopped, so no such row is live, and the next take over it writes the taker's.
+
+The statement is a change of the catalog and rewrites no row. Migration 0024 is one-way: a gateway
+whose migrations end at version 23 refuses a database at schema version 24, by its start and by its
+`gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
+back the database up, then run `gateway store migrate` once before the instances of this release
+start (`"schemaVersion":24`).
 
 #### Abandoning an action key
 
@@ -1357,10 +1379,19 @@ records itself as the session's holder when it admits the call, before the sourc
   interval of ceil(rpm/N): about k/N of the rate more, for as long as it lasts. Treat a lasting
   fallback, on any instance's `/posture`, as an alert condition. The gateway-wide cap
   (`beforeScope`) stays each instance's own. A refill is a write fenced on the instance's start
-  lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change: the start
-  lease does not compare them between instances, so stop every instance, change the
+  lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change, and from schema
+  version 24 the start holds it (ADR-0100): each row of the start lease records whether its instance
+  counts together and, under `limits.shared`, the values of each scope its platforms serve, and a
+  start is refused, `instance-mismatch`, beside a live instance of the other `limits.shared`, beside
+  one that counts a scope both serve by other values, and beside a row that records neither. The
+  refusal names the instance and the scope, never a value. Stop every instance, change the
   configuration, and start them. A re-read refuses such a change, but for the gateway-wide cap
-  (`beforeScope`), each instance's own, which from engine version 68 a re-read may change.
+  (`beforeScope`), each instance's own, which from engine version 68 a re-read may change. A
+  re-read under `limits.shared` that adds a scope writes the instance's row before its journal
+  entry, and is refused (`an added scope could not be set up`, stderr naming the scope and the
+  instance) where another live instance counts that scope by other values. A scope removed stays
+  on the row until the instance stops, so removing a scope from every instance and adding it back
+  with other values is refused too: that stays a stop-all change.
 - **Platforms added and removed at a re-read** (engine version 53; ADR-0064). Each instance reads
   its own configuration file again, at `SIGHUP` and when the file's SHA-256 changes, with no
   coordination between instances. Roll every change to every instance: change each instance's
@@ -1370,7 +1401,8 @@ records itself as the session's holder when it admits the call, before the sourc
   in-flight and per-caller limits under-admit by the share of the instances that do not: at most
   ceil(limit/N) per instance that names it. The rate is unaffected. This under-admission is
   accepted. The start does not compare platform sets, so an instance started from the new file is
-  admitted beside instances on the old one. An added scope's identifier is recorded in
+  admitted beside instances on the old one, where every scope both serve is counted by one set of
+  values (ADR-0100). An added scope's identifier is recorded in
   `gateway.scope_identifiers` and its rate row made in `gateway.limit_rates` as at a start; a
   removal deletes no row, and `gateway remove-scope` stays the stopped-gateway step. The re-read's
   operator journal entry is inserted as seal-open's is, by the run-time login in a write
