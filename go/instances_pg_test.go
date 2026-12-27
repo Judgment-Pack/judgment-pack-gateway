@@ -815,7 +815,9 @@ func TestPostgresInstancesRefuseAnotherModeKeyOrAuthorityAndHoldersOfEveryRow(t 
 	}
 	code, _, stderr := runStoreRemoveScope("--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
 		"--seed", seed, "--scope", "scope-a", "--by", "operator-1", "--timeout", "60")
-	if code != 1 || !strings.Contains(stderr, "start-lease-held: a gateway instance serves the database by a start lease that is live (1 in all); stop the gateway, then remove") {
+	// store remove-scope holds no row of the lease: it runs beside a live
+	// instance (ADR-0095 §3), and here meets the registry no start made
+	if code != 1 || stderr != "store remove-scope: the registry is not there; a gateway makes it when it starts, and its walk names the key the records are signed under; nothing was removed\n" {
 		t.Fatalf("remove-scope while an instance of several is live: %d %q", code, stderr)
 	}
 	_ = live

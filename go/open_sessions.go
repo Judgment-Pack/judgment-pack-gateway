@@ -245,6 +245,16 @@ func (g *gatewayService) leftInStoreRefusal(sessionID, scope string, acquiring, 
 		if errors.Is(err, errConnectionWaitPassed) {
 			return connectionWaitSentence, true
 		}
+		// a session of a scope whose removal holds its key (ADR-0095 §2):
+		// answered as every other call of the scope then is, to be sent
+		// again, its own name not said
+		if faultOf(err) == faultScopeRemoving {
+			return errScopeBeingRemoved.Error(), true
+		}
+		// and of one removed meanwhile (§6): as a write the keys refused
+		if faultOf(err) == faultScopeRemoved {
+			return errScopeRemovedWhileRan.Error(), false
+		}
 		return fmt.Sprintf(refusalUnread, sessionID), storeFaulted(err)
 	}
 	if g.keeper != nil {

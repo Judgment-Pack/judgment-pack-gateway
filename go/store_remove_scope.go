@@ -12,9 +12,13 @@ package main
 //
 // The transaction is the migration's: the migration login, SET ROLE to the
 // owner for the transaction alone, under the migration's advisory lock, so
-// no migration runs beside it. It holds the start lease's lock and every
-// row of the lease to its commit (pgHoldEveryInstance), so no instance
-// starts while it runs, and it refuses while any instance's row is live. Row security stays forced: the scope's
+// no migration runs beside it. It runs beside live instances (ADR-0095 §3):
+// the scope's advisory key, exclusive, ends every transaction of the
+// scope's views first and refuses every later one at once; the scope's row
+// of gateway.scope_rows holds back every write of a row of the scope; and
+// the instances live at its commit, read under the start lease's lock
+// late, are recorded as its holders, each of which gateway store
+// release-scope waits for until it has stopped. Row security stays forced: the scope's
 // rows are read and removed with gateway.scope set to the scope's form, and
 // named in every statement besides; the records and the scope identifier's
 // row with it set to 'none'. The owner holds DELETE as the tables' owner;
@@ -63,8 +67,12 @@ Removes one scope identifier's rows from the PostgreSQL storage kind -- its
 sessions, receipts, payloads, documents and action journal -- and marks its
 record removed, so no start or re-read records it again until gateway store
 release-scope releases it, as the migration login acting as the owner role, in
-one transaction that holds the migration's lock and the start lease: a
-gateway serving the database refuses it. The removal is recorded in the same
+one transaction that holds the migration's lock. Gateways may serve the
+database meanwhile: from its start, a call of the scope is answered that the
+scope is being removed, to be sent again, and from its commit that it is
+removed; other scopes are served throughout. The instances live at the
+removal are recorded, and release-scope waits until each has stopped. Every
+lock it waits for is bounded by --timeout. The removal is recorded in the same
 transaction, signed by the key in force: given --config, the key service's
 key version the configuration names, held to signingPublicKey, or else the
 configuration's seed (ADR-0050); given --seed, that seed's key. A registry
@@ -523,7 +531,7 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 // under the start lease's lock (9); and the identifier (10), before the
 // commit (11). A change met is errRemovalChanged, with nothing removed.
 func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stamp func() string) (out removalOutcome, err error) {
-	r, err := beginPgOwnerRemoval(dsn, o.roles, o.timeout, priv, o.engineVersion, "remove", true, stamp)
+	r, err := beginPgOwnerRemoval(dsn, o.roles, o.timeout, priv, o.engineVersion, "remove", false, stamp)
 	if err != nil {
 		return out, err
 	}

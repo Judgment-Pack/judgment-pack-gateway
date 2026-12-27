@@ -130,16 +130,8 @@ func TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt(t *testing.T) {
 			"--seed", seed, "--scope", "scope-a", "--by", "operator-1", "--timeout", "60")
 	}
 
-	// refused while the gateway serves
-	before := db.fingerprint(t)
-	code, stdout, stderr := remove()
-	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "store remove-scope: start-lease-held: a gateway instance serves the database") ||
-		!strings.HasSuffix(stderr, "; stop the gateway, then remove; nothing was removed\n") || strings.Contains(stderr, "scope-a") {
-		t.Fatalf("while the gateway serves: %d %q %q", code, stdout, stderr)
-	}
-	if db.fingerprint(t) != before {
-		t.Fatal("a refused removal changed the database")
-	}
+	// the gateway stopped here, so what follows is the removal's alone; a
+	// removal beside serving instances is store_remove_scope_beside_pg_test.go's
 	var said bytes.Buffer
 	started.stop(&said)
 	server.Close()
@@ -161,7 +153,7 @@ func TestPostgresRemoveScopeRemovesOneScopesRowsAndRecordsIt(t *testing.T) {
 		}
 	}
 
-	code, stdout, stderr = remove()
+	code, stdout, stderr := remove()
 	if code != 0 || stderr != "store remove-scope: removed 2 session(s), 1 sealed, holding 3 receipt(s), 1 payload(s), and 0 document(s)\n" {
 		t.Fatalf("the removal: %d %q %q", code, stdout, stderr)
 	}
