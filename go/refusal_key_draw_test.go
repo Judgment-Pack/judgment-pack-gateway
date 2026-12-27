@@ -25,18 +25,18 @@ func TestAKeyDrawEndedPartWayLeavesNoShortKey(t *testing.T) {
 	path := filepath.Join(f.dir(), name+".key")
 	keyDrawCut = func() error { return errors.New("ended mid-draw") }
 	t.Cleanup(func() { keyDrawCut = nil })
-	if _, _, err := f.key(name); err == nil {
+	if _, _, err := f.key("", name); err == nil {
 		t.Fatal("the cut draw answered a key")
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a cut draw left a key file: %v", err)
 	}
 	keyDrawCut = nil
-	k, missing, err := f.key(name)
+	k, missing, err := f.key("", name)
 	if err != nil || missing || len(k) != 32 {
 		t.Fatalf("the next draw: %v %v %d", err, missing, len(k))
 	}
-	if again, _, err := f.key(name); err != nil || !bytes.Equal(again, k) {
+	if again, _, err := f.key("", name); err != nil || !bytes.Equal(again, k) {
 		t.Fatalf("the key read back: %v", err)
 	}
 

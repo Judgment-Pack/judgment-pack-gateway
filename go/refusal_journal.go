@@ -252,7 +252,8 @@ type refusalEnd struct {
 type refusalStore interface {
 	// key is the journal's K_scope: read, or made where the journal holds
 	// no entry; missing reports a journal holding entries and no key.
-	key(name string) (k []byte, missing bool, err error)
+	// A scope removed from the store answers faultScopeRemoved.
+	key(scopeKey, name string) (k []byte, missing bool, err error)
 	// append runs entry at the journal's end, under its lock, and appends
 	// the line it answers; nil appends nothing.
 	append(s *refusalScope, entry func(end refusalEnd) ([]byte, error)) error
@@ -334,7 +335,15 @@ func (j *refusalJournals) newScope(key string, now time.Time) (*refusalScope, er
 			fmt.Fprintf(stderr, "refusal journal: journal %s: its key file is not a whole key and no entry is beside it, as a draw ended part way leaves it; the key is drawn again\n", s.name)
 		}
 	}
-	secret, missing, err := store.key(s.name)
+	secret, missing, err := store.key(key, s.name)
+	if faultOf(err) == faultScopeRemoved {
+		// removed from the store as this instance began the journal: nothing
+		// of it is written, and the instance tears the scope down when one
+		// of its writes meets the removal
+		fmt.Fprintf(stderr, "refusal journal: journal %s: its scope was removed from the store; nothing of it is written\n", s.name)
+		s.storeRemoved.Store(true)
+		return s, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("refusal journal: the key of journal %s could not be read or made: %v", s.name, err)
 	}
@@ -824,7 +833,7 @@ type refusalFS struct{ root string }
 
 func (f refusalFS) dir() string { return filepath.Join(f.root, journalsDir) }
 
-func (f refusalFS) key(name string) ([]byte, bool, error) {
+func (f refusalFS) key(_, name string) ([]byte, bool, error) {
 	path := filepath.Join(f.dir(), name+".key")
 	read := func() ([]byte, error) {
 		raw, err := os.ReadFile(path)

@@ -2074,7 +2074,9 @@ What callers meet:
   sessions and tears down its limiter, its share of the shared rate, its refusal journal (entries
   not yet written are dropped, none written after) and the tokens of its sources. Later calls are
   answered as for a scope the instance does not serve. Nothing of the scope is written after the
-  instance learns of the removal.
+  instance learns of the removal. The removal takes the scope's refusal key with its journal even
+  where the journal holds no entry; a refusal of the scope handed to the journal after the commit
+  writes nothing, and its write tells the instance of the removal as a call does.
 - **Other scopes** see nothing: their calls take none of the removal's locks but the log's, which
   a seal takes, and the start lease's, which a start takes. The removal takes the start lease's
   lock first and the log's last, at its eighth step, and holds both to its commit; from its

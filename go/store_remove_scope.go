@@ -813,7 +813,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		return failed(err)
 	}
 	body := removalBody("remove-scope", o.by, o.scope)
-	removed, err := pgRemoveRefusalJournal(tx, limitScopeKey(o.scope), len(lines) > 0)
+	removed, err := pgRemoveRefusalJournal(tx, limitScopeKey(o.scope), true)
 	if err != nil {
 		return failed(err)
 	}

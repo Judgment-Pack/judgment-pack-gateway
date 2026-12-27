@@ -168,7 +168,7 @@ func TestRemoveScopeCompletesARefusalJournalAloneItWasCutOffIn(t *testing.T) {
 	}
 
 	// a key alone, as a start draws for a scope that refused nothing yet
-	if _, _, err := (refusalFS{root: g.storeRoot}).key(name); err != nil {
+	if _, _, err := (refusalFS{root: g.storeRoot}).key("", name); err != nil {
 		t.Fatal(err)
 	}
 	stderr.Reset()

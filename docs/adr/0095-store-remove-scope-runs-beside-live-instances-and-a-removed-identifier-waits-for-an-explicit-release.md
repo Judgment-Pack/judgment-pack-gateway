@@ -1122,6 +1122,17 @@ As built (§17 item 4):
   removal holds from step 1), so the new order adds no cycle. The
   measured hold of the log's lock was about 6 ms (`TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder`,
   which also holds each lock from a run-time login and finds the other scope's seal answered).
+- §9 for the refusal journal: the removal deletes the scope's refusal key, records and cursor at
+  step 6 whatever the journal holds, a key with no entry included. An instance's append to the
+  journal, and its draw of the key, read under the journal's lock in their transaction whether the
+  scope's identifier is recorded and its row of `gateway.scope_rows` gone; the removal takes the
+  same lock at step 6 and deletes the row at step 10 in its one transaction, so each read comes
+  before the removal's deletes (what it wrote is removed with them) or after its commit. An append
+  that finds the scope removed writes nothing and tells the instance, which tears the scope down; a
+  draw finds it removed and draws nothing, the journal then writing nothing
+  (`TestPostgresRemoveScopeTakesASessionlessScopesRefusalKeyAndItsJournalStops`,
+  `TestPostgresRemoveScopeBesideARacingDrawOfTheScopesRefusalKey`). A scope re-created after a
+  release begins a new journal under a new key (`TestPostgresRemoveScopeThenReleaseBeginsTheScopesRefusalJournalAnew`).
 - The holders are recorded at step 9 and `release-scope` names each one live
   (`TestPostgresRemoveScopeRecordsItsHoldersAndReleaseWaitsForThem`).
 - Beside the removal, `seal-open` is refused while any scope's key is held, since it reads every
