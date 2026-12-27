@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -636,6 +637,7 @@ func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 	if g.identity != nil {
 		front = g.identity.front
 	}
+	notes := &frontRefusalNotes{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !takeSlot(&g.frontHeld, frontListenerSlots) {
 			g.limiter.noteUnauthenticated()
@@ -655,7 +657,12 @@ func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 			}
 			g.limiter.noteUnauthenticated()
 			if g.reports != nil {
-				g.reports.trafficf("serve: mcp.signer.listen: a request's front token refused (%s): %v", code, err)
+				// the refusal log bounds the line each refusal gets; this one
+				// is the category, written once in a window for each
+				line := fmt.Sprintf("serve: mcp.signer.listen: a request's front token refused (%s): %v", code, err)
+				if notes.due(line, time.Now()) {
+					g.reports.trafficf("%s", line)
+				}
 			}
 			refuseOnFrontListener(w, http.StatusUnauthorized, code)
 			return
@@ -667,6 +674,37 @@ func (g *gatewayService) frontAdmit(next http.Handler) http.Handler {
 		g.noteFrontConfiguration(r.Header.Values(frontConfigurationHeader), time.Now())
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), frontListenerKey{}, front.url)))
 	})
+}
+
+// frontRefusalNotes holds when each category of a refused front token was
+// last written to the diagnostics, so that a flood of refused tokens writes
+// each category once in the refusal log's window (ADR-0074): the diagnostic
+// queue drops only when its lines are all in use. The categories are the
+// few fixed sentences the check gives; a set past frontRefusalCategories
+// writes none beyond them.
+type frontRefusalNotes struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+const frontRefusalCategories = 32
+
+// due is whether the category's line is to be written at now, and notes it.
+func (n *frontRefusalNotes) due(category string, now time.Time) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	last, seen := n.at[category]
+	if seen && now.Sub(last) < refusalLogWindow {
+		return false
+	}
+	if !seen && len(n.at) >= frontRefusalCategories {
+		return false
+	}
+	if n.at == nil {
+		n.at = map[string]time.Time{}
+	}
+	n.at[category] = now
+	return true
 }
 
 // frontServer is the server of mcp.signer.listen: the bounds of a listener
