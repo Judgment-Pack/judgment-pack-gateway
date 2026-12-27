@@ -4251,11 +4251,29 @@ func (g *gatewayService) routes() http.Handler {
 						return
 					}
 				}
+				next := &caller{issuer: scope.sub.issuer, subject: scope.sub.subject, tokenDigest: who.tokenDigest, grants: who.grants, delegated: sender}
+				// A sender whose token reaches several scopes is charged
+				// step 8a's charge here, to the scope step 8 will hold, once
+				// that scope and the sender's reach are held from the
+				// configuration and before its standing is read: a request
+				// over its share sends nothing to the issuing host (gateway
+				// #862). It is the request's one charge; step 8a makes none
+				// after it. Where step 8 or the reach would refuse, nothing
+				// is charged here, and the request is answered as before.
+				if limit != nil {
+					if asked, err := g.actScope(sources, body["scope"], next); err == nil && g.writeReachRefusal(sources, next) == "" {
+						if err := limit(asked, next); err != nil {
+							writeLimitFailure(w, err, "limit", g.answerCodes)
+							return
+						}
+						limit = nil
+					}
+				}
 				if refusal := g.delegation.senderStanding(sender); refusal != nil {
 					refused(w, refusal, "action-key")
 					return
 				}
-				who = &caller{issuer: scope.sub.issuer, subject: scope.sub.subject, tokenDigest: who.tokenDigest, grants: who.grants, delegated: sender}
+				who = next
 			}
 			// the action is the delegation subject's now, held as a
 			// delegated request is (ADR-0037, decision 5)
