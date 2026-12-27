@@ -496,10 +496,9 @@ func TestPostgresRemoveScopeBesideStartsAndCapturesAtEachPoint(t *testing.T) {
 	}
 }
 
-// The other owner commands while a removal of scope-a holds its key: each
-// that tries the migration's lock -- retain, rotate, release-scope,
-// abandon-action-key -- is refused at once (exit 3), of scope-a or
-// scope-b alike; a second removal, of either, and a migration wait for the
+// The other owner commands while a removal of scope-a holds its key:
+// release-scope, of scope-a or scope-b alike, is refused at once (retain
+// and rotate: TestPostgresRemoveScopeBesideRetainRotateAndRelease); a second removal, of either, and a migration wait for the
 // lock and then run; seal-open and an export of scope-a are answered that
 // the scope is being removed, and of scope-b go in.
 func TestPostgresRemoveScopeBesideTheOtherOwnerCommands(t *testing.T) {
@@ -860,4 +859,203 @@ func pgSawLockWaiter(db *pgTestDB, kind string) bool {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return false
+}
+
+// The removal takes the scope's key before its row of gateway.scope_rows
+// (ADR-0095 §3, step 2). A writer of the scope whose transaction holds the
+// key shared, as every view's settings statement takes it, and then
+// inserts a row of the scope while the removal waits for the key, goes on
+// at once, since its key to the scope's row meets no lock of the removal;
+// it commits, and the removal then deletes its row. The other order would
+// hold the row first: the writer's insert would wait on the removal and the
+// removal on the writer's key, a deadlock the database breaks after
+// deadlock_timeout by failing one of them.
+func TestPostgresRemoveScopeTakesTheScopesKeyBeforeItsRow(t *testing.T) {
+	b := newBesideBed(t)
+	if code, _, out, _ := b.call(t, "s-a", "scope-a"); code != http.StatusOK {
+		t.Fatalf("s-a: %d %v", code, out)
+	}
+	rowA := pgRowScope("scope-a")
+	w := b.db.runtimeConn(t)
+	if err := w.script("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	tried, err := w.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true), pg_catalog.pg_try_advisory_xact_lock_shared(($2)::int4, ($3)::int4)`, rowA, pgScopeKeyClass, pgScopeKey(rowA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, ok := pgBool(tried.rows[0][1]); !ok || !held {
+		t.Fatalf("the writer's try: %v", tried.rows)
+	}
+	removed := make(chan string, 1)
+	go func() {
+		code, _, stderr := b.remove("scope-a")
+		removed <- fmt.Sprintf("%d %s", code, stderr)
+	}()
+	pgWaitForLockWaiter(t, b.db, "advisory")
+	began := time.Now()
+	_, err = w.exec(`INSERT INTO gateway.series (scope, name) VALUES ($1, 'written-beside')`, rowA)
+	took := time.Since(began)
+	if err != nil || took > 500*time.Millisecond {
+		t.Fatalf("the writer's insert while the removal waits for the key: %v after %v", err, took)
+	}
+	if err := w.script("COMMIT"); err != nil {
+		t.Fatalf("the writer's commit: %v", err)
+	}
+	select {
+	case got := <-removed:
+		if !strings.HasPrefix(got, "0 ") {
+			t.Fatalf("the removal: %s", got)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the removal did not end")
+	}
+	wantNoRowOf(t, b.db, "scope-a")
+	t.Logf("the writer's insert took %v while the removal waited", took)
+}
+
+// §4 beside an instance dispatching the scope's actions (ADR-0095 §4): the
+// pending-key check is one read at step 4 of inputs held from step 2. An
+// uncertain answer the instance records before step 2 is read, and the
+// removal is refused naming its key, nothing removed. Once step 2 holds:
+// a dispatch claim of a new key is refused before anything is sent; a
+// later attempt of an abandoned key is refused, so the abandonment still
+// names the key's state and the key does not hold the removal back; the
+// series of a session cannot be made again, so a key retired by its
+// session's removal stays retired. The removal names the abandoned key and
+// removes the abandonment with the scope's journal.
+func TestPostgresRemoveScopeBesideAnInstanceDispatchingTheScopesActions(t *testing.T) {
+	b := newPgActionBed(t)
+	b.settledActions(t, "scope-a", "s-a", "a")
+	j := conformJournal(t, pgActionSpace{k: b.kind}, "scope-a")
+	uncertainAnswer := func(e actionEntry, key string) error {
+		if err := e.claimDispatchTaking(1, nil, "", nil); err != nil {
+			return err
+		}
+		return e.recordAnswer("s-a", map[string]any{"receipt": map[string]any{"sessionId": "s-a", "callIndex": 0, "signature": key,
+			"action": map[string]any{"delivery": map[string]any{"key": key, "outcome": "uncertain"}}}})
+	}
+	abandoned := strings.Repeat("e", 64)
+	if err := uncertainAnswer(conformEntry(t, j, conformOtherKey), abandoned); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := b.abandon(t, "scope-a", abandoned, time.Now()); code != 0 {
+		t.Fatalf("the abandonment: %d %q", code, stderr)
+	}
+	a := pgRowScope("scope-a")
+
+	// before step 2: an uncertain answer recorded by the instance
+	late := strings.Repeat("f", 64)
+	before := pgScopeContent(t, b.db, a)
+	var lateErr error
+	withRemovalStep(t, func(step int, _ *pgConn) error {
+		if step == 1 && lateErr == nil {
+			e, err := j.reserveEntry(testNamespace("late", "scope-a"), conformIdentity, nil)
+			if err == nil {
+				err = uncertainAnswer(e, late)
+				e.close()
+			}
+			lateErr = fmt.Errorf("recorded: %v", err)
+		}
+		return nil
+	})
+	code, _, stderr := b.remove("scope-a")
+	if lateErr == nil || lateErr.Error() != "recorded: <nil>" {
+		t.Fatalf("the uncertain answer before step 2: %v", lateErr)
+	}
+	if code != 1 || !strings.Contains(stderr, "action key "+late+" is pending in the scope identifier's action journal: it is uncertain") || !strings.HasSuffix(stderr, "nothing was removed\n") {
+		t.Fatalf("the removal beside an answer recorded before step 2: %d %q", code, stderr)
+	}
+	after := pgScopeContent(t, b.db, a)
+	for table, held := range after {
+		if table != "action_entries" && table != "action_attempts" && table != "action_records" && held != before[table] {
+			t.Fatalf("a refused removal changed %s: %s, was %s", table, held, before[table])
+		}
+	}
+	// settled by hand, as the owner, standing in for a read-back
+	for _, q := range []string{`DELETE FROM gateway.action_records WHERE scope = $1 AND entry = $2`, `DELETE FROM gateway.action_attempts WHERE scope = $1 AND namespace = $2`, `DELETE FROM gateway.action_entries WHERE scope = $1 AND name = $2`} {
+		asOwnerIn(t, b.db, a, q, a, testNamespace("late", "scope-a"))
+	}
+
+	// from step 2: the instance's writes of the scope's journal and series
+	got := map[string]error{}
+	withRemovalStep(t, func(step int, _ *pgConn) error {
+		if step != 3 || len(got) > 0 {
+			return nil
+		}
+		if _, err := j.reserveEntry(testNamespace("after", "scope-a"), conformIdentity, nil); err != nil {
+			got["a new key's entry"] = err
+		} else {
+			got["a new key's entry"] = errors.New("reserved")
+		}
+		if e, err := j.reserveEntry(conformOtherKey, conformIdentity, nil); err != nil {
+			got["the abandoned key's later attempt"] = err
+		} else {
+			got["the abandoned key's later attempt"] = e.claimDispatchTaking(2, nil, "", nil)
+			e.close()
+		}
+		_, got["a session's series again"] = pgRecordedView(t, b.kind, "scope-a").receipts().makeSeries("s-a")
+		return nil
+	})
+	code, _, stderr = b.remove("scope-a")
+	for what, err := range got {
+		if faultOf(err) != faultScopeRemoving {
+			t.Fatalf("%s while the removal holds the scope: %v", what, err)
+		}
+	}
+	if code != 0 || len(got) != 3 || !strings.Contains(stderr, pgAbandonedNote(abandoned)) || !strings.Contains(stderr, "with its 1 abandonment(s)") {
+		t.Fatalf("the removal beside the instance's dispatches: %d %q", code, stderr)
+	}
+	wantNoRowOf(t, b.db, "scope-a")
+}
+
+// retain, rotate and release-scope while a removal of scope-a holds its
+// key: each is refused, writing nothing, and says why; the whole store is
+// as it was before each. Of this bed's configuration, which names no
+// retention, retain stops at its own check (exit 1); rotate to another
+// database finds the migration's lock the removal holds (exit 1), and so
+// does release-scope (exit 3).
+func TestPostgresRemoveScopeBesideRetainRotateAndRelease(t *testing.T) {
+	b := newPgActionBed(t)
+	b.release(t, b.kind)
+	connection := writeConnection(t, b.db.migrator)
+	owner := []string{"--connection-file", connection, "--owner", b.db.roles.owner, "--runtime", b.db.roles.runtime, "--timeout", "60"}
+	target := pgTestDBBeside(t, b.db)
+	acks := filepath.Join(t.TempDir(), "acks.jsonl")
+	if err := os.WriteFile(acks, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	said := map[string]string{}
+	withRemovalStep(t, func(step int, _ *pgConn) error {
+		if step != 3 || len(said) > 0 {
+			return nil
+		}
+		for name, run := range map[string]func(stdout, stderr *bytes.Buffer) int{
+			"retain": func(stdout, stderr *bytes.Buffer) int {
+				return cmdStoreRetainAt(append([]string{"--config", b.config, "--acknowledgments", acks, "--by", "operator-1"}, owner...), stdout, stderr, fixedStamp(removalStamp), time.Now)
+			},
+			"rotate": func(stdout, stderr *bytes.Buffer) int {
+				return cmdStoreRotateAt([]string{"--config", b.config, "--connection-file", writeConnection(t, target.migrator), "--owner", target.roles.owner, "--runtime", target.roles.runtime, "--timeout", "60"}, stdout, stderr, fixedStamp(removalStamp))
+			},
+			"release-scope": func(stdout, stderr *bytes.Buffer) int {
+				return cmdStoreReleaseScopeAt(append([]string{"--config", b.config, "--scope", "scope-a", "--by", "operator-1"}, owner...), stdout, stderr, fixedStamp(removalStamp))
+			},
+		} {
+			before := pgWholeStore(t, b.db, pgRowScope("scope-a"), pgRowScope("scope-b"))
+			var stdout, stderr bytes.Buffer
+			code := run(&stdout, &stderr)
+			said[name] = fmt.Sprintf("%d %q %q", code, stdout.String(), stderr.String())
+			if code == 0 || stdout.Len() != 0 {
+				t.Errorf("%s beside the removal: %s", name, said[name])
+			}
+			wantStoreAsBefore(t, name+" beside the removal", before, pgWholeStore(t, b.db, pgRowScope("scope-a"), pgRowScope("scope-b")))
+		}
+		return nil
+	})
+	if code, _, stderr := b.remove("scope-a"); code != 0 || len(said) != 3 {
+		t.Fatalf("the removal: %d %q", code, stderr)
+	}
+	for _, name := range []string{"retain", "rotate", "release-scope"} {
+		t.Logf("%s beside the removal: %s", name, said[name])
+	}
 }
