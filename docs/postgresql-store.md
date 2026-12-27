@@ -1939,6 +1939,11 @@ available with this kind yet").
   over a series holding no entry that nothing in the registry or the removal records of its
   snapshot names: one a call refused after its admission left (above, "How the rows grow"), named
   in its summary where the series is of the scope's row and counted where it is of no scope's.
+  Of every other recorded scope it asks whether its rows hold a series of each sealed session's
+  name (those the store no longer holds among them), so the probe's cost grows with the scopes
+  times those names, and the names of one ask go in one value, which the kind bounds at 64 MiB: on
+  a store whose names come past it every export by scope is refused, and `gateway verify --scope`
+  over an export of the whole store gives the verdict by scope instead.
   With `--sealed-only` (ADR-0098) it leaves out an open session of the scope that could be sealed
   as it stands, reading no payload of it, and names it in the manifest's unsigned `leftOpen`; a
   whole open session whose series is of the row of no scope is left out and counted in

@@ -3561,7 +3561,9 @@ between the session's directory and its first receipt. A verdict by scope passes
 over by the same rule (§4): it reports nothing of it, counts it in `cut.passedOverUnnamed`, and
 names it in no list, as the verifier reads a store's directory, which shows no scope of it. A
 session holding a receipt file, whatever its bytes, is attributed as above, by the export and by
-the verdict alike.
+the verdict alike. Whether a session holds nothing is judged against the store's removal file, so
+a removal file that cannot be read gives no verdict by scope where the store lists a session with
+no receipt file (§1.3a), as it gives none anywhere the removal records are read.
 
 Every rotation is kept and the walk found nothing, so the walk of the export's registry from
 the pinned key reaches each line it holds under the key it reached it under in the registry.
