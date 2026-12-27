@@ -486,13 +486,14 @@ var errRemovalChanged = errors.New("the store changed while the removal ran")
 
 // removalStep is set by tests alone: called in the removal's transaction
 // once each numbered step of its order is done (ADR-0095 §3), with the
-// step's number. An error it answers fails the run there, as a failure of
-// that step would.
-var removalStep func(step int) error
+// step's number and the run's connection, which a test may close to end the
+// run as a dropped connection would. An error it answers fails the run
+// there, as a failure of that step would.
+var removalStep func(step int, c *pgConn) error
 
-func removalAt(step int) error {
+func removalAt(step int, c *pgConn) error {
 	if removalStep != nil {
-		return removalStep(step)
+		return removalStep(step, c)
 	}
 	return nil
 }
@@ -538,7 +539,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		}
 		return removalOutcome{}, r.fail(err)
 	}
-	if err := removalAt(1); err != nil {
+	if err := removalAt(1, c); err != nil {
 		return failed(err)
 	}
 
@@ -579,7 +580,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		return failed(fmt.Errorf("%w: the scope identifier was recorded as the removal held its row", errRemovalChanged))
 	}
 	marks := rowHeld
-	if err := removalAt(2); err != nil {
+	if err := removalAt(2, c); err != nil {
 		return failed(err)
 	}
 
@@ -593,7 +594,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 	if err != nil {
 		return failed(err)
 	}
-	if err := removalAt(3); err != nil {
+	if err := removalAt(3, c); err != nil {
 		return failed(err)
 	}
 
@@ -667,7 +668,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 			return removalOutcome{notes: retired, refused: append(pending, "nothing was removed")}, nil
 		}
 	}
-	if err := removalAt(4); err != nil {
+	if err := removalAt(4, c); err != nil {
 		return failed(err)
 	}
 
@@ -788,7 +789,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 	if _, err := c.exec(`DELETE FROM gateway.limit_rates WHERE scope = $1`, row); err != nil {
 		return failed(err)
 	}
-	if err := removalAt(5); err != nil {
+	if err := removalAt(5, c); err != nil {
 		return failed(err)
 	}
 
@@ -807,7 +808,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		return failed(err)
 	}
 	describeRefusalRemoval(body, removed)
-	if err := removalAt(6); err != nil {
+	if err := removalAt(6, c); err != nil {
 		return failed(err)
 	}
 
@@ -820,7 +821,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 	if err := pgRegistryUnchangedFor(tx, r.registry, held.series); err != nil {
 		return failed(err)
 	}
-	if err := removalAt(7); err != nil {
+	if err := removalAt(7, c); err != nil {
 		return failed(err)
 	}
 
@@ -851,7 +852,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 	if len(removed) > 0 {
 		notes = append(notes, fmt.Sprintf("the scope's refusal journal, %d bytes, its key and its cursor are removed", len(removed)))
 	}
-	if err := removalAt(8); err != nil {
+	if err := removalAt(8, c); err != nil {
 		return failed(err)
 	}
 
@@ -869,7 +870,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		if len(holders) > 0 {
 			notes = append(notes, fmt.Sprintf("the gateway instances live at the removal, each of which gateway store release-scope waits for until it has stopped: %s", strings.Join(holders, ", ")))
 		}
-		if err := removalAt(9); err != nil {
+		if err := removalAt(9, c); err != nil {
 			return failed(err)
 		}
 		// step 10, the identifier: the scope's row of gateway.scope_rows,
@@ -880,7 +881,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		if _, err := c.exec(`DELETE FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2`, pgNoScope, row); err != nil {
 			return failed(err)
 		}
-		if err := removalAt(10); err != nil {
+		if err := removalAt(10, c); err != nil {
 			return failed(err)
 		}
 		// the identifier marked, not deleted: its row stays, removed, with
