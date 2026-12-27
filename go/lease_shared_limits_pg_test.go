@@ -123,8 +123,14 @@ func TestTwoPostgresInstancesCountingTheLimitsTwoWaysAreRefusedBesideEachOther(t
 		if err == nil {
 			s.stop(&said)
 		}
+		// the instance's name is random hexadecimal and may hold the
+		// digits of a value, so the values are looked for beside it
+		rest := ""
+		if err != nil {
+			rest = strings.ReplaceAll(err.Error(), holder, "")
+		}
 		if !errors.Is(err, errInstanceMismatch) || !strings.Contains(err.Error(), "gateway instance "+holder+" serves the database") ||
-			!strings.Contains(err.Error(), says) || !strings.Contains(err.Error(), "stop every instance") || strings.Contains(err.Error(), "600") || strings.Contains(err.Error(), "1200") {
+			!strings.Contains(err.Error(), says) || !strings.Contains(err.Error(), "stop every instance") || strings.Contains(rest, "600") || strings.Contains(rest, "1200") {
 			t.Fatalf("a start of %s beside an instance counting together: %v", filepath.Base(path), err)
 		}
 		if sealOpen {
@@ -386,7 +392,7 @@ func TestAPostgresRereadAddingAScopeAnotherInstanceCountsOtherwiseIsRefused(t *t
 	b.write(f.text(t, "53", rereadCallers(), sharedLimitsScopes(true, map[string]int{callerScopeA: 600, callerScopeB: 1200}), "alpha", "beta"))
 	said := b.reread()
 	if !strings.Contains(said, "reread: refused: "+reasonSetup) || !strings.Contains(said, fmt.Sprintf("gateway instance %s serves the database counting the requests of scope %q together by other limit values", holderA, callerScopeB)) ||
-		strings.Contains(said, "1200") {
+		strings.Contains(strings.NewReplacer(holderA, "", holderB, "").Replace(said), "1200") {
 		t.Fatalf("b's add at another rate: %q", said)
 	}
 	if b.g.limiter.scopeOf(callerScopeB) != nil {
