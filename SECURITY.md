@@ -893,7 +893,15 @@ Neither member is signed, and no verifier reads them: such an export is `ok` bec
 hold those sessions, and says nothing of what they hold
 ([ADR-0098](docs/adr/0098-an-export-by-scope-may-leave-its-open-sessions-out-and-name-each-in-its-manifest.md)).
 An export by scope carries nothing of
-another scope beyond the key's rotations. It does not establish that the store held no other
+another scope beyond the key's rotations. In the operator journal's place it carries the journal's
+projection onto its scope
+([ADR-0096](docs/adr/0096-an-export-by-scope-carries-a-signed-projection-of-its-scopes-operator-entries.md)):
+the entries whose body names the scope, and one salted digest for each run of others, which shows
+that entries are there and nothing of how many or what they are; the salt is fresh for each
+export, so runs of two exports cannot be matched. The projection is the operator's account under
+the operator's key: its holder can leave out or add an entry of the scope, which a reader of the
+export alone finds only where a scope-removal record of the scope has no entry, and a holder of
+the whole journal finds by rebuilding it. It does not establish that the store held no other
 session of the scope: that is the exporter's attribution over the whole store. A reader of the
 export alone cannot repeat it, since a seal of version 3 that is left out names its scope only
 over a salt carried in receipts the export does not hold. A reader holding the gateway's
