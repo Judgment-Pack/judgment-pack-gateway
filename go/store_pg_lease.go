@@ -120,7 +120,11 @@ const pgStartLeaseLock = 0x6761746577617973 // "gateways" in ASCII, a constant o
 // instance reads sessions by label (labels, schema version 9); $7 the
 // version of the key history it answers (key_history, schema version 12);
 // $8 its engine configuration version (engine_version, schema version 17;
-// ADR-0091), which a take writes in either mode and nothing else changes.
+// ADR-0091), which a take writes in either mode and nothing else changes;
+// $9 how it counts the request limits (shared_limits, schema version 24;
+// ADR-0100), which a take writes in either mode and a re-read under
+// limits.shared that adds a scope alone writes again
+// (pgStartLeaseSharedLimits).
 // The take of a row, over an expired one or new, writes the stopping mark
 // (stopping_since and stopping_seconds, schema version 15; ADR-0084,
 // decision 3) NULL: a mark is its holder's alone, and a row taken over
@@ -129,11 +133,13 @@ const (
 	// pgStartLeaseRows reads every row and holds nothing: its holder, its
 	// mode, key id and authority, the whole seconds it has left, whether it
 	// is live, whether its instance reads sessions by label, the version of
-	// the key history it answers, and its engine configuration version (NULL
-	// on a row from before schema version 17 not taken since).
+	// the key history it answers, its engine configuration version (NULL
+	// on a row from before schema version 17 not taken since), and how it
+	// counts the request limits (NULL on a row from before schema version 24
+	// not taken since).
 	pgStartLeaseRows = `SELECT l.holder, l.several, l.key_id, l.authority,
 			pg_catalog.ceil(pg_catalog.date_part('epoch', l.expires - n.now))::int8, l.expires > n.now, l.labels, l.key_history,
-			l.engine_version
+			l.engine_version, l.shared_limits
 		FROM gateway.start_lease l, (SELECT pg_catalog.clock_timestamp() AS now) n ORDER BY l.holder`
 	// pgStartLeaseHoldExpired holds every expired row, NOWAIT: a write of an
 	// instance whose row ran out that still holds it refuses it at once
@@ -142,20 +148,21 @@ const (
 		WHERE expires <= pg_catalog.clock_timestamp() FOR UPDATE NOWAIT`
 	// pgStartLeaseTakeOver takes one expired row that no write holds, and
 	// sets each of its columns: its last holder's stopping mark is cleared,
-	// and its engine configuration version is the taker's.
+	// and its engine configuration version and its record of the limits are
+	// the taker's.
 	// It answers the row's renewed as whole microseconds since the epoch
 	// (pgMicros), as the take-new and the renewal do.
 	pgStartLeaseTakeOver = `WITH old AS MATERIALIZED (SELECT holder FROM gateway.start_lease
 			WHERE expires <= pg_catalog.clock_timestamp() ORDER BY holder LIMIT 1 FOR UPDATE SKIP LOCKED)
 		UPDATE gateway.start_lease l SET holder = $1, several = $3, key_id = $4, authority = $5, labels = $6, key_history = $7,
-			engine_version = $8, renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
+			engine_version = $8, shared_limits = $9, renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
 		FROM old, (SELECT pg_catalog.clock_timestamp() AS now) n
 		WHERE l.holder = old.holder
 		RETURNING l.holder, (EXTRACT(EPOCH FROM l.renewed) * 1000000)::int8`
 	// pgStartLeaseTakeNew takes a new row, where no expired one is free,
 	// naming each of its columns: the stopping mark is written NULL.
-	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, engine_version, renewed, expires, stopping_since, stopping_seconds)
-		SELECT $1, $3, $4, $5, $6, $7, $8, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
+	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, engine_version, shared_limits, renewed, expires, stopping_since, stopping_seconds)
+		SELECT $1, $3, $4, $5, $6, $7, $8, $9, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
 		RETURNING holder, (EXTRACT(EPOCH FROM renewed) * 1000000)::int8`
 	// pgStartLeaseRenew renews the holder's row while it is live. As the
 	// fence, it holds the row first and reads the clock after: a renewal
@@ -189,6 +196,12 @@ const (
 		FROM n
 		WHERE l.holder = n.holder AND n.expires > n.now + $3::interval AND l.stopping_since IS NULL
 		RETURNING l.holder`
+	// pgStartLeaseSharedLimits writes the holder's record of how it counts
+	// the request limits ($2, ADR-0100 §3): a re-read under limits.shared
+	// that adds a scope writes it, under the lease's lock, in a write
+	// transaction of the kind, whose fence then holds the row as the
+	// holder's and live, so it commits only while it is.
+	pgStartLeaseSharedLimits = `UPDATE gateway.start_lease SET shared_limits = $2 WHERE holder = $1 RETURNING holder`
 	// pgStartLeaseRelease expires the row; it is never removed.
 	pgStartLeaseRelease = `UPDATE gateway.start_lease l SET renewed = n.now, expires = n.now
 		FROM (SELECT pg_catalog.clock_timestamp() AS now) n
@@ -307,23 +320,29 @@ func newStartLeaseHolder() (string, error) {
 // pgInstance is what an instance's row records of it: its mode, the key id
 // it signs under, the authority it names, and whether it reads the session a
 // request names as a label (labelsVersion, ADR-0051), the version of the key
-// history it answers (ADR-0062): "1" or "2", and the version of its engine
-// configuration (engineVersion, ADR-0091).
+// history it answers (ADR-0062): "1" or "2", the version of its engine
+// configuration (engineVersion, ADR-0091), and how it counts the request
+// limits (ADR-0100): sharedLimitsOff, or under limits.shared its record, with
+// the scope key each of the record's key digests is of, which a refusal names.
 type pgInstance struct {
-	several       bool
-	keyID         string
-	authority     string
-	labels        bool
-	keyHistory    string
-	engineVersion string
+	several          bool
+	keyID            string
+	authority        string
+	labels           bool
+	keyHistory       string
+	engineVersion    string
+	sharedLimits     string
+	sharedScopeNames map[string]string
 }
 
 // instanceFor is the row an instance under spec, signing with seed for
 // authority at the engine configuration version version, takes: a seed of
-// another length names no key id.
+// another length names no key id. It counts each limit alone
+// (sharedLimitsOff) until its start sets the record of a configuration
+// under limits.shared (startOnKind).
 func instanceFor(spec *storageSpec, seed []byte, authority, version string) pgInstance {
 	if len(seed) != seedBytes {
-		return pgInstance{several: spec.several, authority: authority, engineVersion: version}
+		return pgInstance{several: spec.several, authority: authority, engineVersion: version, sharedLimits: sharedLimitsOff}
 	}
 	return instanceForKey(spec, ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), authority, version)
 }
@@ -331,7 +350,7 @@ func instanceFor(spec *storageSpec, seed []byte, authority, version string) pgIn
 // instanceForKey is the row an instance signing under public takes: the
 // signer's key, the seed's or a key service's key version's (ADR-0050).
 func instanceForKey(spec *storageSpec, public ed25519.PublicKey, authority, version string) pgInstance {
-	return pgInstance{several: spec.several, authority: authority, keyID: keyIDFor(public), engineVersion: version}
+	return pgInstance{several: spec.several, authority: authority, keyID: keyIDFor(public), engineVersion: version, sharedLimits: sharedLimitsOff}
 }
 
 // pgStartLease is a lease an instance holds.
@@ -388,11 +407,11 @@ func pgHolderLive(tx pgTx, holder string) (bool, error) {
 }
 
 // pgLeaseRow is a row of the lease as pgStartLeaseRows reads it.
-// engineVersion is "" where the row records none (NULL).
+// engineVersion and sharedLimits are "" where the row records none (NULL).
 type pgLeaseRow struct {
-	holder, keyID, authority, keyHistory, engineVersion string
-	several, live, labels                               bool
-	left                                                int64
+	holder, keyID, authority, keyHistory, engineVersion, sharedLimits string
+	several, live, labels                                             bool
+	left                                                              int64
 }
 
 // takeStartLease takes a row of the lease for holder, as k.instance, or
@@ -410,6 +429,9 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 	as := k.instance
 	if as.keyID == "" || as.authority == "" || as.engineVersion == "" {
 		return nil, errors.New("store: an instance takes the start lease under its key id, its authority and its engine configuration version, and this one does not name each")
+	}
+	if _, ok := readSharedLimits(as.sharedLimits); !ok {
+		return nil, errors.New("store: an instance takes the start lease recording how it counts the request limits, and this one records none (ADR-0100)")
 	}
 	l := &pgStartLease{kind: k, holder: holder, period: period, every: every, bound: every / 2}
 	sent := time.Now()
@@ -457,6 +479,7 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 			r.labels, _ = pgBool(row[6])
 			r.keyHistory = string(row[7])
 			r.engineVersion = string(row[8])
+			r.sharedLimits = string(row[9])
 			if r.live {
 				live = append(live, r)
 			} else {
@@ -479,7 +502,7 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 		if keyHistory == "" {
 			keyHistory = keyHistoryVersion
 		}
-		args := []any{holder, pgInterval(period), as.several, as.keyID, as.authority, as.labels, keyHistory, as.engineVersion}
+		args := []any{holder, pgInterval(period), as.several, as.keyID, as.authority, as.labels, keyHistory, as.engineVersion, as.sharedLimits}
 		rows, err := tx.exec(pgStartLeaseTakeOver, args...)
 		if err != nil {
 			return err
@@ -530,8 +553,14 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 // the key history of as's version (ADR-0062), and each at as's engine
 // configuration version, compared as the configurations spell it
 // (ADR-0091): a live row that records no version (NULL, from before schema
-// version 17) is refused too, since the version it runs is not known. Its
-// refusal names the instance it found. Rows that ran
+// version 17) is refused too, since the version it runs is not known; and
+// each counting the request limits as as does (ADR-0100): each with
+// limits.shared where as has it and without where as has not, and, under
+// it, each scope both serve by one set of values; a live row that records
+// none (NULL, from before schema version 24), or a record this gateway does
+// not read, is refused too, in either mode of as's limits, since how its
+// instance counts is not known. Its refusal names the instance it found, and
+// never a limit value. Rows that ran
 // out are not compared (ADR-0035, decision 8): once every instance has
 // stopped, a start is compared with none, as in the one-instance mode, and
 // its key is held by the start's walk of the registry alone, which refuses
@@ -557,6 +586,9 @@ func admitBeside(as pgInstance, live []pgLeaseRow) error {
 			return fmt.Errorf("%w: gateway instance %s serves the database, and its row of the start lease records no engine configuration version, and this instance is at engineVersion %q; an instance is not started beside one whose version is not known: stop every instance, and start them all at one engineVersion (ADR-0091)", errInstanceMismatch, r.holder, as.engineVersion)
 		case r.engineVersion != as.engineVersion:
 			return fmt.Errorf("%w: gateway instance %s serves the database at engineVersion %q, and this instance is at engineVersion %q; every instance serving one database at once runs one engine configuration version: a move to another version is not made one instance at a time; stop every instance, change engineVersion, and start them all at the one version (ADR-0091)", errInstanceMismatch, r.holder, r.engineVersion, as.engineVersion)
+		}
+		if err := sharedLimitsRefusal(as, r.holder, r.sharedLimits); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -792,6 +824,50 @@ func (l *pgStartLease) release() error {
 	return l.onItsConnection(l.bound, func(tx pgTx) error {
 		_, err := tx.exec(pgStartLeaseRelease, l.holder)
 		return err
+	})
+}
+
+// recordSharedLimits writes record, with the scope key each of its key
+// digests is of, on this instance's row of the start lease (ADR-0100 §3):
+// under the lease's lock, where no other live row counts a scope record
+// lists by other values (sharedLimitsRefusal), in a write transaction of the
+// kind, fenced as each is. A row that records none, or a record this gateway
+// does not read, refuses it too. Of a re-read here and a start or another
+// re-read elsewhere, the second reads the first's row, committed.
+func (k *pgKind) recordSharedLimits(record string, names map[string]string) error {
+	if k.fence == "" {
+		return errors.New("store: an instance that holds no start lease records no limits on it")
+	}
+	if _, ok := readSharedLimits(record); !ok {
+		return errors.New("store: the record of how this instance counts the request limits did not read")
+	}
+	as := k.instance
+	as.sharedLimits, as.sharedScopeNames = record, names
+	holder := k.fence
+	return k.ofNoScope().transact(pgWriteCommitted, func(tx pgTx) error {
+		if _, err := tx.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgStartLeaseLock)); err != nil {
+			return err
+		}
+		read, err := tx.exec(pgStartLeaseRows)
+		if err != nil {
+			return err
+		}
+		for _, row := range read.rows {
+			if live, _ := pgBool(row[5]); !live || string(row[0]) == holder {
+				continue
+			}
+			if err := sharedLimitsRefusal(as, string(row[0]), string(row[9])); err != nil {
+				return err
+			}
+		}
+		wrote, err := tx.exec(pgStartLeaseSharedLimits, holder, record)
+		if err != nil {
+			return err
+		}
+		if len(wrote.rows) != 1 {
+			return fmt.Errorf("%w: gateway instance %s holds no row of the start lease; nothing is written", errStartLeaseLost, holder)
+		}
+		return nil
 	})
 }
 

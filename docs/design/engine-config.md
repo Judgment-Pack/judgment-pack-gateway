@@ -3868,7 +3868,10 @@ configuration may carry a top-level `limits` member. Below that version it is re
     T_N the interval of ceil(requestsPerMinute/N), for as long as it lasts, so a lasting fallback
     is an alert condition.
   - *A stop-all change.* Setting `shared`, or changing a limit value under it, needs every instance
-    stopped first: the instances of one database are not compared on either.
+    stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
+    instance of the other `shared`, or of other values for a scope both serve, is refused,
+    `instance-mismatch`, naming the instance and the scope and no value; a re-read that adds a
+    scope is refused where a live instance counts it by other values.
   - *`beforeScope`* stays each instance's own.
   - *The start line* ends `counted together by the instances of this database (limits.shared)`,
     and a second line names the live instances once the first batches are leased. The

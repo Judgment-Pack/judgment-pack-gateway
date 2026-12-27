@@ -142,14 +142,14 @@ func TestAPostgresStoreAtSchemaElevenMigratesToTheLeasesKeyHistory(t *testing.T)
 
 // admitBeside compares the key-history versions of the rows it is given: a
 // row naming none reads "1", as a row of an earlier schema does. The rows
-// and the instance are at one engine configuration version, so the key
-// history alone differs.
+// and the instance are at one engine configuration version and count the
+// limits one way, so the key history alone differs.
 func TestAnInstanceIsAdmittedBesideRowsOfItsKeyHistoryVersionAlone(t *testing.T) {
 	row := func(version string) []pgLeaseRow {
-		return []pgLeaseRow{{holder: "instance-" + strings.Repeat("0", 32), several: true, live: true, keyHistory: version, engineVersion: engineVersion}}
+		return []pgLeaseRow{{holder: "instance-" + strings.Repeat("0", 32), several: true, live: true, keyHistory: version, engineVersion: engineVersion, sharedLimits: sharedLimitsOff}}
 	}
 	as := func(version string) pgInstance {
-		return pgInstance{several: true, keyHistory: version, engineVersion: engineVersion}
+		return pgInstance{several: true, keyHistory: version, engineVersion: engineVersion, sharedLimits: sharedLimitsOff}
 	}
 	for _, c := range []struct {
 		row, as  string

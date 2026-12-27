@@ -1074,6 +1074,22 @@ changes what an instance signs, admits or answers once it serves; the second rem
 assurance that the instances serving read one configuration version. Hold the run-time login's
 password by the gateway's instances alone.
 
+**The start lease's limits record holds the instances of one database to one way of counting the
+request limits; it is a record the instances keep, not a guard against the run-time login.** From
+schema version 24 (ADR-0100) each row of `gateway.start_lease` records whether its instance counts
+the limits together (`limits.shared`) and, where it does, a digest of the values of each scope its
+platforms serve. A start in the several-instances mode, or a `gateway seal-open` of such a
+configuration, is refused `instance-mismatch` beside a live row of the other `limits.shared`, of
+other values for a scope both serve, or of none, under the lease's lock; a re-read under
+`limits.shared` that adds a scope writes its own row under that lock, and is refused beside a row
+that counts the scope otherwise. The refusal names the instance and the scope, never a value or a
+digest, and is an operator's start refusal that no caller reads. The run-time login holds UPDATE
+on that table, so any holder of it, or the owner role, can rewrite a live row's record: to refuse
+every start beside the row until it expires, or to have a start of other values admitted beside
+it, which lets the instances together admit more than one configuration's limit. That is the reach
+it has over the engine version; it cannot make an instance count by values other than its own
+configuration's. Hold the run-time login's password by the gateway's instances alone.
+
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in
 ADR-0084's order (decision 4): the old holder's row settled; its own registry walk found again,
