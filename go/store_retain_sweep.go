@@ -39,8 +39,9 @@ const (
 )
 
 // retainSweepRead, where a test sets it, runs once a page has read what
-// names its rows, holding no lock, before it takes the registry's append
-// lock, with the page's scope row and its names. An error ends the sweep as
+// names its rows, holding no lock, before its read of the action rows
+// written since and before it takes the registry's append lock, with the
+// page's scope row and its names. An error ends the sweep as
 // a failed statement does.
 var retainSweepRead func(row string, names []string) error
 
@@ -314,21 +315,22 @@ func retainSweepScopeRows(c *pgConn) ([]retainSweepScopeRow, error) {
 // and notes where the signed lines ended and the oldest transaction then
 // running. It then takes the registry's append lock and, each statement
 // bounded by retainSweepLockWait, reads by index what was appended to the
-// signed lines past their ends, holds the rows a writer does not, reads §1
-// of them again, reads the action rows written since (the one read under
-// the lock that is no index's: a pass over the action rows that reads a
-// row's bytes only where its transaction id is that recent), and removes
-// what is left.
+// signed lines past their ends and holds the rows a writer does not; from
+// the hold to the removal it reads only §1 of the rows held again, by key,
+// so that span does not grow with any table. Before the lock it reads too
+// the action rows written since its first read (a pass over the action
+// rows that reads a row's bytes only where its transaction id is that
+// recent).
 //
 // What a read before the lock misses is kept by: a seal, a hand-over or a
 // journal line, the tail read; a citation, its key, which refuses the
 // removal (23503) or waits for the page; a label, its order, since a label
 // is recorded for an id no session holds (labelledSession) before its row
 // is made, so a label of a row older than the window was there before the
-// read; an action row, the read of the rows written since, under the lock
-// and just before the removal; an action written after that read and
-// before the commit, the receipt it writes, which finds the row gone and
-// makes it again (stampInto), its answer written after its receipt; a
+// read; an action row, the read of the rows written since, just before the
+// lock; an action written after that read and before the commit, the
+// receipt it writes, which finds the row gone and makes it again
+// (stampInto), its answer written after its receipt; a
 // kept acknowledgment, written by gateway store retain alone, which this
 // run's lock holds off.
 func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAfter, window string, acked map[string]bool) (cleared int, last retainSweepAfter, more, kept bool, err error) {
@@ -460,6 +462,21 @@ func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAf
 				return 0, more, err
 			}
 		}
+		// the action rows a transaction wrote since the first read: a pass
+		// over them that reads the bytes of those alone. It needs no lock,
+		// since no writer of an action row takes one the sweep could hold,
+		// and it comes before the rows are held, so that nothing between
+		// the hold and the removal grows with a table: an action row
+		// written after it names a session whose receipt makes its row
+		// again (stampInto)
+		for _, r := range actionRows {
+			if err := inScope(r); err != nil {
+				return 0, more, err
+			}
+			if err := add(names(c.exec(pgSweepNamedByActions, pattern, since[0]))); err != nil {
+				return 0, more, err
+			}
+		}
 		// under the registry's append lock from here to the commit, each
 		// wait bounded
 		if _, err := c.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgLogAppendLock)); err != nil {
@@ -490,14 +507,6 @@ func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAf
 		still, err := names(c.exec(pgSweepStill, row, strings.Join(held, " "), window))
 		if err != nil || len(still) == 0 {
 			return 0, more, err
-		}
-		for _, r := range actionRows {
-			if err := inScope(r); err != nil {
-				return 0, more, err
-			}
-			if err := add(names(c.exec(pgSweepNamedByActions, retainSweepPattern(still), since[0]))); err != nil {
-				return 0, more, err
-			}
 		}
 		var gone []string
 		for _, n := range still {

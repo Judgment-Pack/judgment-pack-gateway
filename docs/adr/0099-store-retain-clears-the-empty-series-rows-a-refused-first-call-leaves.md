@@ -163,7 +163,8 @@ oldest transaction then running and where each signed line ended (the registry's
 each journal's last ordinal, the last removal record's), and reads the signed lines, the scope
 identifiers (again each page, so a scope recorded during the run is read), the citations and
 labels of every scope row, the action rows of the series' scope and of no scope, and the kept
-acknowledgments. It then takes the registry's append lock (`pgLogAppendLock`), held to its commit,
+acknowledgments; last, the action rows written since its first read (below). It then takes the
+registry's append lock (`pgLogAppendLock`), held to its commit,
 and under it reads only what was appended past those ends, each by its key (the registry from its
 last offset, the removal records past their last ordinal, each journal past its own, the
 journals listed by their key), before it holds any row: a seal, a hand-over or a journal line
@@ -174,11 +175,17 @@ What a read before the lock misses is kept by: a seal, a hand-over or a journal 
 read; a citation, its key, which refuses the removal or waits for the page (§4); a label, its
 order, since a label is recorded for an id no session holds (`labelledSession`) before its row is
 made, so a label of a row older than the window was there before the read; an action row, a read
-under the lock of the action rows written by a transaction at or after the oldest one running
-before the first read (a pass over the action rows that reads the bytes of those alone), just
-before the removal; an action written after that and before the commit, the receipt it writes,
-which finds the row gone and makes it again (§4); a kept acknowledgment, written by `gateway store
+of the action rows written by a transaction at or after the oldest one running before the first
+read (a pass over the action rows that reads the bytes of those alone), the page's last read
+before its lock; an action written after that and before the commit, the receipt it writes, which
+finds the row gone and makes it again (§4); a kept acknowledgment, written by `gateway store
 retain` alone, which the run's lock holds off.
+
+The read of the recent action rows takes no lock and needs none. No writer of an action row takes
+the registry's append lock or a series row's, so the sweep holding either while it reads holds no
+such write off: an action row committed after the read is not seen, under a lock or not, and what
+keeps its session is the receipt it writes after the row, which makes the row again. Read before
+the hold, it leaves nothing between the hold and the removal whose time grows with a table (§4).
 
 ### 4. The writer and the sweep
 
@@ -204,23 +211,38 @@ a session with no row makes today: nothing new is admitted, the session's scope 
 and the scope's row still holds the insert (ADR-0095 §2).
 
 **The order.** The sweep takes the page's rows `FOR UPDATE SKIP LOCKED` in name order after the
-registry's append lock, then reads §1 again, by fresh statements, for the rows it holds, and
-removes those that still pass it. From the lock to the commit every statement waits at most
-100 ms for a lock (`lock_timeout`), well under the server's `deadlock_timeout` as shipped (1 s):
-a page that waits longer -- a writer's receipt inserted into a held row, whose key check then
-waits for the page -- is rolled back and kept, as a page whose removal a citation's key refuses
-is (a citation committed after the page's read, a scope recorded after it among them), and the
-run says `the empty series of <n> page(s) were kept`, its exit unchanged; so the writer is never
-the one a deadlock ends. A row a writer holds -- a receipt's insert holds it FOR KEY
-SHARE through its foreign key, a take-up's turn likewise -- is skipped, kept this run, and the
-sweep waits for no writer, so a sweep and a writer never deadlock. A writer that reaches a row
-the sweep holds waits for the page's commit; where the sweep removed it, the writer's key check
-fails, and the receipt is written by making the row again (finding 2), a take-up's turn is
-refused before its source runs (`claimSeries` answers the store's fault), and a seal finds no
-row and is written as the seal of a session with no row is today (ADR-0095 §5). In the several
-instances mode, a take-up that meets a row a page holds fails its turn's key once the page
-removes the row and is answered as a store failure, not a conflict: it is transient, comes
-before the source runs, and the call may be sent again.
+registry's append lock, then reads §1 again, by fresh statements, for the rows it holds, and removes
+those that still pass it. Between the hold and the removal it reads only that: §1 for the rows held,
+each by its key, so the span does not grow with any table (5 to 6 ms on the store of §8). A row a
+writer holds -- a receipt's insert holds it FOR KEY SHARE through its foreign key, a take-up's turn
+likewise -- is skipped and kept this run. A writer that reaches a row the sweep holds waits for the
+page's commit, and the page does not wait for the writer: its key checks read committed rows alone,
+and the writer's insert is not committed, so the two make no cycle and never deadlock. Where the
+sweep removed the row, the writer's key check fails (`23503`), `createIndexed` answers that as no
+row of the series (`faultAbsent`), and the receipt is written by making the row again (finding 2); a
+take-up's turn is refused before its source runs (`claimSeries` answers the store's fault), and a
+seal finds no row and is written as the seal of a session with no row is today (ADR-0095 §5). In the
+several-instances mode, a take-up that meets a row a page holds fails its turn's key once the page
+removes the row and is answered as a store failure, not a conflict: it is transient, comes before
+the source runs, and the call may be sent again.
+
+**A page that waits.** From the lock to the commit every statement waits at most 100 ms for a
+lock (`lock_timeout`): a page that waits longer -- its removal's key check waiting on a
+transaction that changes a row naming a held row, say, or a table lock -- is rolled back whole
+and kept, as a page whose removal a citation's key refuses is (a citation committed after the
+page's read, a scope recorded after it among them); the run counts only the pages that committed,
+goes on to the next page, and says `the empty series of <n> page(s) were kept`, its exit
+unchanged.
+
+**The one deadlock that remains.** A writer waiting on a held row is in a cycle only through a
+third transaction: the page waits on one that itself waits on the writer. The server then ends
+the waiter whose `deadlock_timeout` (1 s as shipped) passes first while the cycle stands, and the
+page's own wait ends at 100 ms. The writer began waiting no earlier than the hold, so it is the
+one ended only where, a second after it began, the page is still waiting in such a cycle: where the
+page spent the 900 ms before that wait in waits of its own, nine of them at the bound. There the
+writer's statement meets `40P01`, which `createIndexed` answers as a store failure
+(`faultDurability`): the receipt is refused after its source ran, as a receipt whose write fails
+for any other reason is. The run cannot narrow that further without holding writers off.
 
 ### 5. The two modes, and the commands beside the sweep
 
@@ -289,7 +311,8 @@ today.
   row. A row that stays named for good (a sealed empty session, a labelled one, one an action
   row names) is a candidate on every run and is read, with what names it, again each time: the
   bound is the number of such rows older than the window, a page of 64 each. A run that finds
-  candidates reads, in each page, the signed lines and the action rows once; §8 records the cost.
+  candidates reads, in each page, the signed lines and the action rows once, all before its
+  hold; §8 records the cost.
 * **A stale schema-22 gateway beside schema 23.** It is refused by the schema version rule; a
   schema-22 store that is not migrated is never swept (the sweep needs the column) and still
   starts, migrates and serves as before.
@@ -308,11 +331,12 @@ scope and of no scope; under the lock, the tails by key, the hold, the re-read a
 the action rows that reads the bytes of the recent ones alone. Each read is the database's: no
 bytes cross the connection, and each row is read once with one pattern of the page's names.
 
-Measured on one server (PostgreSQL 16, a test container) with 302,000 series rows, 150,000
-receipts, 200,000 action rows of the scope and 400,000 journal lines: a run that finds no
-candidate read two pages of the index and no page of the table; a page of 64 read for 2.4 s
-holding no lock and held the registry's append lock 122 ms, from the lock to its commit. Before
-this order, a page held it for its every read: 5.8 s for one pass over the action rows alone.
+Measured on one server (PostgreSQL 16, a test container) with 302,000 series rows, 150,000 receipts,
+200,000 action rows of the scope and 400,000 journal lines: a run that finds no candidate read two
+pages of the index and no page of the table; a page of 64 read for 2.4 s holding no lock (the pass
+over the recent action rows 25 ms of it), held the registry's append lock 88 ms, most of it the
+tails' read before the hold, and held its rows 5 to 6 ms, from the hold to its commit. Before this
+order, a page held the lock for its every read: 5.8 s for one pass over the action rows alone.
 Instances' appends to the registry wait for a page for that hold.
 
 ### 9. Test obligations
@@ -335,13 +359,17 @@ On the PostgreSQL kind, as a superuser and as an administrator that is no superu
 9. a rerun after a sweep interrupted between pages clears the rest and counts only what it
    cleared;
 10. a schema-22 store migrated to 23 reads NULL in every row there before, and the schema number
-    and definitions tests hold version 23.
+    and definitions tests hold version 23;
+11. an action row committed once a page holds its rows is not read by it (the page's read of the
+    recent action rows is its last before the lock), and the session's first receipt makes the
+    row again.
 
 ### 10. Mutants worth running
 
 The age condition dropped; `made IS NOT NULL` dropped (unknown age read as old); one name of §3
 dropped (the citation check); the live-holder check dropped; the writer's second `makeSeries`
-dropped; the run-time column grant widened to the table.
+dropped; the run-time column grant widened to the table; the read of the recent action rows
+dropped, or moved after the hold.
 
 ### Consequences
 

@@ -576,6 +576,32 @@ func TestAPostgresFirstReceiptMakesItsSessionAgainAfterASweepClearedIt(t *testin
 	s.requireRemade(t, "e-call")
 }
 
+// A page's read of the action rows written since its first read is its
+// last read before its lock: from the hold to the removal it reads none of
+// them, so that span does not grow with them (ADR-0099 §3, §4). An intent
+// committed once the page holds its rows is not read, the row is removed,
+// and the session's first receipt makes the row again.
+func TestAPostgresRetainSweepReadsNoActionRowOnceItHoldsItsRows(t *testing.T) {
+	s := newSweepServing(t)
+	sweepRow(t, s.db, "scope-a", "e-late", "", 40*24*time.Hour)
+	rowA := pgRowScope("scope-a")
+	setHook(t, &retainSweepHeld, func(row string, names []string) error {
+		if !reflect.DeepEqual(names, []string{"e-late"}) {
+			return fmt.Errorf("the page held %v", names)
+		}
+		asOwnerIn(t, s.db, rowA, `INSERT INTO gateway.action_entries (scope, name, intent) VALUES ($1, $2, $3)`,
+			rowA, strings.Repeat("9", 64), []byte(`{"kind":"intent","session":"e-late"}`))
+		return nil
+	})
+	if cleared, note, err := runSweep(t, s.db, "scope-a"); err != nil || note != "" || cleared != 1 {
+		t.Fatalf("the sweep: %d cleared, %q, %v", cleared, note, err)
+	}
+	if code, out := s.acquire(t, "e-late"); code != http.StatusOK {
+		t.Fatalf("the first call of the session whose row the sweep cleared: %d %v", code, out)
+	}
+	s.requireRemade(t, "e-late")
+}
+
 // The sweep holding an empty row beside a live call on the same session,
 // on two connections: the call waits for the sweep's commit, seen in
 // pg_locks, and is then written into a row made again; nothing is left
