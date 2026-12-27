@@ -151,18 +151,34 @@ session, its later receipt finds the row gone and makes it again (§4); nothing 
 
 Session ids match `^[A-Za-z0-9._-]{1,128}$`, so a name spelled as a JSON string needs no escape,
 and canonical JSON writes none: the bytes `"<name>"` are in every line that holds the name as a
-string, in any member. The match is of those bytes, read by the database (`position`), so a
-string equal to the name in any member keeps the row, which keeps more than the export's reading
+string, in any member. The match is of those bytes, read by the database: one pattern of the
+page's names, `"(a|b|...)"`, run once over each row's bytes (a name outside the session id's
+form is kept, as named). So a string equal to the name in any member keeps the row, which keeps more than the export's reading
 (ADR-0042 reads `sessionId` alone) and never less. A string that merely contains the name does
 not, and neither does a name spelled with an escape, which no gateway writes. A record of the
 registry is one or more whole lines, so no name is split between two records.
 
-A page reads the signed lines whole, holding no lock, and notes where each ended: the registry's
-last offset, each journal's last ordinal and the last removal record's. It then takes the
-registry's append lock (`pgLogAppendLock`), held to its commit, and reads again what was appended
-past those ends, before it holds any row: a seal, a hand-over or a journal line committed before
-the page's removal is seen there, and a seal appended after it waits for the page's commit. A
-page that finds no candidate reads none of them.
+A page reads, holding no lock, everything that names its rows and is read whole: it notes the
+oldest transaction then running and where each signed line ended (the registry's last offset,
+each journal's last ordinal, the last removal record's), and reads the signed lines, the scope
+identifiers (again each page, so a scope recorded during the run is read), the citations and
+labels of every scope row, the action rows of the series' scope and of no scope, and the kept
+acknowledgments. It then takes the registry's append lock (`pgLogAppendLock`), held to its commit,
+and under it reads only what was appended past those ends, each by its key (the registry from its
+last offset, the removal records past their last ordinal, each journal past its own, the
+journals listed by their key), before it holds any row: a seal, a hand-over or a journal line
+committed before the page's lock is seen there, and a seal appended after it waits for the
+page's commit. A page that finds no candidate reads none of them.
+
+What a read before the lock misses is kept by: a seal, a hand-over or a journal line, the tail
+read; a citation, its key, which refuses the removal or waits for the page (§4); a label, its
+order, since a label is recorded for an id no session holds (`labelledSession`) before its row is
+made, so a label of a row older than the window was there before the read; an action row, a read
+under the lock of the action rows written by a transaction at or after the oldest one running
+before the first read (a pass over the action rows that reads the bytes of those alone), just
+before the removal; an action written after that and before the commit, the receipt it writes,
+which finds the row gone and makes it again (§4); a kept acknowledgment, written by `gateway store
+retain` alone, which the run's lock holds off.
 
 ### 4. The writer and the sweep
 
@@ -189,13 +205,22 @@ and the scope's row still holds the insert (ADR-0095 §2).
 
 **The order.** The sweep takes the page's rows `FOR UPDATE SKIP LOCKED` in name order after the
 registry's append lock, then reads §1 again, by fresh statements, for the rows it holds, and
-removes those that still pass it. A row a writer holds -- a receipt's insert holds it FOR KEY
+removes those that still pass it. From the lock to the commit every statement waits at most
+100 ms for a lock (`lock_timeout`), well under the server's `deadlock_timeout` as shipped (1 s):
+a page that waits longer -- a writer's receipt inserted into a held row, whose key check then
+waits for the page -- is rolled back and kept, as a page whose removal a citation's key refuses
+is (a citation committed after the page's read, a scope recorded after it among them), and the
+run says `the empty series of <n> page(s) were kept`, its exit unchanged; so the writer is never
+the one a deadlock ends. A row a writer holds -- a receipt's insert holds it FOR KEY
 SHARE through its foreign key, a take-up's turn likewise -- is skipped, kept this run, and the
 sweep waits for no writer, so a sweep and a writer never deadlock. A writer that reaches a row
 the sweep holds waits for the page's commit; where the sweep removed it, the writer's key check
 fails, and the receipt is written by making the row again (finding 2), a take-up's turn is
 refused before its source runs (`claimSeries` answers the store's fault), and a seal finds no
-row and is written as the seal of a session with no row is today (ADR-0095 §5).
+row and is written as the seal of a session with no row is today (ADR-0095 §5). In the several
+instances mode, a take-up that meets a row a page holds fails its turn's key once the page
+removes the row and is answered as a store failure, not a conflict: it is transient, comes
+before the source runs, and the call may be sent again.
 
 ### 5. The two modes, and the commands beside the sweep
 
@@ -237,7 +262,8 @@ it, the run says `store retain: the empty series were not cleared: the migration
 on standard error and `cleared=0`, and its exit is unchanged: the removal it did is done, and the
 next run clears them. Where a statement of the sweep fails, the page is rolled back, the run says
 `store retain: the empty series were not cleared: <error>`, the summary line says what the
-committed pages cleared, and the run exits 1. A rerun after an interrupted sweep starts over:
+committed pages cleared, and the run exits 1, or 4 where a session was kept for a person, so
+that status is not lost. A rerun after an interrupted sweep starts over:
 each page commits whole or not at all, and a row a committed page removed is not there to count.
 
 The filesystem kind's `gateway retain` and `gateway store retain` on it print `cleared=0` and are
@@ -258,9 +284,12 @@ today.
 * **Another scope read or revealed.** A sweep's candidates are of one scope row at a time;
   statements in other scope rows read citations and labels of the page's names by index, and
   only the count is said. With `--scope`, no other scope's row is removed.
-* **A large store.** A run that finds no candidate costs one indexed probe per scope row. One
-  that finds candidates scans, in each page, the signed lines and the action rows of its scope
-  for its names; §8 records the cost.
+* **A large store.** The candidates are read by `series_made_idx`, its scan ending at the
+  window's bound, so a run that finds no candidate reads the index alone and never a younger
+  row. A row that stays named for good (a sealed empty session, a labelled one, one an action
+  row names) is a candidate on every run and is read, with what names it, again each time: the
+  bound is the number of such rows older than the window, a page of 64 each. A run that finds
+  candidates reads, in each page, the signed lines and the action rows once; §8 records the cost.
 * **A stale schema-22 gateway beside schema 23.** It is refused by the schema version rule; a
   schema-22 store that is not migrated is never swept (the sweep needs the column) and still
   starts, migrates and serves as before.
@@ -269,13 +298,22 @@ today.
 
 The migration: two catalog updates, no rewrite and no scan, each under the table's ACCESS
 EXCLUSIVE lock for as long as the catalog change takes, after the transactions already reading
-the table end. A sweep: for each scope row, an index scan of `series` filtered by the conditions
-of §1.1--§1.4; where a page has candidates, per scope row an index probe of citations and labels
-for the page's names, a scan of the scope's action rows for them, and a scan of the registry,
-the removal records and the journals for them, then of what was appended past their ends under
-the registry's append lock. Each scan is the database's: no bytes cross the connection, and the
-cost is that of reading each row once with a `position` for each of the page's names. Instances'
-appends to the registry wait for a page from its tail read to its commit.
+the table end, and the build of `series_made_idx` on `(scope, made, name) WHERE made IS NOT NULL`,
+which reads the table once under a SHARE lock and indexes no row (every row there reads NULL).
+A sweep: for each scope row, a scan of `series_made_idx` to the window's bound, each row's
+conditions of §1.1--§1.4 probed by key; where a page has candidates, before the lock, one pass
+over the registry, the removal records and the journals, per scope row an index probe of
+citations and labels for the page's names, and one pass over the action rows of the series'
+scope and of no scope; under the lock, the tails by key, the hold, the re-read and a pass over
+the action rows that reads the bytes of the recent ones alone. Each read is the database's: no
+bytes cross the connection, and each row is read once with one pattern of the page's names.
+
+Measured on one server (PostgreSQL 16, a test container) with 302,000 series rows, 150,000
+receipts, 200,000 action rows of the scope and 400,000 journal lines: a run that finds no
+candidate read two pages of the index and no page of the table; a page of 64 read for 2.4 s
+holding no lock and held the registry's append lock 122 ms, from the lock to its commit. Before
+this order, a page held it for its every read: 5.8 s for one pass over the action rows alone.
+Instances' appends to the registry wait for a page for that hold.
 
 ### 9. Test obligations
 
@@ -326,8 +364,9 @@ dropped; the run-time column grant widened to the table.
 * The cost of the signed-line read and the action-row scan on a store whose registry or action
   journal is large and that finds many candidates: not measured. An index of the names the
   registry holds would bound it.
-* A journal line naming a candidate committed after the page's journal read and before its
-  commit is not seen; no writer of the journals names an unsealed empty session today.
+* A journal line naming a candidate committed after the page's tail read and before its
+  commit is not seen where its writer does not take the registry's append lock; no writer of the
+  journals names an unsealed empty session today.
 
 ## More information
 

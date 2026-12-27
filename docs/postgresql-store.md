@@ -733,9 +733,13 @@ below):
 - The run-time role's INSERT on `gateway.series` is narrowed to the columns `scope`, `name` and
   `holder` ("What the run-time login may do"): no instance writes a row's age, and a start
   refuses a run-time login that may.
+- The index `series_made_idx`, on `(scope, made, name)` where `made` is known, is what a run
+  reads its candidates by: a run that finds none reads the index alone.
 
-Neither statement rewrites or scans the table: each is a change of the catalog, made under the
-table's lock for as long as that takes, so the migration's cost does not grow with the table.
+Neither column statement rewrites or scans the table: each is a change of the catalog, made under
+the table's lock for as long as that takes. The index's build reads the table once, under a lock
+that holds writes to it off for that read, and indexes no row, since every row there reads NULL;
+on a large table that read is the migration's one cost that grows with it.
 Interrupted, its transaction leaves schema version 22 as it was, and a rerun runs it whole.
 Migration 0023 is one-way: a gateway whose migrations end at version 22 refuses a database at
 schema version 23, by its start and by its `gateway store migrate` alike, and going back means
@@ -2703,17 +2707,26 @@ of the registry, removal record or journal line that spells it. A row made befor
 journal takes no entry: the count is the summary line's `cleared` alone.
 
 The run holds the migration's lock for the sweep, tried without waiting. It clears at most 64 rows
-a transaction, each holding the registry's append lock while it reads the registry's last lines
-and removes its rows, and it skips any row an instance holds at that moment. Where the lock is
+a transaction. Each reads what names its rows holding no lock, then holds the registry's append
+lock -- which every seal and hand-over waits for -- only while it reads the signed lines appended
+since, each by its key, holds its rows, reads them again and removes them, each wait for a lock
+there bounded at 100 ms; it skips any row an instance holds at that moment. A transaction that
+waits longer, or whose removal a citation committed meanwhile refuses, is rolled back and its
+rows kept, and the run says `store retain: the empty series of <n> page(s) were kept: ...`, its
+exit unchanged. A row that stays named (a sealed empty session, a labelled one, one an action row
+names) is read again by every run. Where the lock is
 held by another command when the sweep tries it, the run says `store retain: the empty series were
 not cleared: the migration's lock is held; a later run clears them`, its summary says `cleared=0`
 and its exit is unchanged. Where a statement fails, the transaction that failed removes nothing,
 the run says `store retain: the empty series were not cleared:` and the error, its summary counts
-the rows the transactions before it cleared, and it exits 1; the next run starts over.
+the rows the transactions before it cleared, and it exits 1 -- or 4, where a session was kept for
+a person; the next run starts over.
 
 An instance whose first receipt finds its session's row gone -- cleared while the source ran --
 makes the row again and writes the receipt into it, so no receipt is refused for a row a sweep
-cleared. After a sweep, an export by scope and a verdict by scope count fewer sessions passed over
+cleared. In the several-instances mode a take-up that meets a row a sweep's transaction holds,
+and that the transaction then clears, is answered as a store failure before its source runs; the
+call may be sent again. After a sweep, an export by scope and a verdict by scope count fewer sessions passed over
 and export the same sessions; `gateway store remove-scope` has fewer rows to remove. The
 filesystem kind clears nothing, and its summary says `cleared=0`. `gateway store retain` has no
 dry run, for its removal or for this sweep.
