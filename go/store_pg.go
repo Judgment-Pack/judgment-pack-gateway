@@ -515,6 +515,11 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // the commit are added to the pool's durations and, on a view timedBy
 // made, to its acquisition's (#769), each by the process's monotonic clock.
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
+	// a write of a scope a write found removed is refused before a
+	// connection is taken, so it sends nothing (ADR-0095 §6)
+	if mode.write && k.heldToRecord && k.pool.recorded.wasRemoved(k.row) {
+		return pgScopeRemoved("begin")
+	}
 	asked := time.Now()
 	deadline := asked.Add(k.operation)
 	if !k.endsBy.IsZero() && k.endsBy.Before(deadline) {

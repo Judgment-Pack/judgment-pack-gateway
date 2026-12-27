@@ -136,10 +136,11 @@ func (k *pgKind) scopeRowGone(c *pgConn) (bool, error) {
 // names: gateway.scope set to the session's scope for the read, that scope's
 // advisory key tried shared, and the setting put back to no scope before
 // the append. A try refused is faultScopeRemoving. A session whose row is
-// not there, of a scope whose row is not there either, is faultScopeRemoved
-// and told to the pool; one whose scope's row is there is a session that
-// never made its series -- one of no receipt, whose seal names none -- and
-// passes, as a session of no scope does, whose scope's row is never removed.
+// not there is faultScopeRemoved, told to the pool: every line a writer
+// appends names a session the store holds (a seal refuses a session with a
+// call in flight, and one that wrote no receipt is not kept past its call),
+// so a row not there is one a removal took. A session of no scope, whose
+// scope's row is never removed, is not read.
 func (k *pgKind) pgJudgedRow(tx pgTx, sessions []judgedSession) error {
 	for _, s := range sessions {
 		if s.scope == "" {
@@ -167,14 +168,7 @@ func (k *pgKind) pgJudgedRow(tx pgTx, sessions []judgedSession) error {
 		if _, err := tx.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
 			return err
 		}
-		if len(series.rows) == 1 {
-			continue
-		}
-		scopeRow, err := tx.exec(`SELECT 1 FROM gateway.scope_rows WHERE "row" = $1`, row)
-		if err != nil {
-			return err
-		}
-		if len(scopeRow.rows) == 0 {
+		if len(series.rows) == 0 {
 			k.pool.recorded.removedFromStore(row)
 			return pgScopeRemoved("append")
 		}
