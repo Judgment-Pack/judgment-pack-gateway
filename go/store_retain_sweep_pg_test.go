@@ -655,13 +655,19 @@ func TestAPostgresRetainClearsARefusedFirstCallsRowAndTheCountsByScopeDrop(t *te
 }
 
 // A sweep that failed exits 1 and still says the summary, its removal
-// committed; the filesystem kind's line says cleared=0.
+// committed, unless a session was kept for a person, whose status 4 it
+// keeps; the filesystem kind's line says cleared=0.
 func TestARetainSweepFailureExitsOneWithTheSummary(t *testing.T) {
 	var said bytes.Buffer
 	out := removalOutcome{removed: 1, sweepErr: errors.New("a statement failed")}
 	out.counts.cleared = 2
 	if code := retainSaid(out, nil, "store retain", &said); code != retainExitRefused || !strings.HasSuffix(strings.TrimSpace(said.String()), " overdue=0 cleared=2") {
 		t.Fatalf("the failed sweep: %d %q", code, said.String())
+	}
+	said.Reset()
+	out.counts.overdue = 1
+	if code := retainSaid(out, nil, "store retain", &said); code != retainExitKept || !strings.Contains(said.String(), " overdue=1 cleared=2") {
+		t.Fatalf("the failed sweep beside an overdue session: %d %q", code, said.String())
 	}
 	said.Reset()
 	if code := retainSaid(removalOutcome{}, nil, "retain", &said); code != 0 || !strings.HasSuffix(strings.TrimSpace(said.String()), " cleared=0") {

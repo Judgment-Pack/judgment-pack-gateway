@@ -183,10 +183,14 @@ func retainExit(out removalOutcome, err error) int {
 	switch {
 	case err != nil && (errors.Is(err, errRegistryHeld) || errors.Is(err, errRetainLockHeld)):
 		return retainExitHeld
-	case err != nil, len(out.refused) > 0, out.sweepErr != nil:
+	case err != nil, len(out.refused) > 0:
 		return retainExitRefused
 	case out.counts.operator > 0, out.counts.group > 0, out.counts.overdue > 0:
+		// a sweep that failed is said on its own line; the session kept
+		// for a person is the status
 		return retainExitKept
+	case out.sweepErr != nil:
+		return retainExitRefused
 	}
 	return 0
 }
