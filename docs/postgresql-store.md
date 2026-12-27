@@ -2551,7 +2551,7 @@ instances serve is #537.
 
 `gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role>
 --runtime <role> --config <engine.json> --acknowledgments <file> [--permits <file>] [--scope <identifier>] --by
-<label> [--limit <sessions>] [--timeout <seconds>]` is `gateway retain` on this kind (docs/design/engine-config.md,
+<label> [--limit <sessions>] [--timeout <seconds>] [--dry-run]` is `gateway retain` on this kind (docs/design/engine-config.md,
 "Retention by acknowledgment"). The connection is the migration login's; the configuration
 gives the `retention` member and the seed. It runs as the migration login acting as the owner,
 in one transaction that holds the migration's lock, tried without waiting: held by another
@@ -2768,8 +2768,8 @@ cleared. In the several-instances mode a take-up that meets a row a sweep's tran
 and that the transaction then clears, is answered as a store failure before its source runs; the
 call may be sent again. After a sweep, an export by scope and a verdict by scope count fewer sessions passed over
 and export the same sessions; `gateway store remove-scope` has fewer rows to remove. The
-filesystem kind clears nothing, and its summary says `cleared=0`. `gateway store retain` has no
-dry run, for its removal or for this sweep.
+filesystem kind clears nothing, and its summary says `cleared=0`. A dry run counts the rows this
+sweep would clear, and clears none ("A dry run", below).
 
 ### A scheduled run
 
@@ -2964,6 +2964,48 @@ something, and one `gateway.scope_identifiers` row for each identifier ever used
 these short of a store rotation ("Rotating the store"): rotate by size, or yearly. Every run of
 `retain` reads them whole; a start reads the registry whole, and the removal records too with
 `sealOpenAtStart` ("What a start reads").
+
+### A dry run
+
+**`gateway store retain ... --dry-run`** answers what the same call would do now, and does none of
+it ([ADR-0094](adr/0094-store-retain-reads-only-what-it-removes-where-the-store-records-its-references.md),
+amendment of 2026-12-27). It runs the run's first phase alone, in one read-only snapshot: the same
+choice, the kept lines and their faults, the sessions held back for action keys not settled and
+their due dates, the citations and the `--limit` cut, with the same refusals and notes. In that
+snapshot it counts the receipts the chosen sessions hold and the payloads that would go with them,
+judged as the run judges them, the chosen sessions' own receipts read as gone. Then it counts the
+empty sessions' rows the sweep would clear, page by page, each page its own read-only transaction,
+a citation made by a chosen session's receipt read as gone.
+
+It writes nothing: no removal record, no operator journal entry, no row deleted, and no kept line
+removed, the stale ones among them. It signs nothing and calls no key service: the key in force is
+read from `signingPublicKey` beside `signingKeyVersion`, which a dry run requires, or from the
+seed; a removal key the registry states is read as stated. Stdout is empty.
+
+**The locks it takes.** Only those every read takes: each statement's shared lock on the tables it
+reads, held to the end of its transaction, which no instance's write waits for, and the snapshot.
+It neither tries nor takes the migration's lock, so it never exits 3 and never keeps `migrate`,
+another `retain` or `remove-scope` from starting; it does not take the registry's append lock, and
+it holds no row (no `FOR UPDATE`), so an instance's seal or receipt beside it is answered at once.
+
+**The summary and the exit.** The last line on stderr is the run's summary with ` dryRun=true`
+after `cleared`, each count what the run would remove, keep and clear:
+
+```
+store retain: summary removed=<n> receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n> operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=<bounded|whole> unsettled=<n> overdue=<n> cleared=<n> dryRun=true
+```
+
+A run that writes prints no `dryRun` member. A dry run exits 0, 1, 2 or 4 as the run would on the
+same store: 1 for a refusal of the acknowledgments or the store, 4 for a session kept for a person,
+a `--limit` smaller than every citation group, or a session overdue. These it cannot know, and
+answers 0 where the run might not: 3 (another command holding the lock: it tries none); a failure
+to sign, of the seed or the key service; the run's second phase finding the store changed since
+its first and running again; and a removal key's read-back refused after the commit.
+
+**What it cannot promise.** The store moves between the dry run and the run: an instance seals,
+an acknowledgment's window passes, a key is settled, a page of the sweep is written into. The run
+reads and chooses again, and its counts are its own; on a store no one wrote to in between, they
+are the dry run's.
 
 ### A removal key the registry states
 

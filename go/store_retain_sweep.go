@@ -47,8 +47,9 @@ var retainSweepRead func(row string, names []string) error
 
 // retainSweepHeld, where a test sets it, runs once a page's rows are held,
 // under the registry's append lock, before they are read again and
-// removed, with the page's scope row and the names held. An error ends the
-// sweep as a failed statement does.
+// removed, with the page's scope row and the names held. In a dry run it
+// runs at the same point, no lock taken and no row held, with the names
+// read again. An error ends the sweep as a failed statement does.
 var retainSweepHeld func(row string, names []string) error
 
 // retainSweepPaged, where a test sets it, runs after each page commits,
@@ -82,6 +83,13 @@ const (
 	// transaction's scope row names (ADR-0099 §3), each read by its index
 	pgSweepNamedInScope = `SELECT n FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ' ')) n
 	WHERE EXISTS (SELECT 1 FROM gateway.entry_citations c WHERE c.cited = n)
+	OR EXISTS (SELECT 1 FROM gateway.session_labels l WHERE l.series = n)`
+	// pgSweepNamedInScopeLeft: pgSweepNamedInScope in a dry run, a citation
+	// recorded by a receipt of a session the run would remove of the
+	// transaction's scope row ($2, space-separated) read as gone, as it is
+	// once a run's removal committed
+	pgSweepNamedInScopeLeft = `SELECT n FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ' ')) n
+	WHERE EXISTS (SELECT 1 FROM gateway.entry_citations c WHERE c.cited = n AND c.series <> ALL (pg_catalog.string_to_array($2, ' ')))
 	OR EXISTS (SELECT 1 FROM gateway.session_labels l WHERE l.series = n)`
 	// pgSweepNamedByActions: the names the pattern $1 (retainSweepPattern)
 	// finds as a JSON string in an action row of the transaction's scope
@@ -157,6 +165,17 @@ func retainSweep(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			}
 		}
 	}()
+	return retainSweepPages(c, roles, o, cfg, acks, nil)
+}
+
+// retainSweepPages is retainSweep's pages, under its lock; or a dry run's
+// count (o.dryRun), which neither tries nor takes the migration's lock:
+// each page a READ ONLY transaction that reads what names its rows as a
+// page does, takes no lock of the registry and holds no row, and counts
+// the candidates it read that pass §1 again and that nothing names, the
+// citations of gone's sessions (the dry run's own, by scope row) read as
+// removed with them.
+func retainSweepPages(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig, acks []retentionAck, gone map[string][]string) (cleared int, note string, err error) {
 	rows, err := retainSweepRows(c, roles, o)
 	if err != nil {
 		return 0, "", err
@@ -170,7 +189,7 @@ func retainSweep(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	for _, row := range rows {
 		after := retainSweepAfter{made: "-infinity"}
 		for {
-			n, last, more, held, err := retainSweepPageOf(c, roles, row, after, window, acked)
+			n, last, more, held, err := retainSweepPageOf(c, roles, row, after, window, acked, o.dryRun, gone)
 			cleared += n
 			if err != nil {
 				return cleared, "", err
@@ -333,8 +352,18 @@ func retainSweepScopeRows(c *pgConn) ([]retainSweepScopeRow, error) {
 // (stampInto), its answer written after its receipt; a
 // kept acknowledgment, written by gateway store retain alone, which this
 // run's lock holds off.
-func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAfter, window string, acked map[string]bool) (cleared int, last retainSweepAfter, more, kept bool, err error) {
-	if err := retainSweepBegin(c, roles, row, "READ WRITE"); err != nil {
+//
+// Where dry is set it is a dry run's page (retainSweep): READ ONLY, the
+// same reads up to the lock, the citations of gone's sessions read as
+// gone, then no lock and no hold -- the rows read again by pgSweepStill as
+// the hold reads them -- and the count of those nothing names, nothing
+// removed.
+func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAfter, window string, acked map[string]bool, dry bool, gone map[string][]string) (cleared int, last retainSweepAfter, more, kept bool, err error) {
+	mode := "READ WRITE"
+	if dry {
+		mode = "READ ONLY"
+	}
+	if err := retainSweepBegin(c, roles, row, mode); err != nil {
 		return 0, after, false, false, retainSweepEnd(c, err)
 	}
 	last = after
@@ -440,7 +469,11 @@ func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAf
 			if err := inScope(r.row); err != nil {
 				return 0, more, err
 			}
-			if err := add(names(c.exec(pgSweepNamedInScope, list))); err != nil {
+			if dry {
+				if err := add(names(c.exec(pgSweepNamedInScopeLeft, list, strings.Join(gone[r.row], " ")))); err != nil {
+					return 0, more, err
+				}
+			} else if err := add(names(c.exec(pgSweepNamedInScope, list))); err != nil {
 				return 0, more, err
 			}
 		}
@@ -476,6 +509,36 @@ func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAf
 			if err := add(names(c.exec(pgSweepNamedByActions, pattern, since[0]))); err != nil {
 				return 0, more, err
 			}
+		}
+		if dry {
+			// a dry run's page takes no lock and holds no row: its rows read
+			// again as the hold reads them, by their conditions alone, and
+			// counted where nothing names them
+			if err := inScope(pgNoScope); err != nil {
+				return 0, more, err
+			}
+			if err := add(names(c.exec(pgSweepNamedBySignedTail, pattern, stop, journals, removal))); err != nil {
+				return 0, more, err
+			}
+			if err := inScope(row); err != nil {
+				return 0, more, err
+			}
+			still, err := names(c.exec(pgSweepStill, row, list, window))
+			if err != nil {
+				return 0, more, err
+			}
+			if retainSweepHeld != nil {
+				if err := retainSweepHeld(row, still); err != nil {
+					return 0, more, err
+				}
+			}
+			would := 0
+			for _, n := range still {
+				if !named[n] {
+					would++
+				}
+			}
+			return would, more, nil
 		}
 		// under the registry's append lock from here to the commit, each
 		// wait bounded
@@ -556,7 +619,14 @@ func retainSweepOf(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConf
 		out.notes = append(out.notes, retainSweepNotCleared+out.sweepErr.Error())
 		return out
 	}
-	cleared, note, serr := retainSweep(c, roles, o, cfg, acks)
+	var cleared int
+	var note string
+	var serr error
+	if o.dryRun {
+		cleared, note, serr = retainSweepPages(c, roles, o, cfg, acks, out.wouldRemove)
+	} else {
+		cleared, note, serr = retainSweep(c, roles, o, cfg, acks)
+	}
 	out.counts.cleared = cleared
 	if note != "" {
 		out.notes = append(out.notes, note)

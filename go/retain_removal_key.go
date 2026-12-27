@@ -264,29 +264,52 @@ func sameStatement(a, b *removalStatement) bool {
 // signingKeyVersion is opened (ADR-0092, point 5). Without it: the key in
 // force, the key service's key version held to signingPublicKey or the
 // seed's (ADR-0050), as before.
-func retainSigner(cfg engineConfig) (*signingKey, heldKey, []byte, error) {
+//
+// Where dry is set (--dry-run), the keys are the same and nothing can sign
+// with them: each signer is a dryRunSigner of the key's public half, read
+// from the seed file or from the public key the configuration pins beside
+// a key version, and no key service is called. A key version whose public
+// key the configuration does not pin is refused, since only the service
+// could say what it is.
+func retainSigner(cfg engineConfig, dry bool) (*signingKey, heldKey, []byte, error) {
 	r := cfg.retention.removalKey
 	if r == nil {
 		seed, err := loadSeed(cfg.seed)
 		if err != nil {
 			return nil, heldKey{}, nil, fmt.Errorf("seed: %w", err)
 		}
-		sig, err := commandSigner(cfg.signingKeyVersion, cfg.signingPublicKey, cfg.signingKeyAlgorithm, seed)
-		if err != nil {
-			return nil, heldKey{}, nil, err
+		var sig signer
+		switch {
+		case dry && cfg.signingKeyVersion == "":
+			sig = dryRunSignerOf(newSeedSigner(seed))
+		case dry && cfg.signingPublicKey == "":
+			return nil, heldKey{}, nil, errors.New("a dry run calls no key service, so it reads the key in force from signingPublicKey, which the configuration does not give beside signingKeyVersion; nothing was read")
+		case dry:
+			sig = dryRunSigner{public: decodeKeyHex(cfg.signingKeyAlgorithm, cfg.signingPublicKey), alg: cfg.signingKeyAlgorithm}
+		default:
+			if sig, err = commandSigner(cfg.signingKeyVersion, cfg.signingPublicKey, cfg.signingKeyAlgorithm, seed); err != nil {
+				return nil, heldKey{}, nil, err
+			}
 		}
 		key := newSigningKey(sig)
 		return key, key.held(), seed, nil
 	}
 	pinned := r.pinned()
 	var sig signer
-	if r.seed != "" {
+	switch {
+	case r.seed != "":
 		seed, err := loadSeed(r.seed)
 		if err != nil {
 			return nil, heldKey{}, nil, fmt.Errorf("retention.removalKey.seed: %w", err)
 		}
 		sig = newSeedSigner(seed)
-	} else {
+		if dry {
+			sig = dryRunSignerOf(sig)
+		}
+	case dry:
+		// the member always pins the key version's public key
+		sig = dryRunSigner{public: decodeKeyHex(r.algorithm, r.publicKey), alg: r.algorithm}
+	default:
 		k, _, err := newKeyServiceSignerPinned(r.keyVersion, r.publicKey, r.algorithm)
 		if err != nil {
 			return nil, heldKey{}, nil, fmt.Errorf("retention.removalKey: %w", err)
@@ -298,6 +321,29 @@ func retainSigner(cfg engineConfig) (*signingKey, heldKey, []byte, error) {
 		return nil, heldKey{}, nil, fmt.Errorf("retention.removalKey's key, key id %s, %s; nothing was signed", key.keyID, why)
 	}
 	return key, pinned, nil, nil
+}
+
+// dryRunSigner is a key a dry run of gateway retain or gateway store retain
+// holds: its public half and algorithm, which the run's reads and checks
+// need, and no way to sign. A dry run signs nothing; a call of sign is a
+// fault of the run, and fails it.
+type dryRunSigner struct {
+	public []byte
+	alg    string
+}
+
+func (s dryRunSigner) publicKey() []byte { return s.public }
+func (s dryRunSigner) algorithm() string { return s.alg }
+func (s dryRunSigner) sign([]byte) ([]byte, error) {
+	return nil, errDryRunSigns
+}
+
+// errDryRunSigns is a dry run's signer asked to sign.
+var errDryRunSigns = errors.New("a dry run signs nothing, and was asked to sign")
+
+// dryRunSignerOf is s's public half, with no way to sign.
+func dryRunSignerOf(s signer) dryRunSigner {
+	return dryRunSigner{public: s.publicKey(), alg: s.algorithm()}
 }
 
 // pinned is the signing key in force as the member pins it.

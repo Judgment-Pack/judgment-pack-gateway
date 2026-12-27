@@ -393,7 +393,8 @@ dropped, or moved after the hold.
   migration may write a time into them, and then this rule clears them a window after.
 * `gateway store retain --dry-run`: the command has no dry run today, for its removal or for
   this sweep. Adding one is a decision of its own (what it prints, whether it signs); this
-  record does not make it.
+  record does not make it. Since made: ADR-0094, amendment of 2026-12-27, counts this sweep's rows
+  read-only, with no lock.
 * The cost of the signed-line read and the action-row scan on a store whose registry or action
   journal is large and that finds many candidates: not measured. An index of the names the
   registry holds would bound it.

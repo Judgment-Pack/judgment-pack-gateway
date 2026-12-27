@@ -286,6 +286,11 @@ type removalOutcome struct {
 	// sweepErr is why gateway store retain's sweep of the empty series
 	// rows did not run to its end, its removal committed (ADR-0099 §6)
 	sweepErr error
+	// wouldRemove is, in a dry run of gateway store retain, the sessions the
+	// run would remove, by their scope row: the sweep's count reads the
+	// citations their receipts recorded as gone, as they are when a run's
+	// sweep runs
+	wouldRemove map[string][]string
 }
 
 // storedReceipt is one file of the store's receipts: where it is, its bytes,
