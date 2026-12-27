@@ -471,7 +471,7 @@ func pgMigrationRolesHold(c *pgConn, roles pgRoles) error {
 var pgPrivileges = map[string][]string{
 	"schema_migrations": {"SELECT"},
 	"blobs":             {"SELECT", "INSERT"},
-	"series":            {"SELECT", "INSERT"},
+	"series":            {"SELECT"},
 	"series_holders":    {"SELECT", "INSERT"},
 	"session_labels":    {"SELECT", "INSERT"},
 	"entries":           {"SELECT", "INSERT"},
@@ -515,8 +515,13 @@ var pgPrivileges = map[string][]string{
 // on the scope identifiers is of the columns scope and identifier alone, so
 // a row it inserts takes the state 'live' by its default, and it can name
 // neither the state nor the time of a removal (ADR-0095 §1, threat 6).
+// From schema version 23 its INSERT on the series is of the columns scope,
+// name and holder alone, so a row's time made is the database's, written by
+// its default, and no instance back-dates a row into a retention run's
+// sweep (ADR-0099 §2).
 var pgColumnPrivileges = map[string]map[string][]string{
 	"scope_identifiers": {"INSERT": {"identifier", "scope"}},
+	"series":            {"INSERT": {"holder", "name", "scope"}},
 }
 
 // pgTables are the schema's tables, in the order the start reads them.

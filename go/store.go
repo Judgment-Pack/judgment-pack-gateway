@@ -277,6 +277,9 @@ func (s *store) stampInto(core *vObject, before func() error, holds receiptHolds
 	if err != nil {
 		return nil, "", false, err
 	}
+	if afterSeriesMade != nil {
+		afterSeriesMade(string(sessionID), made)
+	}
 	if made && holds.seriesMade != nil {
 		holds.seriesMade()
 	}
@@ -298,10 +301,33 @@ func (s *store) stampInto(core *vObject, before func() error, holds receiptHolds
 	// writes it only where the series ends just before it (#740).
 	head, _ := memberString(core, "prevSignature")
 	held := heldNames{payload: holds.payload, cites: citedSessions(holds.cites), chained: true, head: head}
+	remade := false
 	for again := 0; ; again++ {
 		err := s.receipts.createIndexed(string(sessionID), int64(index), body, held)
 		if err == nil {
 			break
+		}
+		// A first receipt whose session was there when it was made, and
+		// is gone now -- an empty series a retention run cleared while the
+		// source ran (ADR-0099 §4) -- makes the session again, once, and
+		// is written into it: the source ran, and its receipt is not
+		// refused for a row no one held. Where the session is there (of
+		// another scope, or another kind), or this call made it, the
+		// refusal stands.
+		if faultOf(err) == faultAbsent && index == 0 && !made && !remade {
+			remade = true
+			madeNow, merr := s.receipts.makeSeries(string(sessionID))
+			if merr != nil {
+				return nil, "", false, merr
+			}
+			if madeNow {
+				made = true
+				if holds.seriesMade != nil {
+					holds.seriesMade()
+				}
+				continue
+			}
+			return nil, "", false, err
 		}
 		if faultOf(err) != faultPayloadGone || holds.retain == nil {
 			return nil, "", false, err

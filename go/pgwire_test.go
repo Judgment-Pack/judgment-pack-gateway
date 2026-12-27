@@ -482,18 +482,55 @@ func pgSQLText(t *testing.T) map[string]string {
 	return text
 }
 
-// The kind reads no clock of the database but in the start lease and the
-// shared request rates: no statement it sends or schema file it carries
-// names one, so no time it holds is the server's (ADR-0031, decision 9).
-// The lease's statements, and the shared rates' lease (ADR-0061), alone
-// read it, as clock_timestamp() and nothing else, each on its own table: an
-// expiry, or a bucket's time, several instances judge is the database's.
+// The kind reads no clock of the database but in the start lease, the
+// shared request rates and a series row's time made: no statement it sends
+// or schema file it carries names one, so no time it holds is the server's
+// (ADR-0031, decision 9). The lease's statements, and the shared rates'
+// lease (ADR-0061), alone read it, as clock_timestamp() and nothing else,
+// each on its own table: an expiry, or a bucket's time, several instances
+// judge is the database's. A series row's time made (schema version 23,
+// ADR-0099 §2) is the default of its column, set by migration 0023 alone,
+// and gateway store retain's sweep alone reads it, with the lease's
+// expiry, in one statement's conditions.
 func TestThePostgresKindReadsNoDatabaseClock(t *testing.T) {
 	clock := regexp.MustCompile(`(?i)\b(now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday|pg_postmaster_start_time)\s*\(|\b(current_timestamp|current_date|current_time|localtimestamp|localtime)\b`)
+	made := filepath.Join("store_pg", "migrations", "0023_series_made.sql")
 	for name, text := range pgSQLText(t) {
+		if name == made {
+			code := pgSQLCode(text)
+			if found := clock.FindAllString(code, -1); len(found) != 1 || found[0] != "clock_timestamp(" ||
+				!strings.Contains(code, "ALTER TABLE gateway.series ALTER COLUMN made SET DEFAULT pg_catalog.clock_timestamp();") {
+				t.Errorf("%s names the database's clock %q, where the default of the series' time made alone does", name, found)
+			}
+			continue
+		}
 		if found := clock.FindString(text); found != "" {
 			t.Errorf("%s names the database's clock: %q", name, found)
 		}
+	}
+	// the retention run's sweep (ADR-0099 §1): one statement's conditions
+	// read it, of the series' time made and the start lease's expiry
+	sweep, err := os.ReadFile("store_retain_sweep.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for _, literal := range regexp.MustCompile("`[^`]*`|\"(?:[^\"\\\\\\n]|\\\\.)*\"").FindAllString(string(sweep), -1) {
+		found := clock.FindAllString(literal, -1)
+		for _, f := range found {
+			if strings.ToLower(f) != "clock_timestamp(" {
+				t.Errorf("the retention run's sweep names %q, and reads the database's clock by clock_timestamp() alone", f)
+			}
+		}
+		if len(found) > 0 {
+			reads++
+			if len(found) != 2 || !strings.Contains(literal, "s.made <= (SELECT pg_catalog.clock_timestamp()") || !strings.Contains(literal, "l.expires > pg_catalog.clock_timestamp()") {
+				t.Errorf("a statement of the retention run's sweep reads the database's clock for something but a series row's age and its holder's lease: %s", literal)
+			}
+		}
+	}
+	if reads != 1 {
+		t.Errorf("%d of the retention run's sweep's statements read the database's clock; its conditions do", reads)
 	}
 	data, err := os.ReadFile("store_pg_lease.go")
 	if err != nil {

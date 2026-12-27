@@ -130,6 +130,10 @@ type retainCounts struct {
 	// than retainOverdue past their due date, or for an answer that does
 	// not read (§4)
 	unsettled, overdue int
+	// cleared is how many empty series rows no one names the run's sweep
+	// removed on the PostgreSQL kind (ADR-0099 §6); 0 on the filesystem
+	// kind, which sweeps none
+	cleared int
 }
 
 // kept is how many sessions the counts keep, whatever the reason.
@@ -144,14 +148,15 @@ func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope 
 // rows, whole where it read the receipts of every scope (ADR-0094 §7).
 // unsettled and overdue, after read, are the sessions held back for action
 // keys not settled and those of them that make the run exit 4 (ADR-0097
-// §4): the line up to read= is as it was before them.
+// §4): the line up to read= is as it was before them. cleared, last, is
+// the empty series rows the run's sweep removed (ADR-0099 §6).
 func retainSummaryLine(removed int, k retainCounts) string {
 	read := "whole"
 	if k.bounded {
 		read = "bounded"
 	}
-	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s unsettled=%d overdue=%d",
-		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read, k.unsettled, k.overdue)
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s unsettled=%d overdue=%d cleared=%d",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read, k.unsettled, k.overdue, k.cleared)
 }
 
 // retainLimitOf is the --limit a command was given, retainDefaultLimit
@@ -181,7 +186,11 @@ func retainExit(out removalOutcome, err error) int {
 	case err != nil, len(out.refused) > 0:
 		return retainExitRefused
 	case out.counts.operator > 0, out.counts.group > 0, out.counts.overdue > 0:
+		// a sweep that failed is said on its own line; the session kept
+		// for a person is the status
 		return retainExitKept
+	case out.sweepErr != nil:
+		return retainExitRefused
 	}
 	return 0
 }
@@ -1162,10 +1171,11 @@ func cmdRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, n
 }
 
 // retainSaid is a retention call's exit status, its summary line said last
-// where the call committed or found nothing to remove.
+// where the call committed or found nothing to remove, its sweep's failure
+// among them (ADR-0099 §6).
 func retainSaid(out removalOutcome, err error, command string, stderr io.Writer) int {
 	code := retainExit(out, err)
-	if code == 0 || code == retainExitKept {
+	if code == 0 || code == retainExitKept || err == nil && len(out.refused) == 0 && out.sweepErr != nil {
 		fmt.Fprintln(stderr, command+":", retainSummaryLine(out.removed, out.counts))
 	}
 	return code

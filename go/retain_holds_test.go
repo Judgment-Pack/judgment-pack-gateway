@@ -140,7 +140,7 @@ func TestRetainHoldsBackASessionWhoseUncertainKeyIsNotSettled(t *testing.T) {
 	pending := "retain: action key " + held + " is pending in the action journal of scope identifier " + callerScopeB +
 		": it is uncertain, and no read-back in the store resolves it; settle it before session held is removed\n"
 	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"own", "first", "retry", "plain"}) || !strings.Contains(stderr, pending) ||
-		strings.Contains(stderr, own) || strings.Contains(stderr, other) || !strings.HasSuffix(lastSaid(stderr), " deferred=0 group=0 read=whole unsettled=1 overdue=0") {
+		strings.Contains(stderr, own) || strings.Contains(stderr, other) || !strings.HasSuffix(lastSaid(stderr), " deferred=0 group=0 read=whole unsettled=1 overdue=0 cleared=0") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 	if !sameFiles(storeFilesUnder(t, s.g.storeRoot, "receipts/held/"), heldFiles) || !sameFiles(storeFilesUnder(t, s.g.storeRoot, "actions/"), journal) {
@@ -171,16 +171,16 @@ func TestRetainHoldsBackTheSessionsAHeldSessionCites(t *testing.T) {
 
 	code, stdout, stderr := runRetain(s.config, acks, now, "--limit", "1")
 	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"plain-1"}) || !strings.Contains(stderr, cited) ||
-		!strings.HasSuffix(lastSaid(stderr), " limit=1 due=1 deferred=0 group=0 read=whole unsettled=2 overdue=0") {
+		!strings.HasSuffix(lastSaid(stderr), " limit=1 due=1 deferred=0 group=0 read=whole unsettled=2 overdue=0 cleared=0") {
 		t.Fatalf("a run with --limit 1: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runRetain(s.config, acks, now, "--limit", "1")
-	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"plain-2"}) || !strings.HasSuffix(lastSaid(stderr), " limit=1 due=0 deferred=0 group=0 read=whole unsettled=2 overdue=0") {
+	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"plain-2"}) || !strings.HasSuffix(lastSaid(stderr), " limit=1 due=0 deferred=0 group=0 read=whole unsettled=2 overdue=0 cleared=0") {
 		t.Fatalf("the next run: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runRetain(s.config, acks, now, "--limit", "1")
 	if code != 0 || len(removedSessions(stdout)) != 0 || !strings.Contains(stderr, cited) ||
-		!strings.HasPrefix(lastSaid(stderr), "retain: summary removed=0 ") || !strings.HasSuffix(lastSaid(stderr), " limit=1 due=0 deferred=0 group=0 read=whole unsettled=2 overdue=0") {
+		!strings.HasPrefix(lastSaid(stderr), "retain: summary removed=0 ") || !strings.HasSuffix(lastSaid(stderr), " limit=1 due=0 deferred=0 group=0 read=whole unsettled=2 overdue=0 cleared=0") {
 		t.Fatalf("a run where every due session is held back: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -243,7 +243,7 @@ func TestRetainHoldsBackEveryDueSessionOfAScopeWhoseAnswerDoesNotRead(t *testing
 			note := "retain: action entry " + entry + " is pending in the action journal of scope identifier " + testScope + ": " + c.why +
 				"; the session it names is not known, so every session of the scope identifier past retention is held back\n"
 			if code != retainExitKept || !slices.Equal(removedSessions(stdout), []string{"b1"}) || !strings.Contains(stderr, note) ||
-				!strings.HasSuffix(lastSaid(stderr), " read=whole unsettled=2 overdue=2") {
+				!strings.HasSuffix(lastSaid(stderr), " read=whole unsettled=2 overdue=2 cleared=0") {
 				t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 			}
 		})
@@ -261,7 +261,7 @@ func TestRetainHoldsNoSessionForAKeyOfAnotherScopesJournal(t *testing.T) {
 	key := strings.Repeat("a", 64)
 	plantAnswer(t, g.storeRoot, testScope, testNamespace("elsewhere", testScope), `{"receipt":{"sessionId":"b1","callIndex":0,"signature":"`+b1.signature+`","action":{"delivery":{"key":"`+key+`","outcome":"uncertain"}}}}`)
 	code, stdout, stderr := runRetain(config, acks, now)
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"a1", "b1"}) || strings.Contains(stderr, key) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"a1", "b1"}) || strings.Contains(stderr, key) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0 cleared=0") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -289,7 +289,7 @@ func TestRetainReadsNoJournalForSessionsOfNoScope(t *testing.T) {
 	}
 	keepLine(t, g.storeRoot, "p1", retentionAckLine(retentionAckKey, "p1", p1.signature, p1.finalCount, stampOf(sealTime(t, p1).Add(time.Hour))))
 	code, stdout, stderr := runRetainKept(config, now)
-	if code != 0 || stdout != "" || strings.Contains(stderr, "action journals") || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0") {
+	if code != 0 || stdout != "" || strings.Contains(stderr, "action journals") || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0 cleared=0") {
 		t.Fatalf("a run with a session of no scope due: %d %q %q", code, stdout, stderr)
 	}
 	keepLine(t, g.storeRoot, "a1", retentionAckLine(retentionAckKey, "a1", a1.signature, a1.finalCount, stampOf(sealTime(t, a1).Add(time.Hour))))
@@ -320,11 +320,11 @@ func TestRetainExitsKeptOnceASessionIsHeldBackPastSevenDays(t *testing.T) {
 	pending := "retain: action key " + key + " is pending in the action journal of scope identifier " + testScope
 
 	code, stdout, stderr := runRetainKept(config, due.Add(retainOverdue))
-	if code != 0 || stdout != "" || !strings.Contains(stderr, pending) || strings.Contains(stderr, late) || !strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0") {
+	if code != 0 || stdout != "" || !strings.Contains(stderr, pending) || strings.Contains(stderr, late) || !strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0 cleared=0") {
 		t.Fatalf("7 days past the due date: %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runRetainKept(config, due.Add(retainOverdue+time.Second))
-	if code != retainExitKept || stdout != "" || !strings.Contains(stderr, late) || !strings.HasSuffix(lastSaid(stderr), " operator=0 limit=1000 due=0 deferred=0 group=0 read=whole unsettled=1 overdue=1") {
+	if code != retainExitKept || stdout != "" || !strings.Contains(stderr, late) || !strings.HasSuffix(lastSaid(stderr), " operator=0 limit=1000 due=0 deferred=0 group=0 read=whole unsettled=1 overdue=1 cleared=0") {
 		t.Fatalf("a second more: %d %q %q", code, stdout, stderr)
 	}
 	// a session kept for a person beside the held one, within its 7 days
@@ -332,7 +332,7 @@ func TestRetainExitsKeptOnceASessionIsHeldBackPastSevenDays(t *testing.T) {
 	keepLine(t, g.storeRoot, "b1", retentionAckLine(retentionAckKey, "b1", b1.signature, b1.finalCount, stampOf(now.Add(retentionAckClockTolerance+time.Second))))
 	code, stdout, stderr = runRetainKept(config, now)
 	if code != retainExitKept || !strings.Contains(stderr, "the acknowledgment kept for session b1 names it at a time later than this command's clock; the session is kept") ||
-		!strings.Contains(lastSaid(stderr), " operator=1 ") || !strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0") {
+		!strings.Contains(lastSaid(stderr), " operator=1 ") || !strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0 cleared=0") {
 		t.Fatalf("a session kept for a person: %d %q %q", code, stdout, stderr)
 	}
 }
