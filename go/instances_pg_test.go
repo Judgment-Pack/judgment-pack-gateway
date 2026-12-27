@@ -343,7 +343,7 @@ func TestAPostgresClaimNoScopeAnswersIsRefused(t *testing.T) {
 		t.Fatalf("the series of a scope not recorded: %v %v", made, err)
 	}
 	if !db.super {
-		t.Skip("the series of a scope not recorded is written past its key by a superuser alone")
+		t.Skip(pgSkipNoSuperuser) // the series of a scope not recorded is written past its key by a superuser alone
 	}
 	pgWritePastTheKeys(t, db, `INSERT INTO gateway.series (scope, name) VALUES ($1, 'orphan-1')`, unrecorded.row)
 	got, _, err := a.claimSeries("orphan-1", "")
