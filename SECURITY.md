@@ -1266,6 +1266,16 @@ key the removal retired or abandoned, and the scope identifier begins with no
 key: check the key's target, through the write source itself, before the
 release.
 
+The removal runs beside serving instances (ADR-0095 §3). A party with the
+run-time login, or any login that connects, can hold the scope's advisory key,
+the migration's lock or an open transaction of the scope, and so delay a removal:
+each run waits no longer than its `--timeout` and ends with nothing removed, and
+`pg_locks` names the backend. It cannot make the removal take another scope's
+rows, keep a row of the scope past the commit, or clear the mark. A caller of
+another scope learns nothing of the removal: its calls take none of the scope's
+locks. A caller of the scope learns that it is being removed, and then that it
+was removed, by fixed sentences that name no identifier.
+
 A dispatch claim and a take hold only as long as the database keeps its
 acknowledged commits. A failover that loses some can lose a claim, and the next
 request under its key sends the write again, or a take, and another key acts on
