@@ -656,9 +656,19 @@ A write of a scope at version 22:
   row up to its `lock_timeout`.
 - **A seal, a hand-over record and a take-up line** read the named session's row of
   `gateway.series` under the session's scope, after the registry's append lock, and try the
-  scope's key: a session whose row is not there is refused as the scope's removal, and a try
-  refused as the removal in progress, nothing appended. A hand-over record that names several
-  sessions is refused whole where one is refused.
+  scope's key: a try refused is answered as the removal in progress, nothing appended. A session
+  whose row is not there is refused as the scope's removal only where the scope's row of
+  `gateway.scope_rows`, read in the same transaction, is gone too. `gateway store retain` deletes
+  a sealed session's rows and leaves its scope's row, so a seal asked again of a session it removed
+  is answered as before, *session already sealed*, and the scope is served on. A `/seal` refused
+  while the removal holds the key is answered as an `/acquire` is, `503 store_unavailable` with
+  `Retry-After`.
+- **At a stop.** A hand-over batch that names a session of a scope removed, or being removed,
+  leaves that scope's sessions out and is appended again, and the stop goes on with its next
+  batches; each session left out is named on the stop's output, with why. A session of a scope
+  being removed is left as it is for this stop: it goes with its scope if the removal completes,
+  and is left open in the store, to be sealed after the interruption (`gateway seal-open`), if it
+  does not.
 - **What the instance does.** At the first write refused as the scope's removal, the instance
   records the scope as removed from the store, writes nothing of it again until it stops, says so
   once on standard error (*store: the scope identifier was removed from the store while this
@@ -667,14 +677,15 @@ A write of a scope at version 22:
   of the scope and a `/seal` of one of its sessions are refused, to a caller granted the scope,
   `scope_revoked` with *scope: the request's scope was removed from the store* (from engine
   version 60; before it, as to every other caller), and to any other caller as for a source never
-  configured and a session not held. A
-  platform re-read that adds the scope is refused (`reasonRecord`). Every other scope is served as
-  before. With `limits.shared`, the removed scope's rate leaves the shared count and every other
+  configured and a session not held. A session with a call in flight is dropped once its last call
+  ends. A platform re-read that adds the scope is refused (`reasonRecord`). Every other scope is
+  served as before. With `limits.shared`, the removed scope's rate leaves the shared count and every other
   scope stays counted together; a lease refused while the removal runs is tried again.
 
 Nothing of this release removes a scope beside a running instance: `gateway store remove-scope`
 is still refused while one runs, and these answers are met only where a scope's rows went by
-another hand.
+another hand. A database restored to a time before a scope's row existed is one: the scope's first
+write marks it removed on the instance. A restart, once the scope is recorded again, serves it.
 
 The migration inserts the row `'none'` and a live row for each identifier recorded, recorded and
 never written alike, then adds each key and validates it. Before it changes anything it reads

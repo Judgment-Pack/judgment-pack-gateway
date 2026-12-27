@@ -452,11 +452,17 @@ identifier (`go/store_pg_scopes.go:134`), takes that scope's key of §2 shared b
 `gateway.scope` back to `'none'` before it appends. A try refused refuses the line with
 `faultScopeRemoving`, nothing appended. Each of the four writers passes the session's scope with the
 line ("Not established"). (A row lock would need `UPDATE` on the table, ADR-0072.) Where there is no
-row, the line is refused with `faultScopeRemoved`, and nothing is appended.
+row, the append reads the scope's row of `gateway.scope_rows` in the same transaction, under
+`'none'`, as a refusal by a key to `gateway.series` is read (§2). Only where that row is gone is the
+line refused with `faultScopeRemoved`, nothing appended; with it there the line goes on to the
+judgment it had before. A missing series is not by itself a removal: `gateway store retain` deletes
+the rows of a sealed session beside the instances and leaves its scope's row, and an instance keeps
+that session sealed in memory, so a seal asked of it again names a series that is gone and is
+answered *session already sealed*, as before. The key held shared, no removal runs beside the read.
 
 With step 7, a line is appended either before the removal takes the log's lock, and the removal
 runs again and records the session as it then stands, or after the removal's commit, and it is
-refused. Cost: one read of a primary key per line.
+refused. Cost: one read of a primary key per line, two where the series is gone.
 
 A seal refused this way after its forwarding mark was written (`sealForwarding().mark`) leaves the
 mark with no seal behind it, as a seal whose append fails leaves one today. §6 refuses before the
@@ -888,8 +894,15 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
 
    As built: a lease of `limits.shared` refused by the try (`faultScopeRemoving`) is busy and tried
    again, not the scope out, since the removal may roll back; only `faultScopeRemoved` takes the
-   scope out of the shared count. A hand-over record naming several sessions is refused whole where
-   one is refused. §6's teardown of the scope's limiter scope, shared refill, refusal journal and
+   scope out of the shared count. A stop's hand-over batch refused by one session's scope leaves that
+   scope's sessions out, names each to the stop's output, and is appended again, one scope fewer each
+   time, and the stop goes on with its next batches: a refusal of one scope does not leave every
+   other scope's sessions without a record. A session of a scope being removed is left as it is for
+   that stop; it goes with its scope if the removal completes, and is left open, to be sealed after
+   the interruption, if it does not. A `/seal` refused by the try is answered 503 with `Retry-After`,
+   as an `/acquire` is. §6 drops a session with a call in flight at that call's release, once the
+   call has finished its admission at the gate, so a closure waiting for the call is not held to its
+   bound. §6's teardown of the scope's limiter scope, shared refill, refusal journal and
    cached tokens is left to part 4, with the removal that makes it reachable. A platform re-read
    begins an added scope's refusal journal, and so draws its key into `gateway.secrets`, before it
    records the scope; part 3 moves that after the record, or test 8's "nothing changed" fails.
