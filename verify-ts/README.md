@@ -32,7 +32,7 @@ key rotations followed any (§3b), `"cut": {…}` for a verdict by scope (§4, "
 verdict by scope"), and `"scopeExport": {"operatorJournal": …}` last for a store read with
 `--scope-export`, after `--scope` where both are, as an export by scope (§4, "An export by scope
 read as one"; §5a), which also says on standard error whether the operator journal was checked,
-exiting 0 whenever it reached a verdict and 2 when it could not.
+and judges the journal's projection such an export holds (§3f), exiting 0 whenever it reached a verdict and 2 when it could not.
 The `witness` member was added to it by the author of the reference's change, as
 `action.policy` was, and so were the members a remote MCP server adds to an acquisition
 (ADR-0015), `action.tool.transport` (#268) and the walk of a registry's key rotations

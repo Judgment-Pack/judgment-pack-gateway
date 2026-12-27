@@ -1,0 +1,34 @@
+{
+  "authority": "gateway:corpus",
+  "expected": {
+    "findings": [],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-projected",
+        "registryFrom": 360,
+        "removalFrom": 0,
+        "scope": "scope-a"
+      },
+      {
+        "observation": "session-removed",
+        "sessionId": "s1"
+      }
+    ],
+    "ok": true,
+    "scopeExport": {
+      "operatorJournal": "not-checked"
+    }
+  },
+  "files": {
+    "artifact-removals.jsonl": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-removal\",\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"scopeSalt\":\"6d88bffd12059d7b737f0ac69c72478ee534f807c1d57705574b1ea969e32b63\",\"sealSignature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\",\"sessionId\":\"s1\",\"signature\":\"651c84118eed8702ba1956cea35ceccb51ae1f2313cbf3c794df56644768896e2ede0e310183461c1234f5ddc174cdb4b60181f9b51f119180da93e9d7d3b70a\"}\n{\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"scope-removal\",\"openSessions\":0,\"payloads\":0,\"receipts\":2,\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"sealedSessions\":1,\"signature\":\"e4058194fa07e582968b2e3c652c0b9c74d60a3fbd7715c80bdd4ebdc6c6e71ced5515ab6f8cbee221bae20b833fc11f7e8737a64572d3247375d03f68da8709\"}\n",
+    "journals/operator.projection.jsonl": "{\"hidden\":\"efd6f6584e80f7f85d5140682e5ee730de1acf8a3a25c98d984523e9b79c5767\"}\n{\"at\":\"2026-08-01T00:00:01Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"remove-scope\",\"registryFrom\":360,\"removalBytes\":900,\"removalDigest\":\"fac6438f562c62c4886ccfd90de466c55e0508c8d04be53595e9f6acefe03703\",\"removalFrom\":0,\"scope\":\"scope-a\"},\"entry\":\"8b1125337e8e7cb860a99d67417f7114393f831a6c9ef18c5bc07cd378008f09\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\"}\n{\"at\":\"2026-08-01T00:00:02Z\",\"head\":\"13c323903d1bc7b9484976fb40bb8602271da8280898c3a79f64a565d68a4e8b\",\"items\":\"858cbbf3480a8263e4790913f891e2bc66c40acceda2173535a0477502c598d2\",\"journalFrom\":{\"registryFrom\":360,\"removalFrom\":0},\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"projection\":\"operator\",\"projectionVersion\":\"1\",\"registry\":{\"bytes\":360,\"digest\":\"38c313ab30e892053505efe55f7eed3f237eb27aa52f2f78e4c2ecaaf9e0ab8f\"},\"removals\":{\"bytes\":900,\"digest\":\"fac6438f562c62c4886ccfd90de466c55e0508c8d04be53595e9f6acefe03703\"},\"salt\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"scope\":\"scope-a\",\"signature\":\"af013d5f225bc7a47a970fd33031ba7c977be7f6fe17577eee3fe8f5c802b86cf70eff83f291de6b754cff499d1f35bd6f129a1614399a1fc957b9690c22e90e\"}\n"
+  },
+  "name": "v3-scope-export-projection-remove-scope-holds",
+  "note": "v3-cut-two-scopes with an operator journal of an abandon-action-key entry of scope-b and the remove-scope entry gateway store remove-scope --scope scope-a makes, its range the removal file's records that call appends, s1's session-removal record and scope-a's scope-removal record, signed by the corpus's TEST-SEED, exported by scope-a: the export's projection holds a hidden item, the remove-scope entry restated as an own item, its range restated over the export's removal file, and the statement (ADR-0096 §1, §2). Read with --scope-export and --require-journal operator: no finding, the projection met, and journal-projected beside s1's session-removed.",
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"scopeDigest\":\"sha256:b3fc80f054d33c995d825b71c562fa16387085919a72c710cce56ad26960d4c0\",\"sealVersion\":\"3\",\"sealedAt\":\"2026-11-18T00:00:01Z\",\"sessionId\":\"s1\",\"signature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\"}\n",
+  "requireJournal": [
+    "operator"
+  ],
+  "scopeExport": true
+}

@@ -979,6 +979,8 @@ decision record, the policy and any delegation's budget can all change in betwee
 <root>/labels/<hex>.json                        optional: the reference gateway's session labels
                                                 (§3a); a verifier passes the directory over
 <root>/journals/<journal>.jsonl                 optional: one journal entry per line (§3f)
+<root>/journals/operator.projection.jsonl       optional, in an export by scope (§5a): the operator
+                                                journal's projection onto its scope (§3f)
 <root>/key-admissions.jsonl                     optional: one key admission per line (§3g)
 ```
 
@@ -2275,6 +2277,100 @@ of kind `remove-scope` names its scope.
 The call's entry in the operator journal is written as ADR-0056, section 5, sets out, by `retain`,
 `seal-open` and `store rotate` as by the commands of §6.
 
+**The operator journal's projection (ADR-0096).** An export by scope (§5a) holds no operator
+journal. Where the store's journal holds a complete line, it holds instead
+`<root>/journals/operator.projection.jsonl`: the journal's projection onto the export's scope,
+signed by the key in force. Its lines are canonical (§1.1), each of at most 4096 bytes without its
+`0x0A`: the items, one for each entry of the scope's own and one for each run of others between
+them, in the journal's order, and then one statement.
+
+An entry is **the scope's own** where its body's top-level `scope` member is the scope. The kinds
+whose body can carry one are `retain` (where `--scope` was given), `remove-scope`,
+`removed-scope-seal` and `abandon-action-key`. No other kind is ever the scope's own: `platform-reread`
+names scopes only inside its `added` and `removed` items, and the rest name none. A kind added
+later is never the scope's own unless its record says so.
+
+- An **own item** is exactly `at`, `keyId` and `alg` (where present) of the entry; `entry`, the
+  SHA-256 of the entry's line without its `0x0A` (64 lowercase hex); and `body`, the entry's body
+  **restated** in the export's files. An offset (`registryFrom`, `removalFrom`) becomes the total
+  length of the lines the export keeps that end at or before it. A range (`removalBytes`,
+  `removalDigest`) becomes the length and SHA-256 of the kept lines wholly inside it. Every other
+  member is carried byte for byte.
+- A **hidden item** is exactly `hidden`: SHA-256 over
+  `"judgment-pack-gateway/journal-projection-run/1:"`, the salt's 32 bytes and the run's lines,
+  each with its `0x0A`. There is one for each maximal run of entries that are not the scope's own,
+  so no two hidden items are side by side, and the item shows nothing of the run's length.
+
+| Member | Form | Statement |
+|---|---|---|
+| `projection` | the string `"operator"` | the journal projected |
+| `projectionVersion` | the string `"1"` | the projection's form |
+| `scope` | a scope identifier | the export's scope |
+| `salt` | 64 lowercase hex | 32 bytes drawn at random for this export, never reused |
+| `head` | 64 lowercase hex | SHA-256 over `"judgment-pack-gateway/journal-projection-head/1:"`, the salt's 32 bytes and the journal's last line with its `0x0A` |
+| `items` | 64 lowercase hex | SHA-256 over the item lines, each with its `0x0A` |
+| `journalFrom` | exactly `registryFrom` and `removalFrom` | the journal's first entry's, restated |
+| `registry` | exactly `bytes` and `digest` (64 lowercase hex) | the length and SHA-256 of the export's registry |
+| `removals` | exactly `bytes` and `digest` | the length and SHA-256 of the export's removal file, of no bytes where it holds none |
+| `at` | `YYYY-MM-DDThh:mm:ssZ` | the exporter's clock |
+| `keyId` | 32 lowercase hex | the key in force, the last key the walk of §3b reaches |
+| `alg` | optional: the string `"ES256"` | present exactly when that key is a P-256 key |
+| `signature` | 128 lowercase hex | Ed25519, or ES256 where `alg` is present, over `"judgment-pack-gateway/journal-projection/1:"` and `canon` of the statement without `signature` |
+
+A verifier reads the projection only where `journals/` holds neither `operator.jsonl` nor
+`operator.pending`; beside either it is `journal-unknown` (§4 step 9). It judges the projection
+against the export alone, in four checks, in order. The first that fails is the finding,
+`{status, journal}`, with `journal` `"operator"`:
+
+1. **`journal-projection-forged`.** The file is not complete lines of items and then one
+   statement, each of its form and within the bound; or two hidden items are side by side; or an
+   own item is of no kind above, or its body does not load as an operator entry's body would; or
+   `items` is not the digest of the item lines; or the signature does not verify under a key the
+   walk reached.
+2. **`journal-projection-scope`.** The statement's `scope` is not the `--scope` given; or an own
+   item's body names another scope, or none; or a scope-removal record of the export's removal file
+   names another scope.
+3. **`journal-projection-stale`.** `registry` or `removals` is not the export's file, or `keyId` is
+   not the last key the walk reaches.
+4. **`journal-projection-mismatch`.** An own item's offsets run past the export's files, or fall
+   before `journalFrom` or before the item before's; a range's bytes are not of its digest; or a
+   scope-removal record at or after `journalFrom`'s `removalFrom` lies inside no own `remove-scope`
+   item's range.
+
+A projection that holds gives the observation `journal-projected`, `{observation, journal, scope,
+registryFrom, removalFrom}`, the last two `journalFrom`'s. Read with `--scope-export`, a
+projection meets `--require-journal operator`; read without, it does not. `scopeExport` stays
+`{"operatorJournal": "not-checked"}`: a projection is not the journal.
+
+**What a projection establishes, and what it does not.** That the holder of the key in force at the
+export listed the scope's own entries, in the journal's order, with the runs of others between
+them, as the export's files restate them; and that no entry was dropped, reordered or cut away
+after it signed. It shows one bit for each gap: a run of other entries is one salted digest
+whatever its length, and the salt is fresh for each export, so two exports' runs cannot be told
+apart or matched. It does not carry the entries' signatures or their chain: a reader holding the
+whole journal checks each `entry` and the `head` against it, and a reader of the export alone does
+not. A store holding the file is refused by `gateway export`, by the file's name, as a store
+holding any journal the exporter cannot read.
+
+**What a projection is bound to.** The statement binds the export's registry and removal file, by
+length and digest, and nothing else of the export: not its receipts, its manifest or its time. A
+projection is `journal-projection-stale` only where one of those two files differs. Two exports
+of one scope whose registry and removal files are byte for byte the same, as where only entries
+that write neither file (an `abandon-action-key`, a `removed-scope-seal`) were made between them,
+accept each other's projection: the earlier export's projection placed in the later export holds,
+`journal-projected`, and the entries made between the two are not seen. Two statements' `head`s
+cannot be compared: each export draws its own salt, so one journal gives a different `head` in
+each, and a reader of an export holds no journal line to compute one. A reader who needs the
+journal as of a time asks for an export made after it and reads the statement's `at`, which is
+signed: an earlier projection carries the earlier `at`. The verdict compares `at` with nothing.
+
+**An earlier verifier, and a projection.** The gateway of v0.58.0 and earlier, in Go and in
+TypeScript, does not know the file: it finds it `journal-unknown` and fails the export, passing
+nothing this release fails, and it refuses `--scope-export` with `--require-journal operator` as
+a usage error, giving no verdict. A verifier written before `journal-unknown` passes `journals/`
+over (ADR-0056 §7) and gives the verdict it gave without the file. `gateway export --check` of that release refuses the export's manifest for naming a
+path no export writes.
+
 ## 3g. The key admission
 
 From engine configuration version 53, a gateway configured with `receiptKeyWindow` signs its receipts
@@ -2672,7 +2768,7 @@ every record holds, the session is no finding and carries the observation `sessi
 `{sessionId, observation}`. A statement that loaded asks for the operator journal: a store that
 holds none, and stages no entry, is `journal-missing`, `{status, journal}`, for `operator`, once,
 as `--require-journal operator` makes it; but not a store read with `--scope-export`, as an export
-by scope, which holds no journal (§4, "An export by scope read as one"; §5a). Read so, the store's
+by scope, which holds no journal, at most its projection (§3f) (§4, "An export by scope read as one"; §5a). Read so, the store's
 records under a removal key are held to every item above but the run, by item 4's reading of a
 store that holds no operator journal. A store read so that does hold the operator journal, or
 stages an entry, has it judged as any store's, and its records to every item. No finding refuses a permit dated after the reader's own
@@ -2886,7 +2982,8 @@ read with `--scope-export` (below). The operator journal
    refusal journal's name under `--require-journal` that the store does not hold is
    `journal-missing` whatever else it holds.
    Each file of `journals/` that is not a journal the verifier reads (in this release,
-   `operator.jsonl`, `operator.pending`, and a refusal journal and its key, `<name>.jsonl` and
+   `operator.jsonl`, `operator.pending`, `operator.projection.jsonl` where `journals/` holds
+   neither of the first two, and a refusal journal and its key, `<name>.jsonl` and
    `<name>.key` where `<name>` has a refusal journal name's form, §3f) is `journal-unknown`,
    `{status, file}`, in name order, and fails the verdict: a journal of a later release, or a file
    put there, is never passed over as though it held. So is any of those names where it is not a
@@ -3038,11 +3135,12 @@ and its records held to the run too: the option never passes over a journal that
 option is a reader's named choice, as cutting by scope is, and separate from it: `--scope` alone
 never stops the operator journal being asked for, and `--scope-export` neither requires nor
 implies `--scope` (an export holds one scope's sessions, so its verdict whole is of them). It is
-never given with `--require-journal operator`, nor with a decision-record directory, since an
-export by scope holds neither an operator journal nor an action receipt; the option in another
-place, or with either, is a usage error (exit 2 from `gateway verify`, 64 from verify-ts's
-`verify`; `verifyStore` gives no verdict), and a store root so spelled is given as
-`./--scope-export`. The verdict carries the member `scopeExport`, `{"operatorJournal":
+never given with a decision-record directory, since an export by scope holds no action receipt;
+the option in another place, or with one, is a usage error (exit 2 from `gateway verify`, 64 from
+verify-ts's `verify`; `verifyStore` gives no verdict), and a store root so spelled is given as
+`./--scope-export`. With `--require-journal operator` the export's projection of the operator
+journal (§3f) meets the requirement where the file is there; one with a finding fails the
+verdict by that finding. The verdict carries the member `scopeExport`, `{"operatorJournal":
 "checked"}` where the store held the operator journal or staged an entry of it, and
 `{"operatorJournal": "not-checked"}` otherwise, written after `cut` where both are; a verdict
 without the option carries none. Each verifier says so on standard error too, after its
@@ -3261,7 +3359,11 @@ session it acts on:
   session;
 - the registry's statements of a removal key hold: no `removal-key-forged`,
   `removal-key-order` or `removal-key-refused` finding fired **at all** (§3i). Such a
-  finding names the statement it would be and no session.
+  finding names the statement it would be and no session;
+- in an export by scope, the operator journal's projection holds: no
+  `journal-projection-forged`, `journal-projection-scope`, `journal-projection-stale` or
+  `journal-projection-mismatch` finding fired **at all** (§3f). Such a finding names the
+  journal and no session.
 
 A sealed session the store no longer holds that a `session-removal` record names (§1.3a) is
 no finding: its observation `session-removed`, or `session-retained` for a record under a removal
@@ -3334,7 +3436,8 @@ exporter judges the statements, and so which records hold, under the store's key
 (§3g), before it writes. The cut carries only the admissions of keys its receipts name, so where a
 statement is refused for naming a key an admission admits and no receipt of the cut names that
 key, the cut's own reading does not see the admission and loads the statement the store refuses.
-It carries no journal, so a reader of it holds such a record to
+It carries no journal, at most the journal's projection (§3f), which shows the scope's own
+entries and not the chain, so a reader of it holds such a record to
 §3i's items but the run: it does not see that the run lay within the force of the statement naming
 the record's key, and so that the window the permit met was the one in force at the run, nor a tail
 cut back. That is what reading it as an export gives up, and its reader names the choice:
@@ -5082,7 +5185,9 @@ cut counts sessions passed over, and agrees with those that pass none over.
 both are and before every other option, and the vector states the `scopeExport` it expects,
 `{"operatorJournal": "checked" | "not-checked"}`, which the runner compares whole; a vector
 without it expects no `scopeExport`. No verdict for such a vector disagrees with it, and the run
-goes on to the next, as under `--ordinary-seals-only`.
+goes on to the next, as under `--ordinary-seals-only`. Such a vector may give
+`"requireJournal": ["operator"]` too: the `v3-scope-export-projection-*` vectors hold an export's
+projection of the operator journal (§3f), one that holds and one for each of its four findings.
 
 **Removed sessions.** The store vectors of §1.3a's removed session state their observations,
 so a verifier that does not report `session-removed` disagrees with those that observe one. A

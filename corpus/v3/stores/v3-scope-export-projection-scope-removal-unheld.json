@@ -1,0 +1,32 @@
+{
+  "authority": "gateway:corpus",
+  "expected": {
+    "findings": [
+      {
+        "journal": "operator",
+        "status": "journal-projection-mismatch"
+      }
+    ],
+    "observations": [
+      {
+        "observation": "session-removed",
+        "sessionId": "s1"
+      }
+    ],
+    "ok": false,
+    "scopeExport": {
+      "operatorJournal": "not-checked"
+    }
+  },
+  "files": {
+    "artifact-removals.jsonl": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-removal\",\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"scopeSalt\":\"6d88bffd12059d7b737f0ac69c72478ee534f807c1d57705574b1ea969e32b63\",\"sealSignature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\",\"sessionId\":\"s1\",\"signature\":\"651c84118eed8702ba1956cea35ceccb51ae1f2313cbf3c794df56644768896e2ede0e310183461c1234f5ddc174cdb4b60181f9b51f119180da93e9d7d3b70a\"}\n{\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"scope-removal\",\"openSessions\":0,\"payloads\":0,\"receipts\":2,\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"sealedSessions\":1,\"signature\":\"e4058194fa07e582968b2e3c652c0b9c74d60a3fbd7715c80bdd4ebdc6c6e71ced5515ab6f8cbee221bae20b833fc11f7e8737a64572d3247375d03f68da8709\"}\n",
+    "journals/operator.projection.jsonl": "{\"hidden\":\"efd6f6584e80f7f85d5140682e5ee730de1acf8a3a25c98d984523e9b79c5767\"}\n{\"at\":\"2026-08-01T00:00:02Z\",\"head\":\"13c323903d1bc7b9484976fb40bb8602271da8280898c3a79f64a565d68a4e8b\",\"items\":\"4340fa099bb7fb6901ad7d03ed98c30d2db60eb4b5c07318bbb89be27ae40adf\",\"journalFrom\":{\"registryFrom\":360,\"removalFrom\":0},\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"projection\":\"operator\",\"projectionVersion\":\"1\",\"registry\":{\"bytes\":360,\"digest\":\"38c313ab30e892053505efe55f7eed3f237eb27aa52f2f78e4c2ecaaf9e0ab8f\"},\"removals\":{\"bytes\":900,\"digest\":\"fac6438f562c62c4886ccfd90de466c55e0508c8d04be53595e9f6acefe03703\"},\"salt\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"scope\":\"scope-a\",\"signature\":\"6a449e2c715fae6d61e87cbf137d95619100330dd922260265bd36d719a4b4ed94e367233fe1e732c8ed8b06138096c4c1b273a553d42e0cc382cdf02dd76f00\"}\n"
+  },
+  "name": "v3-scope-export-projection-scope-removal-unheld",
+  "note": "v3-scope-export-projection-remove-scope-holds with its own remove-scope item taken away, its statement signed again by the key in force over the hidden item left: scope-a's scope-removal record lies past journalFrom.removalFrom in no own remove-scope item's range, so the projection is journal-projection-mismatch.",
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"scopeDigest\":\"sha256:b3fc80f054d33c995d825b71c562fa16387085919a72c710cce56ad26960d4c0\",\"sealVersion\":\"3\",\"sealedAt\":\"2026-11-18T00:00:01Z\",\"sessionId\":\"s1\",\"signature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\"}\n",
+  "requireJournal": [
+    "operator"
+  ],
+  "scopeExport": true
+}

@@ -320,7 +320,7 @@ func exportEngineAs(configPath, out string, observations []string, scope string,
 	}
 	in := exportInputs{
 		authority: cfg.authority, keyID: keyID, publicKey: publicKey, keyAlg: sig.algorithm(), kind: kind, storeRoot: cfg.store,
-		decisionRecords: cfg.decisionRecords, pins: pins, observations: journals,
+		decisionRecords: cfg.decisionRecords, pins: pins, observations: journals, signer: newSigningKey(sig),
 	}
 	if scope != "" {
 		// a cut by scope holds neither the decision records nor the
@@ -609,6 +609,11 @@ type exportInputs struct {
 	// sealedOnly is, of an export by scope, --sealed-only: it writes no
 	// session no seal closes (docs/adr/0098).
 	sealedOnly bool
+	// signer is the gateway's key, which signs an export by scope's
+	// projection of the operator journal (ADR-0096 §3); stamp its time, nil
+	// for now.
+	signer *signingKey
+	stamp  func() string
 }
 
 // exportWriter writes an export's files, each made once, synced, and named
@@ -673,6 +678,22 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 		return nil, fmt.Errorf("the export directory: %v", err)
 	}
 	w := &exportWriter{out: out, dirs: map[string]bool{}}
+	// An export by scope of the filesystem kind reads the operator journal
+	// before the cut's registry and removal file (ADR-0096 §4): every entry
+	// it projects committed after its change, so the files read afterwards
+	// hold that change, and a command landing between the reads is found
+	// when the journal is judged against them.
+	var journalFile []byte
+	if in.scope != "" && in.storeRoot != "" {
+		file, there, err := readJournalPath(in.storeRoot, operatorJournal+".jsonl")
+		if err != nil {
+			os.Remove(out)
+			return nil, err
+		}
+		if there {
+			journalFile = file
+		}
+	}
 	cut, err := in.kind.snapshot()
 	if err != nil {
 		return nil, fmt.Errorf("the store's cut: %w", err)
@@ -693,11 +714,15 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 		}
 	}
 	held := func(series string) bool { return sel == nil || sel.kept[series] }
+	// registryOut and removalsOut are the export's registry and removal
+	// file as written, which an export by scope's projection binds
+	var registryOut, removalsOut []byte
 	if cut.logPresent {
 		log := cut.log
 		if sel != nil {
 			log = registryOfCut(cut.log, sel)
 		}
+		registryOut = log
 		if err := w.put("registry", log); err != nil {
 			return nil, err
 		}
@@ -787,11 +812,13 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 		return nil, err
 	}
 	// a cut by scope keeps the records of its sessions and of its scope
+	storeRemovals := data
 	if present && sel != nil {
 		data = removalsOfCut(data, sel)
 		present = len(data) > 0
 	}
 	if present {
+		removalsOut = data
 		if err := w.put("store/"+removalsFile, data); err != nil {
 			return nil, err
 		}
@@ -812,8 +839,8 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 		}
 	}
 	// the operator journal, whole, in an export of the whole store alone: an
-	// export by scope carries none, since its entries name other scopes
-	// (ADR-0056 §1); a kind that keeps it itself gives its rows
+	// export by scope carries its projection instead, since its entries name
+	// other scopes (ADR-0056 §1, ADR-0096); a kind that keeps it itself gives its rows
 	// (storeCut.journal), each line and its 0x0A, the path and bytes of the
 	// filesystem kind's file, and one that keeps some beside a store
 	// directory holding a journal is refused, as for the removal records
@@ -834,6 +861,27 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 			return nil, err
 		} else if there {
 			return nil, errStagedJournalEntry
+		}
+	}
+	// an export by scope carries its scope's projection of the operator
+	// journal (ADR-0096): from the kind's rows, or from the store
+	// directory's file read before the cut, never both
+	if sel != nil {
+		journal := cut.journal
+		if len(journalFile) > 0 {
+			if len(journal) > 0 {
+				return nil, errors.New("operator journal: the kind keeps one, and the store directory named beside it holds one; the export takes neither for the other")
+			}
+			journal = journalFile
+		}
+		projection, err := exportProjection(in, sel, journal, cut.log, storeRemovals, registryOut, removalsOut)
+		if err != nil {
+			return nil, err
+		}
+		if projection != nil {
+			if err := w.put("store/"+journalsDir+"/"+projectionFile, projection); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if in.scope == "" {
@@ -1310,8 +1358,10 @@ func exportPathWritten(p string) bool {
 		// a journal this release cannot judge is refused, by its path. A
 		// refusal journal travels by its exact name, without its key
 		// (ADR-0059 §8).
+		// An export by scope's projection of the operator journal travels
+		// by its own name (ADR-0096 §2).
 		name, ok := strings.CutSuffix(parts[2], ".jsonl")
-		return ok && (name == operatorJournal || isRefusalJournalName(name))
+		return ok && (name == operatorJournal || isRefusalJournalName(name)) || parts[2] == projectionFile
 	case len(parts) >= 2 && parts[0] == "decision-records":
 		return true
 	case len(parts) == 2 && parts[0] == "descriptors":

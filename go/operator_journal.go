@@ -866,6 +866,11 @@ func (r *report) judgeOperatorJournalOf(storeRoot string, registry []byte, walk 
 	lines, _ := journalLines(data)
 	if !there || len(lines) == 0 {
 		if !pending {
+			// an export by scope's projection of the journal, judged where
+			// the store holds no journal of its own (ADR-0096 §5)
+			if err := r.judgeProjectionOf(storeRoot, registry, walk); err != nil {
+				return err
+			}
 			// a statement of a removal key that loaded asks for the
 			// journal that orders it against every run (SPEC.md §3i),
 			// but in a store read as an export by scope, which holds
@@ -899,14 +904,23 @@ func (r *report) judgeOperatorJournalOf(storeRoot string, registry []byte, walk 
 }
 
 // judgeUnknownJournals reports journal-unknown, {status, file}, for each
-// entry of journals/ that is not one of knownJournalFiles, in name order. A
-// journals/ that is not a directory holds no journal (SPEC.md §4.1).
+// entry of journals/ that is not one of knownJournalFiles, in name order,
+// but an export by scope's projection of the operator journal where it is
+// judged (projectionReadable). A journals/ that is not a directory holds no
+// journal (SPEC.md §4.1).
 func (r *report) judgeUnknownJournals(storeRoot string) error {
 	names, err := unknownJournalFiles(storeRoot)
 	if err != nil {
 		return err
 	}
+	readable, err := projectionReadable(storeRoot)
+	if err != nil {
+		return err
+	}
 	for _, name := range names {
+		if name == projectionFile && readable {
+			continue
+		}
 		r.Findings = append(r.Findings, finding{"status": "journal-unknown", "file": name})
 	}
 	return nil
@@ -946,12 +960,77 @@ func unknownJournalFiles(storeRoot string) ([]string, error) {
 	return names, nil
 }
 
+// projectionReadable is whether verify judges the store's
+// journals/operator.projection.jsonl (ADR-0096 §5): a regular file there, and
+// nothing in journals/ named operator.jsonl or operator.pending. Beside
+// either, it is journal-unknown, as any file this release does not read.
+func projectionReadable(storeRoot string) (bool, error) {
+	if storeRoot == "" {
+		return false, nil
+	}
+	dir := filepath.Join(storeRoot, journalsDir)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return false, nil
+	}
+	info, err := os.Lstat(filepath.Join(dir, projectionFile))
+	if err != nil {
+		if absent(err) || errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("journal: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	for _, name := range []string{operatorJournal + ".jsonl", operatorJournal + ".pending"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return false, nil
+		} else if !absent(err) && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("journal: %w", err)
+		}
+	}
+	return true, nil
+}
+
+// judgeProjectionOf is judgeJournals on an export by scope's projection of
+// the operator journal, where it is judged (projectionReadable): at most one
+// finding, {status, journal}, naming no session, or the observation
+// journal-projected, {observation, journal, scope, registryFrom,
+// removalFrom}, in the place journal-from takes. Nothing is said of the
+// hidden runs.
+func (r *report) judgeProjectionOf(storeRoot string, registry []byte, walk *registryWalk) error {
+	readable, err := projectionReadable(storeRoot)
+	if err != nil || !readable {
+		return err
+	}
+	data, there, err := readJournalPath(storeRoot, projectionFile)
+	if err != nil || !there {
+		return err
+	}
+	removal, err := readRemovalBytes(storeRoot)
+	if err != nil {
+		return err
+	}
+	r.projected = true
+	p := judgeProjection(data, registry, removal, walk.keys, r.scope)
+	if p.status != "" {
+		r.Findings = append(r.Findings, finding{"status": p.status, "journal": operatorJournal})
+		return nil
+	}
+	r.Observations = append(r.Observations, finding{
+		"observation": "journal-projected", "journal": operatorJournal, "scope": p.scope, "registryFrom": p.registryFrom, "removalFrom": p.removalFrom,
+	})
+	return nil
+}
+
 // requireJournals is --require-journal (ADR-0056 §6): a journal the store
 // does not hold, while it holds a removal record or a command seal, is
-// journal-missing, and the verdict fails.
+// journal-missing, and the verdict fails. Read as an export by scope, a
+// projection of the operator journal meets it for the operator journal
+// (ADR-0096 §5); read as a whole store, it does not.
 func (r *report) requireJournals(names []string) {
 	for _, name := range names {
-		if r.journals[name] || (!r.journalEvidence && !isRefusalJournalName(name)) || r.foundJournalMissing(name) {
+		if r.journals[name] || name == operatorJournal && r.projected && r.scopeExport || (!r.journalEvidence && !isRefusalJournalName(name)) || r.foundJournalMissing(name) {
 			continue
 		}
 		r.Findings = append(r.Findings, finding{"status": "journal-missing", "journal": name})

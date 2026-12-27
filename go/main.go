@@ -321,14 +321,9 @@ func cmdVerify(args []string) int {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
-	// an export by scope holds no operator journal and no action receipt:
-	// to require the one, or to read decision records for the other, is no
-	// reading of one
-	if scopeExport && contains(requireJournal, operatorJournal) {
-		fmt.Fprintln(os.Stderr, "gateway verify: --scope-export reads an export by scope, which holds no operator journal; it takes no --require-journal operator")
-		fmt.Fprintln(os.Stderr, usage)
-		return 2
-	}
+	// an export by scope holds no action receipt: to read decision records
+	// for one is no reading of one. Its projection of the operator journal
+	// meets --require-journal operator (ADR-0096 §5).
 	if scopeExport && decisionRecords != "" {
 		fmt.Fprintln(os.Stderr, "gateway verify: --scope-export reads an export by scope, which holds no action receipt; it takes no decision records")
 		fmt.Fprintln(os.Stderr, usage)
