@@ -75,6 +75,11 @@ func (k *pgKind) scopeView(scope string) (storeKind, error) {
 	return k.inScope(scope)
 }
 
+// recordScopeInserted, where a test sets it, runs in the record's
+// transaction after each insert of an identifier's row and before the read
+// of its state, with the row and the attempt's number from 1.
+var recordScopeInserted func(row string, attempt int)
+
 // recordScopes records each scope identifier, as scopeViews does.
 func (k *pgKind) recordScopes(scopes []string) error {
 	var rows []string
@@ -120,10 +125,13 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 			// release-scope deletes a marked row, leaves no row to read,
 			// and the insert is made again once, reading again
 			var mark pgScopeMark
-			for range 2 {
+			for attempt := range 2 {
 				if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ($1, $2)
 				ON CONFLICT (identifier) DO NOTHING`, root.row, row); err != nil {
 					return err
+				}
+				if recordScopeInserted != nil {
+					recordScopeInserted(row, attempt+1)
 				}
 				var err error
 				if mark, err = pgReadScopeMark(tx, row); err != nil {

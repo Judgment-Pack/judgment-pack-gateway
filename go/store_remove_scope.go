@@ -498,7 +498,10 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	// an identifier marked removed already: a second removal changes
 	// nothing -- the mark, its time and its holders stay, no entry is
 	// written -- and never releases it. The keys refuse every row of a
-	// marked scope, so it holds none; one that holds any is refused
+	// marked scope, so it holds none; one that holds any is refused. No
+	// path reaches this refusal: the first removal deleted the rows under
+	// the migration lock this removal holds, and every key refuses a row of
+	// an identifier whose record is not live, so it stays untested
 	if mark.removed {
 		if !held.none() || held.actions() || held.labels > 0 || held.citations > 0 {
 			return failed(errors.New("the scope identifier is marked removed and yet the store holds rows of it, which no key admits"))

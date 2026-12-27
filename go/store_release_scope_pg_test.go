@@ -386,6 +386,43 @@ func TestAPostgresARereadAddingARemovedScopeIsRefusedAndDrawsNoKey(t *testing.T)
 	}
 }
 
+// A record whose insert found a marked identifier's row, which a release
+// deleted and committed before the record read it, inserts once again and
+// records the identifier live, with its row of gateway.scope_rows.
+func TestAPostgresARecordRacingAReleaseInsertsAgainOnce(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kind := db.open(t, nil)
+	mark := func(scope string) {
+		asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at) VALUES ($1, $2, 'removed', '2026-12-01T00:00:00Z') RETURNING identifier`, pgNoScope, pgRowScope(scope))
+	}
+	release := func(row string) {
+		asOwnerIn(t, db, pgNoScope, `DELETE FROM gateway.scope_identifiers WHERE identifier = $1 RETURNING identifier`, row)
+	}
+	defer func() { recordScopeInserted = nil }()
+
+	mark("scope-a")
+	var attempts []int
+	recordScopeInserted = func(row string, attempt int) {
+		attempts = append(attempts, attempt)
+		if attempt == 1 {
+			release(row)
+		}
+	}
+	if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatalf("the record after a release committed between its insert and its read: %v", err)
+	}
+	if !slices.Equal(attempts, []int{1, 2}) {
+		t.Fatalf("the record's attempts: %v", attempts)
+	}
+	if state, _ := pgMarkOf(t, db, "scope-a"); state != "live" {
+		t.Fatalf("the identifier's state after the record: %q", state)
+	}
+	if rows := asOwnerIn(t, db, pgNoScope, `SELECT state FROM gateway.scope_rows WHERE "row" = $1`, pgRowScope("scope-a")); len(rows.rows) != 1 || string(rows.rows[0][0]) != "live" {
+		t.Fatalf("the identifier's scope_rows after the record: %v", rows.rows)
+	}
+}
+
 // A descriptor capture naming a scope identifier marked removed is refused
 // with the start's sentence, and the mark stays (ADR-0095 §7).
 func TestAPostgresACaptureNamingARemovedScopeIsRefusedByName(t *testing.T) {
