@@ -2076,9 +2076,18 @@ What callers meet:
   answered as for a scope the instance does not serve. Nothing of the scope is written after the
   instance learns of the removal.
 - **Other scopes** see nothing: their calls take none of the removal's locks but the log's, which
-  a seal takes from the removal's seventh step to its commit, and the start lease's, which a start
-  takes from its ninth. In the tests a call of another scope beside a removal under load took no
-  longer than the same call alone, within a few tens of milliseconds.
+  a seal takes, and the start lease's, which a start takes. The removal takes the start lease's
+  lock first and the log's last, at its eighth step, and holds both to its commit; from its
+  seventh step it waits for no lock longer than 2 seconds. Past that it gives up, exit 1: *the
+  start lease's lock* (or *the log's lock*, or *a row another transaction writes*) *was held by
+  another transaction for 2s, and other scopes' writers would wait behind this removal; run it
+  again; nothing was removed*. So a seal or a start of another scope waits for the removal only
+  through its last statements -- the registry read again, the operator journal's entry, the
+  holders, the scope's row and its identifier -- with at most 2 seconds for any lock wait among
+  them. That hold grows with the registry, which it reads again, not with the scope's records,
+  written before it. In the tests the removal held the log's lock about 6 milliseconds, and a call
+  of another scope beside a removal under load took no longer than the same call alone, within a
+  few tens of milliseconds.
 
 The order of the removal's transaction, and what a failure at each step leaves (every step is in
 the one transaction; a failure or a dropped connection at any of them rolls back the whole, the
@@ -2093,9 +2102,9 @@ step):
 | 4 | the counts and the action journal | the scope's row recorded meanwhile: the run goes again |
 | 5 | the rows deleted, each held to its count | — |
 | 6 | the refusal journal, under its lock | — |
-| 7 | the log's lock, to the commit; the registry read again | a line naming one of the scope's sessions: the run goes again |
-| 8 | the records and the operator journal's entry | an entry inserted meanwhile: the run goes again |
-| 9 | the start lease's lock, to the commit; the live instances recorded as holders | — |
+| 7 | the records; from here every lock wait is at most 2 seconds | — |
+| 8 | the start lease's lock, then the log's, both to the commit; the registry read again; the operator journal's entry | a line naming one of the scope's sessions, or an entry inserted meanwhile: the run goes again |
+| 9 | the live instances recorded as holders | — |
 | 10 | the scope's row deleted; the identifier marked | — |
 | 11 | the commit | — |
 
@@ -2110,10 +2119,10 @@ Lock order, beside each other writer:
 | a write of the scope | the scope's key shared, by a try; the scope's row by its key | the removal, at step 2, for a write already running; a later write is refused at once | none: the write never waits on the key |
 | a write of another scope | that scope's key and row | nobody | none |
 | a seal or hand-over of the scope | the log's lock, then the scope's key by a try | a seal before step 2 is waited for; after it the try is refused | none |
-| a seal or hand-over of another scope | the log's lock | the seal, from step 7 to the commit | none: the removal holds the log's lock last but the lease's |
-| a start | the start lease's lock in its own transaction, then the record of its scopes | the start, at step 9; its record of the scope, at step 10 (then refused by name) | none: the start's lease transaction waits on no lock of the removal |
+| a seal or hand-over of another scope | the log's lock | the seal, from step 8 to the commit | none: the removal takes the log's lock last |
+| a start | the start lease's lock in its own transaction, then the record of its scopes | the start, from step 8 to the commit; its record of the scope, at step 10 (then refused by name) | none: the start's lease transaction waits on no lock of the removal |
 | a platform re-read adding the scope | the scope's key shared across its two reads of the state | the removal, at step 2; or the re-read is refused before its entry | none |
-| retain, rotate, release-scope, abandon-action-key | the migration's lock, tried | refused at once, exit 3 (or earlier, by their own checks) | none |
+| retain, rotate, release-scope, abandon-action-key | the migration's lock, tried | refused at once, nothing changed: release-scope and abandon-action-key exit 3, rotate exit 1; retain exit 1 at its own checks where they stop it first | none |
 | migrate, rotate-key, a second removal | the migration's lock, waited for | the other command, to the commit | none |
 | seal-open | reads every scope's sessions | refused while any scope's key is held, nothing sealed | none |
 | an export of the scope | the scope's key by a try | refused at once, exit 1 | none |

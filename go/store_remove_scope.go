@@ -526,10 +526,12 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 // beginPgOwnerRemoval); the scope's advisory key, exclusive, and its row of
 // gateway.scope_rows (2); its sessions' rows (3); the counts and the
 // action journal, read after the holds (4); the rows (5); the refusal
-// journal (6); the registry again under the log's lock (7); the records
-// and the operator journal's entry (8); the instances live at the removal,
-// under the start lease's lock (9); and the identifier (10), before the
-// commit (11). A change met is errRemovalChanged, with nothing removed.
+// journal (6); the records (7); the start lease's lock, then the registry
+// again under the log's lock, and the operator journal's entry (8); the
+// instances live at the removal (9); and the identifier (10), before the
+// commit (11). From step 7 every lock wait is bounded by
+// removalSharedLockBound (§3, as built). A change met is
+// errRemovalChanged, with nothing removed.
 func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stamp func() string) (out removalOutcome, err error) {
 	r, err := beginPgOwnerRemoval(dsn, o.roles, o.timeout, priv, o.engineVersion, "remove", false, stamp)
 	if err != nil {
@@ -820,48 +822,72 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		return failed(err)
 	}
 
-	// step 7, the registry, late: the log's append lock, held to the
-	// commit, and the registry read again from the end of the first read.
-	// A line naming one of the scope's sessions appended in between -- a
-	// seal, a hand-over record or a take-up line -- is a change, and the
-	// run goes again; a line of another scope's is not. From here no line
-	// is appended until the commit, and from step 2 none of the scope's
-	if err := pgRegistryUnchangedFor(tx, r.registry, held.series); err != nil {
+	// From here the removal takes locks other scopes' writers need: the
+	// start lease's (a start), the log's (every seal, hand-over and take-up
+	// line) and the operator journal's next ordinal (a re-read's entry).
+	// Each wait is bounded by removalSharedLockBound, not by --timeout, so
+	// no holder of one of them keeps another scope's writers waiting
+	// behind this removal: past the bound the run gives up, nothing
+	// removed, naming what it waited for (ADR-0095 §3, as built).
+	waiting := "a row another transaction writes"
+	bounded := func(err error) (removalOutcome, error) {
+		if pgCode(err) == pgLockNotAvailable {
+			err = fmt.Errorf("%s was held by another transaction for %s, and other scopes' writers would wait behind this removal; run it again", waiting, removalSharedLockBound)
+		}
 		return failed(err)
 	}
-	if err := removalAt(7, c); err != nil {
+	if _, err := c.exec(`SELECT pg_catalog.set_config('lock_timeout', $1, true)`, strconv.FormatInt(removalSharedLockBound.Milliseconds(), 10)); err != nil {
 		return failed(err)
 	}
 
-	// step 8, the records, the kept acknowledgment lines of the sessions,
-	// and the operator journal's entry, whenever the call records or
-	// marks, with removalBytes 0 where no record is made (ADR-0095 §3); an
-	// entry another writer inserted meanwhile runs the removal again
+	// step 7, before the shared locks, so what the removal does under the
+	// log's lock does not grow with the scope's records: the records, and
+	// the kept acknowledgment lines the sink signed for the scope's
+	// sessions, documents of no scope (sink_retention_ack.go)
 	for _, line := range lines {
 		if _, err := c.exec(`INSERT INTO gateway.removal_records (scope, ordinal, line) VALUES ($1, $2, $3)`, pgNoScope, next, bytes.TrimSuffix(line, []byte{'\n'})); err != nil {
-			return failed(err)
+			return bounded(err)
 		}
 		next++
 	}
-	// the lines the sink signed and the gateway kept for the scope's
-	// sessions, documents of no scope, go with them (sink_retention_ack.go)
 	if err := pgDeleteKeptAcks(c, held.series); err != nil {
-		return failed(err)
+		return bounded(err)
 	}
+	if err := removalAt(7, c); err != nil {
+		return bounded(err)
+	}
+
+	// step 8: the start lease's lock where the call marks, taken before
+	// the log's so a holder of it delays no seal; the registry re-read
+	// under the log's lock, held to the commit; the operator journal's
+	// entry, whenever the call records or marks, with removalBytes 0 where
+	// no record is made (ADR-0095 §3); an entry another writer inserted
+	// meanwhile runs the removal again
+	if marks {
+		waiting = "the start lease's lock"
+		if _, err := tx.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgStartLeaseLock)); err != nil {
+			return bounded(err)
+		}
+	}
+	waiting = "the log's lock"
+	if err := pgRegistryUnchangedFor(tx, r.registry, held.series); err != nil {
+		return bounded(err)
+	}
+	waiting = "a row another transaction writes"
 	if len(lines) > 0 || len(removed) > 0 || marks {
 		// the entry naming the records, in their transaction (ADR-0056 §5)
 		if err := journal.removalEntry(tx, lines, body); err != nil {
 			if pgCode(err) == pgUniqueViolation {
 				return failed(fmt.Errorf("%w: %v", errJournalChanged, err))
 			}
-			return failed(err)
+			return bounded(err)
 		}
 	}
 	if len(removed) > 0 {
 		notes = append(notes, fmt.Sprintf("the scope's refusal journal, %d bytes, its key and its cursor are removed", len(removed)))
 	}
 	if err := removalAt(8, c); err != nil {
-		return failed(err)
+		return bounded(err)
 	}
 
 	if marks {
@@ -873,13 +899,13 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		// is a holder, and one taken after the commit reads the mark
 		holders, err := pgRecordRemovalHolders(tx, row)
 		if err != nil {
-			return failed(err)
+			return bounded(err)
 		}
 		if len(holders) > 0 {
 			notes = append(notes, fmt.Sprintf("the gateway instances live at the removal, each of which gateway store release-scope waits for until it has stopped: %s", strings.Join(holders, ", ")))
 		}
 		if err := removalAt(9, c); err != nil {
-			return failed(err)
+			return bounded(err)
 		}
 		// step 10, the identifier: the scope's row of gateway.scope_rows,
 		// before its identifier's mark, whose key it holds (schema version
@@ -887,10 +913,10 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		// of the scope left in any of their tables refuses it, and the
 		// removal rolls back whole
 		if _, err := c.exec(`DELETE FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2`, pgNoScope, row); err != nil {
-			return failed(err)
+			return bounded(err)
 		}
 		if err := removalAt(10, c); err != nil {
-			return failed(err)
+			return bounded(err)
 		}
 		// the identifier marked, not deleted: its row stays, removed, with
 		// the time of the removal by the database's clock, until gateway
@@ -898,7 +924,7 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		done, err := c.exec(`UPDATE gateway.scope_identifiers SET state = 'removed', removed_at = pg_catalog.clock_timestamp()
 			WHERE scope = $1 AND identifier = $2 AND state = 'live'`, pgNoScope, row)
 		if err != nil {
-			return failed(err)
+			return bounded(err)
 		}
 		if done.tag != "UPDATE 1" {
 			return failed(errors.New("the scope identifier's record changed while it was removed"))
@@ -932,6 +958,10 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 // pgScopeRowThere is whether the scope's row of gateway.scope_rows is
 // there, read under no scope in the removal's transaction, whose setting
 // is then the scope's again.
+// removalSharedLockBound is the longest the removal waits for a lock other
+// scopes' writers need, once it holds the scope (ADR-0095 §3, as built).
+const removalSharedLockBound = 2 * time.Second
+
 func pgScopeRowThere(c *pgConn, row string) (bool, error) {
 	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
 		return false, err

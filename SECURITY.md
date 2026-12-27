@@ -1273,7 +1273,11 @@ each run waits no longer than its `--timeout` and ends with nothing removed, and
 `pg_locks` names the backend. It cannot make the removal take another scope's
 rows, keep a row of the scope past the commit, or clear the mark. A caller of
 another scope learns nothing of the removal: its calls take none of the scope's
-locks. A caller of the scope learns that it is being removed, and then that it
+locks, and the two shared locks the removal takes -- the start lease's, then the
+log's, both at its eighth step and to its commit -- it holds only through its
+last few statements, waiting no longer than 2 seconds for any lock from its
+seventh step, so a holder of either delays another scope's seal or start by its
+own hold alone (ADR-0095 §3, as built). A caller of the scope learns that it is being removed, and then that it
 was removed, by fixed sentences that name no identifier.
 
 A dispatch claim and a take hold only as long as the database keeps its

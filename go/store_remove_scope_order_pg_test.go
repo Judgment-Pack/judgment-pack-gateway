@@ -65,8 +65,8 @@ func pgIdentifierState(t *testing.T, db *pgTestDB, scope string) string {
 // A run of the removal whose connection drops after any step of its order
 // -- the migration's lock and the reads (1), the scope's key and row (2),
 // its sessions (3), the counts and the action journal (4), the rows (5),
-// the refusal journal (6), the registry under the log's lock (7), the
-// records and the operator journal's entry (8), the instances (9), the
+// the refusal journal (6), the records (7), the registry under the log's
+// lock and the operator journal's entry (8), the instances (9), the
 // scope's row (10) -- leaves every table of the store as it was: the run
 // is one transaction, rolled back whole by the server, its locks with it.
 // The command says nothing was removed, and a run after it completes.

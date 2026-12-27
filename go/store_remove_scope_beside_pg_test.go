@@ -1059,3 +1059,93 @@ func TestPostgresRemoveScopeBesideRetainRotateAndRelease(t *testing.T) {
 		t.Logf("%s beside the removal: %s", name, said[name])
 	}
 }
+
+// A run-time login holding the start lease's lock, or the log's, while a
+// removal of scope-a runs (--timeout 60) and a session of scope-b is
+// sealed: the removal waits for either no longer than
+// removalSharedLockBound and gives up, naming it, nothing removed. Holding
+// the lease's lock delays no seal: the removal takes it before the log's.
+// Holding the log's lock delays every seal by itself; the removal adds
+// nothing to it, and the seal goes in once the holder lets go.
+func TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder(t *testing.T) {
+	b := newBesideBed(t)
+	for _, c := range []struct{ session, scope string }{{"s-a", "scope-a"}, {"s-b1", "scope-b"}, {"s-b2", "scope-b"}} {
+		if code, _, out, _ := b.call(t, c.session, c.scope); code != http.StatusOK {
+			t.Fatalf("%s: %d %v", c.session, code, out)
+		}
+	}
+	before := fmt.Sprint(pgScopeContent(t, b.db, pgRowScope("scope-a")))
+	for _, c := range []struct {
+		name, session, waited string
+		lock                  int64
+	}{
+		{"the start lease's lock", "s-b1", "the start lease's lock", int64(pgStartLeaseLock)},
+		{"the log's lock", "s-b2", "the log's lock", int64(pgLogAppendLock)},
+	} {
+		hostile := b.db.runtimeConn(t)
+		if _, err := hostile.exec(`SELECT pg_catalog.pg_advisory_lock($1)`, c.lock); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		removed := make(chan string, 1)
+		began := time.Now()
+		go func() {
+			code, _, stderr := b.remove("scope-a")
+			removed <- fmt.Sprintf("%d %s", code, stderr)
+		}()
+		pgWaitForLockWaiter(t, b.db, "advisory")
+		sealed := make(chan string, 1)
+		sealBegan := time.Now()
+		go func() {
+			code, out := post(t, b.server, "/seal", `{"session":"`+c.session+`"}`)
+			if code != http.StatusOK {
+				sealed <- fmt.Sprintf("%d %v", code, out)
+				return
+			}
+			sealed <- fmt.Sprintf("%d after %v", code, time.Since(sealBegan))
+		}()
+		var seal string
+		if c.lock == int64(pgStartLeaseLock) {
+			select {
+			case seal = <-sealed:
+			case <-time.After(time.Second):
+				t.Fatalf("beside %s: the seal of scope-b waits behind the removal", c.name)
+			}
+		}
+		got := <-removed
+		took := time.Since(began)
+		hostile.close()
+		if seal == "" {
+			seal = <-sealed
+		}
+		want := "store remove-scope: " + c.waited + " was held by another transaction for 2s, and other scopes' writers would wait behind this removal; run it again; nothing was removed\n"
+		if got != "1 "+want || took > removalSharedLockBound+3*time.Second {
+			t.Fatalf("beside %s: the removal after %v: %q", c.name, took, got)
+		}
+		if !strings.HasPrefix(seal, "200 ") {
+			t.Fatalf("beside %s: the seal of scope-b: %s", c.name, seal)
+		}
+		t.Logf("beside %s: the removal refused after %v; the seal of scope-b: %s", c.name, took, seal)
+	}
+	if got := fmt.Sprint(pgScopeContent(t, b.db, pgRowScope("scope-a"))); got != before || pgIdentifierState(t, b.db, "scope-a") != "live" {
+		t.Fatalf("the refused removals changed scope-a:\n%s\n%s", before, got)
+	}
+	if code, _, out, _ := b.call(t, "s-a", "scope-a"); code != http.StatusOK {
+		t.Fatalf("scope-a after the refused removals: %d %v", code, out)
+	}
+	// with no holder: the log's lock is held from step 8 to the commit;
+	// measured from step 7, before the start lease's lock and the log's
+	var logLocked time.Time
+	withRemovalStep(t, func(step int, _ *pgConn) error {
+		if step == 7 {
+			logLocked = time.Now()
+		}
+		return nil
+	})
+	code, _, stderr := b.remove("scope-a")
+	held := time.Since(logLocked)
+	if code != 0 || logLocked.IsZero() || held > removalSharedLockBound {
+		t.Fatalf("the removal with no holder: %d %q, the log's lock held %v", code, stderr, held)
+	}
+	t.Logf("the removal held the log's lock %v", held)
+	wantNoRowOf(t, b.db, "scope-a")
+}

@@ -1111,6 +1111,17 @@ As built (§17 item 4):
   written after) and its sources' tokens (`TestTheTeardownOfAScopeRemovedFromTheStoreLeavesNothingOfIt`).
   A new session's call of a scope being removed, or removed, is answered as every other call of it,
   not as a session that could not be read.
+- The order differs from §3 at steps 7 to 9, so that no lock other scopes' writers need is held
+  across a long wait. The records and the kept acknowledgment lines move before the shared locks
+  (step 7), so the log's lock is not held while one row per record is written; the start lease's
+  lock moves from step 9 to step 8, before the log's, so a removal waiting for it holds no lock a
+  seal needs; and from step 7 the transaction's `lock_timeout` is 2 seconds (`removalSharedLockBound`),
+  not `--timeout`: a wait past it ends the run, nothing removed, naming the lock. No writer takes
+  the log's lock and then the lease's (a start takes the lease's alone; migrate, rotate-key,
+  release-scope and the retention removal take either under the migration's lock, which the
+  removal holds from step 1), so the new order adds no cycle. The
+  measured hold of the log's lock was about 6 ms (`TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder`,
+  which also holds each lock from a run-time login and finds the other scope's seal answered).
 - The holders are recorded at step 9 and `release-scope` names each one live
   (`TestPostgresRemoveScopeRecordsItsHoldersAndReleaseWaitsForThem`).
 - Beside the removal, `seal-open` is refused while any scope's key is held, since it reads every
