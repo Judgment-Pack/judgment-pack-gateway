@@ -105,9 +105,7 @@ func (h *frontRig) writeFront(data []byte) {
 	if err := os.WriteFile(h.frontFile+".next", data, 0o600); err != nil {
 		h.t.Fatal(err)
 	}
-	if err := os.Rename(h.frontFile+".next", h.frontFile); err != nil {
-		h.t.Fatal(err)
-	}
+	renameOver(h.t, h.frontFile+".next", h.frontFile)
 }
 
 // forward is the code of the answer to a forward on the front's listener

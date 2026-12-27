@@ -3582,7 +3582,13 @@ re-read runs at a time.
   to it. `/healthz` is unchanged.
 - **The watcher.** A digest whose re-read was refused is not tried again until the file's digest
   changes again. A file read part way written does not load and is refused; nothing is applied in
-  part. Write the file whole, ideally by renaming a finished copy over it.
+  part. Write the file whole, ideally by renaming a finished copy over it. On Windows the gateway
+  opens the configuration and the key files beside it to read them sharing read and write but not
+  delete, so a rename over one of them that meets a read, the watcher's every 5 seconds or a
+  re-read's, is refused with "Access is denied" and leaves the file as it was. The gateway is not
+  harmed: it reads the file before the change, and the file after it at its next read once a
+  rename lands. The operator's tool must not take the refusal as final: it should try the rename
+  again for a few seconds before it reports a failure (#845).
 - **`gateway mcp`.** From version 53 a running `gateway mcp` re-reads its own `--config` file on
   the same triggers (its own SIGHUP, and its own watcher), under the same rules: a platform added
   is listed and served, a removed one's tools are dropped and a call of one is answered `unknown

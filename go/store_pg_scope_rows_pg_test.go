@@ -9,9 +9,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
 	"os"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,34 +243,107 @@ func TestSchemaVersionTwentyTwoKeysEveryRowOfAScopeToItsScopesRow(t *testing.T) 
 	}
 }
 
-// Each of §7's ten readers reads live identifiers alone: every statement
-// of the gateway that reads the identifiers of gateway.scope_identifiers
-// holds them to state = 'live', and there are ten.
+// pgScopeIdentifiersAnyState is each string of the gateway that names
+// gateway.scope_identifiers and does not hold it to state = 'live', with why
+// it reads or writes the rows of every state. An entry is a file and words
+// that one string literal of that file holds, spaces run together, and no
+// other literal of the file does.
+var pgScopeIdentifiersAnyState = []struct{ file, holds, why string }{
+	{"store_pg_scopes.go", "INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES",
+		"the record: a start, a re-read and a capture insert the identifier, and a marked row refuses it by its key"},
+	{"store_release_scope.go", "AND state = 'removed' FOR UPDATE",
+		"the release holds the mark it releases"},
+	{"store_release_scope.go", "DELETE FROM gateway.scope_identifiers",
+		"the release deletes the mark, a removed row alone"},
+	{"store_pg_scope_mark.go", "SELECT state, (EXTRACT(EPOCH FROM removed_at) * 1000000)::int8 FROM gateway.scope_identifiers",
+		"the mark's own read: whether the identifier is marked, and since when"},
+	{"store_rotate_actions_pg.go", "WHERE scope = $1 AND state = 'removed' ORDER BY identifier",
+		"the rotation reads the marks it carries, removed rows alone"},
+	{"store_rotate_actions_pg.go", "INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at)",
+		"the rotation carries a mark into the new database"},
+	{"store_rotate_actions_pg.go", "INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES",
+		"the rotation carries a live record into the new database"},
+	{"store_rotate_pg.go", "OR EXISTS (SELECT 1 FROM gateway.scope_identifiers)",
+		"the rotation's check that the new database is empty: a row of any state is a row"},
+	{"store_pg_scope_rows.go", "NOT EXISTS (SELECT 1 FROM gateway.scope_identifiers i WHERE i.identifier = h.scope)",
+		"migration 0022's refusal of a row no identifier records, which it reads before any row is marked"},
+	{"store_pg_scope_rows.go", "NOT EXISTS (SELECT 1 FROM gateway.scope_identifiers i WHERE i.identifier = t.scope)",
+		"migration 0022's refusal, on a table it reads in one pass"},
+	{"store_pg_scope_rows.go", "which gateway.scope_identifiers does not record",
+		"the words of migration 0022's refusal, not a statement"},
+	{"refusal_journal_pg.go", "SELECT EXISTS (SELECT 1 FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2)",
+		"a refusal journal's scope is gone where its identifier is recorded, marked or not, and its row of gateway.scope_rows is not there (ADR-0095 §9)"},
+	{"store_pg_definitions.go", "ON gateway.scope_identifiers USING btree (identifier, state)",
+		"a definition the start holds the catalog to, not a statement"},
+	{"store_pg_definitions.go", "ON gateway.scope_identifiers USING btree (identifier)",
+		"a definition the start holds the catalog to, not a statement"},
+	{"store_pg_definitions.go", "REFERENCES gateway.scope_identifiers(identifier, state)",
+		"a definition the start holds the catalog to, not a statement"},
+}
+
+// Each of §7's readers reads live identifiers alone: every string literal
+// of the gateway's code, tests and the migrations' SQL aside, that names
+// gateway.scope_identifiers holds it to state = 'live' or is one of
+// pgScopeIdentifiersAnyState, each of which is met exactly once. A reader
+// added without the filter fails here, whatever its statement begins with.
 func TestEveryReaderOfTheScopeIdentifiersReadsLiveRowsAlone(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := regexp.MustCompile("`SELECT identifier FROM gateway\\.scope_identifiers[^`]*`")
-	n := 0
+	met := make([]int, len(pgScopeIdentifiersAnyState))
+	live := 0
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		src, err := os.ReadFile(name)
+		file, err := goparser.ParseFile(token.NewFileSet(), name, nil, goparser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, statement := range reader.FindAll(src, -1) {
-			n++
-			if !bytes.Contains(statement, []byte("state = 'live'")) {
-				t.Errorf("%s reads the identifiers of every state: %s", name, statement)
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
 			}
+			text, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			text = strings.Join(strings.Fields(text), " ")
+			if !strings.Contains(text, "gateway.scope_identifiers") {
+				return true
+			}
+			if strings.Contains(text, "state = 'live'") {
+				live++
+				return true
+			}
+			found := -1
+			for i, a := range pgScopeIdentifiersAnyState {
+				if a.file == name && strings.Contains(text, a.holds) {
+					if found >= 0 {
+						t.Errorf("%s: %q is met by two entries", name, text)
+					}
+					found = i
+				}
+			}
+			if found < 0 {
+				t.Errorf("%s reads gateway.scope_identifiers without state = 'live' and is not listed as reading every state: %s", name, text)
+				return true
+			}
+			met[found]++
+			return true
+		})
+	}
+	for i, a := range pgScopeIdentifiersAnyState {
+		if met[i] != 1 {
+			t.Errorf("%s: %q is met %d times, not once (%s)", a.file, a.holds, met[i], a.why)
 		}
 	}
-	if n != 10 {
-		t.Fatalf("%d statements read the scope identifiers, not §7's ten", n)
+	// §7 names ten readers; fewer means the scan no longer sees them
+	if live < 10 {
+		t.Fatalf("%d strings read the live scope identifiers, fewer than §7's ten", live)
 	}
 }
 

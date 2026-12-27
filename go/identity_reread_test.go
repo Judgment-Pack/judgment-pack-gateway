@@ -95,9 +95,7 @@ func (h *rereadRig) writeKeys(f *rereadFixture, data []byte) {
 	if err := os.WriteFile(f.keysFile+".next", data, 0o600); err != nil {
 		h.t.Fatal(err)
 	}
-	if err := os.Rename(f.keysFile+".next", f.keysFile); err != nil {
-		h.t.Fatal(err)
-	}
+	renameOver(h.t, f.keysFile+".next", f.keysFile)
 }
 
 // admits is the status /posture answers a caller's token.

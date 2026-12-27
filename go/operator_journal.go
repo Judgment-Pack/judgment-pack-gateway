@@ -968,29 +968,34 @@ func unknownJournalFiles(storeRoot string) ([]string, error) {
 // journals/operator.projection.jsonl (ADR-0096 §5): a regular file there, and
 // nothing in journals/ named operator.jsonl or operator.pending. Beside
 // either, it is journal-unknown, as any file this release does not read.
+// Any of the three that cannot be looked at for a reason other than its
+// absence is no verdict: an error that names which it is.
 func projectionReadable(storeRoot string) (bool, error) {
 	if storeRoot == "" {
 		return false, nil
 	}
 	dir := filepath.Join(storeRoot, journalsDir)
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+	if info, err := lstat(dir); err != nil || !info.IsDir() {
 		return false, nil
 	}
-	info, err := os.Lstat(filepath.Join(dir, projectionFile))
+	info, err := lstat(filepath.Join(dir, projectionFile))
 	if err != nil {
 		if absent(err) || errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
-		return false, fmt.Errorf("journal: %w", err)
+		return false, fmt.Errorf("journal: the operator journal's projection cannot be looked at: %w", err)
 	}
 	if !info.Mode().IsRegular() {
 		return false, nil
 	}
-	for _, name := range []string{operatorJournal + ".jsonl", operatorJournal + ".pending"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+	for _, f := range []struct{ name, role string }{
+		{operatorJournal + ".jsonl", "the operator journal"},
+		{operatorJournal + ".pending", "the operator journal's staged entry"},
+	} {
+		if _, err := lstat(filepath.Join(dir, f.name)); err == nil {
 			return false, nil
 		} else if !absent(err) && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("journal: %w", err)
+			return false, fmt.Errorf("journal: %s cannot be looked at: %w", f.role, err)
 		}
 	}
 	return true, nil
