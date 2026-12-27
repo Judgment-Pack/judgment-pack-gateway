@@ -912,6 +912,17 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
    verifiers, vectors, ADR-0056 §4). Safe: the mark and its only release land together, so no
    identifier is held without a way out; with every instance still stopped at a removal, no holder
    is recorded and a release can follow at once.
+
+   As built: the start's record reads each identifier's state in the transaction that inserts it,
+   and a marked one refuses the whole record, rolled back, by name; the record is made after the
+   start's row of the lease is live, so its one read is step 9's second. A record that finds no
+   row after its insert, a release having deleted a marked one between the two, inserts once more.
+   An identifier never recorded is not marked, the refusal journal of one alone among them. The
+   re-read begins an added scope's refusal journal after the record, on the PostgreSQL kind. The
+   release refuses only a holder whose row of the lease is live, and with every instance stopped
+   at a removal none is recorded: step 9's insert of the holders, and the teardown of §6, are part
+   4's. `gateway store release-scope --config` of the filesystem kind is refused, saying no
+   identifier is marked there (#852).
 4. **Beside instances, last.** `pgHoldEveryInstance` and the `start-lease-held` refusal go (decided
    point 4); the order of §3 runs beside instances: the scope's key and row at step 2, the sessions,
    the late registry and lease, the holders, the reruns; the guide's removal section. Safe: every

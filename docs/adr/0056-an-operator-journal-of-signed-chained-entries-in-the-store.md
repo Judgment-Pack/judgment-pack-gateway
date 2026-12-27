@@ -427,6 +427,7 @@ order. The kinds and their other members:
 | `store-rotate` | `store rotate`, in the store rotated **from** | `seals`; `sealDigest`; `delivered` |
 | `refusal-journal-reset` | `journal reset --unscoped`, `store journal-reset --unscoped` (as built 2026-11-24, gateway #611) | `by`; `refusalJournalBytes` and `refusalJournalDigest`, both required: the removed journal of the sources of no scope (ADR-0059 §8) |
 | `abandon-action-key` | `abandon-action-key`, `store abandon-action-key` (ADR-0097 §9) | `by`; `scope`; `entry`; and exactly one state of the key: `answerDigest`, or `attempt` (1 to 16) with, on the PostgreSQL kind, `holder` and `written` both. SPEC.md §3f gives each member's form |
+| `release-scope` | `store release-scope` (ADR-0095 §8) | `by`; `scope`, the identifier released |
 | `store-continued` | `store rotate`, in the store rotated **to**, as ordinal 0 | `continuation`, the SHA-256 of the new registry's first line without its `0x0A` (the mark's digest, §3d); `previousJournalBytes`; `previousJournalDigest`, the SHA-256 of the old journal's bytes, whole (of no bytes where the old store holds none) |
 
 - **`removalBytes` and `removalDigest`.** `removalBytes` is the number of bytes the call appended to the

@@ -218,7 +218,7 @@ gateway's group.
 
 ### The store commands
 
-`gateway store migrate`, `retain`, `record-references`, `remove-scope`, `abandon-action-key`,
+`gateway store migrate`, `retain`, `record-references`, `remove-scope`, `release-scope`, `abandon-action-key`,
 `journal-reset`, `rotate-key` and `rotate` take their login by `--connection-file` or `--connection-env`. That login is held to the engine
 configuration `--config` names, as the start holds the run-time login (from v0.44.1). Its
 `engineVersion` decides whether the socket form is admitted, and its `connectorUser` and the users it
@@ -597,9 +597,10 @@ Schema version 22 (migration 0022, #767,
   tables holds a row of the scope.
 - `state` (`'live'` or `'removed'`, `'live'` by default) and `removed_at` on
   `gateway.scope_identifiers`, a check holding `removed_at` set exactly where the state is
-  `'removed'`, and a unique key on `(identifier, state)` the scope rows' key refers to. Nothing of
-  this release writes `'removed'`: every identifier stays live, and a removal deletes it as before.
-- `gateway.scope_removal_holders`, of no scope, which this release does not write.
+  `'removed'`, and a unique key on `(identifier, state)` the scope rows' key refers to. `gateway
+  store remove-scope` marks the identifier `'removed'` with the time of its removal, and `gateway
+  store release-scope` deletes the mark ("Releasing a removed scope identifier", below).
+- `gateway.scope_removal_holders`, of no scope, which this release does not write; `gateway store release-scope` deletes an identifier's rows of it.
 
 Every table of the schema, by what its `scope` column holds and what holds it to a recorded scope
 at version 22:
@@ -631,7 +632,7 @@ transaction, before any row of the scope; a re-read makes an added scope's share
 (`limits.shared`) once the scope is recorded. `gateway store rotate` makes the row of each
 identifier it carries in the new database before any row of its scope. `gateway store
 remove-scope` deletes the scope's citations before the scope's row, those of a scope that holds
-no session among them, and the scope's row before its identifier's. No engine configuration version
+no session among them, and the scope's row before it marks its identifier removed. No engine configuration version
 goes with it.
 
 A write of a scope at version 22:
@@ -1593,7 +1594,7 @@ start refuses a table it was not restored on.
 | `gateway.start_lease` (a row for each instance) | SELECT, INSERT, UPDATE | every one: it carries no scope |
 | `gateway.scope_identifiers` (schema version 3: the scope identifiers recorded; schema version 22: each one's state) | SELECT, and INSERT of the columns `scope` and `identifier` alone (schema version 22; INSERT of every column before) | no scope's: every row is of no scope |
 | `gateway.scope_rows` (schema version 22: the row of each scope identifier recorded live, which every row of the scope refers to, ADR-0095) | SELECT, INSERT | no scope's: every row is of no scope |
-| `gateway.scope_removal_holders` (schema version 22: written by no command of this release, ADR-0095) | SELECT | no scope's: every row is of no scope |
+| `gateway.scope_removal_holders` (schema version 22: written by no command of this release, and deleted by `gateway store release-scope`, ADR-0095) | SELECT | no scope's: every row is of no scope |
 | `gateway.removal_records` (schema version 5: the removal records) | SELECT | no scope's: every row is of no scope |
 | `gateway.action_abandonments` (schema version 21: the action keys an operator abandoned, ADR-0097) | SELECT | its scope's; the migration login, acting as the owner, writes them |
 | `gateway.rotated` (schema version 7: the mark of a store rotated away from) | SELECT, INSERT | every one: it carries no scope, and holds one row at most |
@@ -1927,7 +1928,8 @@ The command removes every row of one scope identifier, its sessions (`gateway.se
 take-ups, `gateway.series_holders`), receipts
 (`gateway.entries`), payloads (`gateway.blobs`), documents, shared request rate
 (`gateway.limit_rates`, schema version 11) and action journal (schema version 16), and its row of
-`gateway.scope_identifiers`, and records the removal, in one transaction
+`gateway.scope_rows`; marks its row of `gateway.scope_identifiers` removed, with the database's
+time (ADR-0095 §3); and records the removal, in one transaction
 ([ADR-0034](adr/0034-removing-one-scope-identifiers-records.md)). It takes the migration login's
 connection string as `gateway store migrate` does, never printed. The records are signed by the
 key in force. Given `--config`, that is the key service's key version the configuration names,
@@ -1987,12 +1989,15 @@ seed's key, and a registry under a key service's key is refused.
   scope identifier is used again, check the target of each key so named, through the write source
   itself, for whether its write took effect.** stderr says `removed the scope identifier's action
   journal`; no record names it, as on the filesystem kind. A scope holding a journal and no session loses the
-  journal and its row of `gateway.scope_identifiers`, with no record. An empty series a request
+  journal, and its identifier is marked removed, with no record. An empty series a request
   refused after its admission left is one of the scope's sessions, counted open in the
   `scope-removal` record.
-- **All or nothing.** The rows, the identifier's row and the records commit together or not at
-  all. A second run finds nothing of the scope and keeps no record; a scope identifier recorded
-  with no row is removed from the record, and no record is kept.
+- **All or nothing.** The rows, the mark and the records commit together or not at all. A scope
+  identifier recorded with no row is marked, and no record is kept. A second run finds the mark,
+  says *the scope identifier was removed from this store at <time> and is not released; nothing
+  was removed*, exits 0 and changes nothing: the mark, its time, its holders and the journal stay.
+  An identifier never recorded is not marked: a removal of a name no start recorded reserves
+  nothing.
 - **What cannot arise here.** A session's receipts are of one scope on this kind, a descriptor
   capture is in its platform's scope's rows and goes with them, and an action cites only receipts
   of its own scope, so the filesystem kind's refusals of a session of mixed scopes and of a receipt
@@ -2004,8 +2009,62 @@ seed's key, and a registry under a key service's key is refused.
   reuses their space, and in its write-ahead log and the base backups the operator keeps.
 
 Exit 0 on success, 1 on a refusal or failure, 2 on a usage error. A gateway started again on the
-store serves as before; a platform fixed to the removed scope identifier records it again at its
-start and begins anew.
+store serves as before, so long as no platform names the removed scope identifier: a start naming
+it is refused whole, before it writes a row of any scope, and ends (exit 1):
+
+```text
+serve: scope-removed: the scope identifier <id> was removed from this store at <time> and is not released; take its platforms out of the configuration, or release it with gateway store release-scope --scope <id> (as the migration login) once no instance live at its removal still runs
+```
+
+The sentence is the operator's, on the start's stderr; no caller sees it, as the start serves
+nothing. A platform re-read adding a platform of the identifier is refused (`the added scope
+identifiers could not be recorded`), its stderr naming the platform entry and its `scope` or
+`scopes` member, never the identifier, and draws no refusal journal key into the store. A
+descriptor capture naming it is refused with the start's sentence: let a capture end before a
+release. A restart, a retention run, `gateway seal-open`, `gateway store rotate-key` and
+`gateway store rotate` release nothing; a rotation carries each mark with its time to the new
+database, and no holder of it.
+
+An export by a marked scope identifier writes what the store holds of it (its removal records),
+and its stderr adds *the scope identifier is marked removed since <time> and is not released*;
+the manifest is unchanged, and `--sealed-only` leaves nothing open. `gateway export --check`
+reads an export as before, and `gateway store retain --scope` of a marked identifier reads no row
+of it.
+
+### Releasing a removed scope identifier
+
+```sh
+gateway store release-scope --connection-env GATEWAY_MIGRATE_URL \
+  --owner gateway_owner --runtime gateway_runtime --config engine.json \
+  --scope tenant-a --by operator-1
+```
+
+The command deletes a marked identifier's record, so the next start or re-read that names it
+records it anew, with no session, label, action key or abandonment of the scope removed
+([ADR-0095](adr/0095-store-remove-scope-runs-beside-live-instances-and-a-removed-identifier-waits-for-an-explicit-release.md)
+§8, §9). It runs as the migration login acting as the owner role, under the migration's lock,
+tried: exit 3 while another owner command holds it. A schema not at the binary's version and a
+rotated database are refused. It is refused, writing nothing (exit 1):
+
+- where the identifier is not marked: *the scope identifier <id> is not marked removed in this
+  store; nothing was released*, a second release among them;
+- while an instance whose row of the start lease was live at the removal still runs, each named:
+  *gateway instance <holder>, live when the scope identifier was removed, still runs; stop it
+  first: it may hold the scope's old sessions in memory; nothing was released*. A holder that
+  stopped, or whose row ran out after a crash, refuses nothing;
+- as `gateway store remove-scope` refuses an operator journal it cannot extend.
+
+It deletes the identifier's rows of `gateway.scope_removal_holders`, then the mark, and inserts the
+operator journal's `release-scope` entry (`by`, `scope`; SPEC.md §3f) in the same transaction,
+signed by the key in force; the row is the authority and the entry its trail. It prints the entry
+as its line, and says: *the scope identifier <id> is released; the next start or re-read that
+names it begins it with no session, label, action key or abandonment. An action key the removal
+named as retired or abandoned may be sent again by its caller: check its target, through the
+write source itself, first*. A verifier of v0.58.0 or earlier finds the entry
+`journal-entry-forged` and fails the store.
+
+On the filesystem kind nothing is marked: a start there begins a removed scope anew, and `gateway
+store release-scope --config` of a configuration of that kind is refused, saying so (#852).
 
 ## Rotating the store
 

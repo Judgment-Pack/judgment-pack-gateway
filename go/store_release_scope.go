@@ -179,10 +179,9 @@ func releaseScopeBody(by, scope string) *vObject {
 	return body
 }
 
-// releaseCut, where a test sets it, runs in the release's transaction once
-// the holders are read and before anything is deleted; and releaseRaced,
+// releaseRaced, where a test sets it, runs in the release's transaction
 // once everything is written and before the commit.
-var releaseCut, releaseRaced func() error
+var releaseRaced func() error
 
 // pgReleaseScope is the command's transaction: the record and the holders
 // deleted and the entry inserted together, or none of them.
@@ -318,11 +317,6 @@ func pgReleaseScope(dsn pgDSN, o storeReleaseOptions, priv *signingKey) (line []
 	}
 	if len(running) > 0 {
 		return failed(fmt.Errorf("%s; nothing was released", strings.Join(running, "; ")))
-	}
-	if releaseCut != nil {
-		if err := releaseCut(); err != nil {
-			return refused(err)
-		}
 	}
 	// the holders, then the record, each held to what was read: no row of
 	// gateway.scope_rows refers to a marked record, and no row of the

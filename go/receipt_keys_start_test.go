@@ -436,6 +436,7 @@ var registryOnlyCallers = []string{
 	"store.go newRegistryWriterRead", "store_retain.go retainPhase",
 	"store_remove_scope.go beginPgOwnerRemoval", "store_rotate_key_pg.go rotateKeyRows",
 	"removal_key_statement.go statementPhase", "store_abandon_action_key.go pgAbandonActionKey",
+	"store_release_scope.go pgReleaseScope",
 }
 
 // Every caller that passes receipts passes its store's admissions, and the

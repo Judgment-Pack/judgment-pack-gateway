@@ -1248,6 +1248,20 @@ filesystem kind, whose rotation carries the takes alone (ADR-0086, decision 8).
 The rerun of a rotation cut off before its mark holds every action row the new
 database holds, of every scope, to those bytes, and is refused otherwise.
 
+On the PostgreSQL kind `gateway store remove-scope` marks the scope identifier
+removed (ADR-0095 §3, §7). The run-time login holds no `UPDATE` or `DELETE` on
+`gateway.scope_identifiers` and inserts only its `scope` and `identifier`
+columns, so no instance, caller or start clears or sets the mark, and a start,
+a platform re-read or a descriptor capture naming the identifier is refused. A
+restart, a retention run or a rotation releases nothing: a rotation carries the
+mark. Only `gateway store release-scope`, as the migration login, deletes it,
+with its signed `release-scope` entry in the operator journal in the same
+transaction, and is refused while an instance live at the removal still runs,
+since such an instance may hold the scope's old sessions in memory. After a
+release a caller may send again an action key the removal retired or
+abandoned, and the scope identifier begins with no key: check the key's
+target, through the write source itself, before the release.
+
 A dispatch claim and a take hold only as long as the database keeps its
 acknowledged commits. A failover that loses some can lose a claim, and the next
 request under its key sends the write again, or a take, and another key acts on
