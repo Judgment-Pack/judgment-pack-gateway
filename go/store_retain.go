@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--permits <file>] [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>]
+const storeRetainUsage = `  gateway store retain (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--permits <file>] [--scope <identifier>] --by <label> [--limit <sessions>] [--timeout <seconds>] [--dry-run]
 Removes, beside the instances serving the database, the rows of each sealed
 session of a scope identifier whose seal an acknowledgment names exactly, once
 the configuration's retention.window has passed since the later of the seal's
@@ -49,7 +49,16 @@ the store records its references complete (gateway store record-references),
 a run reads the citations of the sessions it removes by their rows and the
 receipts of those sessions alone, and its summary says read=bounded; where
 it does not, the run reads the receipts of every scope, says so, and its
-summary says read=whole.`
+summary says read=whole.
+--dry-run is the run's first phase alone, read-only, in one snapshot, and
+the sweep's count: the same choice, holds, refusals and notes, and what
+the run would remove (receipts, payloads) and clear. It signs nothing,
+calls no key service (the key in force is read from signingPublicKey or
+the seed), writes no record, entry or row, and neither tries nor takes
+the migration's lock, the registry's append lock or any row's lock. Its
+summary is the run's with dryRun=true after cleared; it exits 0, 1 or 4
+as the run would on the same store, and never 3. The store may change
+before the run: the run reads it again.`
 
 func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 	return cmdStoreRetainAt(args, stdout, stderr, nowStamp, time.Now)
@@ -58,7 +67,7 @@ func cmdStoreRetain(args []string, stdout, stderr io.Writer) int {
 func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() string, now func() time.Time) int {
 	const command = "store retain"
 	usage := "usage:\n" + storeRetainUsage
-	args, kept, why := withoutKeptFlag(args)
+	args, kept, dry, why := withoutBareFlags(args)
 	if why != "" {
 		fmt.Fprintf(stderr, "%s: %s\n%s\n", command, why, usage)
 		return 2
@@ -92,7 +101,7 @@ func cmdStoreRetainAt(args []string, stdout, stderr io.Writer, stamp func() stri
 	if code != 0 {
 		return code
 	}
-	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], permits: flags["--permits"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept}
+	o := retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], permits: flags["--permits"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept, dryRun: dry}
 	out, err := storeRetain(spec, pgRoles{owner: flags["--owner"], runtime: flags["--runtime"]}, o, timeout, stamp, now().UTC())
 	for _, record := range out.appended {
 		fmt.Fprintf(stdout, "%s\n", canon(record))
@@ -150,7 +159,7 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	// configuration names, held to signingPublicKey, or else the seed's
 	// (ADR-0050); under retention.removalKey the removal key, the registry
 	// walked to the signing key the member pins (retainSigner; ADR-0092)
-	key, own, seed, err := retainSigner(cfg)
+	key, own, seed, err := retainSigner(cfg, o.dryRun)
 	if err != nil {
 		return removalOutcome{}, err
 	}
@@ -176,7 +185,7 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 	reads := &retainReadKind{}
 	o.reads = reads
 	out, err := retainRows(dsn, roles, o, cfg.retention, retainCapturePins(cfg.platforms), acks, key, timeout, stamp, now)
-	out.counts.bounded = reads.bounded()
+	out.counts.bounded, out.counts.dryRun = reads.bounded(), o.dryRun
 	if reads.whole {
 		out.notes = append(out.notes, retainWholeNote)
 	}
@@ -185,7 +194,7 @@ func storeRetain(spec *storageSpec, roles pgRoles, o retainOptions, timeout time
 		sum = out.ackSum
 	}
 	if err == nil && len(out.refused) == 0 {
-		out.notes = append(out.notes, retentionSummary(out.removed, sum, cfg.retention.keyIDs))
+		out.notes = append(out.notes, retentionSummaryOf(o.dryRun, out.removed, sum, cfg.retention.keyIDs))
 	}
 	return out, err
 }
@@ -298,14 +307,137 @@ const pgRetainSpelledPayloads = `WITH names AS MATERIALIZED (SELECT u.name, pg_c
 		LATERAL (SELECT names.name FROM names WHERE pg_catalog.position(e.data, names.spelled) > 0 OFFSET 0) AS n
 	WHERE e.scope = $1`
 
+// pgRetainSpelledPayloadsLeft is pgRetainSpelledPayloads of the receipts
+// a dry run would leave: those of no series named in $3, one a line, the
+// sessions the run would remove, whose receipts phase two has deleted by
+// the time it reads.
+const pgRetainSpelledPayloadsLeft = pgRetainSpelledPayloads + ` AND e.series <> ALL (pg_catalog.string_to_array($3, E'\n'))`
+
+// pgRetainPayloadKept answers whether anything left names the payload $2 of
+// the row scope $1, its hex digest $3: a receipt of its scope by
+// entries.payload, a capture's pin, or a document of its scope (ADR-0072
+// §3.3, the second pass).
+const pgRetainPayloadKept = `SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND payload = $2)
+			OR EXISTS (SELECT 1 FROM gateway.capture_pins WHERE scope = $1 AND blob = $2)
+			OR EXISTS (SELECT 1 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)`
+
+// pgRetainPayloadKeptLeft is pgRetainPayloadKept in a dry run, a receipt
+// of a series named in $4, one a line, read as gone, as it is when phase
+// two reads.
+const pgRetainPayloadKeptLeft = `SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND payload = $2 AND series <> ALL (pg_catalog.string_to_array($4, E'\n')))
+			OR EXISTS (SELECT 1 FROM gateway.capture_pins WHERE scope = $1 AND blob = $2)
+			OR EXISTS (SELECT 1 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)`
+
+// retainSessionPayloads reads the receipts of session, of the row scope
+// row the transaction is set to, a page at a time: how many it holds, and
+// into named the payloads they name -- where the store records its
+// references complete (bounded), those they hold in entries.payload
+// (ADR-0094 §4), a name a receipt's bytes spell otherwise being one it
+// does not keep; otherwise each receipt's resultDigest.
+func retainSessionPayloads(tx pgTx, row, session string, bounded bool, named map[[2]string]bool) (int64, error) {
+	var held int64
+	if err := retainEachEntry(tx, row, session, func(_, _ string, data []byte) {
+		held++
+		if bounded {
+			return
+		}
+		if v, err := parseJSON(data); err == nil {
+			if obj, ok := v.(*vObject); ok {
+				if d, ok := memberString(obj, "resultDigest"); ok && strings.HasPrefix(d, "sha256:") {
+					named[[2]string{row, d}] = true
+				}
+			}
+		}
+	}); err != nil {
+		return 0, err
+	}
+	if bounded {
+		retained, err := tx.exec(`SELECT DISTINCT payload FROM gateway.entries WHERE scope = $1 AND series = $2 AND payload IS NOT NULL ORDER BY payload`, row, session)
+		if err != nil {
+			return 0, err
+		}
+		for _, r := range retained.rows {
+			named[[2]string{row, string(r[0])}] = true
+		}
+	}
+	return held, nil
+}
+
+// retainPayloadOrder is named in (scope, name) order.
+func retainPayloadOrder(named map[[2]string]bool) [][2]string {
+	names := make([][2]string, 0, len(named))
+	for p := range named {
+		names = append(names, p)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if names[i][0] != names[j][0] {
+			return names[i][0] < names[j][0]
+		}
+		return names[i][1] < names[j][1]
+	})
+	return names
+}
+
+// retainWouldRemove is, in a dry run's snapshot, what phase two would
+// remove with the sessions planned: the receipts they hold, and the
+// payloads they name that nothing left would name once they are gone,
+// judged by phase two's two passes, their own receipts read as gone. It
+// reads as phase two reads, and holds no row: no FOR UPDATE, no delete.
+func retainWouldRemove(tx pgTx, inScope func(row string) error, planned []retainPlanned, bounded bool, pins map[[2]string]bool) (receipts, payloads int64, err error) {
+	named := map[[2]string]bool{}
+	gone := make([]string, 0, len(planned))
+	for _, p := range planned {
+		gone = append(gone, p.session)
+		if err := inScope(p.row); err != nil {
+			return 0, 0, err
+		}
+		held, err := retainSessionPayloads(tx, p.row, p.session, bounded, named)
+		if err != nil {
+			return 0, 0, err
+		}
+		receipts += held
+	}
+	except := strings.Join(gone, "\n")
+	left := retainPayloadOrder(named)
+	if !bounded {
+		if left, err = retainUnspelled(tx, inScope, left, except); err != nil {
+			return 0, 0, err
+		}
+	}
+	for _, p := range left {
+		row, digest := p[0], p[1]
+		if err := inScope(row); err != nil {
+			return 0, 0, err
+		}
+		there, err := tx.exec(`SELECT name FROM gateway.blobs WHERE scope = $1 AND name = $2`, row, digest)
+		if err != nil {
+			return 0, 0, err
+		}
+		if len(there.rows) != 1 || pins[p] {
+			continue
+		}
+		kept, err := tx.exec(pgRetainPayloadKeptLeft, row, digest, strings.TrimPrefix(digest, "sha256:"), except)
+		if err != nil {
+			return 0, 0, err
+		}
+		if shared, ok := pgBool(kept.rows[0][0]); !ok || shared {
+			continue
+		}
+		payloads++
+	}
+	return receipts, payloads, nil
+}
+
 // retainUnspelled is the first pass over the payloads of ADR-0072 §3.3:
 // of names, (scope, name) pairs in that order, the ones a row of
 // gateway.blobs of the scope holds and the bytes of no receipt left in the
 // scope spell, in the same order. It reads each row scope under its row
 // security, by two reads at most, and holds no row. A name with
 // no payload's row is dropped before any receipt is read (#807): a store
-// whose sources keep no payload reads no receipt here.
-func retainUnspelled(tx pgTx, inScope func(row string) error, names [][2]string) ([][2]string, error) {
+// whose sources keep no payload reads no receipt here. except is, in a
+// dry run, the series whose receipts are read as gone, one a line, and ""
+// in a run that writes, whose phase two has deleted them.
+func retainUnspelled(tx pgTx, inScope func(row string) error, names [][2]string, except string) ([][2]string, error) {
 	var left [][2]string
 	for from := 0; from < len(names); {
 		row := names[from][0]
@@ -348,7 +480,11 @@ func retainUnspelled(tx pgTx, inScope func(row string) error, names [][2]string)
 		// the scope and never a scan of the table (pgNoTableScan)
 		var spelled pgRows
 		err = pgPlannerOff(tx, pgNoTableScan, func() (err error) {
-			spelled, err = tx.exec(pgRetainSpelledPayloads, row, strings.Join(hexes, "\n"))
+			if except != "" {
+				spelled, err = tx.exec(pgRetainSpelledPayloadsLeft, row, strings.Join(hexes, "\n"), except)
+			} else {
+				spelled, err = tx.exec(pgRetainSpelledPayloads, row, strings.Join(hexes, "\n"))
+			}
 			return err
 		})
 		if err != nil {
@@ -476,6 +612,12 @@ func retainRows(dsn pgDSN, roles pgRoles, o retainOptions, cfg *retentionConfig,
 	}
 	if err := pgMigrationRolesHold(c, roles); err != nil {
 		return out, err
+	}
+	if o.dryRun {
+		// a dry run is phase one alone, which writes nothing, then the
+		// sweep's count (ADR-0094, amendment of 2026-12-27)
+		_, out, _, err = retainPhase(c, roles, o, cfg, pins, acks, priv, stamp, now, nil)
+		return retainSweepOf(c, roles, o, cfg, acks, out, err, deadline), err
 	}
 	for run := 1; ; run++ {
 		var cause error
@@ -845,11 +987,13 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		_, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row)
 		return err
 	}
-	if one {
+	if one && !o.dryRun {
 		// Phase one holds no lock. It tries the migration's lock first and
 		// lets it go at once: held by another command, the run ends here,
 		// exit 3, nothing read or signed. A command that takes it after
-		// this is found by phase two's try, or by what it changed.
+		// this is found by phase two's try, or by what it changed. A dry
+		// run does not try it: it takes nothing another command waits for,
+		// and answers what a run would do whether or not one could run now.
 		tried, err := c.exec(`SELECT pg_catalog.pg_try_advisory_lock($1)`, int64(pgMigrationLock))
 		if err != nil {
 			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
@@ -868,6 +1012,8 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		if _, err := c.exec(`SELECT pg_catalog.pg_advisory_unlock($1)`, int64(pgMigrationLock)); err != nil {
 			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
 		}
+	}
+	if one {
 		// one snapshot for every read, read-only: the choice is made on
 		// the store as one commit left it
 		if _, err := c.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"); err != nil {
@@ -1132,14 +1278,14 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	out.notes, out.counts = choice.notes, choice.kept
 	if len(choice.take) == 0 && len(choice.finish) == 0 {
 		switch {
-		case one && len(choice.stale) > 0:
+		case one && len(choice.stale) > 0 && !o.dryRun:
 			// the stale lines' deletion is phase two's to commit; nothing
-			// is signed for it
+			// is signed for it; a dry run leaves them
 			if _, err := c.exec("ROLLBACK"); err != nil {
 				return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
 			}
 			return plan, out, nil, nil
-		case len(choice.stale) > 0:
+		case !one && len(choice.stale) > 0:
 			// the stale lines' deletion alone is committed
 			done, err := c.exec("COMMIT")
 			if err == nil && done.tag != "COMMIT" {
@@ -1324,6 +1470,25 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 		}
 		plan.sessions = append(plan.sessions, planned)
 	}
+	if one && o.dryRun {
+		// a dry run ends here, in phase one's snapshot: what phase two
+		// would remove, judged as it judges it, and nothing signed
+		receipts, payloads, err := retainWouldRemove(tx, inScope, plan.sessions, bounded, pins)
+		if err != nil {
+			return failed(err)
+		}
+		if _, err := c.exec("ROLLBACK"); err != nil {
+			return nil, removalOutcome{}, err, fmt.Errorf("%v; nothing was removed", err)
+		}
+		out.removed = len(plan.sessions)
+		out.counts.receipts, out.counts.payloads = receipts, payloads
+		out.notes = append(out.notes, retainDryNote(out.removed, receipts, payloads))
+		out.wouldRemove = map[string][]string{}
+		for _, p := range plan.sessions {
+			out.wouldRemove[p.row] = append(out.wouldRemove[p.row], p.session)
+		}
+		return nil, out, nil, nil
+	}
 	if one {
 		// phase one ends here: its records are signed with no transaction
 		// open (retainRun)
@@ -1356,34 +1521,9 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			return failed(err)
 		}
 
-		var held int64
-		if err := retainEachEntry(tx, row, session, func(_, _ string, data []byte) {
-			held++
-			if bounded {
-				return
-			}
-			if v, err := parseJSON(data); err == nil {
-				if obj, ok := v.(*vObject); ok {
-					if d, ok := memberString(obj, "resultDigest"); ok && strings.HasPrefix(d, "sha256:") {
-						named[[2]string{row, d}] = true
-					}
-				}
-			}
-		}); err != nil {
+		held, err := retainSessionPayloads(tx, row, session, bounded, named)
+		if err != nil {
 			return failed(err)
-		}
-		// where the references are recorded complete, the payloads the
-		// session's receipts retained are the ones they hold in
-		// entries.payload (ADR-0094 §4): a name a receipt's bytes spell
-		// otherwise is one it does not keep
-		if bounded {
-			retained, err := tx.exec(`SELECT DISTINCT payload FROM gateway.entries WHERE scope = $1 AND series = $2 AND payload IS NOT NULL ORDER BY payload`, row, session)
-			if err != nil {
-				return failed(err)
-			}
-			for _, r := range retained.rows {
-				named[[2]string{row, string(r[0])}] = true
-			}
 		}
 		// the session's label first, before its receipts, as on the
 		// filesystem kind (ADR-0051, amended); the one transaction commits
@@ -1452,23 +1592,14 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// version 13 -- and only then removes it. A write naming it committed
 	// before the hold was granted and is read here; one after it fails on
 	// its foreign key, and retains the payload again.
-	payloadNames := make([][2]string, 0, len(named))
-	for p := range named {
-		payloadNames = append(payloadNames, p)
-	}
-	sort.Slice(payloadNames, func(i, j int) bool {
-		if payloadNames[i][0] != payloadNames[j][0] {
-			return payloadNames[i][0] < payloadNames[j][0]
-		}
-		return payloadNames[i][1] < payloadNames[j][1]
-	})
+	payloadNames := retainPayloadOrder(named)
 	// where the references are recorded complete, every receipt left that
 	// keeps a payload names it in entries.payload, which the second pass
 	// reads: the first, which reads receipts' bytes, is not run (ADR-0094
 	// §4)
 	left := payloadNames
 	if !bounded {
-		if left, err = retainUnspelled(tx, inScope, payloadNames); err != nil {
+		if left, err = retainUnspelled(tx, inScope, payloadNames, ""); err != nil {
 			return failed(err)
 		}
 	}
@@ -1498,9 +1629,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			continue
 		}
 		hexSum := strings.TrimPrefix(digest, "sha256:")
-		kept, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.entries WHERE scope = $1 AND payload = $2)
-			OR EXISTS (SELECT 1 FROM gateway.capture_pins WHERE scope = $1 AND blob = $2)
-			OR EXISTS (SELECT 1 FROM gateway.documents WHERE scope = $1 AND pg_catalog.position(data, pg_catalog.convert_to($3, 'UTF8')) > 0)`, row, digest, hexSum)
+		kept, err := tx.exec(pgRetainPayloadKept, row, digest, hexSum)
 		if err != nil {
 			return failed(err)
 		}

@@ -265,6 +265,33 @@ decided that it is counted in retain's summary line alone, with no operator jour
 - The command's time on a large store: one read of every receipt, once, in pages. It is not
   measured.
 
+## Amendment (2026-12-27): a dry run (#859)
+
+`gateway store retain --dry-run` and `gateway retain --dry-run` answer what the call would do now,
+and do none of it.
+
+- **What it reads.** On the PostgreSQL kind, phase one of #809 alone, in its one read-only
+  snapshot, with §4's or §5's read as the store gives; in that snapshot, the receipts the chosen
+  sessions hold and the payloads that would go with them, by §4's and §5's two passes with the
+  chosen sessions' receipts read as gone, their payload rows read with no `FOR UPDATE`; then
+  ADR-0099's sweep, its pages read-only, counting the rows that pass §1 again and that nothing of
+  §3 names, a citation made by a chosen session's receipt read as gone. On the filesystem kind,
+  the call's plan and its checks, the registry read with no lock.
+- **What it does not do.** It writes no removal record, operator journal entry or row, deletes
+  nothing, removes no kept line, and settles no staged journal entry. It signs nothing and calls
+  no key service: the key in force is read from `signingPublicKey` (which a dry run under
+  `signingKeyVersion` requires) or the seed, and the signer it is given refuses to sign.
+- **The locks.** Only the shared locks and the snapshot of its reads. It does not try ADR-0072's
+  migration lock, so it never exits 3 and keeps no other command from starting; it takes neither
+  the registry's append lock nor any row's lock, nor on the filesystem kind the registry's lock,
+  so an instance beside it is not held.
+- **The summary and the exit.** The run's line with ` dryRun=true` after `cleared`, as an export's
+  dry run marks itself (ADR-0098 §8); a run that writes prints none. It exits 0, 1, 2 or 4 as the
+  run would on the same store. It cannot answer 3, a failure to sign, a second phase finding the
+  store changed, or a refusal after the commit; where the run might give them it answers 0.
+- **Not promised.** The store moves between the dry run and the run; the run chooses again, and
+  only on a store no one wrote to in between are its counts the dry run's.
+
 ## More information
 
 - Issues #829 (this record), #826 (paged reads and migration 0018, the index on

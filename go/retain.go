@@ -134,6 +134,9 @@ type retainCounts struct {
 	// removed on the PostgreSQL kind (ADR-0099 §6); 0 on the filesystem
 	// kind, which sweeps none
 	cleared int
+	// dryRun is a run of --dry-run: every count above is what the run
+	// would remove, keep and clear, and nothing was written
+	dryRun bool
 }
 
 // kept is how many sessions the counts keep, whatever the reason.
@@ -149,14 +152,21 @@ func (k retainCounts) kept() int { return k.unacknowledged + k.window + k.scope 
 // unsettled and overdue, after read, are the sessions held back for action
 // keys not settled and those of them that make the run exit 4 (ADR-0097
 // §4): the line up to read= is as it was before them. cleared, last, is
-// the empty series rows the run's sweep removed (ADR-0099 §6).
+// the empty series rows the run's sweep removed (ADR-0099 §6). A dry run's
+// line is the same line with dryRun=true after cleared, each count what
+// the run would remove, keep and clear (ADR-0094, amendment of
+// 2026-12-27); a run that writes prints no dryRun member.
 func retainSummaryLine(removed int, k retainCounts) string {
 	read := "whole"
 	if k.bounded {
 		read = "bounded"
 	}
-	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s unsettled=%d overdue=%d cleared=%d",
-		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read, k.unsettled, k.overdue, k.cleared)
+	dry := ""
+	if k.dryRun {
+		dry = " dryRun=true"
+	}
+	return fmt.Sprintf("summary removed=%d receipts=%d payloads=%d kept=%d unacknowledged=%d window=%d scope=%d empty=%d operator=%d limit=%d due=%d deferred=%d group=%d read=%s unsettled=%d overdue=%d cleared=%d%s",
+		removed, k.receipts, k.payloads, k.kept(), k.unacknowledged, k.window, k.scope, k.empty, k.operator, k.limit, k.due, k.deferred, k.group, read, k.unsettled, k.overdue, k.cleared, dry)
 }
 
 // retainLimitOf is the --limit a command was given, retainDefaultLimit
@@ -966,7 +976,21 @@ func retentionSummary(removed int, sum string, keyIDs []string) string {
 	return fmt.Sprintf("removed %d session(s) under the acknowledgments %s, acknowledged by key(s) %s", removed, sum, strings.Join(keyIDs, ", "))
 }
 
-const retainUsage = `usage: gateway retain --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--permits <file>] [--scope <identifier>] --by <label> [--limit <sessions>]
+// retentionSummaryOf is retentionSummary, or a dry run's: what a run that
+// writes would remove under the same acknowledgments.
+func retentionSummaryOf(dry bool, removed int, sum string, keyIDs []string) string {
+	if !dry {
+		return retentionSummary(removed, sum, keyIDs)
+	}
+	return fmt.Sprintf("a dry run, which wrote nothing: a run would remove %d session(s) under the acknowledgments %s, acknowledged by key(s) %s", removed, sum, strings.Join(keyIDs, ", "))
+}
+
+// retainDryNote is what a dry run says in place of a removal's note.
+func retainDryNote(removed int, receipts, payloads int64) string {
+	return fmt.Sprintf("a dry run: a run would remove %d session(s), holding %d receipt(s), and %d payload(s); nothing was signed, written or removed", removed, receipts, payloads)
+}
+
+const retainUsage = `usage: gateway retain --config <engine.json> (--acknowledgments <file> | --acknowledgments-kept | both) [--permits <file>] [--scope <identifier>] --by <label> [--limit <sessions>] [--dry-run]
 Removes, the gateway stopped, each sealed session of a scope identifier (the
 one --scope names, if given) whose seal a line of the acknowledgment file
 names exactly, signed under the configuration's retention.acknowledgedBy,
@@ -1019,7 +1043,15 @@ holds it, stamped no later than this command's clock and 300 seconds. One
 early, or none, keeps its session within the window until a day past it,
 and then for a person (exit 4), as does a permit that cannot be used or two
 naming the session. A session holding no receipt is kept (empty), and one
-whose seal names no scope is kept (scope).`
+whose seal names no scope is kept (scope).
+--dry-run reads and judges as a run does, the same refusals and notes,
+and signs, writes and removes nothing: no record, no journal entry, no
+file, no kept line removed, and no seed or key service asked to sign. It
+holds no lock on the registry, so it runs beside a serving gateway, and
+reads the files as they are. Its summary is the run's, each count what a
+run would remove and keep, with dryRun=true after cleared; it exits 0, 1
+or 4 as the run would on the same files, and never 3. The store may change
+before the run: the run reads it again.`
 
 type retainOptions struct {
 	config, acks, scope, by string
@@ -1056,11 +1088,15 @@ type retainOptions struct {
 	under   *retainUnder
 	read    *retainPermits
 	pinned  *heldKey
+	// dryRun is --dry-run: the run reads and judges as a run that writes
+	// does, and writes, signs and holds nothing (ADR-0094, amendment of
+	// 2026-12-27)
+	dryRun bool
 }
 
 func parseRetain(args []string) (retainOptions, string) {
 	flags := map[string]string{}
-	args, kept, why := withoutKeptFlag(args)
+	args, kept, dry, why := withoutBareFlags(args)
 	if why != "" {
 		return retainOptions{}, why
 	}
@@ -1091,20 +1127,23 @@ func parseRetain(args []string) (retainOptions, string) {
 	if why != "" {
 		return retainOptions{}, why
 	}
-	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], permits: flags["--permits"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept}, "ok"
+	return retainOptions{config: flags["--config"], acks: flags["--acknowledgments"], permits: flags["--permits"], scope: flags["--scope"], by: flags["--by"], limit: limit, kept: kept, dryRun: dry}, "ok"
 }
 
-// withoutKeptFlag is args without --acknowledgments-kept, a flag of no value,
-// and whether it was given; given twice is a usage error.
-func withoutKeptFlag(args []string) ([]string, bool, string) {
-	var rest []string
-	kept := false
+// withoutBareFlags is args without the two flags of no value,
+// --acknowledgments-kept and --dry-run, and whether each was given; either
+// given twice is a usage error.
+func withoutBareFlags(args []string) (rest []string, kept, dry bool, why string) {
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--acknowledgments-kept" {
-			if kept {
-				return nil, false, "--acknowledgments-kept is given twice"
+		if args[i] == "--acknowledgments-kept" || args[i] == "--dry-run" {
+			given := &kept
+			if args[i] == "--dry-run" {
+				given = &dry
 			}
-			kept = true
+			if *given {
+				return nil, false, false, args[i] + " is given twice"
+			}
+			*given = true
 			continue
 		}
 		rest = append(rest, args[i])
@@ -1115,7 +1154,7 @@ func withoutKeptFlag(args []string) ([]string, bool, string) {
 			i++
 		}
 	}
-	return rest, kept, ""
+	return rest, kept, dry, ""
 }
 
 // retainConfig is the engine configuration a retention command reads, held
@@ -1237,22 +1276,35 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 	// version the configuration names, held to signingPublicKey, or else
 	// the seed's (ADR-0050); under retention.removalKey by the removal key,
 	// the registry walked to the signing key the member pins (ADR-0092)
-	key, own, seed, err := retainSigner(cfg)
+	key, own, seed, err := retainSigner(cfg, o.dryRun)
 	if err != nil {
 		return out, false, err
 	}
 	if cfg.retention.removalKey != nil {
 		o.pinned = &own
 	}
-	hold, err := holdEngineRegistryKey(seedNames, cfg.registry, own)
-	if err != nil {
-		if errors.Is(err, errRegistryHeld) {
-			return out, false, fmt.Errorf("%w; stop the gateway, then retain", err)
+	if o.dryRun {
+		// a dry run holds no lock, so a gateway serving the store is
+		// neither stopped nor kept from starting by it: it makes the
+		// hold's checks, a rotation pending beside the seed and the store
+		// rotated away from, and reads the files as they are
+		if err := rotationPendingBesideAny(seedNames, cfg.registry); err != nil {
+			return out, false, err
 		}
-		return out, false, err
+		if err := refuseRotatedStore(cfg.registry); err != nil {
+			return out, false, err
+		}
+	} else {
+		hold, err := holdEngineRegistryKey(seedNames, cfg.registry, own)
+		if err != nil {
+			if errors.Is(err, errRegistryHeld) {
+				return out, false, fmt.Errorf("%w; stop the gateway, then retain", err)
+			}
+			return out, false, err
+		}
+		defer hold.Close()
+		unlocked = !registryLocked
 	}
-	defer hold.Close()
-	unlocked = !registryLocked
 	// the kept lines before the registry, so each names a seal the
 	// registry read holds: a line is kept only after its seal is appended
 	if o.kept {
@@ -1301,15 +1353,19 @@ func retain(o retainOptions, stamp func() string, now time.Time) (out removalOut
 		o.under = newRetainUnder(*st, o.read)
 	}
 	// the operator journal, its staged entry settled before the call's own
-	// work (ADR-0056 §5)
-	if o.journal, err = beginOperatorJournal(cfg.store, cfg.registry, cfg.version, key, walk, stamp); err != nil {
-		return out, unlocked, err
+	// work (ADR-0056 §5); a dry run, which writes no entry, neither reads
+	// it nor settles a staged one
+	if !o.dryRun {
+		if o.journal, err = beginOperatorJournal(cfg.store, cfg.registry, cfg.version, key, walk, stamp); err != nil {
+			return out, unlocked, err
+		}
 	}
 	o.ackDigest = strings.TrimPrefix(sum, "sha256:")
 	o.registry = data
 	out, err = retainFrom(cfg.store, cfg.authority, key, walk, acks, cfg.retention, o, stamp, now)
+	out.counts.dryRun = o.dryRun
 	if err == nil && len(out.refused) == 0 {
-		out.notes = append(out.notes, retentionSummary(out.removed, sum, cfg.retention.keyIDs))
+		out.notes = append(out.notes, retentionSummaryOf(o.dryRun, out.removed, sum, cfg.retention.keyIDs))
 	}
 	return out, unlocked, err
 }
@@ -1373,8 +1429,12 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 		return out, nil
 	}
 	// a kept line whose session is recorded as removed and gone goes: a run
-	// cut off after the session's files left it (carryOutRemoval)
+	// cut off after the session's files left it (carryOutRemoval); a dry
+	// run leaves it
 	for _, session := range choice.stale {
+		if o.dryRun {
+			break
+		}
 		if err := removeKeptAck(storeRoot, session); err != nil {
 			return out, err
 		}
@@ -1405,6 +1465,15 @@ func retainFrom(storeRoot, authority string, priv *signingKey, walk *registryWal
 	}
 	if len(plan.sessions)+len(plan.empty) != len(choice.take)+len(choice.finish) || plan.sealed != int64(len(plan.sessions)) {
 		return out, errors.New("the sessions the acknowledgments name are not those the store would remove, and nothing was removed")
+	}
+	// a dry run ends here, its plan made and judged: it signs no record,
+	// writes no entry and removes no file (ADR-0094, amendment of
+	// 2026-12-27)
+	if o.dryRun {
+		out.removed = len(plan.sessions) + len(plan.empty)
+		out.counts.receipts, out.counts.payloads = int64(len(plan.receipts)), int64(len(plan.payloads))
+		out.notes = append(out.notes, retainDryNote(out.removed, out.counts.receipts, out.counts.payloads))
+		return out, nil
 	}
 	var lines []byte
 	var signed []string

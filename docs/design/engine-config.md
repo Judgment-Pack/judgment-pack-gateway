@@ -3141,7 +3141,7 @@ call:
 3. remove the old key only once the file the command is given carries no line under it:
    re-sign those lines under the new key, or leave out the sessions already removed.
 
-**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>]`**,
+**`gateway retain --config <engine.json> --acknowledgments <file> [--scope <identifier>] --by <label> [--limit <sessions>] [--dry-run]`**,
 the gateway stopped, on the filesystem kind; `gateway store retain` on the PostgreSQL kind
 (docs/postgresql-store.md, "Retention by acknowledgment"). It removes each sealed session of a
 scope identifier, the one `--scope` names if given, when a line names its seal exactly and
@@ -3160,6 +3160,16 @@ A session no line names, and one still inside the window, stays, and is named in
 20 for each reason, after which one note counts the rest. A line on stderr names the SHA-256 of
 the acknowledgment file and the acknowledging key's id, so the call can be traced to the
 acknowledgments it acted on.
+
+**`--dry-run`** reads and judges as the call does, with the same refusals and notes, and writes
+nothing (ADR-0094, amendment of 2026-12-27): no record, no operator journal entry, no file
+removed or touched, and no kept line removed; a staged journal entry and a torn last piece are
+left for the run to settle. It signs nothing, so the seed is read and asked for no signature. It
+takes no lock on the registry, so it runs beside a serving gateway, and reads the files as they
+are. The last line on stderr is the run's summary with ` dryRun=true` after `cleared`, each count
+what the run would remove and keep. It exits 0, 1, 2 or 4 as the run would on the same files, and
+never 3; it cannot know a failure to write or to sign. The store may change before the run: the
+run reads it again, and only on files no one wrote to in between are its counts the dry run's.
 
 **For a scheduler** (ADR-0048, amendment of 2026-12-22, §3), both commands, with `[--limit
 <sessions>]`:
