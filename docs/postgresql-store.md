@@ -683,10 +683,13 @@ A write of a scope at version 22:
   served as before. With `limits.shared`, the removed scope's rate leaves the shared count and every other
   scope stays counted together; a lease refused while the removal runs is tried again.
 
-Nothing of this release removes a scope beside a running instance: `gateway store remove-scope`
-is still refused while one runs, and these answers are met only where a scope's rows went by
-another hand. A database restored to a time before a scope's row existed is one: the scope's first
-write marks it removed on the instance. A restart, once the scope is recorded again, serves it.
+`gateway store remove-scope` runs beside serving instances from this release ("Removing a scope
+beside serving instances"): these are the answers its callers meet. They are met too where a
+scope's rows went by another hand. A database restored to a time before a scope's row existed is
+one: the scope's first write marks it removed on the instance. A restart, once the scope is
+recorded again, serves it. No instance of an earlier release runs beside a removal: each refuses a
+database at schema version 22 at its start, and the migration to it runs with every instance
+stopped, so every instance beside a removal tries the scope's key.
 
 The migration inserts the row `'none'` and a live row for each identifier recorded, recorded and
 never written alike, then adds each key and validates it. Before it changes anything it reads
@@ -1266,8 +1269,10 @@ records itself as the session's holder when it admits the call, before the sourc
   at another instance, since no instance continues a session that holds receipts once its holder
   has stopped; and give the old instance a termination grace above the stop's longest run. A
   platform that moves all traffic by revision should leave `drainSeconds` at 0.
-- **A migration, and `gateway store remove-scope`,** run with every instance stopped: each holds the
-  start lease's lock and every row of it, and is refused while any instance's lease is live.
+- **A migration** runs with every instance stopped: it holds the start lease's lock and every row
+  of it, and is refused while any instance's lease is live. `gateway store remove-scope` runs
+  beside the instances and records the ones live at its commit ("Removing a scope beside serving
+  instances").
 - **No instance older than v0.31.0 runs beside one of v0.31.0, or after it.** v0.31.0 seals a
   session of a scope identifier with a seal of version 2 (SPEC.md §3, "A seal of version 2"),
   which a gateway of v0.30.0 or earlier does not read: to it the session is still open, and its
@@ -1940,11 +1945,12 @@ seed's key, and a registry under a key service's key is refused.
   owner holds DELETE as the tables' owner. No role, grant or function is added for it; the
   run-time login's privileges do not change, and it holds no DELETE on a table but
   `gateway.documents` (a test pins its grants before and after a removal).
-- **What it holds.** The migration's advisory lock, so no migration runs beside it, and the start
-  lease's lock and every row of the lease, to its commit: while any instance's lease is live, the
-  command is refused (`start-lease-held: a gateway instance serves the database, … stop the
-  gateway, then remove`) and nothing changes; a start while it runs waits for it or is refused. A schema not at the binary's version is refused (migrate first), and
-  so is a store with no registry yet.
+- **What it holds.** The migration's advisory lock, so no migration and no other owner command
+  runs beside it; then, beside the instances, the scope's own locks in the order below ("Removing a
+  scope beside serving instances"). It holds no row of the start lease: instances serve while it
+  runs, and the ones live at its commit are recorded as its holders. Every lock it waits for is
+  bounded by `--timeout`, on the server too (`lock_timeout`). A schema not at the binary's version
+  is refused (migrate first), and so is a store with no registry yet.
 - **Row security stays forced.** The scope's rows are read and removed with `gateway.scope` set
   to the scope's form, and the scope named in every DELETE besides; each DELETE's count is held
   to the count read, and the transaction rolls back where one differs. Every session label of
@@ -1961,11 +1967,13 @@ seed's key, and a registry under a key service's key is refused.
   the export's `store/artifact-removals.jsonl`, and the export verifies, each removed sealed
   session observed `session-removed`. The command prints each record kept, as its line, and on
   stderr what it removed, by counts.
-- **An export beside it.** The command takes no lock an export holds. An export reads the
-  records in its cut's snapshot, with the rows, and reads each receipt's and payload's bytes
-  afterwards: one the cut listed and the read finds gone was removed after the snapshot, and the
-  export stops with an error and exit status 1, before its manifest, so nothing is left as a
-  finished export. Export again once the removal is done.
+- **An export beside it.** An export of the scope while the removal holds the scope's key is
+  refused at once, nothing written (*the scope is being removed from the store*), exit 1; an
+  export of another scope, or of every scope's sealed sessions, goes on. An export that read the
+  scope before the key reads each receipt's and payload's bytes afterwards: one the cut listed and
+  the read finds gone was removed after the snapshot, and the export stops with an error and exit
+  status 1, before its manifest, so nothing is left as a finished export. Export again once the
+  removal is done.
 - **The action journal.** The scope's entries, records, dispatch claims and first scopes go
   after its sessions, each `DELETE` held to its count; the takes of single-use records are of no
   scope and stay. The journal is read in the transaction after the rows are counted, and the
@@ -2037,6 +2045,124 @@ and its stderr adds *the scope identifier is marked removed since <time> and is 
 the manifest is unchanged, and `--sealed-only` leaves nothing open. `gateway export --check`
 reads an export as before, and `gateway store retain --scope` of a marked identifier reads no row
 of it.
+
+### Removing a scope beside serving instances
+
+The removal runs while instances serve the database
+([ADR-0095](adr/0095-store-remove-scope-runs-beside-live-instances-and-a-removed-identifier-waits-for-an-explicit-release.md)
+§3). The operator's order:
+
+1. Take the scope's platforms out of every instance's configuration and re-read it, or leave
+   them: an instance that serves the scope stops serving it once it meets the removal.
+2. Let descriptor captures of the scope end.
+3. Run `gateway store remove-scope`. It prints the instances live at its commit, its holders.
+4. Before naming the identifier again, stop or restart each holder, then run `gateway store
+   release-scope` ("Releasing a removed scope identifier").
+
+What callers meet:
+
+- **Before the removal asks for the scope's key.** Calls are answered as before.
+- **From its request of the key** (its second step) **to its commit.** A transaction of the scope
+  already running -- a call, a seal, an export, a platform re-read adding the scope, or any login
+  holding the key -- ends first: the removal waits for it, for as long as `--timeout`, and a run
+  that times out removes nothing. The scope is out of service for all that wait as well as for the
+  removal itself, since the database answers a call's try of the key with a refusal while the
+  removal's request waits. Every call of the scope, a
+  new session's included, is answered 503 with `Retry-After` and *the scope is being removed from
+  the store; nothing was written*, at once, before its source runs where the call is refused at
+  its admission; a seal of a session of the scope is answered the same, and the session stays
+  open. A call whose source ran before the hold has its receipt refused the same way, and is
+  answered that the scope was removed while the call ran once the removal commits.
+- **After the commit.** The first call of the scope an instance makes is answered *the scope
+  identifier was removed from the store while the call ran*; the instance then drops the scope's
+  sessions and tears down its limiter, its share of the shared rate, its refusal journal (entries
+  not yet written are dropped, none written after) and the tokens of its sources. Later calls are
+  answered as for a scope the instance does not serve. Nothing of the scope is written after the
+  instance learns of the removal. The removal takes the scope's refusal key with its journal even
+  where the journal holds no entry; a refusal of the scope handed to the journal after the commit
+  writes nothing, and its write tells the instance of the removal as a call does.
+- **Other scopes** see nothing: their calls take none of the removal's locks but the log's, which
+  a seal takes, and the start lease's, which a start takes. The removal takes the start lease's
+  lock first and the log's last, at its eighth step, and holds both to its commit; from its
+  seventh step no one lock wait lasts longer than 2 seconds. Past that it gives up, exit 1: *the
+  start lease's lock* (or *the log's lock*, or *a row another transaction writes*) *was held by
+  another transaction for 2s, and other scopes' writers would wait behind this removal; run it
+  again; nothing was removed*. So a seal or a start of another scope waits for the removal only
+  through its last statements: the registry read again, the operator journal's entry inserted, the
+  holders, the scope's row and its identifier. The entry is signed before either lock is taken, so
+  a signer that is a key service makes its call (up to its 5-second deadline) with neither held.
+  The 2-second bound is per wait, not a total: holding the start lease's lock the removal can wait
+  for the log's, and holding both for the operator journal's next row (a seal's or a re-read's
+  entry inserted at the same ordinal, which then runs the removal again); the scope's own rows are
+  held since its second step, and no other writer locks the rest. So a start waits behind a
+  removal for at most about 4 seconds of such waits, and a seal for at most about 2, beside the
+  statements' own time, which grows with the registry, read again, not with the scope's records,
+  written before; and the run as a whole stops at `--timeout`. Measured in the tests, with the
+  seed's in-process signer on a small store, the removal held the log's lock about 6 milliseconds,
+  and a call of another scope beside a removal under load took no longer than the same call alone,
+  within a few tens of milliseconds.
+
+The order of the removal's transaction, and what a failure at each step leaves (every step is in
+the one transaction; a failure or a dropped connection at any of them rolls back the whole, the
+server releasing its locks, and nothing is removed; a run after it starts again from the first
+step):
+
+| Step | What it takes or does | A change met here |
+|---|---|---|
+| 1 | the migration's lock, the schema, the registry's first read, the operator journal | — |
+| 2 | the scope's advisory key, exclusive (waited for); the scope's row of `gateway.scope_rows` `FOR UPDATE`; the identifier's state, read after both | recorded after the row was read: the run goes again |
+| 3 | the scope's sessions' rows, `FOR UPDATE`, in name order | — |
+| 4 | the counts and the action journal | the scope's row recorded meanwhile: the run goes again |
+| 5 | the rows deleted, each held to its count | — |
+| 6 | the refusal journal, under its lock | — |
+| 7 | the records; the operator journal's entry signed; from here each lock wait is at most 2 seconds | — |
+| 8 | the start lease's lock, then the log's, both to the commit; the registry read again; the operator journal's end read again and the entry inserted | a line naming one of the scope's sessions, or the journal's end moved: the run goes again |
+| 9 | the live instances recorded as holders | — |
+| 10 | the scope's row deleted; the identifier marked | — |
+| 11 | the commit | — |
+
+A run that goes again three times ends with *the registry or the operator journal changed in each
+of three runs; nothing was removed; run it again*, exit 1. A deadlock the database finds runs it
+again too; none is possible between the gateway's own writers (below).
+
+Lock order, beside each other writer:
+
+| Beside | The other takes | Who waits | Deadlock |
+|---|---|---|---|
+| a write of the scope | the scope's key shared, by a try; the scope's row by its key | the removal, at step 2, for a write already running; a later write is refused at once | none: the write never waits on the key |
+| a write of another scope | that scope's key and row | nobody | none |
+| a seal or hand-over of the scope | the log's lock, then the scope's key by a try | a seal before step 2 is waited for; after it the try is refused | none |
+| a seal or hand-over of another scope | the log's lock | the seal, from step 8 to the commit | none: the removal takes the log's lock last |
+| a start | the start lease's lock in its own transaction, then the record of its scopes | the start, from step 8 to the commit; its record of the scope, at step 10 (then refused by name) | none: the start's lease transaction waits on no lock of the removal |
+| a platform re-read adding the scope | the scope's key shared across its two reads of the state | the removal, at step 2; or the re-read is refused before its entry | none |
+| retain, rotate, release-scope, abandon-action-key | the migration's lock, tried | refused at once, nothing changed: release-scope and abandon-action-key exit 3, rotate exit 1; retain exit 1 at its own checks where they stop it first | none |
+| migrate, rotate-key, a second removal | the migration's lock, waited for | the other command, to the commit | none |
+| seal-open | reads every scope's sessions | refused while any scope's key is held, nothing sealed | none |
+| an export of the scope | the scope's key by a try | refused at once, exit 1 | none |
+
+`--timeout` is the longest the scope is out of service for a run that cannot go in: a few seconds
+more than the scope's longest write (a call's store write, a seal) is enough, 10 to 30 in most
+stores. Run an export of the scope before the removal, not beside it. A run that times out removes
+nothing; run it again.
+
+Any login that can connect to the database, the run-time login among them, can hold any advisory
+key (the database checks no privilege for them) or leave a transaction of the scope open: the
+removal waits for it no longer than `--timeout`, and ends with nothing removed. Holding the start
+lease's lock or the log's, it makes the removal give up after 2 seconds. Where a run keeps ending
+so, find the holder and end it, then run again:
+
+```sql
+SELECT l.pid, a.usename, a.application_name, a.state, a.xact_start
+FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' OR a.state = 'idle in transaction';
+SELECT pg_catalog.pg_terminate_backend(<pid>);  -- as a login granted pg_signal_backend
+```
+
+A holder that is not one of the gateway's instances means the login's secret is held by someone it
+should not be: rotate the run-time login's password, then restart the instances with the new one.
+It cannot make the removal remove another scope's rows or keep one of the scope's rows past the
+commit. An instance whose start lease expired while its process was frozen is not a holder: its
+writes fail at the lease's fence, and it stops within its keep window.
 
 ### Releasing a removed scope identifier
 

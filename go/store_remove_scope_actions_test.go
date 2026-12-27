@@ -43,6 +43,23 @@ func pgScopeContent(t *testing.T, db *pgTestDB, row string) map[string]string {
 		}
 		held[table] = strconv.FormatInt(n, 10) + " " + string(rows.rows[0][1])
 	}
+	// the scope's refusal journal, rows of no scope: its records, its key
+	// and its forwarding cursor
+	if row != pgNoScope {
+		name := refusalJournalName(scopeOfRow(row))
+		for what, q := range map[string]string{
+			"refusal journal_records": `SELECT pg_catalog.count(*)::int8, coalesce(pg_catalog.string_agg(t::text, E'\n' ORDER BY t::text), '') FROM gateway.journal_records t WHERE journal = $1`,
+			"refusal secrets":         `SELECT pg_catalog.count(*)::int8, coalesce(pg_catalog.string_agg(t::text, E'\n' ORDER BY t::text), '') FROM gateway.secrets t WHERE name = '` + refusalKeyName(name) + `' AND $1 <> ''`,
+			"refusal documents":       `SELECT pg_catalog.count(*)::int8, coalesce(pg_catalog.string_agg(t::text, E'\n' ORDER BY t::text), '') FROM gateway.documents t WHERE scope = 'none' AND name = '` + pgForwardingCursorName(name) + `' AND $1 <> ''`,
+		} {
+			rows := asOwnerIn(t, db, pgNoScope, q, name)
+			n, ok := pgInt8(rows.rows[0][0])
+			if !ok {
+				t.Fatalf("%s did not count", what)
+			}
+			held[what] = strconv.FormatInt(n, 10) + " " + string(rows.rows[0][1])
+		}
+	}
 	return held
 }
 

@@ -21,7 +21,7 @@ func TestAKeyDrawFallsBackWhereTheStoreLinksNoFile(t *testing.T) {
 	}
 	t.Cleanup(func() { keyLink = os.Link })
 	failWith(syscall.EIO)
-	if _, _, err := (refusalFS{root: t.TempDir()}).key(refusalJournalName(callerScopeA)); err == nil {
+	if _, _, err := (refusalFS{root: t.TempDir()}).key(callerScopeA, refusalJournalName(callerScopeA)); err == nil {
 		t.Fatal("a link that failed for another cause drew a key")
 	}
 

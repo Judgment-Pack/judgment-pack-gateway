@@ -330,7 +330,7 @@ func storeJournalReset(spec *storageSpec, roles pgRoles, config, by string, time
 // journal holding no row is left, with its key, and the transaction is
 // rolled back.
 func resetUnscopedRows(dsn pgDSN, roles pgRoles, timeout time.Duration, engineVersion, by string, priv *signingKey, stamp func() string) ([]string, error) {
-	r, err := beginPgOwnerRemoval(dsn, roles, timeout, priv, engineVersion, "reset", stamp)
+	r, err := beginPgOwnerRemoval(dsn, roles, timeout, priv, engineVersion, "reset", true, stamp)
 	if err != nil {
 		return nil, err
 	}

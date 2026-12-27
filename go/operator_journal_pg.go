@@ -190,27 +190,7 @@ func pgInsertJournalRow(tx pgTx, ordinal int64, line []byte) error {
 	return err
 }
 
-// removalEntry is a removal kind's entry, inserted in the transaction that
-// inserts the records lines, each with its 0x0A, as an export writes them.
-// A nil call inserts none.
-func (j *pgOperatorJournalCall) removalEntry(tx pgTx, lines [][]byte, body *vObject) error {
-	if j == nil {
-		return nil
-	}
-	if err := j.atEnd(tx); err != nil {
-		return fmt.Errorf("journal: %w", err)
-	}
-	line, err := j.removalLine(lines, body)
-	if err != nil {
-		return fmt.Errorf("journal: %w", err)
-	}
-	if err := pgInsertJournalRow(tx, j.ordinal, line); err != nil {
-		return fmt.Errorf("journal: %w", err)
-	}
-	return nil
-}
-
-// removalLine is the entry removalEntry inserts, signed with no
+// removalLine is the entry insertLine inserts for a removal, signed with no
 // transaction: a removal kind's entry naming lines, at the journal's end
 // the call began at. gateway store retain signs it before its transaction
 // and inserts it there (insertLine). A nil call signs none.

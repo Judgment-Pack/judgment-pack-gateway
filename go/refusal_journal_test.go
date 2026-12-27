@@ -156,7 +156,9 @@ var refusalCases = []refusalCase{
 // failingRefusalStore keys every journal and appends nothing.
 type failingRefusalStore struct{}
 
-func (failingRefusalStore) key(string) ([]byte, bool, error) { return make([]byte, 32), false, nil }
+func (failingRefusalStore) key(_, _ string) ([]byte, bool, error) {
+	return make([]byte, 32), false, nil
+}
 func (failingRefusalStore) append(*refusalScope, func(refusalEnd) ([]byte, error)) error {
 	return errors.New("the disk refused the write")
 }

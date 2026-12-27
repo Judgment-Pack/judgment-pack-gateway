@@ -157,6 +157,20 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 	if marked != nil && errors.Is(err, marked) {
 		return marked
 	}
+	if err != nil && pgCode(err) == pgForeignKeyViolation && pgConstraint(err) == "scope_rows_identifier_fkey" {
+		// the scope's row refused by its key: a removal marked the
+		// identifier between the read of its state and the insert of its
+		// row, which waited on the removal's delete of that row and was
+		// refused at its commit (ADR-0095 §3, steps 9 and 10). The state is
+		// read again, and a marked identifier is refused by name
+		scopes := make([]string, 0, len(rows))
+		for _, row := range rows {
+			scopes = append(scopes, scopeOfRow(row))
+		}
+		if again, readErr := k.markedAmong(scopes); readErr == nil && again != nil {
+			return again
+		}
+	}
 	if err != nil {
 		return pgFailure("record-scopes", true, err)
 	}

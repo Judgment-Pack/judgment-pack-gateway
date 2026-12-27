@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-26
 deciders: maintainer
 ---
@@ -1031,13 +1031,8 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
 
 ## Not established
 
-- That a try of the scope's shared key is refused while the removal's exclusive request for it
-  waits, as a request queued behind a conflicting one is. Otherwise the removal waits until no
-  transaction of the scope runs, bounded by its `--timeout`. Test 21 pins it.
 - That each of the four writers of §5 passes the session's scope with its line. The build confirms
   it.
-- Whether a start takes its row of the lease before it records its scopes. §3, step 9, makes the
-  order not matter by a second read of the state; the build confirms that read.
 - What the multi-transaction lock on one scope's row costs under many concurrent sessions of that
   scope. The build measures it beside the fence's.
 - That no write transaction takes a session row's lock before a key check on its scope's row.
@@ -1045,8 +1040,6 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
   were read; each takes them in §3's order or one alone. The build surveys every write and pins it.
 - How the verifier reads a hand-over record or take-up line naming a session the store lacks and no
   record names. §5 keeps one from being written; the build states which finding one would be.
-- The status a receipt write refused after its source ran is answered with today, on which §6's
-  answer builds.
 
 Established by the build of §17 item 1 (tests in `go/store_pg_scope_rows_pg_test.go`, PostgreSQL
 16):
@@ -1073,6 +1066,94 @@ Established by the build of §17 item 1 (tests in `go/store_pg_scope_rows_pg_tes
 - A citation is held by no key to its scope before version 22: the run-time login, in a scope no
   identifier records, commits a citation from another scope's receipt. The eleventh key refuses it,
   and the migration's check names the table.
+
+Established by the build of §17 items 2 to 4 (PostgreSQL 16; tests in
+`go/store_pg_scope_writers_pg_test.go`, `go/store_remove_scope_order_pg_test.go`,
+`go/store_remove_scope_beside_pg_test.go`, `go/store_release_scope_pg_test.go` and
+`go/scope_teardown_test.go`):
+
+- A try of the scope's shared key is refused while the removal's exclusive request for it waits,
+  as a request queued behind a conflicting one is (test 21,
+  `TestAPostgresATryOfAScopeWhoseRemovalWaitsIsRefused`).
+- A start takes its row of the lease, in a transaction of its own, before it records its scopes. A
+  start at step 9 waits for the lease's lock and, once the removal commits, its record is refused
+  by name; a start whose lease was live before step 9 is a holder, and its record at step 10 waits
+  for the deleted row and is refused by name
+  (`TestPostgresRemoveScopeBesideStartsAndCapturesAtEachPoint`,
+  `TestPostgresRemoveScopeLockOrderBesideWritersSealsAndStarts`).
+- A receipt refused after its source ran across the removal's commit is answered *the scope
+  identifier was removed from the store while the call ran*; the removal does not wait for the
+  source, and no row of the scope is left
+  (`TestPostgresRemoveScopeBesideAnAcquireWhoseSourceStillRuns`).
+
+As built (§17 item 4):
+
+- `pgHoldEveryInstance` and the `start-lease-held` refusal are gone from `store remove-scope`, with
+  no flag; `migrate`, `rotate-key` and `journal-reset` keep them. The transaction's `lock_timeout`
+  is its `--timeout` to step 7 and 2 seconds from there (below), so no wait of the removal outlasts
+  its caller.
+- §3's order is one transaction; a dropped connection after any of its ten steps leaves every table
+  as it was, and a run after it completes (`TestPostgresRemoveScopeCutOffAtEachStepLeavesTheStoreAndRunsAgain`).
+  Whether the call marks is decided after step 2's holds: an identifier recorded between the first
+  reads and the key is held and marked, and one recorded live whose row is not there runs the
+  removal again and, after three, removes nothing (`TestPostgresRemoveScopeDecidesItsMarkAfterItsHolds`).
+  A change at step 8 (the registry's or the operator journal's), or a deadlock, runs it again (`TestPostgresRemoveScopeRunsAgainOnAChangeAndStopsAfterThree`,
+  `TestPostgresRemoveScopeBesideASealAndAHandOver`). Documents and the shared rate's row go
+  uncounted, as §3 says.
+- The re-read's two reads of the state: the read moves under a hold. A re-read holds its added
+  identifiers' keys shared, on a connection of its own, from before its read of their state to after
+  the record, so a removal's exclusive request waits for the record; a key a removal holds refuses
+  the re-read before its entry, and in practice the added scope's set-up, whose read of the scope's
+  sessions tries the key, refuses it first (`TestAPostgresARereadHoldsItsAddedScopesFromItsReadToItsRecord`).
+  No instance of an earlier release runs at schema version 22 (§1's rule, enforced by the start's
+  check of the schema version), so none re-reads without the hold.
+- §6's teardown runs once the scope's last session is dropped, and again at every later drop: the
+  scope's limiter, its part of the shared count, its refusal journal (discarded, no tally, nothing
+  written after) and its sources' tokens (`TestTheTeardownOfAScopeRemovedFromTheStoreLeavesNothingOfIt`).
+  A new session's call of a scope being removed, or removed, is answered as every other call of it,
+  not as a session that could not be read.
+- The order differs from §3 at steps 7 to 9, so that no lock other scopes' writers need is held
+  across a long wait. The records and the kept acknowledgment lines move before the shared locks
+  (step 7), so the log's lock is not held while one row per record is written; the start lease's
+  lock moves from step 9 to step 8, before the log's, so a removal waiting for it holds no lock a
+  seal needs; and from step 7 the transaction's `lock_timeout` is 2 seconds (`removalSharedLockBound`),
+  not `--timeout`: a wait past it ends the run, nothing removed, naming the lock. No writer takes
+  the log's lock and then the lease's (a start takes the lease's alone; migrate, rotate-key,
+  release-scope and the retention removal take either under the migration's lock, which the
+  removal holds from step 1), so the new order adds no cycle. The operator journal's entry is
+  signed at step 7, before either shared lock (`removalLine`), and inserted under them
+  (`insertLine`, which reads the journal's end again and runs the removal again where it moved),
+  as `gateway store retain` does: everything the entry binds -- the journal's end, ordinal and
+  previous digest, and the registry's and removal file's lengths, read at step 1; the records; the
+  body -- is fixed before step 8, and the registry's read under the log's lock adds nothing to it.
+  A key-service signer's call (`keyServiceDeadline`, 5 s) is so made with neither lock held
+  (`TestPostgresRemoveScopeSignsItsJournalEntryBeforeTheSharedLocks`). The 2 s bound is per wait,
+  not a total: under the lease's lock the removal can wait for the log's, and under both for the
+  operator journal's next row, so a start waits at most about 4 s of waits and a seal about 2, beside
+  the statements' own time (the registry's read grows with it), and the run stops at `--timeout`.
+  Measured with the in-process seed signer on a small store, the log's lock was held about 6 ms
+  (`TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder`, which also holds each lock from a
+  run-time login and finds the other scope's seal answered).
+- §9 for the refusal journal: the removal deletes the scope's refusal key, records and cursor at
+  step 6 whatever the journal holds, a key with no entry included. An instance's append to the
+  journal, and its draw of the key, read under the journal's lock in their transaction whether the
+  scope's identifier is recorded and its row of `gateway.scope_rows` gone; the removal takes the
+  same lock at step 6 and deletes the row at step 10 in its one transaction, so each read comes
+  before the removal's deletes (what it wrote is removed with them) or after its commit. An append
+  that finds the scope removed writes nothing and tells the instance, which tears the scope down; a
+  draw finds it removed and draws nothing, the journal then writing nothing
+  (`TestPostgresRemoveScopeTakesASessionlessScopesRefusalKeyAndItsJournalStops`,
+  `TestPostgresRemoveScopeBesideARacingDrawOfTheScopesRefusalKey`). A scope re-created after a
+  release begins a new journal under a new key (`TestPostgresRemoveScopeThenReleaseBeginsTheScopesRefusalJournalAnew`).
+- The holders are recorded at step 9 and `release-scope` names each one live
+  (`TestPostgresRemoveScopeRecordsItsHoldersAndReleaseWaitsForThem`).
+- Beside the removal, `seal-open` is refused while any scope's key is held, since it reads every
+  scope's sessions, and an export of the scope is refused at once
+  (`TestPostgresRemoveScopeBesideTheOtherOwnerCommands`). §10's "reads in one snapshot" holds for an
+  export that read before the key.
+- Departure: step 10's own window -- a start's record that read the state live before the mark --
+  is closed by the record's mapping of `scope_rows_identifier_fkey` to the named refusal, not by a
+  second read; mutant 5 is the loss of both.
 
 ## More information
 

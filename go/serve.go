@@ -659,6 +659,10 @@ type gatewayService struct {
 	// the sessions of a scope a write found removed from the store are
 	// dropped (dropStoreRemovedSessions)
 	afterStoreRemovedDropped func(scope string)
+	// afterStoreRemovedTornDown, where a test sets it, runs once each
+	// teardown of a scope a write found removed from the store has run
+	// (tearDownStoreRemoved), with no lock held
+	afterStoreRemovedTornDown func(scope string)
 	// timings are the acquisitions' durations and the gauges of mu as they
 	// take it, since the start (acquisition_times.go, #769)
 	timings acquisitionTimings
@@ -3320,6 +3324,7 @@ func (g *gatewayService) release(sessionID string) {
 	// a session of a scope a write found removed from the store, its last
 	// call ended, goes as its scope's other sessions went (ADR-0095 §6)
 	if g.dropIfStoreRemoved(sessionID, state) {
+		g.tearDownOnceDroppedLocked(state.scope)
 		return
 	}
 	// A session this process created stays known whatever it holds: its

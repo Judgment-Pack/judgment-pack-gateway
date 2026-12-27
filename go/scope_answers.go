@@ -161,8 +161,64 @@ func (g *gatewayService) dropStoreRemovedSessions(scope string) {
 			g.dropIfStoreRemoved(id, state)
 		}
 	}
+	g.tearDownOnceDroppedLocked(scope)
 	if g.afterStoreRemovedDropped != nil {
 		g.afterStoreRemovedDropped(scope)
+	}
+}
+
+// tearDownOnceDroppedLocked starts, under g.mu, the teardown of scope, a
+// scope a write found removed from the store, once no session of it is
+// held here: every call admitted into one before the removal was found has
+// then ended (ADR-0095 §6), as a re-read's removal waits for the calls
+// admitted before its swap (ADR-0064 §6). Each later drop of a session of
+// it runs the teardown again, so a call that passed the scope's check just
+// before the removal was found, and fetched a token, leaves none.
+func (g *gatewayService) tearDownOnceDroppedLocked(scope string) {
+	for _, state := range g.sessions {
+		if state.scope == scope {
+			return
+		}
+	}
+	go g.tearDownStoreRemoved(scope)
+}
+
+// tearDownStoreRemoved is the teardown of scope, a scope a write found
+// removed from the store (ADR-0095 §6): its limiter scope, its shared
+// refill, its refusal journal and every cached token of its sources, as a
+// re-read's teardown removes them (ADR-0064 §6). The refusal journal leaves
+// the writer's walk with nothing more written, not its queue and not its
+// tally: the removal took its key, so nothing of it can be written. The
+// scope's sources stay in the set served, answered as the scope's removal
+// (acquireNamed); each step is the same run again.
+func (g *gatewayService) tearDownStoreRemoved(scope string) {
+	key := limitScopeKey(scope)
+	if g.limiter != nil {
+		if s := g.limiter.scopeOf(key); s != nil {
+			g.limiter.swapScopes(nil, []string{key})
+			if s.shared != nil && g.limiter.shared != nil {
+				g.limiter.shared.swapScopes(nil, []*sharedScope{s.shared})
+			}
+			if s.journal != nil && g.refusals != nil {
+				g.refusals.discard(s.journal)
+			}
+		}
+	}
+	sources := g.sources
+	if set := g.served.Load(); set != nil {
+		sources = set.sources
+	}
+	ofScope := map[string]bool{}
+	for name, spec := range sources {
+		if spec.scope == scope {
+			ofScope[name] = true
+		}
+	}
+	if len(ofScope) > 0 {
+		g.tokens.dropSources(ofScope)
+	}
+	if g.afterStoreRemovedTornDown != nil {
+		g.afterStoreRemovedTornDown(scope)
 	}
 }
 

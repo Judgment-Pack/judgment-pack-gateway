@@ -217,6 +217,9 @@ type refusalScope struct {
 	tally     [dropCauses]atomic.Int64
 	limits    [5]atomic.Int64
 	minute    atomic.Int64
+	// storeRemoved is a scope a write found removed from the store
+	// (discard): nothing more of it is written, entry or tally
+	storeRemoved atomic.Bool
 
 	// the writer's alone
 	since        time.Time
@@ -249,7 +252,8 @@ type refusalEnd struct {
 type refusalStore interface {
 	// key is the journal's K_scope: read, or made where the journal holds
 	// no entry; missing reports a journal holding entries and no key.
-	key(name string) (k []byte, missing bool, err error)
+	// A scope removed from the store answers faultScopeRemoved.
+	key(scopeKey, name string) (k []byte, missing bool, err error)
 	// append runs entry at the journal's end, under its lock, and appends
 	// the line it answers; nil appends nothing.
 	append(s *refusalScope, entry func(end refusalEnd) ([]byte, error)) error
@@ -331,7 +335,15 @@ func (j *refusalJournals) newScope(key string, now time.Time) (*refusalScope, er
 			fmt.Fprintf(stderr, "refusal journal: journal %s: its key file is not a whole key and no entry is beside it, as a draw ended part way leaves it; the key is drawn again\n", s.name)
 		}
 	}
-	secret, missing, err := store.key(s.name)
+	secret, missing, err := store.key(key, s.name)
+	if faultOf(err) == faultScopeRemoved {
+		// removed from the store as this instance began the journal: nothing
+		// of it is written, and the instance tears the scope down when one
+		// of its writes meets the removal
+		fmt.Fprintf(stderr, "refusal journal: journal %s: its scope was removed from the store; nothing of it is written\n", s.name)
+		s.storeRemoved.Store(true)
+		return s, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("refusal journal: the key of journal %s could not be read or made: %v", s.name, err)
 	}
@@ -379,6 +391,21 @@ func (j *refusalJournals) retire(s *refusalScope) <-chan struct{} {
 	default:
 	}
 	return done
+}
+
+// discard takes s, the journal of a scope a write found removed from the
+// store (ADR-0095 §6), out of the writer's walk with nothing more of it
+// written: its queue is left unwritten and its tally is not written, since
+// the removal took its key, its records and its cursor. A record handed
+// off to it later is never written either.
+func (j *refusalJournals) discard(s *refusalScope) {
+	s.storeRemoved.Store(true)
+	j.orderMu.Lock()
+	defer j.orderMu.Unlock()
+	j.order = slices.DeleteFunc(j.order, func(x *refusalScope) bool { return x == s })
+	if j.scopes[s.key] == s {
+		delete(j.scopes, s.key)
+	}
 }
 
 // settleRetiring is the writer's step for the scopes retiring: each whose
@@ -651,6 +678,9 @@ func (j *refusalJournals) sign(s *refusalScope, end refusalEnd, body *vObject) (
 }
 
 func (j *refusalJournals) writeRefusal(s *refusalScope, body *vObject) {
+	if s.storeRemoved.Load() {
+		return
+	}
 	if s.closed || s.refusalsFull {
 		s.drop(dropJournalFull)
 		return
@@ -732,7 +762,7 @@ func (s *refusalScope) tallyBody(from, to time.Time) (*vObject, func()) {
 }
 
 func (j *refusalJournals) writeTally(s *refusalScope, now time.Time) {
-	if s.closed {
+	if s.closed || s.storeRemoved.Load() {
 		return
 	}
 	body, restore := s.tallyBody(s.since, now)
@@ -803,7 +833,7 @@ type refusalFS struct{ root string }
 
 func (f refusalFS) dir() string { return filepath.Join(f.root, journalsDir) }
 
-func (f refusalFS) key(name string) ([]byte, bool, error) {
+func (f refusalFS) key(_, name string) ([]byte, bool, error) {
 	path := filepath.Join(f.dir(), name+".key")
 	read := func() ([]byte, error) {
 		raw, err := os.ReadFile(path)

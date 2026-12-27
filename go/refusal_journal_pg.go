@@ -43,44 +43,85 @@ func refusalLockKey(name string) int64 {
 
 const pgRefusalLock = `SELECT pg_catalog.pg_advisory_xact_lock(($1)::int4, ($2)::int4)`
 
-func (p *refusalPG) key(name string) ([]byte, bool, error) {
-	secrets := pgSecrets{p.kind}
-	k, err := secrets.getSecret(refusalKeyName(name))
-	if err == nil {
-		if len(k) != 32 {
-			return nil, false, errors.New("the key is not 32 bytes")
+func (p *refusalPG) key(scopeKey, name string) ([]byte, bool, error) {
+	var k []byte
+	missing, removed := false, false
+	err := p.kind.transact(pgWriteCommitted, func(tx pgTx) error {
+		k, missing, removed = nil, false, false
+		if _, err := tx.exec(pgRefusalLock, pgRefusalJournalLockClass, refusalLockKey(name)); err != nil {
+			return err
 		}
-		return k, false, nil
-	}
-	if faultOf(err) != faultAbsent {
-		return nil, false, err
-	}
-	held := false
-	err = p.kind.transact(pgRead, func(tx pgTx) error {
+		gone, err := pgRefusalScopeGone(tx, scopeKey)
+		if err != nil || gone {
+			removed = gone
+			return err
+		}
+		held, err := tx.exec(`SELECT value FROM gateway.secrets WHERE name = $1`, refusalKeyName(name))
+		if err != nil {
+			return err
+		}
+		if len(held.rows) == 1 {
+			k = held.rows[0][0]
+			return nil
+		}
 		rows, err := tx.exec(`SELECT 1 FROM gateway.journal_records WHERE journal = $1 LIMIT 1`, name)
-		held = err == nil && len(rows.rows) == 1
-		return err
+		if err != nil {
+			return err
+		}
+		if len(rows.rows) == 1 {
+			missing = true
+			return nil
+		}
+		drawn := make([]byte, 32)
+		if _, err := rand.Read(drawn); err != nil {
+			return err
+		}
+		if _, err := tx.exec(`INSERT INTO gateway.secrets (name, value) VALUES ($1, $2)`, refusalKeyName(name), drawn); err != nil {
+			return err
+		}
+		k = drawn
+		return nil
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return nil, false, err
-	}
-	if held {
+	case removed:
+		return nil, false, pgScopeRemoved("refusal-key")
+	case missing:
 		return nil, true, nil
-	}
-	k = make([]byte, 32)
-	if _, err := rand.Read(k); err != nil {
-		return nil, false, err
-	}
-	if err := secrets.putSecret(refusalKeyName(name), k); err != nil {
-		if faultOf(err) != faultTaken {
-			return nil, false, err
-		}
-		// another instance made it first: that one is the key
-		if k, err = secrets.getSecret(refusalKeyName(name)); err != nil {
-			return nil, false, err
-		}
+	case len(k) != 32:
+		return nil, false, errors.New("the key is not 32 bytes")
 	}
 	return k, false, nil
+}
+
+// pgRefusalScopeGone reads, under the journal's lock, whether the journal's
+// scope was removed from the store: its identifier is recorded and its row
+// of gateway.scope_rows is gone. gateway store remove-scope takes the same
+// lock at its sixth step and deletes the journal's key, records and cursor
+// there, and the row at its tenth, in one transaction: a read here comes
+// either before the removal's deletes, what it wrote then removed with
+// them, or after its commit, and finds the row gone (ADR-0095 §9). An
+// identifier not recorded -- a scope a platform re-read adds, before its
+// record -- is not removed.
+func pgRefusalScopeGone(tx pgTx, scopeKey string) (bool, error) {
+	if scopeKey == unscopedMarker {
+		return false, nil
+	}
+	row := pgRowScope(scopeKey)
+	rows, err := tx.exec(`SELECT EXISTS (SELECT 1 FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2)
+		AND NOT EXISTS (SELECT 1 FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2)`, pgNoScope, row)
+	if err != nil {
+		return false, err
+	}
+	if len(rows.rows) != 1 {
+		return false, errors.New("store: the scope's record did not read")
+	}
+	gone, ok := pgBool(rows.rows[0][0])
+	if !ok {
+		return false, errors.New("store: the scope's record did not read")
+	}
+	return gone, nil
 }
 
 // onOwn runs fn in one write transaction on the writer's own connection,
@@ -108,8 +149,18 @@ func (p *refusalPG) onOwn(fn func(pgTx) error) error {
 func (p *refusalPG) append(s *refusalScope, entry func(end refusalEnd) ([]byte, error)) error {
 	var next refusalEnd
 	var counted int64
+	removed := false
 	err := p.onOwn(func(tx pgTx) error {
+		removed = false
 		if _, err := tx.exec(pgRefusalLock, pgRefusalJournalLockClass, refusalLockKey(s.name)); err != nil {
+			return err
+		}
+		// The scope still in the store (pgRefusalScopeGone): a removed one
+		// is told to the instance, which tears it down, and nothing is
+		// written.
+		gone, err := pgRefusalScopeGone(tx, s.key)
+		if err != nil || gone {
+			removed = gone
 			return err
 		}
 		// The key the entry was made under is the journal's still:
@@ -167,6 +218,13 @@ func (p *refusalPG) append(s *refusalScope, entry func(end refusalEnd) ([]byte, 
 		counted++
 		return nil
 	})
+	if removed {
+		// the instance learns of the removal here as from any write that
+		// meets it, and tears the scope down (scope_answers.go)
+		delete(p.counted, s.name)
+		p.kind.pool.recorded.removedFromStore(pgRowScope(s.key))
+		return pgScopeRemoved("refusal-journal")
+	}
 	if err != nil {
 		// read the end again, whole, before the next entry
 		delete(p.counted, s.name)

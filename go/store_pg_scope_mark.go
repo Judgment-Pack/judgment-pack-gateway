@@ -21,6 +21,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -123,4 +124,41 @@ func (k *pgKind) markedAmong(scopes []string) (*errScopeMarkedRemoved, error) {
 		return nil, pgFailure("record-scopes", false, err)
 	}
 	return marked, nil
+}
+
+// holdScopesShared holds the advisory key of each of scopes shared, on a
+// connection of its own, until the returned release closes it: a platform
+// re-read holds its added identifiers' keys from its read of their state
+// before its entry to the record after it (ADR-0095 §17, item 4), so no
+// removal marks one between the two reads -- a removal's exclusive request
+// waits for the release, bounded by its --timeout. A key a removal holds,
+// or waits for, is refused at once, as a view's try is (§2), and the
+// re-read is refused before its entry, with nothing drawn or applied.
+func (k *pgKind) holdScopesShared(scopes []string) (release func(), err error) {
+	deadline := time.Now().Add(k.operation)
+	c, err := pgConnect(k.pool.dsn, deadline)
+	if err != nil {
+		return nil, pgFailure("hold-scopes", false, err)
+	}
+	if err := c.conn.SetDeadline(deadline); err != nil {
+		c.close()
+		return nil, pgFailure("hold-scopes", false, pgTransport(err))
+	}
+	for _, scope := range slices.Sorted(slices.Values(scopes)) {
+		row := pgRowScope(scope)
+		rows, err := c.exec(`SELECT pg_catalog.pg_try_advisory_lock_shared(($1)::int4, ($2)::int4)`, pgScopeKeyClass, pgScopeKey(row))
+		if err != nil {
+			c.close()
+			return nil, pgFailure("hold-scopes", false, err)
+		}
+		if got, ok := pgBool(rows.rows[0][0]); len(rows.rows) != 1 || !ok || !got {
+			c.close()
+			return nil, pgScopeRemoving("hold-scopes")
+		}
+	}
+	if err := c.conn.SetDeadline(time.Time{}); err != nil {
+		c.close()
+		return nil, pgFailure("hold-scopes", false, pgTransport(err))
+	}
+	return c.close, nil
 }
