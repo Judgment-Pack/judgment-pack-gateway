@@ -1,0 +1,838 @@
+---
+status: proposed
+date: 2026-12-26
+deciders: maintainer
+---
+
+# `gateway store remove-scope` runs beside live instances, and a removed identifier waits for an explicit release
+
+> **Summary.** On the PostgreSQL kind, `gateway store remove-scope` no longer needs every instance
+> stopped. The database holds the removal against live instances, not the start lease. Every
+> write of a scope's rows references one row for that scope by a foreign key. The removal holds
+> that row first and deletes it last, so a write that races it waits and then fails. A seal, a
+> hand-over record and a take-up line read their session's row under the log's lock, so none
+> names a session the removal took. A session of the scope that is open when the removal runs is
+> removed; the instance that holds it learns of the removal at its next write, and the call is
+> refused by name. The identifier is then marked removed. A start whose configuration names a
+> marked scope is refused, naming the scope and the command that releases it. A re-read that adds
+> one is refused. Nothing releases the mark but `gateway store release-scope`, an owner command
+> with an operator-journal entry of a new kind, `release-scope`. No timeout, restart, rotation or
+> second removal releases it. The pending-key check of ADR-0097 stays one read, and is sound beside
+> instances because every row it reads is held by the scope's row or written only under the
+> migration's lock. Schema version 22 (migration 0022) carries the keys and the mark; no engine
+> configuration version goes with it. The filesystem kind is out of this record. Amends ADR-0034,
+> ADR-0054 ("Removal"), ADR-0056 §4, ADR-0064 §6, ADR-0078 §3, ADR-0096 §1, ADR-0097 §7, ADR-0098 §5
+> and SPEC.md §3f.
+
+## Open points for the maintainer
+
+Three points are decided (below, "Decided"). Five are open. Each gives the recommendation first.
+
+1. **The default.** *Recommended:* the new behaviour replaces today's `start-lease-held` refusal,
+   as ADR-0072 replaced retain's. One behaviour to test, and stderr names the instances live at
+   the commit. *Otherwise:* keep the refusal and run beside instances only under
+   `--beside-instances`; an operator's guard stays, at the cost of two behaviours to test and
+   document.
+2. **The code a granted caller reads.** *Recommended:* ADR-0078's `scope_revoked`, with its own
+   sentence, *scope: the request's scope was removed from the store*. No new code. *Otherwise:* a
+   code of its own, `scope_removed`, which tells a store removal from a re-read's, at the cost of
+   a new answer every client must read.
+3. **Where the mark is enforced.** *Recommended:* in the identifier's own row, by a key (§1, §7):
+   the run-time login can then neither record the identifier again nor write a row of it, whatever
+   it sends. *Otherwise:* a mark table that each start and re-read reads before it records an
+   identifier. Cheaper, and no reader of the identifiers changes. But the check is then the
+   gateway's, and a holder of the run-time login's password can record the identifier again and
+   write into it.
+4. **A release while an instance live at the removal still runs.** *Recommended:* refused, naming
+   each such instance (§8). Such an instance may still hold the scope's old sessions in memory, and
+   once the identifier is recorded again, its writes pass the key. *Otherwise:* allowed; the old
+   sessions of a running instance can then write into the re-created scope.
+5. **The filesystem kind.** *Recommended:* out of this record, with an issue of its own (§13).
+   Nothing on that kind runs beside a removal, and a mark there would be a file the serving process
+   can write. *Otherwise:* in this record: a start on that kind reads the operator journal, and
+   refuses a scope that a `remove-scope` entry names with no later `release-scope` entry.
+
+## Decided
+
+The maintainer decided three points on #767. This record follows them.
+
+1. **What holds the removal against live instances is in the database:** the scope's key (its
+   row) and a removal mark. Not the start lease.
+2. **A session of the scope open when the removal runs is removed.** Its next call fails by name:
+   a refusal that says the scope was removed.
+3. **The identifier is used again only after an explicit release command.** After a removal the
+   identifier stays marked. A start whose configuration names a marked scope is refused; the
+   refusal names the scope and says how to release it. Nothing releases it implicitly: no timeout,
+   no restart, no next removal.
+
+## Context and problem statement
+
+On the PostgreSQL kind `gateway store remove-scope` takes the migration's lock, then the start
+lease's lock and every row of the lease, to its commit (`pgHoldEveryInstance`,
+`go/store_remove_scope.go:391`; `go/store_pg_lease.go:589`). It is refused `start-lease-held`
+while any row is live. A deployment that serves many scopes from one gateway must stop serving
+all of them to delete the rows of one. So, in practice, a departed scope's sessions, receipts and
+labels stay (#767). `gateway store retain` has run beside live instances since schema version 13
+(ADR-0072).
+
+**Scenario.** Instances X and Y serve scopes `team-a` and `team-b` from one database. `team-b`
+leaves. The operator takes `team-b` out of X's configuration by a re-read and forgets Y. Then the
+operator runs `gateway store remove-scope --scope team-b` with both instances serving. Y holds an
+open session of `team-b` in memory, and a caller of `team-b` is mid-`/acquire` on it. A week later,
+a new deployment starts from a configuration file that still names `team-b`.
+
+What holds retention does not hold this removal:
+
+- **Retain takes sealed sessions alone,** which no instance writes into again. A removal takes
+  every session of the scope, open ones too: sessions an instance holds in memory and is still
+  appending to.
+- **No row of a scope names the scope's record.** A view of a scope writes once its identifier is
+  in the instance's memory (`pgRecorded`, `go/store_pg.go:99`, checked at `:658`). The start fills
+  it, and so does a re-read that adds the scope (`recordScopeRows`, `go/store_pg_scopes.go:95`).
+  It is never read from the database again. Once a removal commits, every write of a live instance
+  that still serves the scope succeeds: a new session's series (`makeSeries`,
+  `go/store_pg.go:927`, sent before every receipt, `go/store.go:276`), its receipts, payloads,
+  labels, documents, the shared rate's row (`go/limits_shared.go:573`) and the action journal's
+  rows. They are rows of a scope that `gateway.scope_identifiers` no longer records. Every reader
+  that walks the scopes by that table never reaches them: the export's cut, retain
+  (`go/store_retain.go:1051`), `seal-open`, `rotate-key`, `record-references` and the rotation.
+- **A held session is made again.** `makeSeries` inserts `ON CONFLICT DO NOTHING`
+  (`go/store_pg.go:942`). A held session's next receipt makes its series again in the removed
+  scope. The receipt is then refused as not following (#740), and the empty series stays.
+- **A seal reads nothing of its session's rows.** A seal of a session the instance holds is judged
+  against the registry under the log's lock and appended (`sealHeld`, `go/serve.go:3408`;
+  `appendSealJudged`, `go/store.go:846`). One appended after the removal read the registry names a
+  session the store lacks and no `session-removal` record names. That is `sealed-session-missing`,
+  and the store-wide verdict fails (SPEC.md §4 step 4; ADR-0034).
+- **The pending-key check reads the journal once** (ADR-0086, slice 5; ADR-0097 §7 and §9;
+  `go/store_remove_scope.go:496–514`). It is sound today because no instance runs. Beside one, a
+  dispatch claim, an answer or a later attempt committed after the read changes a key's state
+  after the removal judged it, and the removal then deletes its rows.
+- **An instance never learns of a store removal.** ADR-0078 §3 knows a removal only from the
+  instance's own re-reads: `gateway remove-scope` "runs with the gateway stopped (ADR-0034) and is
+  never seen".
+- **A removed identifier begins again at the next start.** The removal deletes the identifier's
+  row (`go/store_remove_scope.go:641`). A start that names it records it again
+  (`go/store_pg_scopes.go:102`), and the scope begins anew with nobody deciding so.
+
+The scope's refusal journal is the one exception today. Its writer reads the journal's key under
+the journal's lock, and refuses each entry once the key is gone (`errRefusalKeyLost`,
+`go/refusal_journal_pg.go:124`; ADR-0059). So that journal is not begun again while an instance
+runs.
+
+### Premises checked on `main`
+
+- **Schema version 21 is the last.** Migrations 0020 (an index on `gateway.action_attempts
+  (scope)`) and 0021 (`gateway.action_abandonments`) are on `main` (ADR-0097). The next free
+  number is 0022. No open change claims it.
+- **The run-time role is insert-only on the action tables and on the identifiers.** It holds
+  `SELECT, INSERT` on `gateway.scope_identifiers` (`go/store_pg_migrate.go:473`) and on the four
+  action tables, and `SELECT` alone on `gateway.action_abandonments` (grants.sql). So every change
+  an instance makes to a scope's action journal is an insert.
+- **Only the owner writes abandonments and removal records,** each under the migration's lock.
+  `gateway store abandon-action-key` tries that lock and exits 3 while another command holds it
+  (`go/store_abandon_action_key.go:219`). Retain tries it in each phase (`go/store_retain.go:886`).
+  The removal waits for it (`go/store_remove_scope.go:374`).
+- **The removal already deletes and counts the scope's abandonments** in its transaction, with the
+  scope's journal (`go/store_remove_scope.go:581–599`, counted at `:734`).
+- **An answer's insert checks its session by a plain `EXISTS`** on `gateway.series`
+  (`go/action_space_pg.go:1150`), which takes no lock.
+- **A platform re-read's reasons are a fixed set** that both verifiers check
+  (`rereadReasons`, `go/platform_reread.go:90`; `go/operator_journal.go:459`). One of them is *the
+  added scope identifiers could not be recorded* (`reasonRecord`, `go/platform_reread.go:82`).
+- **An export by scope carries its scope's `scope-removal` records**
+  (`removalsOfCut`, `go/export_scope.go:573`).
+- **The start lease records neither the scopes an instance serves nor its configuration's
+  digest** (migrations 0002 and 0006, and the columns of 0009, 0012, 0015 and 0017).
+- **No table, function or trigger beside the store's is admitted** (the definitions list, and
+  the guide's "What the run-time login may do"). This record adds none of the last two.
+
+## Decision drivers
+
+- No row of a scope is written after its removal commits, by any interleaving of the removal and
+  the writes of any number of live instances, in either `instances` mode.
+- No seal, hand-over record or take-up line names a session the removal took and no record
+  names. Every other scope verifies as before, and the store-wide verdict is what it was.
+- No action key of the scope changes state after the removal judged it, retired and abandoned keys
+  included.
+- An instance that served the scope finds out by name at its next write of the scope. It does not
+  begin the scope anew from what its memory holds.
+- A removed scope begins again only by a person's explicit decision, which the operator journal
+  records.
+- The lease's guarantees are unchanged. The run-time role gains no `UPDATE` or `DELETE` on any
+  table.
+- Small cost on the write path, and no stall of other scopes' writes while a removal runs.
+- The signed removal records and their form are unchanged (ADR-0034).
+
+## Considered options
+
+The decided points fix the shape. These options are about how to hold it.
+
+| Option | What holds the writes | What holds the identifier | Cost | Risk |
+|---|---|---|---|---|
+| **A. A lease column of the served scopes** | the removal refuses while a live row serves the scope | nothing new | a schema change; the lease's lock at every re-read, to rewrite the row | the run-time login can rewrite its row (it holds `UPDATE`); calls in flight are not covered, so B is still needed; ADR-0091 did not take the same for platforms |
+| **B. The scope's row, by a foreign key, alone** | the database | nothing: a start records it again at once | ten keys and one table | a scope begins anew silently; an instance writes old sessions into the new scope |
+| **C. B, and a mark table the gateway reads** | the database | the gateway, at a start and a re-read | B and one table | a holder of the run-time login records the identifier again and writes into it |
+| **D. B, and the mark in the identifier's own row** (recommended) | the database | the database: a key that refers to a live identifier | B, a column and a unique key on `gateway.scope_identifiers`; the readers of that table read live rows | a reader that is not changed reads a marked identifier as a scope that holds nothing |
+
+**Chosen: D,** because decided point 1 puts the hold in the database, and D puts the mark there
+too. C is the alternative under open point 3. A is not taken: it is not held by the database and
+still needs B.
+
+**What comparable practice does.**
+
+- **A parent row's lock.** In a relational database, a transaction that locks a parent row `FOR
+  UPDATE` makes every insert of a child row that references it wait, since the key's check takes a
+  share lock on the parent. Once the parent is deleted, the insert fails. That is how writers into
+  one set are stopped without stopping the writers: B.
+- **Ending the sessions of a dropped database.** PostgreSQL's `DROP DATABASE ... WITH (FORCE)`
+  ends the sessions connected to the database instead of waiting for them. Their next statement
+  fails with an error that says an administrator ended them. That is decided point 2.
+- **An identifier kept from reuse.** System administrators are advised not to reuse a removed
+  account's numeric id, because files and grants left under the id pass to the new account.
+  Directories keep a removed identifier reserved (a tombstone) until an administrator frees it.
+  Public package registries refuse or delay a removed name's reuse, because its users would
+  receive the new holder's code. That is decided point 3, and the reason for open point 4.
+
+## Decision outcome
+
+D, with the removal of a held session that then fails its next call by name, and a release only by
+`gateway store release-scope`.
+
+### 1. Schema version 22, and the engine version rule
+
+One migration, `0022_scope_rows.sql` (schema version 22):
+
+- **`gateway.scope_identifiers` gains the mark.** A column `state`, `'live'` (the default) or
+  `'removed'`, and a column `removed_at`, the time of the removal's commit by the database's clock,
+  present exactly where `state` is `'removed'`. A unique key on `(identifier, state)`, which the
+  key below refers to. Both columns are added with a constant default or none, so the table is not
+  rewritten. The run-time role keeps `SELECT`, and holds no `UPDATE`, so it cannot change a row's
+  state. Its `INSERT` is narrowed to the two columns it writes today, `scope` and `identifier`, so
+  a row it inserts is always live. The start's check of the grants reads privileges by column
+  already ("What the run-time login may do").
+- **`gateway.scope_rows (scope, row, state)`,** a new table. `row` is the primary key: `'none'`,
+  or the scoped tables' form of an identifier (`'scope:'` and the identifier). One row for each
+  value a scoped table's `scope` column may hold. `state` is absent (NULL) for `'none'` and
+  `'live'` for every other row. A foreign key `(row, state)` refers to `gateway.scope_identifiers
+  (identifier, state)`; the `'none'` row, whose `state` is NULL, refers to nothing. So a row of
+  `gateway.scope_rows` exists for an identifier only while that identifier's row is live. It
+  carries `scope = 'none'` and the row security of `gateway.scope_identifiers`. The migration
+  inserts `'none'` and one row for each identifier recorded. The run-time role is granted `SELECT,
+  INSERT`.
+- **`gateway.scope_removal_holders (scope, identifier, holder)`,** primary key `(identifier,
+  holder)`, `scope = 'none'` and the same row security. One row for each instance whose row of the
+  start lease was live when the removal committed (§3, step 9). The owner writes it. The run-time
+  role is granted `SELECT` alone.
+- **`FOREIGN KEY (scope) REFERENCES gateway.scope_rows (row)`** on `series`, `session_labels`,
+  `blobs`, `capture_pins`, `documents`, `limit_rates`, `action_entries`, `action_records`,
+  `action_attempts` and `action_key_index`. `entries` and `series_holders` are held through their
+  series' key already (migrations 0001 and 0006), and `entry_citations` through its entry's (0013).
+  `scope_identifiers` and `removal_records` are of no scope. `action_abandonments` has no key: no
+  instance writes it. Each key is added `NOT VALID` and validated in the migration, with the
+  forcing of row security on the owner lifted for that statement and restored, as 0013 does. A row
+  of a scope that no identifier records refuses the migration, naming the table and the scope: the
+  gateway writes none (#447). A key's check reads past row security, as PostgreSQL's referential
+  checks always do, so a write of one scope checks a row of no scope.
+
+The index on `gateway.action_attempts (scope)` that an earlier draft of this record asked for is
+on `main` already (migration 0020).
+
+`grants.sql`, the definitions list, the checksums, the tables `store migrate` holds the grants to
+(`go/store_pg_migrate.go:473`, `:495`, `:509`), `store remove-scope`, `store rotate` and the new
+`store release-scope` take them in.
+
+**The engine version rule.** The repository's rule is that a migration is one-way, and a gateway
+whose migrations end at version N refuses a database at N + 1, at its start and at its `gateway
+store migrate`; going back means restoring a backup. An engine configuration version goes with a
+change only where a configuration member is added or a behaviour is chosen by the configuration
+file's `engineVersion`. A rule of the binary and the schema holds at every engine version, as
+ADR-0091's did. This record adds no member, so **no engine configuration version goes with it**.
+Every instance that serves a database at version 22 runs a binary that knows the keys and the mark,
+because an older binary refuses the database. The migration runs with every instance stopped, as
+every migration does. The caller's answers keep their engine version gate: ADR-0078's answers from
+version 60 (`scopeAnswersVersion`, `go/scope_answers.go:19`), and before it today's answer to a
+scope the source does not serve.
+
+### 2. A write holds its scope
+
+From version 22 every insert of a row of a scope identifier into the tables of §1 takes the
+scope's row of `gateway.scope_rows` `FOR KEY SHARE`, by the key's check, to its commit. It is
+refused where the row is gone. The run-time role takes no lock by a statement of its own.
+
+- **Cost on the write path.** None for a receipt: `makeSeries` of a series that is there inserts
+  nothing, and a receipt's insert is held by its series. One key check for a session's first
+  receipt, a payload put that inserts, a label, a capture's pin, a document's first revision (a
+  replacement updates and checks nothing), a rate row's making (a lease updates and checks nothing)
+  and each action row. Concurrent inserts of one scope share the lock on one row. The database then
+  holds it as a multi-transaction lock, as it holds the fence's lock on an instance's row of the
+  lease for every write today.
+- **The refusal.** A write the key refuses is a store fault of its own, `faultScopeRemoved`: *the
+  scope identifier was removed from the store while the call ran*. Nothing of it is written. The
+  probe of a session's name (`pgNameFree`, `go/store_pg_scopes.go:250`) refused by the key answers
+  the same fault, not a failure of the store.
+
+### 3. The order of the removal beside writers
+
+`gateway store remove-scope` keeps its one transaction, its records, its counts held to each
+`DELETE`, its pending-key refusal, and its refusals of a rotated database and of a schema not at
+the binary's version. It no longer calls `pgHoldEveryInstance`. Its order follows the order in
+which writes take their locks:
+
+1. **The migration's lock,** waited for as today. No migration, retain, rotation, abandonment,
+   release or second removal runs beside it.
+2. **The scope first.** The scope's row of `gateway.scope_rows`, `FOR UPDATE`. A write of the scope
+   that held it first has committed before the hold is granted. Every later insert of the scope
+   waits from here, and fails once the removal commits.
+3. **The sessions.** The row of every session of the scope, `FOR UPDATE`, in name order, the order
+   retain and a write citing several take them in. A receipt, a take-up or a citation of one waits
+   from here, and fails once the removal commits.
+4. **The counts and the journal,** read after the holds (`pgScopeHeld`, `pgActionAbandonments`,
+   `pgScopeActionsPending`; `go/store_remove_scope.go:484–514`). A pending key refuses as today,
+   and the rollback releases every write that waited. §4 says why this one read is sound.
+5. **The rows,** in today's order: labels, citations, receipts, take-ups, sessions, pins, payloads,
+   documents; then the action journal's rows, abandonments first, each counted
+   (`go/store_remove_scope.go:581–599`); then the shared rate's row. Every `DELETE` but two is held
+   to its count, as today. The documents and the rate row, which the run-time role replaces (and,
+   for a document, removes) without inserting, are removed uncounted, and the note on stderr says
+   what the `DELETE` removed: no record counts them. A replacement or a rate lease in flight on a
+   row is waited for by its `DELETE`. A rate lease after it finds no row and makes one, which the
+   key refuses (§6).
+6. **The refusal journal,** its key and its cursor, under the journal's lock, as today.
+7. **The registry, late.** The log's append lock (`pgLogAppendLock`), taken here and held to the
+   commit, and the registry read again from the end of the first read. A seal, hand-over record or
+   take-up line of one of the scope's sessions appended in between is a change. The run is rolled
+   back with nothing removed and run again. Seals of every scope wait for the removal's last
+   moments alone.
+8. **The records,** the kept acknowledgment lines of the sessions, and the operator journal's
+   `remove-scope` entry. From version 22 the entry is written whenever the call marks the
+   identifier, with `removalBytes` 0 where no record is made, as an entry naming only a refusal
+   journal is today. An entry another writer inserted meanwhile runs the removal again.
+9. **The instances, late.** The start lease's lock (`pgStartLeaseLock`), taken here and held to the
+   commit, and the live rows of the lease read under it. One row of
+   `gateway.scope_removal_holders` for each, and stderr names them. A start in these moments waits
+   for the lease's lock, as it waits for any holder of it today.
+10. **The identifier.** Its row of `gateway.scope_rows` is deleted. Every key of §1 checks that
+    delete: a row of the scope left anywhere refuses it, and the removal rolls back whole. No such
+    row is expected; the check is the backstop of steps 2 to 5. Then its row of
+    `gateway.scope_identifiers` is set to `state = 'removed'` and `removed_at` to the database's
+    clock (`clock_timestamp()`, as the lease reads its times). It is not deleted (today's `DELETE`
+    at `go/store_remove_scope.go:641` goes).
+11. **The commit.**
+
+A run that meets a change (steps 7 and 8) or a deadlock is run again, three runs in all, as retain
+runs again (`retainRaced`, `go/store_retain.go:381`). The third refused run removes nothing and
+says why.
+
+A writer takes only key-share locks on the scope's row and on session rows. A seal holds the log's
+lock and takes no row lock (§5). The removal takes the scope's row before any session's, and the
+log's lock and the lease's lock after every row. So no wait of the removal's is on a writer that
+waits on it, given the lock order every write keeps ("Not established"). A deadlock the database
+finds all the same fails the write as a store write fails, or runs the removal again.
+
+`--timeout` bounds the transaction as today. The scope's writes wait for its whole time and then
+fail. Other scopes' writes do not wait, and their seals wait for steps 7 to 11 alone.
+
+**An identifier that is marked already.** A second `remove-scope` of it finds no row of the scope,
+since the keys refuse every write. It answers *the scope identifier was removed from this store at
+<time> and is not released; nothing was removed*, exit 0, and changes nothing: the mark, its time
+and its holders stay, and no entry is written. A second removal never releases an identifier.
+
+**An identifier never recorded and holding nothing** is left unmarked, *nothing was removed*, as
+today. A typing error in `--scope` does not reserve an identifier.
+
+### 4. The pending-key check beside instances
+
+ADR-0097 decided what is pending: a key whose answer is uncertain and that no read-back in the
+store resolves, or one dispatched without an answer. A key is **retired** where the session of its
+action receipt is recorded as removed under a removal record that verifies and no row of
+`gateway.series` holds that session (ADR-0097 §7). A key is **abandoned** where a row of
+`gateway.action_abandonments` names its entry and its present state (ADR-0097 §9). Retired and
+abandoned keys are not pending, and each is named in a note.
+
+The check stays one read, made at step 4. It is sound beside instances because every input it
+reads is fixed from step 2 to the commit:
+
+| Input | Written by | Held from step 4 to the commit by |
+|---|---|---|
+| The scope's entries, records (answers), attempts (dispatch claims, markers, closes) and first-scope index | an instance, by insert alone | step 2: each insert's key check waits on the scope's row, and fails after the commit |
+| The scope's receipts, read-backs among them | an instance, by insert alone | step 3 (a session that is there) and step 2 (a new session) |
+| The scope's rows of `gateway.series`, which decide retirement | an instance, by insert alone | step 2 |
+| `gateway.action_abandonments` | the owner alone, by `abandon-action-key` under the migration's lock | step 1: that command tries the lock and exits 3 |
+| `gateway.removal_records`, which decide retirement | the owner alone, by retain and `remove-scope`, under the migration's lock | step 1 |
+| The registry's seals, read with the records | an instance, under the log's lock | §5: a seal of a session that no row holds is refused, so no seal can un-retire a key; a seal of a session of the scope appended before step 7 runs the removal again, which judges again |
+
+So, beside instances:
+
+- **A key becomes pending only before step 2.** A dispatch claim, an answer or a later attempt
+  committed before step 2 is read at step 4. A later attempt of an abandoned key then no longer
+  matches its abandonment, and the key is pending again: the removal is refused, naming it. Any
+  such insert after step 2 waits and fails, and changes nothing the removal judged.
+- **A dispatch that never began sends nothing.** A dispatch claim is an insert made before the
+  dispatch (`claimDispatchTaking`, `go/action_space.go:115`, called at `go/act.go:780`). A claim
+  that waits at step 2 fails, and nothing is sent.
+- **A retired key stays retired.** Its session's series cannot be made again in the scope once
+  step 2 holds, and no seal of a session no row holds is appended (§5).
+- **An abandoned key's abandonment cannot change.** No instance can write one, and no owner command
+  runs beside the removal.
+- **The race ADR-0097 §2 states for retention does not arise here.** There, an answer's insert
+  checks its session by a plain `EXISTS` (`go/action_space_pg.go:1150`), which retention's lock on
+  the series row does not block. Here the answer's insert also takes the scope's row by its key, so
+  it waits at step 2. Retention's stated limit is unchanged by this record.
+- **The abandonment rows go in the removal's transaction.** Step 5 deletes them with the scope's
+  journal, abandonments first, each count held to step 4's read, and the note says how many
+  (*removed the scope identifier's action journal, with its N abandonment(s)*). A removal refused
+  for a pending key, or rolled back for any reason, leaves every abandonment as it was. So no
+  abandonment outlives its scope, and none applies to a scope released and re-created (§9).
+
+### 5. A seal holds its session
+
+On this kind every registry line that names a session goes through one judged append
+(`pgLog.appendJudged`, `go/store_pg.go:1338`): a seal (`go/store.go:846`), a hand-over record
+(ADR-0084, `go/handover_write.go:298`), a take-up line (ADR-0088, `go/takeup.go:456`) and a seal by
+`seal-open`. From version 22 that append reads the named session's row of `gateway.series` in its
+transaction, after the log's lock, by a plain `SELECT`. (A row lock would need `UPDATE` on the
+table, ADR-0072.) Where there is no row, the line is refused with `faultScopeRemoved`, and nothing
+is appended.
+
+With step 7, a line is appended either before the removal takes the log's lock, and the removal
+runs again and records the session as it then stands, or after the removal's commit, and it is
+refused. Cost: one read of a primary key per line.
+
+A seal refused this way after its forwarding mark was written (`sealForwarding().mark`) leaves the
+mark with no seal behind it, as a seal whose append fails leaves one today. §6 refuses before the
+mark in every case but this race.
+
+### 6. What an instance does once the scope is removed (decided point 2)
+
+At the first write or seal of the scope refused with `faultScopeRemoved`, the instance:
+
+- records the scope as removed from the store, in memory, with the time, beside ADR-0078 §3's
+  removals by re-read, and takes it out of `pgRecorded`, so no view of it writes again;
+- drops every session of the scope it holds, and every label of the scope it holds in memory;
+- tears the scope down once the calls admitted before have ended, as a re-read's removal does
+  (ADR-0064 §6): its limiter scope, its shared refill, its refusal journal and every cached token of
+  its sources;
+- says so once on stderr: *store: the scope identifier was removed from the store while this
+  instance served it; it is no longer served here until a restart, and a restart refuses it while it
+  is marked removed*.
+
+**The call that met the refusal.** An `/acquire` admitted before the removal has run its source,
+and its receipt was not written. It is answered as a receipt write that failed after its source
+ran, as ADR-0072's cited-session fault is, with the fault's sentence. A `/seal` is refused before
+anything is appended.
+
+**Every later call.** Until the instance stops, the scope is answered as ADR-0078 answers a removed
+one. To a caller granted the scope, `/acquire` is refused with the code of open point 2 and the
+sentence *scope: the request's scope was removed from the store*. A `/seal` of a session the
+instance dropped is refused the same way; no seal grace applies, since the rows are gone. As every
+ADR-0078 answer, it quotes no identifier: the caller's grant names it. Every other caller is
+answered as for a source never configured and a session not held.
+
+**`limits.shared`.** A rate row's making refused by the key is the scope's removal, not the
+database unreachable. Today any failure but the row's lock marks the shared count unavailable for
+every scope (`go/limits_shared.go:568` and `:573`). The other scopes stay counted together.
+
+The session itself is counted `open` in the `scope-removal` record, as an empty series and every
+session left open are today. No seal of it can follow (§5).
+
+### 7. The mark: what a start and a re-read do (decided point 3)
+
+From the removal's commit the identifier's row is `removed` (§3, step 10). While it is:
+
+- **No row of the scope can be written.** `gateway.scope_rows` has no row for it, and the key of §1
+  refuses a new one: its `(row, 'live')` refers to no row of `gateway.scope_identifiers`. The
+  run-time role cannot change the state (no `UPDATE`) or insert a second row of the identifier (the
+  primary key). This holds against any statement the run-time login sends, not only the gateway's.
+- **A start whose configuration names the scope is refused,** before it writes anything of any
+  scope. `recordScopeRows` reads each identifier's state in the transaction that records it, after
+  its insert into `gateway.scope_identifiers` and before its insert into `gateway.scope_rows`. A
+  marked one rolls the transaction back, and the start ends:
+
+  ```text
+  scope-removed: the scope identifier <id> was removed from this store at <time> and is not
+  released; take its platforms out of the configuration, or release it with
+  gateway store release-scope --scope <id> (as the migration login)
+  once no instance live at its removal still runs
+  ```
+
+  Exit status 1. A start does not wait for a release. The key is the backstop where the read is
+  missed: the insert of the scope's row is then refused, and the start ends with the same refusal.
+- **A re-read that adds a platform of a marked scope is refused,** nothing changed, with today's
+  fixed reason *the added scope identifiers could not be recorded* (`reasonRecord`,
+  `go/platform_reread.go:82`). It is journaled as a refused re-read is, and `/posture` shows the
+  reason. Stderr names the platform entry and its `scope` member, as a re-read's stderr names an
+  entry and a member and never a value, and says that the identifier is marked removed and that
+  `gateway store release-scope` releases it. A new fixed reason was weighed and not taken: every
+  reason is held to a fixed set by both verifiers, so a new one is a change of the format, and an
+  earlier verifier would find the entry `journal-entry-forged`.
+- **A rotation carries the mark** (`go/store_rotate_actions_pg.go:257`). The new database receives
+  the identifier's row with its state and `removed_at`, and no holder row: its start lease begins
+  empty, and no instance of the old database serves the new one without a start. A rotation that
+  dropped the mark would release the identifier with nobody deciding so.
+- **Nothing else releases it.** Not a timeout: the mark has no bound. Not a restart: the start is
+  refused. Not a second removal (§3). Not retain, `seal-open`, `rotate-key` or `record-references`,
+  which never write the table.
+
+**The readers of the identifiers.** Ten statements walk `gateway.scope_identifiers` as the scopes:
+`go/store_retain.go:1051`, `go/store_rotate_key_pg.go:298`, `go/store_pg_scopes.go:125`, `:193`
+and `:452`, `go/store_record_references.go:342`, `go/seal_open_pg.go:237`, and
+`go/store_rotate_actions_pg.go:62`, `:181` and `:311`. Each reads the live rows from version 22,
+but the rotation's, which reads both states and carries both. A reader left unchanged reads a
+marked identifier as a scope that holds no row. That costs its statements and changes no outcome,
+and a test pins each reader. The rotation's comparison of the two databases (`:311–329`) compares
+the state too.
+
+### 8. `gateway store release-scope`
+
+```text
+gateway store release-scope (--connection-file <path> | --connection-env <NAME>) --owner <role>
+  --runtime <role> (--seed <file> | --config <engine.json>) --scope <identifier> --by <label>
+  [--timeout <seconds>]
+```
+
+- **Who runs it.** The migration login, acting as the owner, as `remove-scope` and
+  `abandon-action-key` run. Under the migration's lock, tried and never waited for: exit 3 while
+  another command holds it. It refuses a schema not at the binary's version and a database rotated
+  from (`pgRefuseRotated`), as `remove-scope` does. Instances may serve meanwhile.
+- **What it reads.** The identifier's row of `gateway.scope_identifiers`, its rows of
+  `gateway.scope_removal_holders`, and, under the start lease's lock held to the commit, the live
+  rows of the lease. It reads the registry's walk for the key in force, as `remove-scope` does.
+- **Its refusals.** Each writes nothing and exits 1:
+  - *the scope identifier <id> is not marked removed in this store; nothing was released*: no row
+    of it, or a live one;
+  - *gateway instance <holder>, live when the scope identifier was removed, still runs; stop it
+    first: it may hold the scope's old sessions in memory; nothing was released*, naming each such
+    instance (open point 4);
+  - the operator journal's refusals of `remove-scope` (an entry staged, a journal the gateway does
+    not know), in its words.
+- **What it deletes,** in one transaction, each count held to what it read: the identifier's rows
+  of `gateway.scope_removal_holders`, then its row of `gateway.scope_identifiers` (`DELETE 1`). The
+  identifier is then unrecorded, as before any start recorded it. The next start or re-read that
+  names it records it anew. Nothing else is deleted: no row of the scope is there (§7).
+- **Its entry.** In the same transaction, one operator-journal entry of a new kind,
+  `release-scope`, signed by the signing key in force, as `remove-scope`'s entry is. Its members
+  beside `kind`, `registryFrom` and `removalFrom` are exactly `by`, a label recorded and not
+  checked, and `scope`, the identifier. On this kind the row is the authority, not the entry: an
+  instance holds the signing key and can insert operator-journal entries, but cannot delete or
+  change the identifier's row. A forged `release-scope` entry releases nothing.
+- **What it prints.** The entry inserted, as its line, and one note: *store release-scope: the
+  scope identifier <id> is released; the next start or re-read that names it begins it with no
+  session, label, action key or abandonment. An action key the removal named as retired or
+  abandoned may be sent again by its caller: check its target, through the write source itself,
+  first* (ADR-0097 §7).
+- **No approval record is required** in the first build, as for an abandonment (ADR-0097 §9). A
+  policy that requires one (ADR-0085) can follow.
+
+**The format.** A new entry kind is a change of SPEC.md §3f and ADR-0056 §4. Its row in §3f's table:
+`release-scope`, written by `store release-scope`, members `by` and `scope`. `operatorBodies`
+(`go/operator_journal.go:154`) and verify-ts learn the body. The corpus gains vectors under
+`corpus/v3/stores/`: an entry that loads beside the `remove-scope` entry it follows; one without
+`scope`; one with a member of another kind; one whose `scope` is not an identifier. Both verifiers
+read them. Neither cross-checks an entry against an earlier `remove-scope` of the same scope: on
+this kind the row is the authority, as for an abandonment.
+
+**An earlier verifier.** Every release before the one that builds this, in Go and in TypeScript,
+holds `release-scope` to no kind it knows. It finds the entry `journal-entry-forged`, and fails the
+store, and passes nothing this release fails. SPEC.md §3f says so beside its note on
+`abandon-action-key` (SPEC.md:2206). So a store in which a scope was released verifies `ok` only
+under a verifier of this release or later. That is the cost of a signed trail.
+
+**ADR-0096.** Both `remove-scope` and `release-scope` entries name `scope` at the top level, so
+each is the scope's own in the projection an export by that scope carries. ADR-0096 §1 hides a kind
+added later unless its record says otherwise; this record says `release-scope` is the scope's own.
+
+### 9. What a scope re-created after a release inherits
+
+| What | After the release and the scope's re-creation |
+|---|---|
+| Action keys: entries, answers, attempts, the first-scope index, a delegated subject's first scope | none. They went with the removal; a re-created scope starts with no keys (ADR-0054, "Removal"). A key retired or abandoned at the removal may be sent again and dispatch: stated, not prevented (ADR-0097 §7) |
+| Abandonments | none. They went in the removal's transaction (§4) |
+| Takes of single-use records (`gateway.record_takes`, of no scope) | kept. A record taken before stays taken (ADR-0085) |
+| Scope salts | none to inherit. Each session draws its own salt (`scopeSaltOf`, `go/serve.go:214`), and no session of the scope is left |
+| The refusal journal, its key and its cursor | none. They went with the removal; the new journal begins under a new key |
+| The shared rate's row | none. The new scope's bucket begins full at its first lease |
+| Limits in the engine configuration | as configured; the store holds none of them |
+| Session labels | none |
+| The old sessions' seals, removal records and journal entries | kept, of no scope, for the store's life. An export of the scope carries its `scope-removal` records beside the new sessions (`go/export_scope.go:573`) |
+| Instances' memory of the old scope | none. The release is refused while any instance live at the removal runs (§8) |
+| The mark | none. The release deletes it; a later removal marks the identifier again |
+
+### 10. Exports, `export --check` and retention beside a removal and a mark
+
+- **An export by scope during a removal** (ADR-0093) reads in one snapshot. The removal commits the
+  rows' deletion, the records, its entry and the mark at once. So an export holds all of the scope
+  as it was, or none of its rows and its new records. No export holds a part.
+- **An export by a marked scope** reads no row of the scope. It carries the scope's
+  `scope-removal` and `session-removal` records, as an export after a removal does today. Stderr
+  adds *the scope identifier is marked removed since <time> and is not released*. The manifest does
+  not change. With `--sealed-only` (ADR-0098), `leftOpen` is empty: the scope holds no session.
+- **A session that an earlier export named in `leftOpen`** and that the removal took while it was
+  open is ADR-0098 §5's case 4 in the next export ("none of these"). This record adds what explains
+  it: the next export carries a `scope-removal` record of the scope, later than the earlier export,
+  whose `open` count counts it. The record names no open session, and its form does not change, so a
+  consumer matches the count, not the name. ADR-0098 §5 gains this as a fifth case.
+- **`gateway export --check`** reads no mark: an export holds none. It changes in nothing.
+- **Retention at the same moment** (ADR-0072, ADR-0094, ADR-0097). Retain tries the migration's
+  lock in each phase, and ends at once with nothing done while the removal holds it. A removal waits
+  for a phase that holds it. A removal between retain's two phases makes phase two choose other than
+  phase one (`errRetainChanged`), and the run runs again (`go/store_retain.go:392–396`). `retain
+  --scope` of a marked identifier reads no row and removes nothing.
+- **The operator journal's projection** (ADR-0096): §8.
+
+### 11. The two modes
+
+- **One instance** (`storage.instances` `"one"`): at most one live row, so the holders are that
+  instance or none, and no session is taken up.
+- **Several instances:** each instance finds the removal at its own first refused write. Until then
+  it serves the scope's calls that write nothing. A take-up of an empty series of the scope
+  (ADR-0084, ADR-0088) waits at step 3 and fails. A take-up line or hand-over record of one is held
+  by §5. The holders are every instance live at the commit, so a release waits until each of them
+  has stopped: a rolling replacement of every instance, which the operator makes before the release.
+- **`limits.shared`:** N stays the count of live rows of the lease. The scope's rate row goes with
+  its rows; §6 says what a refill then meets.
+
+The order the guide gives the operator: take the scope out of every instance's configuration (a
+re-read), wait for its teardown and for `removedScopeSealGraceSeconds` where it is set, then run
+`gateway store remove-scope`. The store does not hold the operator to it; §6 and §7 hold what
+happens when an instance was missed. To use the identifier again: stop or replace every instance
+that was live at the removal, then run `gateway store release-scope`, then start.
+
+### 12. What stays after a removal, and for how long
+
+Stated once, in the guide's "What a removal of a scope identifier leaves", and here:
+
+| What | Where | For how long |
+|---|---|---|
+| Each removed sealed session's seal: its id, count, time, key id and signature | the registry | the store's life; the registry is append-only |
+| A `session-removal` record for each sealed session, a `scope-removal` record for the call: the identifier, the sessions, their seals, the counts, the time, the `--by` label | `gateway.removal_records`; an export's `artifact-removals.jsonl` | the store's life |
+| The operator journal's `remove-scope` entry, and a later `release-scope` entry | `gateway.journal_records` | the store's life |
+| The mark: the identifier, its state, the removal's time | the identifier's row of `gateway.scope_identifiers` (new columns) | until `gateway store release-scope`; carried by a rotation |
+| The instances live at the removal | `gateway.scope_removal_holders` (new) | until the release; not carried by a rotation |
+| The takes of single-use records, of no scope | `gateway.record_takes` | the store's life, and carried by a rotation (ADR-0085, ADR-0086) |
+| A kept acknowledgment line of a removed session that arrives later, its seal delivered late | `gateway.documents`, of no scope | until the next `gateway store retain` (its stale pass) |
+| A seal's forwarding mark left by §5's race | `gateway.documents`, of no scope | as a mark left by a failed seal is today |
+| The scope's sessions, labels and tokens in an instance's memory | each live instance | until its first refused write and its teardown (§6), or its stop |
+| The removed rows' bytes | the database's table, TOAST and index pages | until the server's vacuum reuses the space; the gateway sets no bound |
+| The removed rows and the statements that removed them | the write-ahead log, archived segments, base backups, a standby | as long as the operator keeps them |
+| Copies made before or outside the store | exports, the receipt sink's copies of receipts and seals, decision records | the operator's |
+
+On this kind no payload stays in another scope's row: each scope holds its own row of a payload.
+The command sends the identifier as a bound parameter; whether the server's log holds it is the
+server's logging setting. A backup restored from before the removal holds the scope's rows and no
+mark: restoring it undoes the removal, as it undoes any change.
+
+### 13. The filesystem kind
+
+Out of this record (open point 5). On that kind one process serves a store, and `gateway
+remove-scope` holds the registry as `seal-open` does (`holdEngineRegistryKey`,
+`go/remove_scope.go:210`), so a running gateway refuses it. Nothing runs beside a removal there,
+which is what #767 asks for. Decided point 3's case, a configuration that still names a removed
+scope at the next start, exists there too. On that kind a mark would be a file the serving process
+can write, as an abandonment there is only a journal entry (ADR-0097 §9). It would guard against a
+mistake, and would not be an authority. The operator journal there already holds the `remove-scope`
+entry that such a start check would read. Until its own issue is built, a start on that kind begins
+a removed scope anew, as today. The guide says so.
+
+### 14. Threats and failure cases
+
+The change needs a security review before release: it changes scope isolation, a grant and a
+migration.
+
+1. **A live instance writes into the removed scope from its memory.** The key refuses it (§2). The
+   mark keeps the scope's row from being made again (§7). That holds against the run-time login's
+   own statements too, under open point 3's recommendation.
+2. **A start whose configuration still names the scope** (the scenario's new deployment) is refused
+   by name with the release command (§7). It writes nothing of any scope.
+3. **A re-read that adds such a platform** is refused, nothing changed (§7).
+4. **A release while an old instance runs.** Refused (§8, open point 4). Where it were allowed, an
+   instance that never wrote after the removal still holds the scope in `pgRecorded`. Once a start
+   records the identifier again, that instance's writes pass the key, and its old sessions write
+   into the new scope.
+5. **A forged release.** Instances hold the signing key, and the run-time login can insert
+   operator-journal entries, so a `release-scope` entry can be forged. The login cannot delete or
+   change the identifier's row, so the mark stays. The entry is the trail, not the authority.
+6. **A mark the run-time login makes.** With a table-wide `INSERT`, it could insert a row of
+   `gateway.scope_identifiers` for an identifier never recorded with `state` `'removed'`, and so
+   reserve an unused identifier: a denial, which a release would end. §1 narrows its `INSERT` to
+   `scope` and `identifier`, so every row it inserts is live.
+7. **A seal racing the removal** (§5). Before step 7: the removal runs again. After the commit:
+   refused. A forwarding mark can be left, as today for a failed seal.
+8. **A key that changes state during the removal** (§4). Before step 2: judged. After: the insert
+   waits and fails, and nothing is dispatched.
+9. **An abandonment that outlives its scope.** None: the rows go in the removal's transaction, or
+   the removal does not commit.
+10. **A rotation that drops the mark** would release the identifier silently. The rotation carries
+    the state; a test pins it.
+11. **A removal before version 22.** It deleted the identifier's row and left no mark. Such an
+    identifier is free, as it was. The migration marks nothing from the journal's past
+    `remove-scope` entries: an instance can insert such an entry, so marking from it would let an
+    instance reserve any identifier. The guide says so.
+12. **A deadlock between a writer and the removal.** One fails. A write fails as a store write; the
+    removal runs again, three runs in all.
+13. **A long removal.** The scope's writes wait up to `--timeout`, then fail. Every seal waits for
+    steps 7 to 11. Other scopes' receipts do not wait.
+
+### 15. Test obligations
+
+Each on the PostgreSQL kind, against a real database with live instances.
+
+1. A removal beside an instance that keeps acquiring into scope S and scope T. T's receipts are
+   written throughout. No row of S is there afterwards, read with row security lifted. S's
+   identifier row is `removed` with its time. The instance's next call of S is refused by name, and
+   stderr says so once.
+2. A new session, a label, a payload, a pin, a document's first revision, a rate row and each
+   action row, written at each of §3's steps: written before step 2 and removed, counted; or waiting
+   and refused `faultScopeRemoved`, with nothing written.
+3. A seal, a hand-over record and a take-up line at each step: in the registry and recorded
+   `session-removal`, the removal run again; or refused. An export after verifies `ok`.
+4. A dispatch claim, an answer, a read-back receipt and a later attempt of an abandoned key, each
+   at each step. Before step 2: judged at step 4 (pending refuses, a read-back settles, a later
+   attempt makes the abandoned key pending again). After step 2: waiting and refused, the judgment
+   unchanged, and nothing dispatched.
+5. A retired key: the removal names it. A series of the retired session's name inserted after step
+   2 waits and fails.
+6. Abandonment rows: deleted in the removal's transaction and counted in the note. An
+   `abandon-action-key` during the removal exits 3. A removal refused for a pending key leaves every
+   abandonment.
+7. A start naming a marked scope: refused by name with the release command, exit 1. It adds no row
+   to `gateway.scope_identifiers`, `gateway.scope_rows`, `gateway.secrets`,
+   `gateway.journal_records` or `gateway.limit_rates`.
+8. A re-read adding a platform of a marked scope: refused with `reasonRecord`; its entry loads under
+   today's verifiers; nothing changed.
+9. A start beside the removal at each step. Before step 10: named among the holders, and its first
+   write of the scope refused by name. After the commit: refused by name.
+10. As the run-time login: no `UPDATE` of `gateway.scope_identifiers`, and an insert there that
+    names `state` or `removed_at` refused by the column grant; a row of `gateway.scope_rows` for a
+    marked identifier refused by its key; no second row of the identifier; no write of
+    `gateway.scope_removal_holders`.
+11. `release-scope`: refused where not marked, where a named holder is live (each named), where the
+    migration's lock is held (exit 3), and in a database rotated from. After it: the identifier
+    unrecorded, its holder rows gone, one `release-scope` entry. The next start records it anew,
+    with no session, label, key, abandonment or refusal journal; a single-use record taken before is
+    still refused as taken.
+12. No implicit release: after a removal, a restart of every instance, a second `remove-scope` (exit
+    0, nothing changed, no entry), `retain`, `seal-open`, `rotate-key`, an injected clock far past
+    the removal, and `store rotate`. The identifier stays marked; the rotated-to database holds the
+    mark and no holder row.
+13. `release-scope` vectors in Go and verify-ts: one that loads, one without `scope`, one with a
+    member of another kind, one whose `scope` is not an identifier.
+14. Exports: an export by S during the removal holds all of S or none of its rows. An export by a
+    marked S carries S's `scope-removal` record and notes the mark. With `--sealed-only`, `leftOpen`
+    is empty. A session an earlier export named in `leftOpen` is counted `open` in that record.
+15. With ADR-0096 built: S's `remove-scope` and `release-scope` entries are projected as S's own.
+16. `limits.shared`: a refill during and after the removal; the other scopes stay counted together.
+17. Migration 0022: refused on a row of a scope no identifier records, naming the table and the
+    scope. On a store at 21 with N identifiers: N live rows and `'none'` in `gateway.scope_rows`. A
+    gateway whose migrations end at 21 refuses a database at 22.
+18. Each of §7's ten readers on a store with a marked identifier: it reads no statement of that
+    identifier.
+19. An operator journal entry inserted during the removal, and a deadlock forced by a test hook: the
+    removal runs again and succeeds; three refused runs remove nothing.
+
+### 16. Mutants worth running
+
+One each, in a scratch copy:
+
+1. The key on `gateway.series` left out of the migration: test 2 (a new session) fails.
+2. Step 2 skipped: tests 2 and 4 fail.
+3. The removal deletes the identifier's row instead of marking it: tests 7 and 12 fail.
+4. `gateway.scope_rows`' key on `identifier` alone, not `(identifier, state)`: test 10 fails.
+5. The start's read of the state skipped, the key alone left: test 7 fails (a store failure, not
+   the named refusal).
+6. `release-scope` not reading the holders: test 11 fails.
+7. The rotation not carrying the state: test 12 fails.
+8. The judged append not reading its session's row: test 3 fails.
+9. The abandonments left out of step 5: test 6 fails.
+10. A rate row's making refused by the key read as the database unreachable: test 16 fails.
+11. The run-time role's `INSERT` on `gateway.scope_identifiers` left table-wide: test 10 fails.
+
+### Consequences
+
+- Good, because a scope is removed with the other scopes serving: no stop, no lease taken or lost,
+  and no wait for other scopes' writes.
+- Good, because the database refuses every write of a removed scope whatever an instance's memory
+  holds, and refuses the removal itself where a row of the scope is left (step 10).
+- Good, because no seal or hand-over record can name a session the removal took unrecorded, so
+  every other scope verifies as before.
+- Good, because the pending-key check, retired and abandoned keys included, is sound beside
+  instances with no new read.
+- Good, because a removed scope begins again only by a person's decision, with a signed trail, and
+  the mark holds against the run-time login's own statements.
+- Good, because the run-time role's grants widen only by `SELECT, INSERT` on one new table of no
+  scope and `SELECT` on another, and its `INSERT` on the identifiers narrows to two columns.
+- Bad, because the schema moves to version 22: one `gateway store migrate` with the instances
+  stopped, which validates ten keys by reading each table's `scope` column.
+- Bad, because an `/acquire` admitted into a session of the scope before the removal can fail after
+  its source ran. It needs the removal to run while the scope is still served, which the guide's
+  order excludes.
+- Bad, because the scope's writes wait for the removal's whole time, then fail, and every seal
+  waits for its last moments.
+- Bad, because a start whose configuration still names a removed scope is refused until the
+  configuration changes or a release runs, and a release waits until every instance live at the
+  removal has stopped, including those that never served the scope.
+- Bad, because a new entry kind fails the store under every earlier verifier once a scope is
+  released.
+- Bad, because the two kinds differ: a removed scope begins anew at the next start on the
+  filesystem kind, and not on this one, until §13's issue is built.
+- Bad, under open point 1's recommendation, because `store remove-scope` no longer refuses beside a
+  live instance: an operator who relied on the refusal as a guard no longer has it.
+- Revisit when the store records which instances serve a scope, which would let the holders be only
+  those.
+
+### Options not taken
+
+- **The key on `gateway.scope_identifiers` itself,** with a row for `'none'`. No new table. But
+  every reader of that table as the scopes would read the `'none'` row as a scope, and its checks
+  would need relaxing for it.
+- **The key on a column each table computes** (`NULLIF(scope, 'none')`, stored). No row for
+  `'none'`, and no change to a reader. But adding the column rewrites each table, payloads among
+  them, with the instances stopped.
+- **An incarnation number per scope,** carried by every scoped row, so that an old instance's
+  writes fail after a release without waiting for it to stop. Every scoped table would need the
+  column, which rewrites each.
+- **An advisory lock per scope, shared by writes.** The check a write made before its transaction
+  is stale, as ADR-0072 option D found.
+- **A trigger that refuses the record of a marked identifier.** The store admits no trigger beside
+  its tables today, and §1's keys hold the same without one.
+- **A release after every instance live at the removal has stopped, with no command** (this
+  record's first draft). Decided point 3 asks for an explicit decision.
+
+## Not established
+
+- Whether an `INSERT … ON CONFLICT DO NOTHING` of a start's row of `gateway.scope_rows` waits on a
+  row the removal holds `FOR UPDATE` and has not yet deleted. Either way it fails closed: it waits
+  and is refused by the key, or it finds the row, and its instance is among the holders and is
+  refused at its first write. Test 9 pins which.
+- What the multi-transaction lock on one scope's row costs under many concurrent sessions of that
+  scope. The build measures it beside the fence's.
+- That no write transaction takes a session row's lock before a key check on its scope's row.
+  `createIndexed`, `claimSeries` and its take-up, `/act`'s admission and the action journal's writes
+  were read; each takes them in §3's order or one alone. The build surveys every write and pins it.
+- Whether a start writes anything of a scope (its refusal journal's key in `gateway.secrets`, a
+  rate row) before it records the scope. §7 needs the record first; the build confirms the order.
+- How the verifier reads a hand-over record or take-up line naming a session the store lacks and no
+  record names. §5 keeps one from being written; the build states which finding one would be.
+- The status a receipt write refused after its source ran is answered with today, on which §6's
+  answer builds.
+- How long migration 0022's validation of ten keys takes on a large store. Not measured.
+
+## More information
+
+- #767 (this record); #764 (retention left running); #839 (ADR-0097); #841 (ADR-0098).
+- ADR-0034 (amends its driver that the gateway is stopped, on this kind); ADR-0054 ("Removal": a
+  scope re-created under the identifier, now after a release); ADR-0056 §4 (the new kind);
+  ADR-0059; ADR-0064 §6 (amends "Removing a scope's records stays `gateway remove-scope` with the
+  gateway stopped"); ADR-0072; ADR-0078 §3 (amends "is never seen"); ADR-0084; ADR-0085; ADR-0086
+  (slice 5); ADR-0088; ADR-0091 (the rule of the binary and the schema); ADR-0093; ADR-0094;
+  ADR-0096 §1 (amends: `release-scope` is the scope's own); ADR-0097 §2, §7 and §9 (amends §7's
+  "re-created under the same identifier": after a release); ADR-0098 §5 (amends: a fifth case).
+- SPEC.md §3f (the `release-scope` row and its note on earlier verifiers), §4 step 4.
+- `docs/postgresql-store.md`: "Schema version 22" (new), "Removing one scope identifier's rows",
+  "What the run-time login may do", "Rotating the store", to change with the build; `SECURITY.md`,
+  on what the run-time login can write.
+- Code: `go/store_remove_scope.go`, `go/store_remove_scope_actions.go`, `go/action_abandon.go`,
+  `go/store_pg_scopes.go`, `go/store_pg.go`, `go/store.go`, `go/serve.go`, `go/handover_write.go`,
+  `go/takeup.go`, `go/limits_shared.go`, `go/store_pg_lease.go`, `go/store_retain.go`,
+  `go/store_rotate_actions_pg.go`, `go/platform_reread.go`, `go/operator_journal.go`,
+  `go/store_pg_migrate.go`, `go/store_pg/migrations`, `verify-ts`.
