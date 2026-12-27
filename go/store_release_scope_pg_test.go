@@ -543,3 +543,37 @@ func TestAPostgresARereadHoldsItsAddedScopesFromItsReadToItsRecord(t *testing.T)
 		t.Fatal("the key was not released after the record")
 	}
 }
+
+// A re-read adding a scope whose journal entry fails, after the added
+// identifiers' keys are held: the re-read is refused, and no advisory lock
+// of the scope is left in pg_locks, so no removal of it waits for the
+// instance.
+func TestAPostgresARereadWhoseEntryFailsLetsGoOfItsAddedScopesKeys(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA)+`,"refusalJournal":{}`, "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := f.pgInstance(t, path)
+	t.Cleanup(func() { h.g.refusals.store.close() })
+	held := func() int {
+		return len(asOwnerIn(t, db, pgNoScope, `SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND classid = ($1)::int4::oid AND objid = ($2)::int4::oid`,
+			pgScopeKeyClass, pgScopeKey(pgRowScope(callerScopeB))).rows)
+	}
+	cut := false
+	rereadAppendCut = func() error {
+		cut = held() > 0
+		return errors.New("the journal's entry was cut off")
+	}
+	t.Cleanup(func() { rereadAppendCut = nil })
+	h.write(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+`,"refusalJournal":{}`, "alpha", "beta"))
+	said := h.reread()
+	if !cut || !strings.HasPrefix(said, "reread: refused: ") || !strings.Contains(said, "the journal's entry was cut off") {
+		t.Fatalf("the re-read whose entry failed, the key held at the entry %v: %q", cut, said)
+	}
+	if n := held(); n != 0 {
+		t.Fatalf("%d advisory locks of the added scope remain after the refused re-read", n)
+	}
+}

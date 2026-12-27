@@ -1893,11 +1893,13 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if len(record) > 0 {
 		release, err := g.kind.(*pgKind).holdScopesShared(record)
 		if err != nil {
-			unhold()
 			discard()
 			return refusal(reasonRecord, err)
 		}
-		unhold = release
+		// let go once: at the record, or at whichever return comes first
+		var once sync.Once
+		unhold = func() { once.Do(release) }
+		defer unhold()
 	}
 	// an added identifier marked removed (ADR-0095 §7) is refused before
 	// the entry, so the journal holds one refused entry for the re-read and
