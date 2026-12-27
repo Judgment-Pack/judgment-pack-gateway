@@ -92,9 +92,13 @@ func (k *pgKind) recordScopes(scopes []string) error {
 // it is not there, and the identifier's row of gateway.scope_rows after it,
 // which every row of the scope refers to (schema version 22), and, once the
 // inserts committed, lets the views of those identifiers write
-// (pgRecorded): a commit whose answer never came lets none. An identifier
-// whose record is not live has no row there to make: the row's key refuses
-// it, and the record fails.
+// (pgRecorded): a commit whose answer never came lets none. Each
+// identifier's state is read after its insert and before its row's: one
+// marked removed from the store (ADR-0095 §7) rolls the whole transaction
+// back, so nothing of any scope is recorded, and the record is refused by
+// name (errScopeMarkedRemoved). Where the read is missed, the row's key
+// refuses the insert of the row of an identifier whose record is not live,
+// and the record fails.
 func (k *pgKind) recordScopeRows(rows []string) error {
 	if len(rows) == 0 {
 		return nil
@@ -107,11 +111,34 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 		}
 	}
 	root := k.ofNoScope()
+	var marked *errScopeMarkedRemoved
 	err := root.transact(pgWriteCommitted, func(tx pgTx) error {
 		for _, row := range rows {
-			if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ($1, $2)
+			// the insert of a row another transaction only holds locked
+			// inserts nothing, and the read then sees that row; one that
+			// transaction deleted and committed meanwhile, as gateway store
+			// release-scope deletes a marked row, leaves no row to read,
+			// and the insert is made again once, reading again
+			var mark pgScopeMark
+			for range 2 {
+				if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ($1, $2)
 				ON CONFLICT (identifier) DO NOTHING`, root.row, row); err != nil {
-				return err
+					return err
+				}
+				var err error
+				if mark, err = pgReadScopeMark(tx, row); err != nil {
+					return err
+				}
+				if mark.recorded {
+					break
+				}
+			}
+			if !mark.recorded {
+				return errors.New("store: a scope identifier's record was not there after its insert, twice; nothing was recorded")
+			}
+			if mark.removed {
+				marked = &errScopeMarkedRemoved{scope: scopeOfRow(row), at: mark.removedAt}
+				return marked
 			}
 			if _, err := tx.exec(pgScopeRowInsert, root.row, row); err != nil {
 				return err
@@ -119,6 +146,9 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 		}
 		return nil
 	})
+	if marked != nil && errors.Is(err, marked) {
+		return marked
+	}
 	if err != nil {
 		return pgFailure("record-scopes", true, err)
 	}
@@ -471,6 +501,16 @@ func (k *pgKind) exportCutOf(scope string) (*storeCut, error) {
 		}
 		if err := r.rowsOf(tx, root.row, true); err != nil {
 			return err
+		}
+		// the scope's own record, in the cut's snapshot: a scope marked
+		// removed holds no row, and the export says since when (ADR-0095
+		// §10)
+		mark, err := pgReadScopeMark(tx, own.row)
+		if err != nil {
+			return err
+		}
+		if mark.removed {
+			r.cut.markedSince = markStamp(mark.removedAt)
 		}
 		if _, err := tx.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, own.row); err != nil {
 			return err

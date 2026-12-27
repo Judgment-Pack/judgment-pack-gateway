@@ -46,6 +46,8 @@ var projectedKinds = map[string]bool{
 	"remove-scope":       true,
 	removedScopeSealKind: true,
 	abandonActionKeyKind: true,
+	// a release names the identifier it frees, the scope's own (ADR-0095 §8)
+	releaseScopeKind: true,
 }
 
 // projectionSalt is the random source each projection's salt is read from: a

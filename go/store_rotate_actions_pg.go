@@ -135,6 +135,36 @@ func pgRefuseActionsPending(k *pgKind, walk *registryWalk, registry []byte, said
 type pgCarriedActions struct {
 	takes  []pgActionRow
 	scopes []pgCarriedScope
+	// marked are the scope identifiers the old database records marked
+	// removed, in byte order, each with the microseconds since the epoch of
+	// its removal (ADR-0095 §7): a rotation carries each mark with its
+	// time, and no holder of it, so no identifier is released by a rotation
+	marked []pgCarriedMark
+}
+
+// pgCarriedMark is a scope identifier's mark carried: its row in the
+// scoped tables' form and the time of its removal, in microseconds.
+type pgCarriedMark struct {
+	row       string
+	removedAt int64
+}
+
+// pgMarkedRead reads the identifiers marked removed, of no scope ($1), each
+// with its time removed in microseconds since the epoch.
+const pgMarkedRead = `SELECT identifier, (EXTRACT(EPOCH FROM removed_at) * 1000000)::int8 FROM gateway.scope_identifiers
+	WHERE scope = $1 AND state = 'removed' ORDER BY identifier`
+
+// pgMarksOf reads the marks pgMarkedRead answers.
+func pgMarksOf(rows pgRows) ([]pgCarriedMark, error) {
+	var marks []pgCarriedMark
+	for _, r := range rows.rows {
+		at, ok := pgInt8(r[1])
+		if !ok {
+			return nil, errors.New("store: a scope identifier's time removed did not read")
+		}
+		marks = append(marks, pgCarriedMark{string(r[0]), at})
+	}
+	return marks, nil
 }
 
 // pgActionRow is one row carried: its name (a take's id, a key's index
@@ -165,6 +195,9 @@ func (c *pgCarriedActions) counts() (takes, firsts, journals int) {
 // said tells the operator what was carried, where anything was.
 func (c *pgCarriedActions) said(w io.Writer) {
 	takes, firsts, journals := c.counts()
+	if len(c.marked) > 0 {
+		fmt.Fprintf(w, "store rotate: the new database records the old one's %d scope identifier(s) marked removed, each still marked with the time of its removal; gateway store release-scope releases one there\n", len(c.marked))
+	}
 	if takes+firsts == 0 {
 		return
 	}
@@ -183,6 +216,15 @@ func pgActionsToCarry(k *pgKind) (*pgCarriedActions, error) {
 			return err
 		}
 		recorded = pgNames(rows)
+		// the marks, in the same snapshot: a rotation that dropped one would
+		// release the identifier with nobody deciding so
+		marked, err := tx.exec(pgMarkedRead, pgNoScope)
+		if err != nil {
+			return err
+		}
+		if c.marked, err = pgMarksOf(marked); err != nil {
+			return err
+		}
 		takes, err := tx.exec(`SELECT id, data FROM gateway.record_takes ORDER BY id`)
 		if err != nil {
 			return err
@@ -245,6 +287,15 @@ func pgCarryActions(tx pgTx, c *pgCarriedActions) error {
 	}
 	if rotateCarrying != nil {
 		if err := rotateCarrying(); err != nil {
+			return err
+		}
+	}
+	// each identifier marked removed is recorded marked, with its time and
+	// no row of gateway.scope_rows, so no row of its scope can be written
+	// there either, and no holder of it (ADR-0095 §7)
+	for _, m := range c.marked {
+		if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at)
+			VALUES ($1, $2, 'removed', TIMESTAMPTZ 'epoch' + $3::int8 * INTERVAL '1 microsecond') ON CONFLICT (identifier) DO NOTHING`, pgNoScope, m.row, m.removedAt); err != nil {
 			return err
 		}
 	}
@@ -328,6 +379,26 @@ func pgCarriedHeld(tx pgTx, c *pgCarriedActions) error {
 	got := pgNames(recorded)
 	if len(got) != len(want) {
 		return differ("scope_identifiers", pgNoScope)
+	}
+	// the marks, each identifier with its time, exactly the old database's,
+	// and no holder of any
+	marked, err := tx.exec(pgMarkedRead, pgNoScope)
+	if err != nil {
+		return err
+	}
+	marks, err := pgMarksOf(marked)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(marks, c.marked) {
+		return differ("scope_identifiers", pgNoScope)
+	}
+	holders, err := tx.exec(`SELECT 1 FROM gateway.scope_removal_holders WHERE scope = $1 LIMIT 1`, pgNoScope)
+	if err != nil {
+		return err
+	}
+	if len(holders.rows) > 0 {
+		return differ("scope_removal_holders", pgNoScope)
 	}
 	for i := range got {
 		if got[i] != want[i] {

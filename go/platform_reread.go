@@ -677,6 +677,24 @@ func (r *platformReread) watch(ctx context.Context, g *gatewayService, said io.W
 	}
 }
 
+// markedPlatformRefusal is what stderr adds to a re-read refused at the
+// record because a scope identifier an added platform names is marked
+// removed from the store (ADR-0095 §7): the platform entry and its member,
+// never the identifier.
+func markedPlatformRefusal(added []platformConfig, scope string) error {
+	for _, p := range added {
+		if !platformServesScope(p, scope) {
+			continue
+		}
+		member := "scope"
+		if p.scopes != nil {
+			member = "scopes"
+		}
+		return fmt.Errorf("platform %s: a scope identifier its member %s names was removed from this store and is not released; gateway store release-scope releases it once no instance live at its removal still runs", p.name, member)
+	}
+	return errors.New("a scope identifier an added platform names was removed from this store and is not released; gateway store release-scope releases it once no instance live at its removal still runs")
+}
+
 // rereadRefusal is a re-read refused: its fixed reason and what stderr adds.
 // keys marks an identity key re-read's, whose digest is the key file's and
 // whose entry is an identity-keys-reread body with no key id; repin marks a
@@ -1751,6 +1769,11 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	// the in-memory setup of each added scope: its limiter scope, under
 	// limits.shared its row and first batch, and its refusal journal
 	c := &rereadCandidate{limiters: map[string]*scopeLimiter{}}
+	type laterJournal struct {
+		key string
+		s   *scopeLimiter
+	}
+	var journalLater []laterJournal
 	discard := func() {
 		for _, sh := range c.shared {
 			sh.gone.Store(true)
@@ -1777,7 +1800,13 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			// version 22)
 			c.shared = append(c.shared, g.limiter.shared.newScope(key, entry, s))
 		}
-		if g.refusals != nil {
+		if g.refusals != nil && g.kind != nil {
+			// on a kind that records its scopes, the journal is begun once
+			// the scope is recorded, below: its key is drawn into the
+			// store, and a scope the record refuses leaves none there
+			// (ADR-0095 §7)
+			journalLater = append(journalLater, laterJournal{key, s})
+		} else if g.refusals != nil {
 			// a remove-scope run cut off for this scope is completed first,
 			// as the start completes it for each scope it journals, so the
 			// journal is not made again under the old key
@@ -1871,8 +1900,23 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	if len(record) > 0 {
 		if err := g.kind.(*pgKind).recordScopes(record); err != nil {
 			discard()
+			var marked *errScopeMarkedRemoved
+			if errors.As(err, &marked) {
+				err = markedPlatformRefusal(d.added, marked.scope)
+			}
 			return refusal(reasonRecord, err)
 		}
+	}
+	// each added scope's refusal journal on a kind that records its scopes,
+	// begun once its scope is recorded
+	for _, later := range journalLater {
+		rs, err := g.refusals.newScope(later.key, g.refusals.clock())
+		if err != nil {
+			discard()
+			return refusal(reasonSetup, err)
+		}
+		later.s.journal = rs
+		c.refusals = append(c.refusals, rs)
 	}
 	// each added scope's shared rate, made ready before the swap, once its
 	// scope is recorded; a lease that fails is no refusal (prepareScope)
