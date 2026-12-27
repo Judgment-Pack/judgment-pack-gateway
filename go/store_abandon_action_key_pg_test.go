@@ -25,6 +25,26 @@ func pgAbandonedNote(key string) string {
 	return "store remove-scope: action key " + key + " in the scope identifier's action journal was abandoned by an operator (abandon-action-key); it does not hold back this command; before the scope identifier is used again, check the key's target, through the write source itself, for whether its write took effect: a caller that sends the key again may write twice\n"
 }
 
+// A claim a live instance holds is refused until the longest a dispatch may
+// still run has passed: the kind's operation bound of 600 seconds and the
+// longest source timeout at the least (ADR-0097 §9), and abandoned after it.
+func TestAPostgresStoreRefusesALiveClaimForTheLongestDispatchBound(t *testing.T) {
+	b := newPgActionBed(t)
+	b.settledActions(t, "scope-a", "s-a", "a")
+	j := conformJournal(t, pgActionSpace{k: b.kind}, "scope-a")
+	begun := conformEntry(t, j, conformKey)
+	if err := begun.claimDispatchTaking(1, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	within := 600*time.Second + maxSourceTimeout
+	if code, stdout, stderr := b.abandon(t, "scope-a", "conformance-key", time.Now().Add(within)); code != 1 || stdout != "" || !strings.Contains(stderr, "an instance that is live") {
+		t.Fatalf("a live claim within the longest dispatch: %d %q %q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := b.abandon(t, "scope-a", "conformance-key", time.Now().Add(abandonHeldBound+time.Minute)); code != 0 || !strings.Contains(stdout, `"kind":"abandon-action-key"`) {
+		t.Fatalf("a live claim past the bound: %d %q %q", code, stdout, stderr)
+	}
+}
+
 // An abandonment on the PostgreSQL kind (ADR-0097 §9; §11 tests 15 and 18):
 // a key whose claim a live instance holds is refused, and once the instance
 // stops, abandoned by its attempt, holder and time written; a key uncertain
