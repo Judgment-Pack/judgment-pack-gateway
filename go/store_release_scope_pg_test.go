@@ -363,15 +363,6 @@ func TestAPostgresARereadAddingARemovedScopeIsRefusedAndDrawsNoKey(t *testing.T)
 		!strings.Contains(said, "gateway store release-scope releases it") || strings.Contains(said, callerScopeB) {
 		t.Fatalf("stderr: %q", said)
 	}
-	if key := rereadPgSecret(t, h, callerScopeB); key != nil {
-		t.Fatalf("the refused add drew a refusal journal key of %d bytes", len(key))
-	}
-	if rows := asOwnerIn(t, db, pgNoScope, `SELECT name FROM gateway.secrets WHERE name LIKE 'refusal-key.%' AND name = $1`, refusalKeyName(refusalJournalName(callerScopeB))); len(rows.rows) != 0 {
-		t.Fatalf("the secrets after the refused add: %v", rows.rows)
-	}
-	if got := pgScopeRecords(t, db); got != before || h.g.limiter.scopeOf(callerScopeB) != nil {
-		t.Fatalf("the refused add changed the records:\n%s", got)
-	}
 	// the journal holds one entry for the configuration, the refused one:
 	// the add is refused before its applied entry is appended
 	_, bodies := journalBodiesOf(t, pgRowsFile(t, db, "journal_records"))
@@ -383,6 +374,15 @@ func TestAPostgresARereadAddingARemovedScopeIsRefusedAndDrawsNoKey(t *testing.T)
 	}
 	if len(outcomes) != 1 || outcomes[0] != rereadRefused {
 		t.Fatalf("the journal's entries for the configuration: %v", outcomes)
+	}
+	if key := rereadPgSecret(t, h, callerScopeB); key != nil {
+		t.Fatalf("the refused add drew a refusal journal key of %d bytes", len(key))
+	}
+	if rows := asOwnerIn(t, db, pgNoScope, `SELECT name FROM gateway.secrets WHERE name LIKE 'refusal-key.%' AND name = $1`, refusalKeyName(refusalJournalName(callerScopeB))); len(rows.rows) != 0 {
+		t.Fatalf("the secrets after the refused add: %v", rows.rows)
+	}
+	if got := pgScopeRecords(t, db); got != before || h.g.limiter.scopeOf(callerScopeB) != nil {
+		t.Fatalf("the refused add changed the records:\n%s", got)
 	}
 }
 
