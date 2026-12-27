@@ -110,7 +110,6 @@ test("main.ts verify takes --scope-export after --scope, and the verdict says th
     ["after the store root", [root, "--scope-export", registry, v.authority], misplaced],
     ["twice", ["--scope-export", "--scope-export", root, registry, v.authority], misplaced],
     ["before --scope", ["--scope-export", "--scope", "scope-a", root, registry, v.authority], "verify: --scope goes first, before every other option; a directory so named is given as ./--scope\n"],
-    ["requiring the operator journal", ["--scope-export", "--require-journal", "operator", root, registry, v.authority], "verify: --scope-export reads an export by scope, which holds no operator journal; it takes no --require-journal operator\n"],
     ["with a decision-records directory", ["--scope-export", root, registry, v.authority, root], "verify: --scope-export reads an export by scope, which holds no action receipt; it takes no decision records\n"],
   ] as [string, string[], string][]) {
     const r = run(...args);
@@ -118,15 +117,23 @@ test("main.ts verify takes --scope-export after --scope, and the verdict says th
     assert.equal(r.stdout.toString(), "", name);
     assert.equal(r.stderr.toString(), said + usage, name);
   }
+  // with --require-journal operator, the projection meets it (ADR-0096)
+  const p = readStoreVector(path.join(corpus, "v3", "stores", "v3-scope-export-projection-holds.json"));
+  const held = materialize(p);
+  const required = run("--scope-export", "--require-journal", "operator", held.root, held.registry, p.authority);
+  assert.equal(required.status, 0, required.stderr.toString());
+  assert.ok(required.stdout.toString().includes('"observation":"journal-projected"'), required.stdout.toString());
 });
 
 // The API refuses what the command line refuses: an export by scope holds
-// no operator journal to require and no action receipt to read.
-test("verifyStore gives no verdict read as an export by scope requiring the operator journal or with decision records", () => {
+// no action receipt to read. A requirement of the operator journal is met
+// by its projection (ADR-0096), and an export holding none reads as before.
+test("verifyStore gives no verdict read as an export by scope with decision records, and reads one requiring the operator journal", () => {
   const v = readStoreVector(path.join(corpus, "v3", "stores", "v3-scope-export-session-retained.json"));
   const { root, registry } = materialize(v);
-  assert.throws(() => verifyStore(root, registry, v.authority, undefined, publicKey, { scopeExport: true, requireJournal: ["operator"] }), NoVerdict);
   assert.throws(() => verifyStore(root, registry, v.authority, root, publicKey, { scopeExport: true }), NoVerdict);
+  const required = verifyStore(root, registry, v.authority, undefined, publicKey, { scopeExport: true, requireJournal: ["operator"] });
+  assert.deepEqual(required.scopeExport, { operatorJournal: "not-checked" });
   assert.deepEqual(verifyStore(root, registry, v.authority, undefined, publicKey, { scopeExport: true }).scopeExport, { operatorJournal: "not-checked" });
   assert.equal(verifyStore(root, registry, v.authority, undefined, publicKey, { scope: "scope-a" }).scopeExport, undefined);
 });

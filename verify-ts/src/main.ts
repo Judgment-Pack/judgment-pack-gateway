@@ -260,7 +260,7 @@ function main(args: string[]): number {
   const misplaced = command === "verify" && options.slice(1).includes("--ordinary-seals-only");
   const misplacedArtifacts = command === "verify" && (positional.includes("--artifacts") || (afterOption[0] === "--artifacts" && !supplied));
   // An export by scope holds no operator journal and no action receipt.
-  const scopeExportRefused = scopeExport && (requireJournal.includes("operator") || positional.length === 4);
+  const scopeExportRefused = scopeExport && positional.length === 4;
   if (command === "verify" && !badAlg && !misplacedAlg && !badScope && !misplacedScope && !misplacedScopeExport && !scopeExportRefused && !misplaced && !misplacedArtifacts && !misplacedPrevious && !misplacedRequire && (positional.length === 3 || (positional.length === 4 && !scoped))) {
     try {
       // The directory comes right before the positional arguments, so the
@@ -331,9 +331,6 @@ function main(args: string[]): number {
   }
   if (misplacedScopeExport) {
     process.stderr.write("verify: --scope-export goes after --scope, before every other option; a directory so named is given as ./--scope-export\n");
-  }
-  if (scopeExport && requireJournal.includes("operator")) {
-    process.stderr.write("verify: --scope-export reads an export by scope, which holds no operator journal; it takes no --require-journal operator\n");
   }
   if (scopeExport && !misplacedScopeExport && positional.length === 4) {
     process.stderr.write("verify: --scope-export reads an export by scope, which holds no action receipt; it takes no decision records\n");
