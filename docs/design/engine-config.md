@@ -3186,7 +3186,7 @@ acknowledgments it acted on.
   answers 3).
 - **The summary.** A run that exits 0 or 4 says last, on stderr, `retain: summary removed=<n>
   receipts=<n> payloads=<n> kept=<n> unacknowledged=<n> window=<n> scope=<n> empty=<n>
-  operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole unsettled=<n> overdue=<n>`,
+  operator=<n> limit=<n> due=<n> deferred=<n> group=<n> read=whole unsettled=<n> overdue=<n> cleared=<n>`,
   every field always there, no session named; `read` is `whole` on this kind, every receipt read, and on the PostgreSQL kind
   `bounded` where the store records its references complete (docs/postgresql-store.md, "What a
   run reads"); `due` or `deferred` above 0 is a run the limit stopped, and `group` above 0 a run that
@@ -3194,7 +3194,9 @@ acknowledgments it acted on.
   holding no receipt that a run under a removal key keeps; it is 0 in every other run, and counted
   in `kept`. `unsettled` counts the sessions held back for action keys not settled (below), and
   `overdue` those of them that make the run exit 4; neither is in `kept`, and up to `read=` the
-  line is the one before them, byte for byte. Stdout stays the records appended.
+  line is the one before them, byte for byte. `cleared`, last, counts the empty sessions' rows
+  `gateway store retain` cleared on the PostgreSQL kind (docs/postgresql-store.md, "Clearing the
+  empty sessions"); it is 0 on this kind, which clears none. Stdout stays the records appended.
 - **Sessions held back for an action key**
   ([ADR-0097](../adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)).
   A key answered uncertain is settled only by a read-back in the store that resolves it, which

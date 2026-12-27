@@ -189,7 +189,7 @@ func pgRetainHolds(t *testing.T, read string) {
 	}
 	acks, now := s.acks(t, "read", "held", "forged", "own", "first", "retry", "plain")
 	before := s.rowsOf(t, "held")
-	suffix := " group=0 read=" + read + " unsettled=3 overdue=0"
+	suffix := " group=0 read=" + read + " unsettled=3 overdue=0 cleared=0"
 
 	code, stdout, stderr := s.retain(acks, now, "--limit", "1")
 	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"own"}) || !strings.Contains(stderr, pgHeldNote(held)+"held is removed\n") ||
@@ -236,13 +236,13 @@ func TestAPostgresStoreRetainTakesAReadBackCommittedBetweenItsPhasesInTheNextRun
 	}))
 	code, stdout, stderr := s.retain(acks, now)
 	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"plain"}) || !strings.Contains(stderr, pgHeldNote(key)+"first is removed\n") ||
-		!strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0") {
+		!strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0 cleared=0") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 	retainChosen = nil
 	acks, now = s.acks(t, "first", "retry")
 	code, stdout, stderr = s.retain(acks, now)
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"first", "retry"}) || strings.Contains(stderr, key) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"first", "retry"}) || strings.Contains(stderr, key) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0 cleared=0") {
 		t.Fatalf("the next run: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -266,7 +266,7 @@ func TestAPostgresStoreRetainRunsAgainWhereASessionOfItsCutIsHeldUnderTheLock(t 
 	setHook(t, &retainSeriesHeld, answer)
 	code, stdout, stderr := s.retain(acks, now)
 	if code != 0 || !slices.Equal(removedSessions(stdout), []string{"plain"}) || !strings.Contains(stderr, pgHeldNote(key)+"held is removed\n") ||
-		strings.Contains(stderr, "no session is held back for it") || !strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0") {
+		strings.Contains(stderr, "no session is held back for it") || !strings.HasSuffix(lastSaid(stderr), " unsettled=1 overdue=0 cleared=0") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 	if !slices.Equal(runs, []int{2}) {
@@ -295,7 +295,7 @@ func TestAPostgresStoreRetainNamesAKeyDispatchedWithoutAnAnswer(t *testing.T) {
 	setHook(t, &retainScanned, answer)
 	named := "store retain: action entry " + entry + " is pending in the action journal of scope identifier scope-a: it was dispatched without an answer, or its dispatch record does not read; no session is held back for it\n"
 	code, stdout, stderr := s.retain(acks, now)
-	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"held", "plain"}) || !strings.Contains(stderr, named) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0") {
+	if code != 0 || !sortedEqual(removedSessions(stdout), []string{"held", "plain"}) || !strings.Contains(stderr, named) || !strings.HasSuffix(lastSaid(stderr), " unsettled=0 overdue=0 cleared=0") {
 		t.Fatalf("the run: %d %q %q", code, stdout, stderr)
 	}
 	code, _, stderr = s.removeScope(t)
@@ -332,7 +332,7 @@ func TestAPostgresStoreRetainHoldsBackEveryDueSessionOfAScopeWhoseAnswerDoesNotR
 		code, stdout, stderr := s.retain(acks, now)
 		note := "store retain: action entry " + entry + " is pending in the action journal of scope identifier scope-a: " + c.why +
 			"; the session it names is not known, so every session of the scope identifier past retention is held back\n"
-		if code != retainExitKept || len(removedSessions(stdout)) != 0 || !strings.Contains(stderr, note) || !strings.HasSuffix(lastSaid(stderr), " unsettled=2 overdue=2") {
+		if code != retainExitKept || len(removedSessions(stdout)) != 0 || !strings.Contains(stderr, note) || !strings.HasSuffix(lastSaid(stderr), " unsettled=2 overdue=2 cleared=0") {
 			t.Errorf("%s: %d %q %q", c.name, code, stdout, stderr)
 		}
 	}
