@@ -321,6 +321,53 @@ func TestAPostgresRetainSweepRerunsAfterAnInterruption(t *testing.T) {
 	}
 }
 
+// A page that waits on a lock past retainSweepLockWait while it holds the
+// registry's append lock is rolled back whole: its rows are kept, the
+// count is of the pages that committed, the run goes on to the next page
+// and says how many it kept, and its exit is unchanged (ADR-0099 §4).
+func TestAPostgresRetainSweepKeepsAPageThatWaitsPastItsBound(t *testing.T) {
+	db := newSweepDB(t)
+	// made in the order of their names, which the pages read them in
+	for _, n := range []string{"w-1", "w-2", "w-3"} {
+		sweepRow(t, db, "scope-a", n, "", 40*24*time.Hour)
+	}
+	page := retainSweepPage
+	retainSweepPage = 2
+	t.Cleanup(func() { retainSweepPage = page })
+	other, err := pgConnect(db.migrator, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.close()
+	var pages [][]string
+	setHook(t, &retainSweepHeld, func(row string, names []string) error {
+		pages = append(pages, names)
+		if len(pages) == 1 {
+			// a lock the page's removal waits for, held past its bound
+			return other.script("BEGIN; SET LOCAL ROLE " + db.roles.owner + "; LOCK TABLE gateway.series IN SHARE MODE")
+		}
+		return other.script("ROLLBACK")
+	})
+	c, err := pgConnect(db.migrator, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	if _, err := c.exec(`SELECT pg_catalog.set_config('search_path', 'pg_catalog', false)`); err != nil {
+		t.Fatal(err)
+	}
+	out := retainSweepOf(c, db.roles, retainOptions{scope: "scope-a"}, &retentionConfig{window: sweepWindow}, nil, removalOutcome{}, nil, time.Now().Add(time.Minute))
+	if !reflect.DeepEqual(pages, [][]string{{"w-1", "w-2"}, {"w-3"}}) {
+		t.Fatalf("the pages held %v", pages)
+	}
+	if out.sweepErr != nil || out.counts.cleared != 1 || strings.Join(out.notes, "\n") != fmt.Sprintf(retainSweepKeptNote, 1) || retainExit(out, nil) != 0 {
+		t.Fatalf("the sweep beside the held lock: %d cleared, %q, %v, exit %d", out.counts.cleared, out.notes, out.sweepErr, retainExit(out, nil))
+	}
+	if got := sweepNames(t, db, "scope-a"); !reflect.DeepEqual(got, []string{"w-1", "w-2"}) {
+		t.Fatalf("after the sweep scope-a holds %v", got)
+	}
+}
+
 // Where another command holds the migration's lock, the sweep clears
 // nothing and says so; it never waits for the lock.
 func TestAPostgresRetainSweepBesideAHeldLockClearsNothing(t *testing.T) {

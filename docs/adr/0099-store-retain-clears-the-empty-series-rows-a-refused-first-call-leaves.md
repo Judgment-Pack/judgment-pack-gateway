@@ -360,7 +360,10 @@ On the PostgreSQL kind, as a superuser and as an administrator that is no superu
    cleared;
 10. a schema-22 store migrated to 23 reads NULL in every row there before, and the schema number
     and definitions tests hold version 23;
-11. an action row committed once a page holds its rows is not read by it (the page's read of the
+11. a page whose removal waits on a lock past its bound is rolled back whole: its rows are kept,
+    the count is of the pages that committed, the run goes on to the next page, says how many it
+    kept, and exits as it would have;
+12. an action row committed once a page holds its rows is not read by it (the page's read of the
     recent action rows is its last before the lock), and the session's first receipt makes the
     row again.
 
