@@ -2234,6 +2234,10 @@ const operatorBodies: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Ma
   // answer's digest or its attempt, with the attempt's holder and time
   // written on the PostgreSQL kind
   ["abandon-action-key", new Map([["by", true], ["scope", true], ["entry", true], ["answerDigest", false], ["attempt", false], ["holder", false], ["written", false]])],
+  // a scope identifier marked removed, released by an operator (ADR-0095
+  // section 8): who, and the identifier; on the PostgreSQL kind the
+  // record's row is the authority, and the entry the trail
+  ["release-scope", new Map([["by", true], ["scope", true]])],
 ]);
 
 // The most attempts a key's dispatch takes (go/action_journal.go,
@@ -3429,7 +3433,7 @@ const projectionFile = "operator.projection.jsonl";
 const projectionPrefix = "judgment-pack-gateway/journal-projection/1:";
 // the kinds whose body can name a scope by its top-level scope member: an
 // entry of one is the scope's own where it names the scope
-const projectedKinds: ReadonlySet<string> = new Set(["retain", "remove-scope", "removed-scope-seal", "abandon-action-key"]);
+const projectedKinds: ReadonlySet<string> = new Set(["retain", "remove-scope", "removed-scope-seal", "abandon-action-key", "release-scope"]);
 const projectionItemMembers = ["alg", "at", "body", "entry", "keyId"];
 const projectionMembers = ["projection", "projectionVersion", "scope", "salt", "head", "items", "journalFrom", "registry", "removals", "at", "keyId", "alg", "signature"];
 

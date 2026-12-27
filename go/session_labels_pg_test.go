@@ -292,6 +292,7 @@ func TestAPostgresStoreRemoveScopeFreesTheScopesLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseScopeOf(t, db, connection, filepath.Join(dir, "gateway.seed"), "scope-a")
 	pgRecordAsOwner(t, db, "scope-a")
 	asOwnerIn(t, db, pgRowScope("scope-a"), `INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, 'failed-run', $2)`, pgRowScope("scope-a"), orphan)
 	if code, stdout, stderr := remove(); code != 0 || !strings.Contains(stderr, "its 1 session label(s), naming no session, are removed") {
@@ -300,6 +301,7 @@ func TestAPostgresStoreRemoveScopeFreesTheScopesLabels(t *testing.T) {
 	if got := pgLabelRowsIn(t, db, pgRowScope("scope-a")); len(got) != 0 {
 		t.Fatalf("scope-a's labels after the second removal: %v", got)
 	}
+	releaseScopeOf(t, db, connection, filepath.Join(dir, "gateway.seed"), "scope-a")
 
 	_, server, _ = labelsPgServe(t, cfg, sources)
 	if again, index := labelAcquire(t, server, "job", "screening-a", "scope-a"); again == removed || index != 0 {
@@ -387,6 +389,7 @@ func TestAPostgresARemovalCutOffAfterTheLabelsRollsBackWhole(t *testing.T) {
 	if got := pgLabelRowsIn(t, db, pgRowScope("scope-a")); len(got) != 0 {
 		t.Fatalf("the labels after the rerun: %v", got)
 	}
+	releaseScopeOf(t, db, connection, filepath.Join(dir, "gateway.seed"), "scope-a")
 	_, server, _ = labelsPgServe(t, cfg, sources)
 	if again, index := labelAcquire(t, server, "open-job", "screening-a", "scope-a"); again == open || index != 0 {
 		t.Fatalf("the label after the rerun: %s at %v, the removed session %s", again, index, open)

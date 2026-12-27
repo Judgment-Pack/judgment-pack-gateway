@@ -341,6 +341,11 @@ type storeCut struct {
 	// read. Empty in every other cut, which lists every series the store
 	// holds.
 	otherRows map[string]bool
+	// markedSince is, of a cut by one scope whose identifier the store
+	// records marked removed (the PostgreSQL kind's, exportCutOf; ADR-0095
+	// §10), the time of its removal, read in the cut's snapshot; "" in
+	// every other cut
+	markedSince string
 }
 
 // storeKind is one kind of storage: the spaces the gateway keeps its state

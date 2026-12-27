@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -669,11 +670,12 @@ func TestAPostgresRecordOfAScopeMakesItsScopesRow(t *testing.T) {
 		t.Fatalf("the scope rows after the record of scope-c:\n%s", rows)
 	}
 	// scope-m marked removed: the record of scope-d and scope-m is refused
-	// by the key, and scope-d is not recorded
+	// by name (ADR-0095 §7), and scope-d is not recorded
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at) VALUES ('none', 'scope:scope-m', 'removed', '2026-12-01T00:00:00Z')`)
 	rows, identifiers := pgScopeRowsRead(t, db)
 	err := kind.recordScopes([]string{"scope-d", "scope-m"})
-	if err == nil || !strings.Contains(err.Error(), "SQLSTATE 23503") {
+	var marked *errScopeMarkedRemoved
+	if !errors.As(err, &marked) || err.Error() != "scope-removed: the scope identifier scope-m was removed from this store at 2026-12-01T00:00:00Z and is not released; take its platforms out of the configuration, or release it with gateway store release-scope --scope scope-m (as the migration login) once no instance live at its removal still runs" {
 		t.Fatalf("the record of a marked identifier: %v", err)
 	}
 	if r, i := pgScopeRowsRead(t, db); r != rows || i != identifiers {

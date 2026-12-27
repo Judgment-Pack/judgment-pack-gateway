@@ -201,7 +201,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	summary, err := exportEngineAs(config, out, observations, scope, timeout, exportOptions{sealedOnly: sealedOnly, dryRun: dryRun})
+	summary, err := exportEngineAs(config, out, observations, scope, timeout, exportOptions{sealedOnly: sealedOnly, dryRun: dryRun, said: stderr})
 	if errors.Is(err, errExportTimeoutKind) {
 		fmt.Fprintf(stderr, "export: %v\n%s\n", err, exportUsage)
 		return 2
@@ -235,6 +235,8 @@ func exportEngineWithin(configPath, out string, observations []string, scope str
 // dryRun, that it writes nothing and says what it would (--dry-run).
 type exportOptions struct {
 	sealedOnly, dryRun bool
+	// said is where the export says what stderr adds, nil for nowhere
+	said io.Writer
 }
 
 // exportEngineAs is exportEngineWithin under opts. A dry run makes no
@@ -320,7 +322,7 @@ func exportEngineAs(configPath, out string, observations []string, scope string,
 	}
 	in := exportInputs{
 		authority: cfg.authority, keyID: keyID, publicKey: publicKey, keyAlg: sig.algorithm(), kind: kind, storeRoot: cfg.store,
-		decisionRecords: cfg.decisionRecords, pins: pins, observations: journals, signer: newSigningKey(sig),
+		decisionRecords: cfg.decisionRecords, pins: pins, observations: journals, signer: newSigningKey(sig), said: opts.said,
 	}
 	if scope != "" {
 		// a cut by scope holds neither the decision records nor the
@@ -358,6 +360,7 @@ func dryRunExport(in exportInputs) (*vObject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the store's cut: %w", err)
 	}
+	in.noteMark(cut)
 	data, present, err := exportRemovalRecords(in, cut)
 	if err != nil {
 		return nil, err
@@ -614,6 +617,18 @@ type exportInputs struct {
 	// for now.
 	signer *signingKey
 	stamp  func() string
+	// said is where an export by scope says what stderr adds, nil for
+	// nowhere
+	said io.Writer
+}
+
+// noteMark says, of an export by a scope identifier the store records
+// marked removed, since when, and that it is not released (ADR-0095 §10):
+// the export reads no row of the scope, and carries its removal records.
+func (in exportInputs) noteMark(cut *storeCut) {
+	if cut.markedSince != "" && in.said != nil {
+		fmt.Fprintf(in.said, "export: the scope identifier is marked removed since %s and is not released\n", cut.markedSince)
+	}
 }
 
 // exportWriter writes an export's files, each made once, synced, and named
@@ -698,6 +713,7 @@ func writeExport(in exportInputs, out string) (*vObject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the store's cut: %w", err)
 	}
+	in.noteMark(cut)
 	// An export by scope attributes the cut before it writes a file, from
 	// the removal records as they are now; they are read again after the
 	// artifacts, as every export reads them, for what it writes.

@@ -4,8 +4,11 @@ package main
 // §6, "Removing one scope identifier's records"; docs/postgresql-store.md,
 // "Removing one scope identifier's rows"): one scope identifier's rows
 // removed from the PostgreSQL storage kind -- its sessions, receipts,
-// payloads and documents -- with its row of gateway.scope_identifiers, and
-// the removal recorded, in one transaction.
+// payloads and documents -- its row of gateway.scope_identifiers marked
+// removed (ADR-0095 §3), and the removal recorded, in one transaction. A
+// start, a re-read or a descriptor capture naming a marked identifier is
+// refused by name until gateway store release-scope releases it
+// (store_release_scope.go); a second removal of it changes nothing.
 //
 // The transaction is the migration's: the migration login, SET ROLE to the
 // owner for the transaction alone, under the migration's advisory lock, so
@@ -56,8 +59,9 @@ import (
 const storeRemoveScopeUsage = `usage:
   gateway store remove-scope (--connection-file <path> | --connection-env <NAME>) --owner <role> --runtime <role> (--seed <file> | --config <engine.json>) --scope <identifier> --by <label> [--timeout <seconds>]
 Removes one scope identifier's rows from the PostgreSQL storage kind -- its
-sessions, receipts, payloads, documents and action journal -- and its row of
-the scope identifiers recorded, as the migration login acting as the owner role, in
+sessions, receipts, payloads, documents and action journal -- and marks its
+record removed, so no start or re-read records it again until gateway store
+release-scope releases it, as the migration login acting as the owner role, in
 one transaction that holds the migration's lock and the start lease: a
 gateway serving the database refuses it. The removal is recorded in the same
 transaction, signed by the key in force: given --config, the key service's
@@ -478,12 +482,32 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		return failed(err)
 	}
 	row := pgRowScope(o.scope)
+	// the identifier's own row, of no scope, read under the migration's
+	// lock, which every writer of the mark holds (ADR-0095 §3, §7)
+	mark, err := pgReadScopeMark(tx, row)
+	if err != nil {
+		return failed(err)
+	}
 	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
 		return failed(err)
 	}
 	held, err := pgScopeHeld(tx, row)
 	if err != nil {
 		return failed(err)
+	}
+	// an identifier marked removed already: a second removal changes
+	// nothing -- the mark, its time and its holders stay, no entry is
+	// written -- and never releases it. The keys refuse every row of a
+	// marked scope, so it holds none; one that holds any is refused. No
+	// path reaches this refusal: the first removal deleted the rows under
+	// the migration lock this removal holds, and every key refuses a row of
+	// an identifier whose record is not live, so it stays untested
+	if mark.removed {
+		if !held.none() || held.actions() || held.labels > 0 || held.citations > 0 {
+			return failed(errors.New("the scope identifier is marked removed and yet the store holds rows of it, which no key admits"))
+		}
+		r.abandon()
+		return removalOutcome{notes: []string{fmt.Sprintf("the scope identifier was removed from this store at %s and is not released; nothing was removed", markStamp(mark.removedAt))}}, nil
 	}
 	// the scope's action journal, read after its rows were counted, so
 	// every row a DELETE below removes was judged here: the call is
@@ -646,7 +670,11 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		return failed(err)
 	}
 	describeRefusalRemoval(body, removed)
-	if len(lines) > 0 || len(removed) > 0 {
+	// the identifier is marked where it is recorded live, and the entry is
+	// written whenever it is, with removalBytes 0 where no record is made
+	// (ADR-0095 §3, step 8)
+	marks := mark.recorded
+	if len(lines) > 0 || len(removed) > 0 || marks {
 		// the entry naming the records, in their transaction (ADR-0056 §5)
 		if err := journal.removalEntry(tx, lines, body); err != nil {
 			return failed(err)
@@ -655,29 +683,38 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	if len(removed) > 0 {
 		notes = append(notes, fmt.Sprintf("the scope's refusal journal, %d bytes, its key and its cursor are removed", len(removed)))
 	}
-	// the scope's row of gateway.scope_rows, before its identifier's, whose
-	// key it holds (schema version 22): every key of the scope's rows checks
-	// this delete, so a row of the scope left in any of their tables refuses
-	// it, and the removal rolls back whole
-	if _, err := c.exec(`DELETE FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2`, pgNoScope, row); err != nil {
-		return failed(err)
-	}
-	gone, err := c.exec(`DELETE FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2`, pgNoScope, row)
-	if err != nil {
-		return failed(err)
+	if marks {
+		// the scope's row of gateway.scope_rows, before its identifier's
+		// mark, whose key it holds (schema version 22): every key of the
+		// scope's rows checks this delete, so a row of the scope left in
+		// any of their tables refuses it, and the removal rolls back whole
+		if _, err := c.exec(`DELETE FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2`, pgNoScope, row); err != nil {
+			return failed(err)
+		}
+		// the identifier marked, not deleted: its row stays, removed, with
+		// the time of the removal by the database's clock, until gateway
+		// store release-scope (ADR-0095 §3, step 10)
+		done, err := c.exec(`UPDATE gateway.scope_identifiers SET state = 'removed', removed_at = pg_catalog.clock_timestamp()
+			WHERE scope = $1 AND identifier = $2 AND state = 'live'`, pgNoScope, row)
+		if err != nil {
+			return failed(err)
+		}
+		if done.tag != "UPDATE 1" {
+			return failed(errors.New("the scope identifier's record changed while it was removed"))
+		}
 	}
 	switch {
 	case held.none() && (held.labels > 0 || held.citations > 0):
-	case held.none() && held.actions() && gone.tag == "DELETE 1":
-		notes = append(notes, "no session of the scope identifier is in the store; its record is removed beside its action journal")
+	case held.none() && held.actions() && marks:
+		notes = append(notes, "no session of the scope identifier is in the store; its record is marked removed beside its action journal")
 	case held.none() && held.actions() && len(removed) > 0:
 		notes = append(notes, "no session of the scope identifier is in the store, and no record of it; its action journal and its refusal journal are removed, and nothing else was")
 	case held.none() && held.actions():
 		notes = append(notes, "no session of the scope identifier is in the store, and no record of it; its action journal is removed, and nothing else was")
-	case held.none() && gone.tag == "DELETE 1" && len(removed) > 0:
-		notes = append(notes, "the scope identifier was recorded and held no row; its record is removed, beside its refusal journal")
-	case held.none() && gone.tag == "DELETE 1":
-		notes = append(notes, "the scope identifier was recorded and held no row; its record is removed, and nothing else was")
+	case held.none() && marks && len(removed) > 0:
+		notes = append(notes, "the scope identifier was recorded and held no row; its record is marked removed, beside its refusal journal")
+	case held.none() && marks:
+		notes = append(notes, "the scope identifier was recorded and held no row; its record is marked removed, and nothing else was")
 	case held.none() && len(removed) > 0:
 		notes = append(notes, "no row of the scope identifier is in the store; nothing else was removed")
 	case held.none():

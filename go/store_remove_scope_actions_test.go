@@ -50,10 +50,13 @@ func pgScopeContent(t *testing.T, db *pgTestDB, row string) map[string]string {
 // each holding a session; then stopped, with a kind holding a row of the
 // start lease that writes action rows through the contract.
 type pgActionBed struct {
-	db          *pgTestDB
-	kind        *pgKind
-	remove      func(scope string) (int, string, string)
-	dir, config string // the gateway's configuration, and its directory
+	db     *pgTestDB
+	kind   *pgKind
+	remove func(scope string) (int, string, string)
+	// releaseScope runs gateway store release-scope, as remove runs
+	// remove-scope
+	releaseScope func(scope string) (int, string, string)
+	dir, config  string // the gateway's configuration, and its directory
 }
 
 // release ends k's row of the start lease by the database's clock, as a
@@ -97,6 +100,10 @@ func newPgActionBed(t *testing.T) *pgActionBed {
 	return &pgActionBed{db: db, kind: kind, dir: dir, config: filepath.Join(dir, "engine.json"),
 		remove: func(scope string) (int, string, string) {
 			return runStoreRemoveScope("--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
+				"--seed", seed, "--scope", scope, "--by", "operator-1", "--timeout", "60")
+		},
+		releaseScope: func(scope string) (int, string, string) {
+			return runStoreReleaseScope("--connection-file", connection, "--owner", db.roles.owner, "--runtime", db.roles.runtime,
 				"--seed", seed, "--scope", scope, "--by", "operator-1", "--timeout", "60")
 		},
 	}
@@ -211,8 +218,8 @@ func TestPostgresRemoveScopeRemovesTheScopesActionRows(t *testing.T) {
 	if again := asOwnerIn(t, b.db, pgNoScope, `SELECT coalesce(pg_catalog.string_agg(t::text, E'\n' ORDER BY t::text), '') FROM gateway.record_takes t`); string(again.rows[0][0]) != string(takes.rows[0][0]) || len(takes.rows[0][0]) == 0 {
 		t.Fatalf("the takes changed: %q, before %q", again.rows[0][0], takes.rows[0][0])
 	}
-	// a second run finds nothing
-	if code, stdout, stderr := b.remove("scope-a"); code != 0 || stdout != "" || stderr != "store remove-scope: no row of the scope identifier is in the store; nothing was removed\n" {
+	// a second run finds the mark, and changes nothing
+	if code, stdout, stderr := b.remove("scope-a"); code != 0 || stdout != "" || stderr != pgSecondRemoval(t, b.db, "scope-a") {
 		t.Fatalf("a second run: %d %q %q", code, stdout, stderr)
 	}
 }
@@ -334,7 +341,7 @@ func TestPostgresRemoveScopeRefusesAPendingKeyAndResumes(t *testing.T) {
 	d := pgRowScope("scope-d")
 	code, stdout, stderr = b.remove("scope-d")
 	if code != 0 || stdout != "" || stderr != "store remove-scope: removed the scope identifier's action journal\n"+
-		"store remove-scope: no session of the scope identifier is in the store; its record is removed beside its action journal\n" {
+		"store remove-scope: no session of the scope identifier is in the store; its record is marked removed beside its action journal\n" {
 		t.Fatalf("a journal alone: %d %q %q", code, stdout, stderr)
 	}
 	for table, held := range pgScopeContent(t, b.db, d) {
@@ -342,8 +349,9 @@ func TestPostgresRemoveScopeRefusesAPendingKeyAndResumes(t *testing.T) {
 			t.Errorf("%s holds rows of the removed scope: %s", table, held)
 		}
 	}
-	if rows := asOwnerIn(t, b.db, pgNoScope, `SELECT count(*)::text FROM gateway.scope_identifiers WHERE identifier = $1`, d); string(rows.rows[0][0]) != "0" {
-		t.Fatal("the scope identifier's record stayed")
+	// its record stays, marked removed (ADR-0095 §3)
+	if rows := asOwnerIn(t, b.db, pgNoScope, `SELECT state FROM gateway.scope_identifiers WHERE identifier = $1`, d); len(rows.rows) != 1 || string(rows.rows[0][0]) != "removed" {
+		t.Fatalf("the scope identifier's record: %v", rows.rows)
 	}
 	// and its row of the scope rows, which went first (ADR-0095 §17)
 	if rows := asOwnerIn(t, b.db, pgNoScope, `SELECT count(*)::text FROM gateway.scope_rows WHERE "row" = $1`, d); string(rows.rows[0][0]) != "0" {

@@ -126,7 +126,10 @@ func TestAPostgresStoreAbandonsAnActionKeyThatNeverSettles(t *testing.T) {
 		}
 	}
 
-	// the scope re-created, the same key from the same caller
+	// the scope released and re-created, the same key from the same caller
+	if code, stdout, stderr := b.releaseScope("scope-a"); code != 0 || !strings.Contains(stdout, `"kind":"release-scope"`) || !strings.Contains(stderr, "may be sent again by its caller") {
+		t.Fatalf("the release: %d %q %q", code, stdout, stderr)
+	}
 	again, _ := severalKind(t, b.db, testSeed, pgStartLeasePeriod)
 	if err := again.recordScopes([]string{"scope-a"}); err != nil {
 		t.Fatal(err)

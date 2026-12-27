@@ -190,6 +190,10 @@ var operatorBodies = map[string]map[string]bool{
 	// digest or its attempt, with the attempt's holder and time written on
 	// the PostgreSQL kind (abandonmentFormHolds)
 	abandonActionKeyKind: {"by": true, "scope": true, "entry": true, "answerDigest": false, "attempt": false, "holder": false, "written": false},
+	// a scope identifier marked removed, released by an operator (ADR-0095
+	// §8): who, and the identifier. On the PostgreSQL kind the record's row
+	// is the authority, and the entry the trail
+	releaseScopeKind: {"by": true, "scope": true},
 }
 
 // rereadPlatforms is whether v is a re-read body's added or removed: an

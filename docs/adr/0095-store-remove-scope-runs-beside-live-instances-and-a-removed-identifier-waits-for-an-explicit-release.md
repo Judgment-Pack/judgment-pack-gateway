@@ -912,11 +912,32 @@ Four pull requests, in this order. Each leaves the tree safe with only those bef
    verifiers, vectors, ADR-0056 §4). Safe: the mark and its only release land together, so no
    identifier is held without a way out; with every instance still stopped at a removal, no holder
    is recorded and a release can follow at once.
+
+   As built: the start's record reads each identifier's state in the transaction that inserts it,
+   and a marked one refuses the whole record, rolled back, by name; the record is made after the
+   start's row of the lease is live, so its one read is step 9's second. A record that finds no
+   row after its insert, a release having deleted a marked one between the two, inserts once more.
+   An identifier never recorded is not marked, the refusal journal of one alone among them. A
+   re-read reads its added identifiers' state before its entry, on the PostgreSQL kind, and refuses
+   a marked one there, so the journal holds the refused entry alone; it then begins the added
+   scopes' refusal journals, and the record after the entry reads the state again. The release
+   refuses only a holder whose row of the lease is live, and with every instance stopped
+   at a removal none is recorded: step 9's insert of the holders, and the teardown of §6, are part
+   4's. `gateway store release-scope --config` of the filesystem kind is refused, saying no
+   identifier is marked there (#852).
 4. **Beside instances, last.** `pgHoldEveryInstance` and the `start-lease-held` refusal go (decided
    point 4); the order of §3 runs beside instances: the scope's key and row at step 2, the sessions,
    the late registry and lease, the holders, the reruns; the guide's removal section. Safe: every
    hold, read, answer and mark it relies on is merged; until it merges, a removal still needs every
-   instance stopped.
+   instance stopped. Two points part 3 leaves to it. The removal decides whether it marks
+   (`marks := mark.recorded`, `go/store_remove_scope.go:676`) from the state it read before the
+   holds and the counts; beside instances a start can record the identifier and write a session
+   after that read, and the removal would delete the rows but neither its row of
+   `gateway.scope_rows` nor the mark. Part 4 decides it after step 2's holds. And a re-read's two
+   reads of the state, before its entry and in the record after it, can then see a mark land
+   between them: the re-read is refused after its applied entry, a refused entry follows it, and
+   the added scopes' refusal journal keys stay unused in `gateway.secrets`. Part 4 says whether that
+   stands or the read moves under a hold.
 
 
 ### Consequences

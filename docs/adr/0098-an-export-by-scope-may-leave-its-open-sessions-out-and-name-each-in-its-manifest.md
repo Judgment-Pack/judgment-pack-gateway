@@ -294,6 +294,11 @@ session is one of these:
 3. **sealed and removed**: its seal and its `session-removal` record are in the export, and the
    verdict observes `session-removed`;
 4. **none of these.**
+5. **removed with its scope** (ADR-0095 §10, amending this record): a session an earlier export
+   named in `leftOpen` that `gateway store remove-scope` took while it was open is case 4 in the
+   next export, and that export carries a `scope-removal` record of the scope, later than the
+   earlier export, whose `open` count counts it. The record names no open session, so a consumer
+   matches the count, not the name.
 
 A consumer of successive exports looks for three contradictions:
 
@@ -309,7 +314,7 @@ A consumer of successive exports looks for three contradictions:
   export carried sealed and removed.
 
 What this record provides: in each export, the list with each session's count, head and times,
-the four cases above, and these contradictions. What it leaves to the consumer: keeping the earlier
+the five cases above, and these contradictions. What it leaves to the consumer: keeping the earlier
 exports, comparing them with the next, and deciding what to do with case 4 and with each
 contradiction. The gateway cannot tell case 4 from a session that never existed: the store lost the
 session, its rows were removed by hand, or one of the two manifests was edited (§11). The

@@ -17,11 +17,12 @@ import (
 // write it and signed by the corpus's TEST-SEED; its export by scope-a, as
 // gateway export --scope writes it under a fixed salt and time; and that
 // export changed, its statement signed again where the change needs it.
-// The journals are three: three abandon-action-key entries, of scope-b,
+// The journals are four: three abandon-action-key entries, of scope-b,
 // scope-a and scope-b; a removed-scope-seal entry of scope-a between two
 // of scope-b; and an abandon-action-key entry of scope-b followed by
 // gateway store remove-scope --scope scope-a's entry, its range holding
-// the records that call appends. Both verifiers run them by
+// the records that call appends, and that journal with gateway store
+// release-scope --scope scope-a's entry after it. Both verifiers run them by
 // TestStoreVectors and verify-ts's corpus test; this test writes them
 // again where GATEWAY_WRITE_PROJECTION_VECTORS is 1, and refuses to write
 // a vector whose journal findings and observations are not the ones its
@@ -222,6 +223,16 @@ func TestProjectionVectorsAreWritten(t *testing.T) {
 		{"v3-scope-export-projection-required-absent", removalHolds + " without its projection, read with --scope-export and --require-journal operator: the removal file holds records a journaled command writes (ADR-0056 §6), so the journal the reading requires is journal-missing.",
 			withRemoved(""), removedRegistry, true, true, []string{"journal-missing"}, ""},
 	}...)
+
+	// the fourth journal: the third, and gateway store release-scope
+	// --scope scope-a's entry after the removal's (ADR-0095 §8)
+	_, _, out = journaled(entries(abandonment("scope-b", 'd')), removal, entries(releaseScopeBody("operator-1", "scope-a")))
+	released := storeFilesOf(t, filepath.Join(out, "store"))
+	if n := len(projectionLines([]byte(released[projectionPath]))); n != 4 {
+		t.Fatalf("the projection of the release: %d lines", n)
+	}
+	vectors = append(vectors, vectorOf{"v3-scope-export-projection-release-scope", removalHolds + " with the release-scope entry gateway store release-scope --scope scope-a makes after the removal's: the export's projection holds a hidden item, the remove-scope entry and the release-scope entry restated as own items, and the statement (ADR-0096 §1, §2; ADR-0095 §8). Read with --scope-export and --require-journal operator: no finding, the projection met, and journal-projected beside s1's session-removed.",
+		released, readFile(t, filepath.Join(out, "registry")), true, true, []string{"journal-projected"}, ""})
 
 	for _, w := range vectors {
 		vec := map[string]any{"name": w.name, "note": w.note, "authority": source.Authority, "files": w.files, "registry": w.registry}
