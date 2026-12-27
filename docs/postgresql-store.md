@@ -1654,12 +1654,16 @@ session's seal to. Find what wrote them, and restore the database from a copy ma
 The kind's start refuses a database where any of this differs: a privilege more or less, by table
 or by column; a table, view, sequence, function, trigger, rule or type beside the store's; row
 security not enabled and forced on a scoped table, or a policy other than the scope's; a column,
-constraint or index of the store's tables other than the migrations made it, or one beside them.
-The start reads each column (its type, collation, NOT NULL, default or generation), constraint and
+constraint or index of the store's tables other than the migrations made it, or one beside them;
+a trigger by which the server checks a foreign key of a table of the schema not enabled, as
+`ALTER TABLE ... DISABLE TRIGGER ALL` (a superuser's) leaves it, which turns the key's checks off
+while its definition reads the same: the refusal names the table, and a superuser enables them
+again with `ALTER TABLE gateway.<table> ENABLE TRIGGER ALL`. The start reads each column (its type, collation, NOT NULL, default or generation), constraint and
 index as the server prints its definition, and compares it with the list the binary carries for
 its schema (`go/store_pg_definitions.go`), which the CI job holds to what the pinned server prints
 for a database the migrations made. A table's storage parameters, and whether it is logged, are
-not compared. `gateway store migrate` compares the same definitions before it commits: a server
+not compared. `gateway store migrate` compares the same definitions, and holds the same triggers
+enabled, before it commits: a server
 that prints one otherwise (the list is read from PostgreSQL 16) rolls the migration back, and the
 store stays at the version it was, rather than migrated and refused by every start.
 
@@ -3338,10 +3342,11 @@ The kind's tests take a server from the environment:
   `postgresql` sets it and runs the tests twice, in two legs side by side, each against the pinned
   image in a service container of its own, with synthetic credentials: as a superuser
   (`postgresql · superuser`), failing if any test skipped, and as a login that may make roles and
-  databases and nothing more, CREATEROLE and CREATEDB (`postgresql · non-superuser`). Seven cases need a superuser to
+  databases and nothing more, CREATEROLE and CREATEDB (`postgresql · non-superuser`). Eight cases need a superuser to
   set up -- BYPASSRLS on the run-time login, for the migration and for the start, a setting of
-  `gateway.scope` stored on the run-time role, an index of the store's marked not valid, and rows
-  the store's keys refuse, written past them -- and the second run skips those seven, by one
+  `gateway.scope` stored on the run-time role, an index of the store's marked not valid, a table's
+  key triggers disabled, and rows the store's keys refuse, written past them -- and the second run
+  skips those eight, by one
   message, and fails on any other skip (ADR-0031, "Consequences"); `.github/workflows/ci.yml`
   holds the count.
 
