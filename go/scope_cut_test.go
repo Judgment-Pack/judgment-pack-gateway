@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -497,6 +498,14 @@ func TestEveryCorpusCutExportsAndVerifiesByItsScopeAsTheStoreDoes(t *testing.T) 
 				kind: newFsKind(fsLayout{store: storeRoot, registry: registryPath}), storeRoot: storeRoot, scope: vector.Scope,
 				signer: newSigningKey(newSeedSigner(corpusSeed(t)))}
 			_, err = writeExport(in, out)
+			// a store holding a projection, as an export by scope does, is
+			// refused by every export, by the file's name (ADR-0096)
+			if _, statErr := os.Lstat(filepath.Join(storeRoot, journalsDir, projectionFile)); statErr == nil {
+				if !errors.Is(err, errUnknownJournal) {
+					t.Fatalf("an export of a store holding a projection: %v", err)
+				}
+				return
+			}
 			if len(rep.Cut.Unattributed) > 0 {
 				if err == nil || !strings.HasPrefix(err.Error(), "the export by scope is refused, and nothing was written: ") {
 					t.Fatalf("an export of a cut naming %v unattributed: %v", rep.Cut.Unattributed, err)

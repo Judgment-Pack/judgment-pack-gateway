@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 403 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 404 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -693,7 +693,7 @@ with `"scopeExport": true`, `s1` `session-retained`, and `retention-permit-early
 `retention-permit-missing` or `retention-permit-forged` for a permit that fails, each stating
 `scopeExport`, `{"operatorJournal": "not-checked"}`, in `expected`; the same store without the
 option, `journal-missing`; and a store that holds its journal read with the option, the journal
-judged, `{"operatorJournal": "checked"}`. The eleven `v3-scope-export-projection-*` are
+judged, `{"operatorJournal": "checked"}`. The twelve `v3-scope-export-projection-*` are
 `v3-cut-two-scopes` with an operator journal of three abandonments, of `scope-b`, `scope-a` and
 `scope-b`, exported by `scope-a` as the gateway's writer writes it, under a fixed salt and time
 (ADR-0096): the export holds `store/journals/operator.projection.jsonl`, a hidden item, the
@@ -701,7 +701,8 @@ judged, `{"operatorJournal": "checked"}`. The eleven `v3-scope-export-projection
 `"scopeExport": true` and `"requireJournal": ["operator"]` it gives no finding and
 `journal-projected`; the statement cut away, two items swapped, two hidden items side by side,
 and a statement signed by a key the walk does not reach are each `journal-projection-forged`;
-a statement naming `scope-b` is `journal-projection-scope`, one binding another registry
+the export read with `"scope": "scope-b"`, and a statement naming `scope-b` beside its `scope-a`
+item, are each `journal-projection-scope`; one binding another registry (`older-cut`)
 `journal-projection-stale`, and an own item whose `registryFrom` is past the registry
 `journal-projection-mismatch`, each signed again by the key in force; the export without the
 file reads as before, no finding; the export read as a whole store observes `journal-projected`;

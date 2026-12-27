@@ -107,31 +107,38 @@ func TestProjectionVectorsAreWritten(t *testing.T) {
 		scope       bool
 		require     bool
 		journalSaid []string
+		// cut, where set, is the --scope the vector is read with
+		cut string
 	}{
 		{"v3-scope-export-projection-holds", base + "the export holds store/journals/operator.projection.jsonl, a hidden item for the first entry, the second restated as an own item, a hidden item for the third, and the statement signed by the key in force over them (ADR-0096 §2). Read with --scope-export and --require-journal operator: no finding, the projection met, and journal-projected naming the scope and its restated journalFrom.",
-			with(string(data)), registry, true, true, []string{"journal-projected"}},
+			with(string(data)), registry, true, true, []string{"journal-projected"}, ""},
 		{"v3-scope-export-projection-truncated", "v3-scope-export-projection-holds with its statement cut away, the items alone: a projection ends in its statement, so it is journal-projection-forged.",
-			with(join(items...)), registry, true, true, []string{"journal-projection-forged"}},
+			with(join(items...)), registry, true, true, []string{"journal-projection-forged"}, ""},
 		{"v3-scope-export-projection-reordered", "v3-scope-export-projection-holds with its first two items swapped: the statement's items digest does not hold, so it is journal-projection-forged.",
-			with(join(items[1], items[0], items[2], lines[3])), registry, true, true, []string{"journal-projection-forged"}},
+			with(join(items[1], items[0], items[2], lines[3])), registry, true, true, []string{"journal-projection-forged"}, ""},
 		{"v3-scope-export-projection-adjacent-hidden", "v3-scope-export-projection-holds with its own item dropped and its statement signed again by the key in force over the two hidden items left: a gateway writes one hidden item for each run of other entries, so two side by side are journal-projection-forged.",
-			with(string(resignedProjection(t, data, [][]byte{items[0], items[2]}, key, nil))), registry, true, true, []string{"journal-projection-forged"}},
+			with(string(resignedProjection(t, data, [][]byte{items[0], items[2]}, key, nil))), registry, true, true, []string{"journal-projection-forged"}, ""},
 		{"v3-scope-export-projection-unreached-key", "v3-scope-export-projection-holds with its statement signed by a key the registry's walk does not reach: journal-projection-forged.",
-			with(string(resignedProjection(t, data, items, otherKey(), nil))), registry, true, true, []string{"journal-projection-forged"}},
-		{"v3-scope-export-projection-other-scope", "v3-scope-export-projection-holds with its statement naming scope-b, signed again by the key in force: its own item names scope-a, so it is journal-projection-scope.",
-			with(string(resignedProjection(t, data, items, key, func(st *vObject) { st.set("scope", vString("scope-b")) }))), registry, true, true, []string{"journal-projection-scope"}},
-		{"v3-scope-export-projection-stale", "v3-scope-export-projection-holds with its statement binding a registry of other bytes, signed again by the key in force: it is not the projection of this export's registry, so it is journal-projection-stale.",
-			with(string(resignedProjection(t, data, items, key, func(st *vObject) { st.set("registry", fileNamed([]byte("{}\n"))) }))), registry, true, true, []string{"journal-projection-stale"}},
+			with(string(resignedProjection(t, data, items, otherKey(), nil))), registry, true, true, []string{"journal-projection-forged"}, ""},
+		{"v3-scope-export-projection-other-scope", "v3-scope-export-projection-holds read with --scope scope-b: the statement names scope-a, so the projection is journal-projection-scope.",
+			with(string(data)), registry, true, true, []string{"journal-projection-scope"}, "scope-b"},
+		{"v3-scope-export-projection-statement-of-another-scope", "v3-scope-export-projection-holds with its statement naming scope-b, signed again by the key in force, read with no --scope: its own item names scope-a, so it is journal-projection-scope.",
+			with(string(resignedProjection(t, data, items, key, func(st *vObject) { st.set("scope", vString("scope-b")) }))), registry, true, true, []string{"journal-projection-scope"}, ""},
+		{"v3-scope-export-projection-older-cut", "v3-scope-export-projection-holds with its statement binding a registry of other bytes, as a projection of another cut would, signed again by the key in force: it is not the projection of this export's registry, so it is journal-projection-stale.",
+			with(string(resignedProjection(t, data, items, key, func(st *vObject) { st.set("registry", fileNamed([]byte("{}\n"))) }))), registry, true, true, []string{"journal-projection-stale"}, ""},
 		{"v3-scope-export-projection-mismatch", "v3-scope-export-projection-holds with its own item's registryFrom one past the export's registry, signed again by the key in force: journal-projection-mismatch.",
-			with(string(resignedProjection(t, data, [][]byte{items[0], pastTheRegistry, items[2]}, key, nil))), registry, true, true, []string{"journal-projection-mismatch"}},
+			with(string(resignedProjection(t, data, [][]byte{items[0], pastTheRegistry, items[2]}, key, nil))), registry, true, true, []string{"journal-projection-mismatch"}, ""},
 		{"v3-scope-export-projection-absent", "v3-scope-export-projection-holds without its projection, read with --scope-export and --require-journal operator: an export without the file reads as one before it, and the store holds nothing a journaled command writes (ADR-0056 §6), so there is no finding.",
-			with(""), registry, true, true, nil},
+			with(""), registry, true, true, nil, ""},
 		{"v3-scope-export-projection-read-whole", "v3-scope-export-projection-holds read as a whole store, without --scope-export: the projection is judged where journals/ holds no operator journal, and holds, so the verdict observes journal-projected; it meets --require-journal operator only for an export by scope (ADR-0096 §5).",
-			with(string(data)), registry, false, false, []string{"journal-projected"}},
+			with(string(data)), registry, false, false, []string{"journal-projected"}, ""},
 		{"v3-scope-export-projection-beside-journal", "The store the export was made from, its operator journal and the export's projection beside it, read as a whole store: a projection is read only where journals/ holds no operator journal, so it is journal-unknown, and the journal holds.",
-			whole, readFile(t, registryPath), false, false, []string{"journal-from", "journal-unknown"}},
+			whole, readFile(t, registryPath), false, false, []string{"journal-from", "journal-unknown"}, ""},
 	} {
 		vec := map[string]any{"name": w.name, "note": w.note, "authority": source.Authority, "files": w.files, "registry": w.registry}
+		if w.cut != "" {
+			vec["scope"] = w.cut
+		}
 		if w.scope {
 			vec["scopeExport"] = true
 		}
@@ -140,12 +147,12 @@ func TestProjectionVectorsAreWritten(t *testing.T) {
 			require = []string{operatorJournal}
 			vec["requireJournal"] = require
 		}
-		vector := storeVector{Name: w.name, Authority: source.Authority, Files: w.files, Registry: w.registry, ScopeExport: w.scope, RequireJournal: require}
+		vector := storeVector{Name: w.name, Authority: source.Authority, Files: w.files, Registry: w.registry, ScopeExport: w.scope, RequireJournal: require, Scope: w.cut}
 		mroot, mstore, mregistry, _, err := materializeVector(vector)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rep, err := verifyReading(mstore, mregistry, source.Authority, "", nil, "", key.held(), false, false, "", w.scope)
+		rep, err := verifyReading(mstore, mregistry, source.Authority, "", nil, "", key.held(), false, false, w.cut, w.scope)
 		os.RemoveAll(mroot)
 		if err != nil {
 			t.Fatalf("%s: %v", w.name, err)
