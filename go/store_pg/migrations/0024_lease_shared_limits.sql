@@ -1,0 +1,31 @@
+-- The PostgreSQL storage kind, schema version 24: how each instance of the
+-- start lease counts the request limits (ADR-0100; docs/postgresql-store.md,
+-- "Schema version 24").
+--
+-- Each row of the start lease records how the instance that holds it counts
+-- the request limits: 'off', where its configuration does not set
+-- limits.shared, or, where it does, '1' and, for each scope key its
+-- platforms serve, a space and two digests of 32 lowercase hexadecimal
+-- digits each: the key's, and the limit values counted for it (ADR-0100 §1).
+-- The instances serving one database at once count one way: a start is
+-- refused beside a live row of the other limits.shared, beside a live row
+-- that counts a scope this instance serves by other values, and beside a
+-- live row that records none (admitBeside). The take of a row writes it, the
+-- takeover of an expired row and a new row's take alike, in either mode; a
+-- re-read under limits.shared that adds a scope writes it again, on the
+-- instance's own row. A renewal, a release and a stopping mark leave it as
+-- it is.
+--
+-- A row from before this version records none: NULL, and the column has no
+-- default, since how that row's instance counted is not known. The
+-- migration runs with every instance stopped, as every migration does, so
+-- no such row is live; one that is taken over is written with its taker's
+-- record. The run-time role holds INSERT and UPDATE on the table already
+-- (grants.sql), and the grants are unchanged.
+--
+-- The migration is one-way: a gateway whose migrations end at version 23
+-- refuses a database at this version, at its start and at its gateway store
+-- migrate.
+
+ALTER TABLE gateway.start_lease ADD COLUMN shared_limits text COLLATE "C"
+    CHECK (shared_limits ~ '^(off|1( [0-9a-f]{32}:[0-9a-f]{32})*)$');

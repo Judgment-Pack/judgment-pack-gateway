@@ -304,6 +304,13 @@ type platformReread struct {
 	// mu holds one re-read at a time, SIGHUP's and the watcher's
 	mu      sync.Mutex
 	inForce configInForce
+	// sharedLimits is the record of how this instance counts the request
+	// limits that its row of the start lease holds once a re-read under
+	// limits.shared wrote it, with the scope key each of its key digests is
+	// of; "" before, while the start's record (pgKind.instance) is the
+	// row's (ADR-0100 §3). Written only by the serialized re-read
+	sharedLimits     string
+	sharedScopeNames map[string]string
 	// seen is the digest the last re-read read, applied or refused: the
 	// watcher runs again only once the file's digest is another
 	seen string
@@ -1883,6 +1890,32 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			discard()
 			return refusal(reasonChecks, err)
 		}
+	}
+	// under limits.shared, the scopes added written on this instance's row
+	// of the start lease before any scope is held or the entry journaled
+	// (ADR-0100 §3): refused where another live instance counts one by
+	// other values, so no two instances lease one scope's rate by two sets
+	// of values. A write that fails refuses the re-read alike. A scope
+	// removed stays on the row, which can only refuse more, until the
+	// instance stops
+	if kind, ok := g.kind.(*pgKind); ok && kind.fence != "" && cfg.limits != nil && cfg.limits.shared {
+		in, inNames := r.sharedLimits, r.sharedScopeNames
+		if in == "" {
+			in, inNames = kind.instance.sharedLimits, kind.instance.sharedScopeNames
+		}
+		next, nextNames := sharedLimitsRecord(cfg.limits, platformsScopeKeys(cfg.platforms))
+		names := map[string]string{}
+		maps.Copy(names, inNames)
+		maps.Copy(names, nextNames)
+		union, err := sharedLimitsUnion(in, next, names)
+		if err == nil && union != in {
+			err = kind.recordSharedLimits(union, names)
+		}
+		if err != nil {
+			discard()
+			return refusal(reasonSetup, err)
+		}
+		r.sharedLimits, r.sharedScopeNames = union, names
 	}
 	// the added identifiers' keys, held shared from here to their record
 	// (ADR-0095 §17, item 4): no removal marks one between the read of
