@@ -698,7 +698,17 @@ func (n *frontRefusalNotes) due(category string, now time.Time) bool {
 		return false
 	}
 	if !seen && len(n.at) >= frontRefusalCategories {
-		return false
+		// a full table gives up the entries whose window has ended, so
+		// a run of distinct lines cannot silence the lines after it for
+		// longer than one window
+		for c, t := range n.at {
+			if now.Sub(t) >= refusalLogWindow {
+				delete(n.at, c)
+			}
+		}
+		if len(n.at) >= frontRefusalCategories {
+			return false
+		}
 	}
 	if n.at == nil {
 		n.at = map[string]time.Time{}

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -831,5 +832,26 @@ func TestTheMainListenerRefusesAProofForTheSignerURL(t *testing.T) {
 	}
 	if status, _ := h.present(t, "/acquire", h.acquireBody("u3", "query"), cred); status != http.StatusOK {
 		t.Fatalf("the main listener's own URL: %d", status)
+	}
+}
+
+// A full table gives up its ended entries: a run of distinct lines does
+// not silence the lines that come after its window.
+func TestTheFrontTokenLinesTableGivesUpEndedEntries(t *testing.T) {
+	n := &frontRefusalNotes{}
+	t0 := time.Unix(1700000000, 0)
+	for i := 0; i < frontRefusalCategories; i++ {
+		if !n.due("line "+strconv.Itoa(i), t0) {
+			t.Fatalf("line %d was not due in an empty table", i)
+		}
+	}
+	if n.due("another", t0.Add(time.Second)) {
+		t.Fatal("a line past the table's bound was written inside the window")
+	}
+	if !n.due("another", t0.Add(refusalLogWindow)) {
+		t.Fatal("a new line stayed silenced after the window of the lines that filled the table")
+	}
+	if len(n.at) > frontRefusalCategories {
+		t.Fatalf("the table holds %d entries", len(n.at))
 	}
 }
