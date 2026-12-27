@@ -44,6 +44,15 @@
 -- migration login, acting as the owner, writes them and removes them with
 -- their scope, so an instance cannot abandon a key; gateway store rotate
 -- reads the old database as the run-time login, and reads them there.
+-- From schema version 22 the scope identifiers are SELECT, and INSERT of
+-- the columns scope and identifier alone: a row the run-time role inserts
+-- takes the state 'live' by its default, and the role neither marks a row
+-- removed nor changes one. The rows of the scopes (schema version 22) are
+-- SELECT and INSERT: a start, a re-read and a capture insert the row of
+-- each identifier they record, which the scoped tables' keys refer to; the
+-- migration login, acting as the owner, removes it with its scope. The
+-- instances live at a scope's removal (schema version 22) are SELECT alone:
+-- the migration login, acting as the owner, writes them.
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
@@ -54,7 +63,11 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA gateway FROM %I', runtime);
     EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA gateway TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.schema_migrations TO %I', runtime);
-    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.scope_identifiers, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins, gateway.action_entries, gateway.action_records, gateway.action_attempts, gateway.action_key_index, gateway.record_takes TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.blobs, gateway.series, gateway.entries, gateway.logs, gateway.log_records, gateway.secrets, gateway.series_holders, gateway.session_labels, gateway.journal_records, gateway.entry_citations, gateway.capture_pins, gateway.action_entries, gateway.action_records, gateway.action_attempts, gateway.action_key_index, gateway.record_takes TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.scope_identifiers TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT INSERT (scope, identifier) ON gateway.scope_identifiers TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.scope_rows TO %I', runtime);
+    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.scope_removal_holders TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON gateway.documents TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE ON gateway.start_lease TO %I', runtime);
     EXECUTE pg_catalog.format('GRANT SELECT ON gateway.removal_records TO %I', runtime);

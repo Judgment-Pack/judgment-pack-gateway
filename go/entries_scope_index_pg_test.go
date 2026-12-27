@@ -62,6 +62,9 @@ func TestAPostgresStoreAtSchemaSeventeenMigratesToTheEntriesScopeIndex(t *testin
 	if err := view.holdsItsConditions(set); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the database's schema is at version 17 and this gateway's is %d; apply the store's migrations", len(set.versions))) {
 		t.Fatalf("this gateway's start on a database at 17: %v", err)
 	}
+	// recorded first, as a gateway records an identifier before it writes
+	// a row of it
+	pgRecordAsOwner(t, db, "scope-a", "scope-b")
 	for _, scope := range []string{"scope-a", "scope-b"} {
 		row := pgRowScope(scope)
 		asOwnerIn(t, db, row, `INSERT INTO gateway.series (scope, name) VALUES ($1, $2)`, row, "series-of-"+scope)
@@ -135,6 +138,7 @@ func pgScopeReadsSize(t *testing.T, analysed, ordered bool) {
 	retainPageRows = 16
 	t.Cleanup(func() { retainPageRows = page })
 	a, b := pgRowScope("scope-a"), pgRowScope("scope-b")
+	pgRecordAsOwner(t, db, "scope-a", "scope-b")
 	// the id of scope k's session s: the two scopes' sessions are mixed in
 	// the primary key's order, a's and b's in turn where the ids are ordered
 	id := `pg_catalog.md5($2::text || '-' || s::text)`

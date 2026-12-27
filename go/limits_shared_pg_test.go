@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -205,6 +206,11 @@ func TestThePostgresInstancesUnderLimitsSharedHoldOneLimitTogether(t *testing.T)
 func sharedOnKind(t *testing.T, kind *pgKind, via *pgDSN, entries map[string]limitEntry) (*requestLimiter, string) {
 	t.Helper()
 	l := sharedLimiter(t, monotonicLimitClock(), entries)
+	// each scope recorded first, as the start records its scopes before it
+	// makes their rate rows
+	if err := kind.recordScopes(slices.Sorted(maps.Keys(entries))); err != nil {
+		t.Fatal(err)
+	}
 	rates := newPgSharedRates(kind)
 	if via != nil {
 		rates.dsn = *via
@@ -424,6 +430,9 @@ func TestAPostgresStoreAtSchemaTenMigratesToTheSharedRates(t *testing.T) {
 	rates := newPgSharedRates(kind)
 	defer rates.close()
 	row := pgRowScope("scope-a")
+	if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := rates.makeRow(row); err != nil {
 		t.Fatal(err)
 	}

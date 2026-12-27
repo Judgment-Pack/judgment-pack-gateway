@@ -266,7 +266,13 @@ func TestPostgresRemoveScopeRefusesAPendingKeyAndResumes(t *testing.T) {
 	}
 	b.settledActions(t, "scope-e", "", "e")
 	b.release(t, b.kind)
-	asOwnerIn(t, b.db, pgNoScope, `DELETE FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2 RETURNING identifier`, pgNoScope, pgRowScope("scope-e"))
+	// its record taken away past the keys, as a restore run without the
+	// keys' triggers leaves it: from schema version 22 the scope's rows
+	// hold its row of gateway.scope_rows, and that row its record
+	unrecordedJournal := b.db.super
+	if unrecordedJournal {
+		pgWritePastTheKeys(t, b.db, `WITH r AS (DELETE FROM gateway.scope_rows WHERE "row" = $1) DELETE FROM gateway.scope_identifiers WHERE identifier = $1`, pgRowScope("scope-e"))
+	}
 
 	a := pgRowScope("scope-a")
 	before := pgScopeContent(t, b.db, a)
@@ -339,7 +345,14 @@ func TestPostgresRemoveScopeRefusesAPendingKeyAndResumes(t *testing.T) {
 	if rows := asOwnerIn(t, b.db, pgNoScope, `SELECT count(*)::text FROM gateway.scope_identifiers WHERE identifier = $1`, d); string(rows.rows[0][0]) != "0" {
 		t.Fatal("the scope identifier's record stayed")
 	}
+	// and its row of the scope rows, which went first (ADR-0095 §17)
+	if rows := asOwnerIn(t, b.db, pgNoScope, `SELECT count(*)::text FROM gateway.scope_rows WHERE "row" = $1`, d); string(rows.rows[0][0]) != "0" {
+		t.Fatal("the scope identifier's row of the scope rows stayed")
+	}
 
+	if !unrecordedJournal {
+		return
+	}
 	e := pgRowScope("scope-e")
 	code, stdout, stderr = b.remove("scope-e")
 	if code != 0 || stdout != "" || stderr != "store remove-scope: removed the scope identifier's action journal\n"+

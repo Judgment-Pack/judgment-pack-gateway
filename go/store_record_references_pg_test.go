@@ -171,6 +171,9 @@ func TestAPostgresStoreAtSchemaEighteenMigratesToTheMarkOfTheRecordedReferences(
 	if applied, err := migratePostgres(db.migrator, older, db.roles, time.Minute); err != nil || len(applied) != 18 {
 		t.Fatalf("schema version 18: %v %v", applied, err)
 	}
+	// recorded first, as a gateway records an identifier before it writes
+	// a row of it
+	pgRecordAsOwner(t, db, "scope-a", "scope-b")
 	for _, scope := range []string{"scope-a", "scope-b"} {
 		row := pgRowScope(scope)
 		asOwnerIn(t, db, row, `INSERT INTO gateway.series (scope, name) VALUES ($1, $2)`, row, "series-of-"+scope)
@@ -388,7 +391,7 @@ func TestAPostgresRecordReferencesIsNeverCompleteAfterACutOrARefusal(t *testing.
 	db := newPgTestDB(t)
 	db.migrate(t)
 	a := pgRowScope("scope-a")
-	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ('none', $1)`, a)
+	pgRecordAsOwner(t, db, "scope-a")
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.series (scope, name) VALUES ('none', 's-n')`)
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.entries (scope, series, name, data) SELECT 'none', 's-n', r::text, pg_catalog.convert_to('{"sessionId":"s-n"}', 'UTF8') FROM pg_catalog.generate_series(0, 2) r`)
 	asOwnerIn(t, db, a, `INSERT INTO gateway.series (scope, name) VALUES ($1, 's-x')`, a)

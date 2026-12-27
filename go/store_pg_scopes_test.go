@@ -766,8 +766,16 @@ func TestAPostgresStoreAtSchemaTwoMigratesWithItsRowsOfNoScope(t *testing.T) {
 	})
 	privileges := pgTestQuery(t, db.runtime, `SELECT string_agg(p, ',' ORDER BY p) FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
 		WHERE pg_catalog.has_table_privilege('gateway.scope_identifiers', p)`)
-	if got := string(privileges.rows[0][0]); got != "INSERT,SELECT" {
+	// from schema version 22 the run-time role inserts the columns scope
+	// and identifier alone (ADR-0095 §1)
+	if got := string(privileges.rows[0][0]); got != "SELECT" {
 		t.Fatalf("the run-time role's privileges on the record: %s", got)
+	}
+	columns := pgTestQuery(t, db.runtime, `SELECT string_agg(a.attname::text, ',' ORDER BY a.attname) FROM pg_catalog.pg_attribute a
+		WHERE a.attrelid = 'gateway.scope_identifiers'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+		AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'INSERT')`)
+	if got := string(columns.rows[0][0]); got != "identifier,scope" {
+		t.Fatalf("the run-time role inserts the record's columns %s", got)
 	}
 	if applied, err := migratePostgres(db.migrator, set, db.roles, time.Minute); err != nil || len(applied) != 0 {
 		t.Fatalf("the second run: %v %v", applied, err)

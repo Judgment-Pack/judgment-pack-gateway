@@ -1772,9 +1772,10 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		}
 		c.limiters[key] = s
 		if g.limiter.shared != nil {
-			sh := g.limiter.shared.newScope(key, entry, s)
-			g.limiter.shared.prepareScope(sh)
-			c.shared = append(c.shared, sh)
+			// its rate row is made once the scope is recorded, below: the
+			// row's key refers to the scope's row the record makes (schema
+			// version 22)
+			c.shared = append(c.shared, g.limiter.shared.newScope(key, entry, s))
 		}
 		if g.refusals != nil {
 			// a remove-scope run cut off for this scope is completed first,
@@ -1871,6 +1872,13 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 		if err := g.kind.(*pgKind).recordScopes(record); err != nil {
 			discard()
 			return refusal(reasonRecord, err)
+		}
+	}
+	// each added scope's shared rate, made ready before the swap, once its
+	// scope is recorded; a lease that fails is no refusal (prepareScope)
+	if g.limiter != nil && g.limiter.shared != nil {
+		for _, sh := range c.shared {
+			g.limiter.shared.prepareScope(sh)
 		}
 	}
 	// the removed scopes' parts, for the teardown

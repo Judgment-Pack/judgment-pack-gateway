@@ -1345,6 +1345,7 @@ func pgLoadCutAcross(t *testing.T, db *pgTestDB, cut *storeCut, rows []string) {
 	for _, row := range rows {
 		if row != pgNoScope {
 			exec(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ('none', $1)`, row)
+			exec(pgScopeRowInsert, pgNoScope, row)
 		}
 	}
 	if cut.logPresent {
@@ -1532,6 +1533,23 @@ func TestAPostgresLogRefusesARecordAnywhereButAtItsEnd(t *testing.T) {
 // grant moved elsewhere is noticed.
 func pgGrantsOfVersion(t *testing.T, grants []byte, version int) []byte {
 	t.Helper()
+	// before version 22 the scope identifiers were SELECT and INSERT on the
+	// table, in the one list, and neither the scope rows nor the holders
+	// were there
+	if version < 22 {
+		for _, change := range []struct{ text, was string }{
+			{"\n    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.scope_identifiers TO %I', runtime);" +
+				"\n    EXECUTE pg_catalog.format('GRANT INSERT (scope, identifier) ON gateway.scope_identifiers TO %I', runtime);" +
+				"\n    EXECUTE pg_catalog.format('GRANT SELECT, INSERT ON gateway.scope_rows TO %I', runtime);" +
+				"\n    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.scope_removal_holders TO %I', runtime);", ""},
+			{"gateway.secrets, gateway.series_holders", "gateway.secrets, gateway.scope_identifiers, gateway.series_holders"},
+		} {
+			if !bytes.Contains(grants, []byte(change.text)) {
+				t.Fatalf("the grants do not hold %q: the test names the grants of version 22 where they are not", change.text)
+			}
+			grants = bytes.Replace(grants, []byte(change.text), []byte(change.was), 1)
+		}
+	}
 	for _, later := range []struct {
 		version int
 		text    string

@@ -392,6 +392,7 @@ func TestAPostgresStoreRetainReadsAScopesJournalAlone(t *testing.T) {
 	down()
 	const many = 400
 	b := pgRowScope("scope-b")
+	pgRecordAsOwner(t, s.db, "scope-b")
 	asOwnerIn(t, s.db, b, `INSERT INTO gateway.action_attempts (scope, namespace, attempt, closed, holder, written)
 		SELECT $1, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to('claim ' || n::text, 'UTF8')), 'hex'), 1, true, 'instance-' || pg_catalog.repeat('b', 32), pg_catalog.now()
 		FROM pg_catalog.generate_series(1, $2::int4) n RETURNING attempt`, b, fmt.Sprint(many))

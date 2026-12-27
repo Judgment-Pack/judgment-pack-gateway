@@ -56,6 +56,9 @@ func TestAPostgresStoreAtSchemaNineteenMigratesToTheDispatchClaimsScopeIndex(t *
 	if err := view.holdsItsConditions(set); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the database's schema is at version 19 and this gateway's is %d; apply the store's migrations", len(set.versions))) {
 		t.Fatalf("this gateway's start on a database at 19: %v", err)
 	}
+	// recorded first, as a gateway records an identifier before it writes
+	// a row of it
+	pgRecordAsOwner(t, db, "scope-a", "scope-b")
 	for _, scope := range []string{"scope-a", "scope-b"} {
 		row := pgRowScope(scope)
 		asOwnerIn(t, db, row, `INSERT INTO gateway.action_attempts (scope, namespace, attempt, closed, holder, written)

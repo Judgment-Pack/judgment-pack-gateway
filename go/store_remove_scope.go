@@ -566,14 +566,31 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 			}
 		}
 		notes = append(notes, fmt.Sprintf("removed %d session(s), %d sealed, holding %d receipt(s), %d payload(s), and %d document(s)", len(held.series), sealed, held.entries, held.blobs, held.documents))
-	} else if held.labels > 0 {
+	} else if held.labels > 0 || held.citations > 0 {
 		// a scope that holds labels and no session, as where a label was
 		// minted and its source failed: its labels go, and no record is
 		// made, since no session is removed
 		if err := pgRemoveScopeLabels(c, row, held.labels); err != nil {
 			return failed(err)
 		}
-		notes = append(notes, fmt.Sprintf("no session of the scope identifier is in the store; its %d session label(s), naming no session, are removed", held.labels))
+		if held.labels > 0 {
+			notes = append(notes, fmt.Sprintf("no session of the scope identifier is in the store; its %d session label(s), naming no session, are removed", held.labels))
+		}
+		// and a citation of the scope where it holds no receipt, so one
+		// from a receipt of another scope: no gateway writes one, since a
+		// write cites from its own receipt, but the run-time login can. It
+		// goes before the scope's row, whose key it holds (schema version
+		// 22), held to the count read, and no record is made for it
+		if held.citations > 0 {
+			done, err := c.exec(`DELETE FROM gateway.entry_citations WHERE scope = $1`, row)
+			if err != nil {
+				return failed(err)
+			}
+			if done.tag != fmt.Sprintf("DELETE %d", held.citations) {
+				return failed(errors.New("the scope's rows changed while they were removed"))
+			}
+			notes = append(notes, fmt.Sprintf("no session of the scope identifier is in the store; its %d citation(s), each from a receipt of another scope, are removed", held.citations))
+		}
 	}
 	// the scope's action journal, after its sessions (ADR-0054), each count
 	// held to what was read and judged above; the takes of single-use
@@ -638,12 +655,19 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	if len(removed) > 0 {
 		notes = append(notes, fmt.Sprintf("the scope's refusal journal, %d bytes, its key and its cursor are removed", len(removed)))
 	}
+	// the scope's row of gateway.scope_rows, before its identifier's, whose
+	// key it holds (schema version 22): every key of the scope's rows checks
+	// this delete, so a row of the scope left in any of their tables refuses
+	// it, and the removal rolls back whole
+	if _, err := c.exec(`DELETE FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2`, pgNoScope, row); err != nil {
+		return failed(err)
+	}
 	gone, err := c.exec(`DELETE FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2`, pgNoScope, row)
 	if err != nil {
 		return failed(err)
 	}
 	switch {
-	case held.none() && held.labels > 0:
+	case held.none() && (held.labels > 0 || held.citations > 0):
 	case held.none() && held.actions() && gone.tag == "DELETE 1":
 		notes = append(notes, "no session of the scope identifier is in the store; its record is removed beside its action journal")
 	case held.none() && held.actions() && len(removed) > 0:

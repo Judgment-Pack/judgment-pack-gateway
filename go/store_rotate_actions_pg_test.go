@@ -21,32 +21,34 @@ import (
 // TestAPostgresStoreRotationCarriesTheTakesAndTheFirstScopesOfEveryScope
 // until it is decided here.
 var pgRotationTables = map[string]string{
-	"record_takes":        "carried: every take, so a record taken stays taken (ADR-0085, decision 10; ADR-0086, decision 8)",
-	"action_key_index":    "carried: every key's first-scope record, in its scope (ADR-0086, decision 8)",
-	"action_entries":      "carried: each delegated subject's first scope, with the first-scope index; a key's reservation is not",
-	"scope_identifiers":   "carried: the identifier of each scope whose first scopes are carried, recorded before its rows",
-	"action_records":      "not carried: a key's answer, mark and not-dispatched answers stay with its entry in the old database",
-	"action_attempts":     "not carried: a key's dispatch claims stay with its entry in the old database",
-	"action_abandonments": "not carried: an abandonment names a key's state in the old database, which the new one does not hold (ADR-0097 §9)",
-	"logs":                "made: the registry, holding the store continuation alone (SPEC.md §3d)",
-	"log_records":         "made: the registry's one record, the store continuation (SPEC.md §3d)",
-	"key_history":         "made: the key history the continuation names (SPEC.md §3e)",
-	"journal_records":     "made: the operator journal's store-continued entry (ADR-0056)",
-	"schema_migrations":   "made: the migrations the new database is given",
-	"references_recorded": "made: the mark of the references recorded complete, which the new database's migration sets, the database holding no receipt (ADR-0094 §6)",
-	"blobs":               "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"capture_pins":        "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"documents":           "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"entries":             "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"entry_citations":     "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"limit_rates":         "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"removal_records":     "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"rotated":             "not carried: the mark is the old database's",
-	"secrets":             "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"series":              "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"series_holders":      "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"session_labels":      "not carried: a rotation begins an empty store (SPEC.md §3d)",
-	"start_lease":         "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"record_takes":          "carried: every take, so a record taken stays taken (ADR-0085, decision 10; ADR-0086, decision 8)",
+	"action_key_index":      "carried: every key's first-scope record, in its scope (ADR-0086, decision 8)",
+	"action_entries":        "carried: each delegated subject's first scope, with the first-scope index; a key's reservation is not",
+	"scope_identifiers":     "carried: the identifier of each scope whose first scopes are carried, recorded before its rows",
+	"scope_rows":            "carried: the row of each identifier carried, made after its record and before any row of its scope (ADR-0095 §1)",
+	"scope_removal_holders": "not carried: a holder names an instance live at a removal in the old database (ADR-0095 §7)",
+	"action_records":        "not carried: a key's answer, mark and not-dispatched answers stay with its entry in the old database",
+	"action_attempts":       "not carried: a key's dispatch claims stay with its entry in the old database",
+	"action_abandonments":   "not carried: an abandonment names a key's state in the old database, which the new one does not hold (ADR-0097 §9)",
+	"logs":                  "made: the registry, holding the store continuation alone (SPEC.md §3d)",
+	"log_records":           "made: the registry's one record, the store continuation (SPEC.md §3d)",
+	"key_history":           "made: the key history the continuation names (SPEC.md §3e)",
+	"journal_records":       "made: the operator journal's store-continued entry (ADR-0056)",
+	"schema_migrations":     "made: the migrations the new database is given",
+	"references_recorded":   "made: the mark of the references recorded complete, which the new database's migration sets, the database holding no receipt (ADR-0094 §6)",
+	"blobs":                 "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"capture_pins":          "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"documents":             "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"entries":               "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"entry_citations":       "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"limit_rates":           "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"removal_records":       "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"rotated":               "not carried: the mark is the old database's",
+	"secrets":               "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"series":                "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"series_holders":        "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"session_labels":        "not carried: a rotation begins an empty store (SPEC.md §3d)",
+	"start_lease":           "not carried: a rotation begins an empty store (SPEC.md §3d)",
 }
 
 // pgCatalogTables is every table of the gateway schema, from the catalog.
@@ -72,6 +74,7 @@ func pgActionContent(t *testing.T, db *pgTestDB, rows []string) map[string]strin
 	}
 	of("record_takes", pgNoScope, `gateway.record_takes t WHERE $1 = $1`)
 	of("scope_identifiers", pgNoScope, `gateway.scope_identifiers t WHERE scope = $1`)
+	of("scope_rows", pgNoScope, `gateway.scope_rows t WHERE scope = $1`)
 	for _, row := range rows {
 		of(row+" action_key_index", row, `gateway.action_key_index t WHERE scope = $1`)
 		of(row+" subjects", row, `gateway.action_entries t WHERE scope = $1 AND intent IS NULL`)
@@ -228,7 +231,8 @@ func TestAPostgresStoreRotationCarriesWhatARunCutOffLeftOutAndRefusesOtherAction
 	source := pgActionContent(t, b.db, rows)
 	want := carriedOf(source)
 	// scope-b, recorded and holding no first scope, is not recorded there
-	want["scope_identifiers"] = "1 (none,scope:scope-a)"
+	want["scope_identifiers"] = "1 (none,scope:scope-a,live,)"
+	want["scope_rows"] = "2 (none,none,)\n(none,scope:scope-a,live)"
 	target := pgTestDBBeside(t, b.db)
 
 	setHook(t, &rotateCarrying, func() error { return errors.New("cut off while carrying") })
@@ -261,14 +265,20 @@ func TestAPostgresStoreRotationCarriesWhatARunCutOffLeftOutAndRefusesOtherAction
 	asOwnerIn(t, target, pgNoScope, `DELETE FROM gateway.record_takes WHERE id = $1 RETURNING id`, id)
 
 	// a row of a scope the new database records no identifier of, which no
-	// view of a scope it records reads
+	// view of a scope it records reads: its key refuses it (schema version
+	// 22), and a restore run without the keys' triggers leaves one, as a
+	// superuser writes it here
 	stray := pgRowScope("scope-stray")
-	asOwnerIn(t, target, stray, `INSERT INTO gateway.action_key_index (scope, key, record) VALUES ($1, $2, pg_catalog.convert_to($3, 'UTF8')) RETURNING key`, stray, strings.Repeat("5", 64), `{"stray":true}`)
-	code, _, stderr = rotatePg(t, b.config, target, b.dir)
-	if code != 1 || !strings.Contains(stderr, "the new database: it holds action rows that are not the old database's carried ones: gateway.action_key_index of scope:scope-stray; nothing was changed in it, and the old one is not marked rotated") {
-		t.Fatalf("the rerun into a database holding a row of a scope it does not record: %d %q", code, stderr)
+	strayKey := `INSERT INTO gateway.action_key_index (scope, key, record) VALUES ($1, $2, pg_catalog.convert_to($3, 'UTF8'))`
+	pgRefusedByScopeRowKey(t, target, "action_key_index", stray, strayKey, stray, strings.Repeat("5", 64), `{"stray":true}`)
+	if target.super {
+		pgWritePastTheKeys(t, target, strayKey, stray, strings.Repeat("5", 64), `{"stray":true}`)
+		code, _, stderr = rotatePg(t, b.config, target, b.dir)
+		if code != 1 || !strings.Contains(stderr, "the new database: it holds action rows that are not the old database's carried ones: gateway.action_key_index of scope:scope-stray; nothing was changed in it, and the old one is not marked rotated") {
+			t.Fatalf("the rerun into a database holding a row of a scope it does not record: %d %q", code, stderr)
+		}
+		asOwnerIn(t, target, stray, `DELETE FROM gateway.action_key_index WHERE scope = $1 RETURNING key`, stray)
 	}
-	asOwnerIn(t, target, stray, `DELETE FROM gateway.action_key_index WHERE scope = $1 RETURNING key`, stray)
 
 	code, stdout, stderr := rotatePg(t, b.config, target, b.dir)
 	if code != 0 || !strings.Contains(stderr, "the new database holds the old one's 1 take(s)") {
