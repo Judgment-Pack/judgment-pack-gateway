@@ -82,8 +82,9 @@ func pgRefusedByScopeRowKey(t *testing.T, db *pgTestDB, table, row, query string
 }
 
 // pgScopeRowWrites is a row of each table of pgScopeRowKeyed, of the scope
-// $1, in the table's order there; the pin's blob is the blob's, and a
-// value a table keys across scopes is the scope's own.
+// $1, in the table's order there; the pin's blob is the blob's, the
+// citation's receipt is one it writes in the series' session, which it
+// cites, and a value a table keys across scopes is the scope's own.
 var pgScopeRowWrites = []struct{ table, insert string }{
 	{"series", `INSERT INTO gateway.series (scope, name) VALUES ($1, 'keyed-' || pg_catalog.md5($1))`},
 	{"session_labels", `INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, 'keyed-label', pg_catalog.md5($1))`},
@@ -96,7 +97,16 @@ var pgScopeRowWrites = []struct{ table, insert string }{
 	{"action_attempts", `INSERT INTO gateway.action_attempts (scope, namespace, attempt, closed, holder, written)
 		VALUES ($1, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to($1, 'UTF8')), 'hex'), 1, false, 'instance-' || pg_catalog.repeat('c', 32), '2026-12-01T00:00:00Z')`},
 	{"action_key_index", `INSERT INTO gateway.action_key_index (scope, key, record) VALUES ($1, pg_catalog.repeat('6', 64), '\x7b7d')`},
+	{"entry_citations", `WITH receipt AS (INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, 'keyed-' || pg_catalog.md5($1), 'citing', '\x00') RETURNING series, name)
+		INSERT INTO gateway.entry_citations (scope, series, name, cited) SELECT $1, r.series, r.name, r.series FROM receipt r`},
 }
+
+// pgCitationFrom is a citation of the scope $1 from the receipt
+// pgScopeRowWrites writes in the scope $2, citing the session it writes of
+// no scope. Where those rows are there, the citation's key to the receipt
+// and its key to the cited session pass whatever $1 is, since neither
+// names a scope: its own key alone holds it to $1's row.
+const pgCitationFrom = `INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, 'keyed-' || pg_catalog.md5($2), 'citing', 'keyed-' || pg_catalog.md5('none'))`
 
 // pgScopeRowsRead is every row of gateway.scope_rows, and every row of
 // gateway.scope_identifiers, as text in order.
@@ -118,8 +128,11 @@ func pgScopeRowsRead(t *testing.T, db *pgTestDB) (rows, identifiers string) {
 // earlier version names them. The two tables are scoped and under forced
 // row security; the run-time role inserts a scope's row and reads the
 // holders, and inserts the record's scope and identifier alone; the
-// definitions the start holds the schema to carry the ten keys and every
-// check of ADR-0095 §1.
+// definitions the start holds the schema to carry the eleven keys and every
+// check of ADR-0095 §1. Every scoped table the run-time role inserts into
+// is keyed, held by its series' key, or of no scope but 'none'; and the
+// migration's refusal walks a keyed table by its index on the scope where
+// it has one and reads it in one pass where it has none.
 func TestSchemaVersionTwentyTwoKeysEveryRowOfAScopeToItsScopesRow(t *testing.T) {
 	set := pgShippedMigrations()
 	if len(set.versions) < 22 || set.versions[21].version != 22 || set.versions[21].name != "0022_scope_rows.sql" {
@@ -169,8 +182,8 @@ func TestSchemaVersionTwentyTwoKeysEveryRowOfAScopeToItsScopesRow(t *testing.T) 
 		{"scope_identifiers", "constraint", "scope_identifiers_identifier_state_key", `UNIQUE (identifier, state)`},
 		{"scope_removal_holders", "constraint", "scope_removal_holders_pkey", `PRIMARY KEY (identifier, holder)`},
 	}
-	if len(pgScopeRowKeyed) != 10 {
-		t.Fatalf("the keyed tables are %v, not ten", pgScopeRowKeyed)
+	if len(pgScopeRowKeyed) != 11 {
+		t.Fatalf("the keyed tables are %v, not eleven", pgScopeRowKeyed)
 	}
 	for _, table := range pgScopeRowKeyed {
 		want = append(want, pgDefinition{table, "constraint", table + "_scope_row_fkey", `FOREIGN KEY (scope) REFERENCES gateway.scope_rows("row")`})
@@ -182,9 +195,46 @@ func TestSchemaVersionTwentyTwoKeysEveryRowOfAScopeToItsScopesRow(t *testing.T) 
 	}
 	// every table of a scope the run-time role writes is keyed, held by its
 	// keyed parent, or of no scope but 'none'
-	for _, w := range pgScopeRowWrites {
-		if !slices.Contains(pgScopeRowKeyed, w.table) {
-			t.Fatalf("%s is not keyed", w.table)
+	held := map[string]pgDefinition{
+		"entries":        {"entries", "constraint", "entries_scope_series_fkey", `FOREIGN KEY (scope, series) REFERENCES gateway.series(scope, name)`},
+		"series_holders": {"series_holders", "constraint", "series_holders_scope_series_fkey", `FOREIGN KEY (scope, series) REFERENCES gateway.series(scope, name)`},
+	}
+	none := map[string]pgDefinition{
+		"scope_identifiers": {"scope_identifiers", "constraint", "scope_identifiers_scope_check", `CHECK ((scope = 'none'::text))`},
+		"scope_rows":        {"scope_rows", "constraint", "scope_rows_scope_check", `CHECK ((scope = 'none'::text))`},
+	}
+	for _, table := range pgScopedTables {
+		inserts := slices.Contains(pgPrivileges[table], "INSERT") || len(pgColumnPrivileges[table]["INSERT"]) > 0
+		parent, isHeld := held[table]
+		check, isNone := none[table]
+		switch {
+		case !inserts || slices.Contains(pgScopeRowKeyed, table):
+		case isHeld && slices.Contains(pgDefinitions, parent):
+		case isNone && slices.Contains(pgDefinitions, check):
+		default:
+			t.Errorf("the run-time role inserts into gateway.%s, which no key holds to its scope's row", table)
+		}
+	}
+	if len(pgScopeRowWrites) != len(pgScopeRowKeyed) {
+		t.Fatalf("the writes of the keyed tables: %d, not %d", len(pgScopeRowWrites), len(pgScopeRowKeyed))
+	}
+	for i, w := range pgScopeRowWrites {
+		if w.table != pgScopeRowKeyed[i] {
+			t.Fatalf("the write %d is of %s, not of %s", i, w.table, pgScopeRowKeyed[i])
+		}
+	}
+	for _, table := range pgScopeRowKeyed {
+		indexed := false
+		for _, d := range pgDefinitions {
+			indexed = indexed || (d.table == table && d.kind == "index" && strings.Contains(d.definition, " USING btree (scope"))
+		}
+		if indexed == pgScopeRowScanned[table] {
+			t.Errorf("gateway.%s has an index leading with the scope: %v; the refusal reads it in one pass: %v", table, indexed, pgScopeRowScanned[table])
+		}
+	}
+	for table := range pgScopeRowScanned {
+		if !slices.Contains(pgScopeRowKeyed, table) {
+			t.Errorf("gateway.%s is read in one pass and is not keyed", table)
 		}
 	}
 }
@@ -222,7 +272,7 @@ func TestEveryReaderOfTheScopeIdentifiersReadsLiveRowsAlone(t *testing.T) {
 
 // Migration 0022 moves a database of schema version 21 to 22: every
 // recorded identifier gets its live row, a recorded one never written
-// alike, beside the row 'none'; no row changes; the ten keys are validated
+// alike, beside the row 'none'; no row changes; the eleven keys are validated
 // and row security stays forced; this gateway starts on it; and a gateway
 // whose migrations end at 21 refuses the database at 22 (ADR-0095 test 17).
 func TestAPostgresStoreAtSchemaTwentyOneMigratesToTheScopeRows(t *testing.T) {
@@ -261,7 +311,7 @@ func TestAPostgresStoreAtSchemaTwentyOneMigratesToTheScopeRows(t *testing.T) {
 		return strings.Join(read, "\n")
 	}
 	before := content()
-	if n := strings.Count(before, "\n") + 1; n != 20 {
+	if n := strings.Count(before, "\n") + 1; n != 2*len(pgScopeRowKeyed) {
 		t.Fatalf("the rows written at 21: %d\n%s", n, before)
 	}
 	if applied, err := migratePostgres(db.migrator, set, db.roles, time.Minute); err != nil || !slices.Equal(applied, pgShippedFrom(22)) {
@@ -315,7 +365,8 @@ func TestAPostgresStoreAtSchemaTwentyOneMigratesToTheScopeRows(t *testing.T) {
 // identifier records is refused, naming the table and the scope, for each
 // keyed table, and nothing is migrated: the database is as it was, at 21
 // (ADR-0095 test 17). A pin is written past its key to the blob, which a
-// superuser alone does.
+// superuser alone does; a citation is one from scope-a's receipt, which its
+// key at version 21 admits.
 func TestAPostgresStoreMigrationToTwentyTwoRefusesARowOfAScopeNotRecorded(t *testing.T) {
 	set := pgShippedMigrations()
 	older := pgMigrationSet{versions: set.versions[:21], grants: pgGrantsOfVersion(t, set.grants, 21)}
@@ -330,17 +381,23 @@ func TestAPostgresStoreMigrationToTwentyTwoRefusesARowOfAScopeNotRecorded(t *tes
 			pgRecordAsOwner(t, db, "scope-a")
 			a, x := pgRowScope("scope-a"), pgRowScope("scope-x")
 			for _, row := range []string{pgNoScope, a} {
-				if w.table == "capture_pins" {
+				switch w.table {
+				case "capture_pins":
 					asOwnerIn(t, db, row, pgScopeRowWrites[2].insert, row)
+				case "entry_citations":
+					asOwnerIn(t, db, row, pgScopeRowWrites[0].insert, row)
 				}
 				asOwnerIn(t, db, row, w.insert, row)
 			}
-			if w.table == "capture_pins" {
+			switch w.table {
+			case "capture_pins":
 				if !db.super {
 					t.Skip("a pin of a scope no blob is of is written past its key by a superuser alone")
 				}
 				pgWritePastTheKeys(t, db, w.insert, x)
-			} else {
+			case "entry_citations":
+				asOwnerIn(t, db, x, pgCitationFrom, x, a)
+			default:
 				asOwnerIn(t, db, x, w.insert, x)
 			}
 			print := db.fingerprint(t)
@@ -364,7 +421,13 @@ func TestAPostgresStoreMigrationToTwentyTwoRefusesARowOfAScopeNotRecorded(t *tes
 func TestAPostgresRuntimeLoginCannotWriteAroundTheScopeRows(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
-	pgRecordAsOwner(t, db, "scope-a")
+	pgRecordAsOwner(t, db, "scope-a", "scope-b")
+	// scope-b's session and the receipt a citation of another scope is
+	// from, and the session of no scope it cites
+	b := pgRowScope("scope-b")
+	asOwnerIn(t, db, b, pgScopeRowWrites[0].insert, b)
+	asOwnerIn(t, db, b, pgScopeRowWrites[len(pgScopeRowWrites)-1].insert, b)
+	asOwnerIn(t, db, pgNoScope, pgScopeRowWrites[0].insert, pgNoScope)
 	// scope-m is recorded and marked removed, by the owner, as a removal
 	// marks it; scope-n is recorded, with no row of its scope yet
 	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at) VALUES ('none', 'scope:scope-m', 'removed', '2026-12-01T00:00:00Z')`)
@@ -414,11 +477,16 @@ func TestAPostgresRuntimeLoginCannotWriteAroundTheScopeRows(t *testing.T) {
 	}
 	// a row of each keyed table, in a marked scope, a recorded scope of no
 	// row and a scope not recorded: refused by the table's key; the pin by
-	// its key to its blob or its own, whichever is checked first
+	// its key to its blob or its own, whichever is checked first; a
+	// citation, from scope-b's receipt, by its own
 	for _, w := range pgScopeRowWrites {
 		for _, scope := range []string{"scope-m", "scope-n", "scope-u"} {
 			row := pgRowScope(scope)
-			err := try(row, w.insert, row)
+			query, args := w.insert, []any{row}
+			if w.table == "entry_citations" {
+				query, args = pgCitationFrom, []any{row, b}
+			}
+			err := try(row, query, args...)
 			keys := []string{w.table + "_scope_row_fkey"}
 			if w.table == "capture_pins" {
 				keys = append(keys, "capture_pins_scope_blob_fkey")
@@ -465,6 +533,106 @@ func TestAPostgresRuntimeLoginCannotWriteAroundTheScopeRows(t *testing.T) {
 	}
 	if rows, identifiers := pgScopeRowsRead(t, db); rows != rowsBefore || identifiers != identifiersBefore {
 		t.Fatalf("a refused write changed the record:\n%s\n%s\n%s\n%s", rowsBefore, rows, identifiersBefore, identifiers)
+	}
+}
+
+// A citation's key to its receipt names the series and the receipt, not
+// the scope (0013), so no key but its own holds a citation to its scope's
+// row: the run-time login, in a scope not recorded, one recorded with no
+// row, or one marked removed, cannot commit a citation from a live scope's
+// receipt, and nothing of it is there after. The same citation of a live
+// scope commits, so the citation's own key is what refuses it (ADR-0095
+// §1).
+func TestAPostgresRuntimeLoginCannotCommitACitationOfAScopeNotLive(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	pgRecordAsOwner(t, db, "scope-a", "scope-c")
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at) VALUES ('none', 'scope:scope-m', 'removed', '2026-12-01T00:00:00Z')`)
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ('none', 'scope:scope-n')`)
+	a := pgRowScope("scope-a")
+	asOwnerIn(t, db, a, pgScopeRowWrites[0].insert, a)
+	asOwnerIn(t, db, a, pgScopeRowWrites[len(pgScopeRowWrites)-1].insert, a)
+	asOwnerIn(t, db, pgNoScope, pgScopeRowWrites[0].insert, pgNoScope)
+	c := db.runtimeConn(t)
+	cite := func(row string) (insert, commit error) {
+		t.Helper()
+		if err := c.script("BEGIN"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
+			t.Fatal(err)
+		}
+		_, insert = c.exec(pgCitationFrom, row, a)
+		return insert, c.script("COMMIT")
+	}
+	held := func(row string) int64 {
+		t.Helper()
+		n, ok := pgInt8(asOwnerIn(t, db, row, `SELECT pg_catalog.count(*)::int8 FROM gateway.entry_citations WHERE scope = $1`, row).rows[0][0])
+		if !ok {
+			t.Fatal("the citations did not count")
+		}
+		return n
+	}
+	for _, scope := range []string{"scope-u", "scope-n", "scope-m"} {
+		row := pgRowScope(scope)
+		insert, _ := cite(row)
+		if pgCode(insert) != pgForeignKeyViolation || pgConstraint(insert) != "entry_citations_scope_row_fkey" {
+			t.Errorf("a citation of %s: %v (%s), want refused by entry_citations_scope_row_fkey", scope, insert, pgConstraint(insert))
+		}
+		if n := held(row); n != 0 {
+			t.Errorf("%s holds %d citation(s) after the refusal", scope, n)
+		}
+	}
+	live := pgRowScope("scope-c")
+	if insert, commit := cite(live); insert != nil || commit != nil {
+		t.Fatalf("a citation of a live scope: %v, %v", insert, commit)
+	}
+	if n := held(live); n != 1 {
+		t.Fatalf("the live scope holds %d citation(s), not 1", n)
+	}
+}
+
+// gateway store remove-scope takes a citation of a scope that holds no
+// session, one from another scope's receipt, before the scope's row, whose
+// key the citation holds: the removal is not refused for it, no row of the
+// scope is there after, and the other scope's rows stay (ADR-0095 §1).
+func TestPostgresRemoveScopeTakesTheCitationsOfAScopeOfNoSession(t *testing.T) {
+	b := newPgActionBed(t)
+	b.release(t, b.kind)
+	pgRecordAsOwner(t, b.db, "scope-c")
+	other, row := pgRowScope("scope-b"), pgRowScope("scope-c")
+	receipt := asOwnerIn(t, b.db, other, `SELECT series, name FROM gateway.entries WHERE scope = $1 ORDER BY series, name LIMIT 1`, other)
+	if len(receipt.rows) != 1 {
+		t.Fatal("scope-b holds no receipt")
+	}
+	c := b.db.runtimeConn(t)
+	if err := c.script("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.exec(`INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, $2, $3, $2)`, row, string(receipt.rows[0][0]), string(receipt.rows[0][1])); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.script("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	otherBefore := pgScopeContent(t, b.db, other)
+	code, stdout, stderr := b.remove("scope-c")
+	if code != 0 || !strings.Contains(stderr, "store remove-scope: no session of the scope identifier is in the store; its 1 citation(s), each from a receipt of another scope, are removed\n") {
+		t.Fatalf("the removal: %d %q %q", code, stdout, stderr)
+	}
+	for table, held := range pgScopeContent(t, b.db, row) {
+		if !strings.HasPrefix(held, "0 ") {
+			t.Errorf("%s holds rows of the removed scope: %s", table, held)
+		}
+	}
+	if rows, _ := pgScopeRowsRead(t, b.db); strings.Contains(rows, row) {
+		t.Fatalf("the removed scope's row is there:\n%s", rows)
+	}
+	if after := pgScopeContent(t, b.db, other); !maps2Equal(after, otherBefore) {
+		t.Fatalf("scope-b's rows changed:\nbefore %v\nafter  %v", otherBefore, after)
 	}
 }
 

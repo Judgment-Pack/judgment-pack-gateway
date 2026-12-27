@@ -539,10 +539,16 @@ var pgScopedTables = []string{"action_abandonments", "action_attempts", "action_
 // row of gateway.scope_rows by a foreign key, <table>_scope_row_fkey (schema
 // version 22, ADR-0095 §1): every table a write of a scope inserts a row of
 // a scope into, but a receipt and a take-up, held through their series'
-// key, which names the scope; the abandonments, which no instance writes;
-// and a citation, whose key to its receipt names no scope (0013) and which
-// no key of version 22 holds.
-var pgScopeRowKeyed = []string{"series", "session_labels", "blobs", "capture_pins", "documents", "limit_rates", "action_entries", "action_records", "action_attempts", "action_key_index"}
+// key, which names the scope, and the abandonments, which no instance
+// writes. A citation is among them: its key to its receipt names the series
+// and the receipt, not the scope (0013), so nothing else holds its scope.
+var pgScopeRowKeyed = []string{"series", "session_labels", "blobs", "capture_pins", "documents", "limit_rates", "action_entries", "action_records", "action_attempts", "action_key_index", "entry_citations"}
+
+// pgScopeRowScanned are the tables of pgScopeRowKeyed with no index that
+// leads with the column scope: the citations, whose indexes lead with the
+// series and with the cited session (0013). Migration 0022's refusal reads
+// each of them in one pass, not by a walk of its scopes.
+var pgScopeRowScanned = map[string]bool{"entry_citations": true}
 
 // pgScopeRowsVersion is the schema version whose migration keys the rows of
 // pgScopeRowKeyed to the rows of their scopes (migration 0022).

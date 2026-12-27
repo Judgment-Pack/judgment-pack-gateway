@@ -5,18 +5,19 @@
 -- gateway.scope_rows holds one row for each value a scoped table's column
 -- scope may hold: 'none', and the form the scoped tables hold of each scope
 -- identifier recorded, 'scope:' and the identifier. A foreign key on the
--- column scope of each of ten tables -- gateway.series, session_labels,
+-- column scope of each of eleven tables -- gateway.series, session_labels,
 -- blobs, capture_pins, documents, limit_rates, action_entries,
--- action_records, action_attempts and action_key_index, each named
--- <table>_scope_row_fkey -- refers to it. A write of a row of a scope is
--- then checked against the scope's row, as the table's owner and past row
--- security: the check holds that row FOR KEY SHARE to the write's commit,
--- and refuses the write where the row is not there. gateway.entries and
--- gateway.series_holders are held through their series' key (migrations
--- 0001 and 0006), whose columns name the scope. gateway.entry_citations'
--- key to its receipt (0013) names the series and the receipt, not the
--- scope, and this migration adds it no key. gateway.action_abandonments has
--- no key: no instance writes it.
+-- action_records, action_attempts, action_key_index and entry_citations,
+-- each named <table>_scope_row_fkey -- refers to it. A write of a row of a
+-- scope is then checked against the scope's row, as the table's owner and
+-- past row security: the check holds that row FOR KEY SHARE to the write's
+-- commit, and refuses the write where the row is not there.
+-- gateway.entries and gateway.series_holders are held through their
+-- series' key (migrations 0001 and 0006), whose columns name the scope. A
+-- citation is not held through its receipt: its key to the receipt (0013)
+-- names the series and the receipt, not the scope, so its column scope is
+-- checked by nothing but its own key. gateway.action_abandonments has no
+-- key: no instance writes it.
 --
 -- A scope identifier's row of gateway.scope_identifiers gains a state,
 -- 'live' (every row recorded so far, and every row the run-time role
@@ -44,7 +45,7 @@
 -- gateway.scope_identifiers is not rewritten. The migration then inserts
 -- the row 'none' and one row for each identifier recorded, and adds each
 -- key not valid and validates it, which reads the column scope of every
--- row of the ten tables. Each read is the owner's with row security off,
+-- row of the eleven tables. Each read is the owner's with row security off,
 -- under which a table whose row security is forced refuses it, so the
 -- forcing is lifted on each table for its statements and restored in this
 -- transaction (docs/postgresql-store.md, "The migration"). A row of a scope
@@ -97,7 +98,7 @@ INSERT INTO gateway.scope_rows (scope, "row", state) VALUES ('none', 'none', NUL
 INSERT INTO gateway.scope_rows (scope, "row", state) SELECT 'none', identifier, state FROM gateway.scope_identifiers ORDER BY identifier;
 ALTER TABLE gateway.scope_identifiers FORCE ROW LEVEL SECURITY;
 
--- the ten keys, each validated against the rows there
+-- the eleven keys, each validated against the rows there
 ALTER TABLE gateway.series NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE gateway.series ADD CONSTRAINT series_scope_row_fkey FOREIGN KEY (scope) REFERENCES gateway.scope_rows ("row") NOT VALID;
 ALTER TABLE gateway.series VALIDATE CONSTRAINT series_scope_row_fkey;
@@ -147,5 +148,10 @@ ALTER TABLE gateway.action_key_index NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE gateway.action_key_index ADD CONSTRAINT action_key_index_scope_row_fkey FOREIGN KEY (scope) REFERENCES gateway.scope_rows ("row") NOT VALID;
 ALTER TABLE gateway.action_key_index VALIDATE CONSTRAINT action_key_index_scope_row_fkey;
 ALTER TABLE gateway.action_key_index FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE gateway.entry_citations NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE gateway.entry_citations ADD CONSTRAINT entry_citations_scope_row_fkey FOREIGN KEY (scope) REFERENCES gateway.scope_rows ("row") NOT VALID;
+ALTER TABLE gateway.entry_citations VALIDATE CONSTRAINT entry_citations_scope_row_fkey;
+ALTER TABLE gateway.entry_citations FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE gateway.scope_rows FORCE ROW LEVEL SECURITY;

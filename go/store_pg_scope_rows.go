@@ -41,7 +41,8 @@ const errUnrecordedScopeRow = "no gateway writes a row of a scope before it reco
 // migration's file lifts it (pgActionScopeBeyond reads so too). Each read
 // walks the distinct scopes of its table by the table's index on the
 // scope, one probe a scope, so it reads no row of the table past the
-// first of each scope.
+// first of each scope; a table of pgScopeRowScanned, which has no such
+// index and where each probe would read the table, is read once instead.
 func pgUnrecordedScopeRefusal(tx pgTx) error {
 	force := func(table, how string) error {
 		_, err := tx.exec(`ALTER TABLE gateway.` + table + ` ` + how + ` ROW LEVEL SECURITY`)
@@ -56,14 +57,20 @@ func pgUnrecordedScopeRefusal(tx pgTx) error {
 		}
 		// the table's name is one of the constants above, never a value
 		// from outside
-		rows, err := tx.exec(`WITH RECURSIVE held (scope) AS (
-				(SELECT t.scope FROM gateway.`+table+` t ORDER BY t.scope LIMIT 1)
+		read := `WITH RECURSIVE held (scope) AS (
+				(SELECT t.scope FROM gateway.` + table + ` t ORDER BY t.scope LIMIT 1)
 				UNION ALL
-				SELECT (SELECT t.scope FROM gateway.`+table+` t WHERE t.scope > h.scope ORDER BY t.scope LIMIT 1)
+				SELECT (SELECT t.scope FROM gateway.` + table + ` t WHERE t.scope > h.scope ORDER BY t.scope LIMIT 1)
 				FROM held h WHERE h.scope IS NOT NULL)
 			SELECT h.scope FROM held h WHERE h.scope IS NOT NULL AND h.scope <> $1
 				AND NOT EXISTS (SELECT 1 FROM gateway.scope_identifiers i WHERE i.identifier = h.scope)
-			ORDER BY h.scope LIMIT 1`, pgNoScope)
+			ORDER BY h.scope LIMIT 1`
+		if pgScopeRowScanned[table] {
+			read = `SELECT t.scope FROM gateway.` + table + ` t WHERE t.scope <> $1
+				AND NOT EXISTS (SELECT 1 FROM gateway.scope_identifiers i WHERE i.identifier = t.scope)
+			ORDER BY t.scope LIMIT 1`
+		}
+		rows, err := tx.exec(read, pgNoScope)
 		if err != nil {
 			return err
 		}
