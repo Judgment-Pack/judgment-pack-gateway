@@ -586,18 +586,34 @@ Schema version 22 (migration 0022, #767,
   `'none'`. Its key on `(row, state)` refers to `gateway.scope_identifiers (identifier, state)`,
   and two checks hold its `state` to `'live'` for an identifier and to none for `'none'`, so a row
   of the table is there only while its identifier's record is live.
-- A foreign key from the `scope` column of ten tables to it, named `<table>_scope_row_fkey`:
+- A foreign key from the `scope` column of eleven tables to it, named `<table>_scope_row_fkey`:
   `gateway.series`, `gateway.session_labels`, `gateway.blobs`, `gateway.capture_pins`,
   `gateway.documents`, `gateway.limit_rates`, `gateway.action_entries`, `gateway.action_records`,
-  `gateway.action_attempts` and `gateway.action_key_index`. A receipt and a session's holder are
-  held through their session's key to `gateway.series`. A row of a scope whose row is not there is
-  refused, whoever writes it, and the row of a scope is not removed while any of those tables
-  holds a row of the scope.
+  `gateway.action_attempts`, `gateway.action_key_index` and `gateway.entry_citations`. A receipt
+  and a session's holder are held through their session's key to `gateway.series`, which names the
+  scope. A citation is not held through its receipt: its key to the receipt names the series and
+  the receipt, not the scope, so it carries a key of its own. A row of a scope whose row is not
+  there is refused, whoever writes it, and the row of a scope is not removed while any of those
+  tables holds a row of the scope.
 - `state` (`'live'` or `'removed'`, `'live'` by default) and `removed_at` on
   `gateway.scope_identifiers`, a check holding `removed_at` set exactly where the state is
   `'removed'`, and a unique key on `(identifier, state)` the scope rows' key refers to. Nothing of
   this release writes `'removed'`: every identifier stays live, and a removal deletes it as before.
 - `gateway.scope_removal_holders`, of no scope, which this release does not write.
+
+Every table of the schema, by what its `scope` column holds and what holds it to a recorded scope
+at version 22:
+
+| Table | Its `scope` column | Held by |
+|---|---|---|
+| `action_attempts`, `action_entries`, `action_key_index`, `action_records` | the scope of the action journal | its key to `gateway.scope_rows` |
+| `blobs`, `capture_pins`, `documents`, `limit_rates`, `series`, `session_labels` | the scope of the row | its key to `gateway.scope_rows` |
+| `entry_citations` | the scope of the write that recorded the citation | its key to `gateway.scope_rows` |
+| `entries`, `series_holders` | the scope of the session | the session's key, `(scope, series)` to `gateway.series` |
+| `action_abandonments` | the scope of the action journal | no key: the owner writes it, by `gateway store abandon-action-key`, and the run-time login reads it alone; it goes with the journal |
+| `removal_records`, `scope_identifiers`, `scope_removal_holders`, `scope_rows` | `'none'` alone, by a check | nothing: of no scope |
+| `references_recorded` | none; its `next_scope` is where `gateway store record-references` resumes, the owner's alone | nothing: of no scope |
+| `journal_records`, `key_history`, `log_records`, `logs`, `record_takes`, `rotated`, `schema_migrations`, `secrets`, `start_lease` | none | nothing: of no scope |
 
 The run-time login now inserts the columns `scope` and `identifier` of `gateway.scope_identifiers`
 alone, and holds no `UPDATE` or `DELETE` there; it inserts a scope's row of `gateway.scope_rows`
@@ -606,12 +622,13 @@ platform re-read and a descriptor capture record each identifier and insert its 
 transaction, before any row of the scope; a re-read makes an added scope's shared rate row
 (`limits.shared`) once the scope is recorded. `gateway store rotate` makes the row of each
 identifier it carries in the new database before any row of its scope. `gateway store
-remove-scope` deletes the scope's row before its identifier's. No engine configuration version
+remove-scope` deletes the scope's citations before the scope's row, those of a scope that holds
+no session among them, and the scope's row before its identifier's. No engine configuration version
 goes with it.
 
 The migration inserts the row `'none'` and a live row for each identifier recorded, recorded and
 never written alike, then adds each key and validates it. Before it changes anything it reads
-each of the ten tables for a row of a scope that `gateway.scope_identifiers` does not record. No
+each of the eleven tables for a row of a scope that `gateway.scope_identifiers` does not record. No
 gateway writes such a row (each records the identifier first, #447), but a store restored in
 part, or written to by hand, may hold one; the migration is then refused, nothing changed, naming
 the table and the scope identifier:
@@ -625,12 +642,14 @@ Where the rows are to stay, record the identifier as the owner, a row of no scop
 `gateway.scope` set to `'none'` for the transaction); otherwise remove them. Then run the migration
 again.
 
-Its cost: the check walks each table's index on the scope, one probe a scope; the validation reads
-each of the ten tables once, whole, from its heap (the data of a large blob, kept out of line, is
+Its cost: the check walks each table's index on the scope, one probe a scope, and reads
+`gateway.entry_citations`, which has no index on the scope, once whole; the validation reads each
+of the eleven tables once, whole, from its heap (the data of a large blob, kept out of line, is
 not read). Measured on PostgreSQL 16 with the database in memory, a store of 1.5 GB holding two
-million sessions, two million blobs of 200 bytes and a million dispatch claims of 1000 scopes
-migrated in under a second, the check taking 63 ms of it. On disk, plan for one sequential read of
-the ten tables, which `pg_relation_size` of each bounds; the migration's
+million sessions, two million blobs of 200 bytes and a million dispatch claims of 1000 scopes, and
+no citation, migrated in under a second, the check taking 63 ms of it. On disk, plan for one
+sequential read of the eleven tables and a second of `gateway.entry_citations`, which
+`pg_relation_size` of each bounds; the migration's
 transaction holds them against writes until it commits, and every instance is stopped. Migration
 0022 is one-way: a gateway whose migrations end at version 21 refuses a database at schema version
 22, by its start and by its `gateway store migrate` alike, and going back means restoring a
