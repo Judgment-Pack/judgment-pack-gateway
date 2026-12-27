@@ -55,7 +55,7 @@ func (l *memJudgedLog) readLocked(from int64) ([]byte, error) {
 	return bytes.Clone(l.data[from:]), nil
 }
 
-func (l *memJudgedLog) appendJudged(build func(read func(from int64) ([]byte, error)) ([]byte, error)) (int, error) {
+func (l *memJudgedLog) appendJudged(_ []judgedSession, build func(read func(from int64) ([]byte, error)) ([]byte, error)) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	data, err := build(l.readLocked)

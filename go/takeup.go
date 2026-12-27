@@ -439,7 +439,7 @@ var takeupBeforeAppend func()
 // line naming, is held to find none still. A take-up line found meanwhile
 // refuses with errTakeupTakenUp, a seal with errTakeupSealed, anything else
 // with errTakeupChanged, and nothing is appended. An append whose outcome is not known is takeupMayBeWritten.
-func (w *registryWriter) appendTakeup(sessionID string, at takeupReading, line func(*signingKey) (*vObject, error)) (*vObject, error) {
+func (w *registryWriter) appendTakeup(sessionID, scope string, at takeupReading, line func(*signingKey) (*vObject, error)) (*vObject, error) {
 	log, judged := w.log.(judgedAppendLog)
 	if !judged || w.read == nil {
 		return nil, errors.New("take-up lines are appended only to a registry several instances append to")
@@ -453,7 +453,7 @@ func (w *registryWriter) appendTakeup(sessionID string, at takeupReading, line f
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
 	var made *vObject
-	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
+	_, err := log.appendJudged([]judgedSession{{sessionID, scope}}, func(read func(int64) ([]byte, error)) ([]byte, error) {
 		var record handoverLine
 		var found takeupFound
 		count := 0
@@ -654,7 +654,7 @@ func (g *gatewayService) takeUp(sessionID, scope string) (*sessionState, error) 
 		if takeupBeforeAppend != nil {
 			takeupBeforeAppend()
 		}
-		if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
+		if _, err := g.registry.appendTakeup(sessionID, scope, at, func(key *signingKey) (*vObject, error) {
 			return takeupLine(key, record, sessionID, me, takeupStamp())
 		}); err != nil {
 			switch {

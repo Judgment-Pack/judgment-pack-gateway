@@ -58,6 +58,14 @@ const sinkKindHandover = handoverKind
 // other records are appended.
 var errHandoverNamed = errors.New("the registry seals or hands over the session already; no hand-over record of it was appended")
 
+// errHandoverScopeRemoved and errHandoverScopeRemoving are why a stop left
+// a session of a scope removed from the store, or being removed, out of
+// its batch's append (ADR-0095 §6): the batch's other records are appended.
+var (
+	errHandoverScopeRemoved  = errors.New("its scope was removed from the store while the hand-over records were written; no hand-over record of it was appended, and its rows went with its scope")
+	errHandoverScopeRemoving = errors.New("its scope is being removed from the store; no hand-over record of it was appended, and it is left as it is for this stop: it goes with its scope if the removal completes, and is left open in the store if it does not")
+)
+
 // handoverOut is a session chosen for a hand-over record, as this process
 // holds it in memory: its count, the signature of its last receipt, and its
 // scope identifier and salt ("" for none).
@@ -179,8 +187,10 @@ func (l pgLog) within(d time.Duration) judgedAppendLog {
 // key refuses. A session the registry seals, or names in a line other than
 // this instance's take-up line as its latest (handoverNamedAlready), is left
 // out of the append, and the batch's other records are appended; so is a
-// record not signed or not acknowledged. Each session left out is left open
-// and named to leave, once.
+// record not signed or not acknowledged, and so are the sessions of a scope
+// the append's read finds removed from the store or being removed
+// (judgedScopeRefusal), the rest appended again. Each session left out is
+// left open and named to leave, once.
 func (w *registryWriter) appendHandovers(outs []handoverOut, sign func(*signingKey, handoverOut) (*vObject, error), deliver func(*vObject) bool, leave func(string, error), deadline time.Time) ([]string, error) {
 	got := w.appendHandoverBatch(outs, sign, deliver, leave, deadline)
 	for _, out := range got.unsigned {
@@ -295,7 +305,7 @@ func (w *registryWriter) appendHandoverBatch(outs []handoverOut, sign func(*sign
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
 	var appended, namedAlready []string
-	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
+	build := func(read func(int64) ([]byte, error)) ([]byte, error) {
 		appended, namedAlready = nil, nil
 		var taken map[string]bool
 		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {
@@ -322,7 +332,52 @@ func (w *registryWriter) appendHandoverBatch(outs []handoverOut, sign func(*sign
 			return nil, errHandoverNamed
 		}
 		return data, nil
-	})
+	}
+	var err error
+	for {
+		sessions := make([]judgedSession, 0, len(ids))
+		for _, id := range ids {
+			sessions = append(sessions, judgedSession{id, named[id].scope})
+		}
+		_, err = log.appendJudged(sessions, build)
+		// A scope of the batch removed from the store, or being removed
+		// (judgedScopeRefusal), refuses the append, nothing of it
+		// committed: that scope's sessions are left out, each named to
+		// leave, and the rest appended again. Each time leaves out one
+		// scope's sessions at least, so the batch ends; a refusal of no
+		// session of the batch is a failure of the append.
+		var refusal *judgedScopeRefusal
+		if !errors.As(err, &refusal) {
+			break
+		}
+		why := errHandoverScopeRemoving
+		if faultOf(err) == faultScopeRemoved {
+			why = errHandoverScopeRemoved
+		}
+		kept := 0
+		for i, id := range ids {
+			if named[id].scope == refusal.scope {
+				leave(id, why)
+				continue
+			}
+			records[kept], ids[kept] = records[i], id
+			kept++
+		}
+		if kept == len(ids) {
+			break
+		}
+		records, ids = records[:kept], ids[:kept]
+		if len(ids) == 0 {
+			return got
+		}
+		if left = time.Until(deadline); left <= 0 {
+			got.unappended, got.err = ids, errHandoverAppendBound
+			return got
+		}
+		if bounded, ok := w.log.(boundedLog); ok {
+			log = bounded.within(left)
+		}
+	}
 	if err != nil && !errors.Is(err, errHandoverNamed) {
 		if appendRanOutOfItsBound(err, deadline) {
 			got.unappended, got.err = ids, fmt.Errorf("%w: %w", errHandoverAppendBound, err)

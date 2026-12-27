@@ -31,7 +31,16 @@ const (
 	scopeUnknownAnswer     = "scope: the source does not serve the request's scope"
 	scopeRevokedAnswer     = "scope: the request's scope was removed from the source"
 	sealScopeRevokedAnswer = "scope: the session's scope was removed from the configuration, and no seal grace after the removal holds for this session"
+	// scopeStoreRevokedAnswer is ADR-0078's scope_revoked with its own
+	// sentence, once a write found the request's scope removed from the
+	// store (ADR-0095 §6, decided point 5): to an /acquire, and to a /seal of
+	// a session of the scope.
+	scopeStoreRevokedAnswer = "scope: the request's scope was removed from the store"
 )
+
+// scopeStoreRemovedSaid is said once on stderr for each scope a write found
+// removed from the store (ADR-0095 §6). It quotes no identifier.
+const scopeStoreRemovedSaid = "store: the scope identifier was removed from the store while this instance served it; it is no longer served here until a restart, and a restart refuses it while it is marked removed"
 
 // parseRemovedScopeSealGrace is removedScopeSealGraceSeconds: an integer
 // from 0 to 3600, 0 where absent, read from scopeAnswersVersion and refused
@@ -63,10 +72,130 @@ type sourceScope struct{ source, scope string }
 // time of the swap that removed it. A source or scope served again is
 // dropped from it. Nothing of it survives a restart, and no other instance
 // reads it (ADR-0078 §3).
+//
+// store is each scope identifier a write of this instance found removed
+// from the store (faultScopeRemoved), at the time it found it, and dropped
+// each session of such a scope this instance held, with its scope. A re-read
+// changes neither: the scope is served here no more until a restart
+// (ADR-0095 §6).
 type scopeRemovals struct {
 	mu      sync.Mutex
 	sources map[sourceScope]time.Time
 	scopes  map[string]time.Time
+	store   map[string]time.Time
+	dropped map[string]string
+}
+
+// recordStore records scope as removed from the store at at, and is whether
+// it was not recorded so before.
+func (r *scopeRemovals) recordStore(scope string, at time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, there := r.store[scope]; there {
+		return false
+	}
+	if r.store == nil {
+		r.store = map[string]time.Time{}
+	}
+	r.store[scope] = at
+	return true
+}
+
+// removedFromStore is whether a write found scope removed from the store.
+func (r *scopeRemovals) removedFromStore(scope string) bool {
+	if scope == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, removed := r.store[scope]
+	return removed
+}
+
+// dropSession records the session id, of scope, as dropped.
+func (r *scopeRemovals) dropSession(id, scope string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dropped == nil {
+		r.dropped = map[string]string{}
+	}
+	r.dropped[id] = scope
+}
+
+// droppedSession is the scope of the session id where it was dropped.
+func (r *scopeRemovals) droppedSession(id string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	scope, dropped := r.dropped[id]
+	return scope, dropped
+}
+
+// scopeRemovedFromStore is what the instance does at the first write of a
+// scope that found it removed from the store (ADR-0095 §6; the kind calls
+// it, pgKind.onScopeRemoved, which has taken the scope out of the
+// identifiers it writes): it records the removal, says so once, and drops
+// every session of the scope it holds. It may be called with g.mu held, by
+// a write made under it, so the sessions are dropped once the lock is free.
+func (g *gatewayService) scopeRemovedFromStore(scope string) {
+	if !g.removals.recordStore(scope, time.Now()) {
+		return
+	}
+	if g.reports != nil {
+		g.reports.controlf("%s", scopeStoreRemovedSaid)
+	}
+	go g.dropStoreRemovedSessions(scope)
+}
+
+// dropStoreRemovedSessions drops, under g.mu, every session of scope this
+// instance holds with no call in flight, remembering each, so a /seal of
+// one is answered as the scope's removal (storeRemovedRefusal). A session
+// with a call in flight is dropped by that call's release, once its last
+// call ends (dropIfStoreRemoved): the call's release finishes its admission
+// at the gate, which a session not held would skip, so a closure waiting
+// for it would wait out its bound.
+func (g *gatewayService) dropStoreRemovedSessions(scope string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, state := range g.sessions {
+		if state.scope == scope {
+			g.dropIfStoreRemoved(id, state)
+		}
+	}
+	if g.afterStoreRemovedDropped != nil {
+		g.afterStoreRemovedDropped(scope)
+	}
+}
+
+// dropIfStoreRemoved drops, under g.mu, the session id (state) where its
+// scope was found removed from the store and no call is in flight in it,
+// and says whether it did.
+func (g *gatewayService) dropIfStoreRemoved(id string, state *sessionState) bool {
+	if state.inFlight > 0 || !g.removals.removedFromStore(state.scope) {
+		return false
+	}
+	g.removals.dropSession(id, state.scope)
+	delete(g.sessions, id)
+	return true
+}
+
+// storeRemovedRefusal is, under g.mu, the refusal of a /seal of a session of
+// a scope a write found removed from the store, one dropped or one not yet
+// dropped (state, where seen): to a caller granted the scope, from
+// scopeAnswersVersion, scope_revoked with its own sentence; to any other, as
+// for a session not held. No seal grace applies: the rows are gone. nil for
+// every other session.
+func (g *gatewayService) storeRemovedRefusal(sessionID string, state *sessionState, reach scopeReach) error {
+	scope, dropped := g.removals.droppedSession(sessionID)
+	if !dropped && state != nil && g.removals.removedFromStore(state.scope) {
+		scope, dropped = state.scope, true
+	}
+	if !dropped {
+		return nil
+	}
+	if g.scopeAnswers && reach.granted(scope) {
+		return badRequest{errors.New(scopeStoreRevokedAnswer)}
+	}
+	return badRequest{fmt.Errorf("no such session: %s", sessionID)}
 }
 
 // requestName is the name a request gives for a source: a scope of a
@@ -153,6 +282,9 @@ func (g *gatewayService) grantedAsked(asked requestedScope, who *caller) bool {
 func (g *gatewayService) scopeAnswerFor(source string, asked requestedScope, who *caller) error {
 	if !g.grantedAsked(asked, who) {
 		return badRequest{errors.New(scopeRefusal)}
+	}
+	if g.removals.removedFromStore(asked.value) {
+		return badRequest{errors.New(scopeStoreRevokedAnswer)}
 	}
 	if g.removals.removedFrom(source, asked.value) {
 		return badRequest{errors.New(scopeRevokedAnswer)}

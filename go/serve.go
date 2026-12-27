@@ -655,6 +655,10 @@ type gatewayService struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
+	// afterStoreRemovedDropped, where a test sets it, runs under g.mu once
+	// the sessions of a scope a write found removed from the store are
+	// dropped (dropStoreRemovedSessions)
+	afterStoreRemovedDropped func(scope string)
 	// timings are the acquisitions' durations and the gauges of mu as they
 	// take it, since the start (acquisition_times.go, #769)
 	timings acquisitionTimings
@@ -914,6 +918,11 @@ func newGatewayServiceOnSigned(kind storeKind, seed []byte, sig signer, authorit
 	}
 	g := newServiceAround(st, reg, "", "", authority, sources)
 	g.kind = kind
+	if pg, onKind := kind.(*pgKind); onKind {
+		// a write that finds a scope removed from the store tells the
+		// service (ADR-0095 §6)
+		pg.onScopeRemoved(g.scopeRemovedFromStore)
+	}
 	if _, onKind := kind.(*pgKind); onKind {
 		// the registry read whole once at a start: the writer's walk is the
 		// first read of the engine's own reading (registryReading.seed)
@@ -1914,6 +1923,13 @@ func (g *gatewayService) acquireNamed(sources map[string]sourceSpec, sessionID, 
 		return nil, ofSession(badRequest{err}) // refuse before running anything
 	}
 	spec, known, unmatched := resolveSource(sources, source, scope)
+	// a scope a write of this instance found removed from the store is
+	// served here no more (ADR-0095 §6): its source is answered as one never
+	// configured, and to a caller granted the scope as its removal, before
+	// anything of the scope is read or run
+	if known && g.removals.removedFromStore(spec.scope) {
+		known = false
+	}
 	if !known && serving != nil && serving.scopedPlatforms[source] {
 		unmatched = true
 	}
@@ -3301,6 +3317,11 @@ func (g *gatewayService) release(sessionID string) {
 	if c := g.gate.finishLocked(); c != nil {
 		g.gateReports().drained(c)
 	}
+	// a session of a scope a write found removed from the store, its last
+	// call ended, goes as its scope's other sessions went (ADR-0095 §6)
+	if g.dropIfStoreRemoved(sessionID, state) {
+		return
+	}
 	// A session this process created stays known whatever it holds: its
 	// directory is on disk and is this process's own (sessionState.created).
 	if state.inFlight <= 0 && state.index == 0 && !state.sealed && !state.created {
@@ -3418,6 +3439,12 @@ func (g *gatewayService) sealHeld(sessionID string, reach scopeReach) (*vObject,
 	if seen && !reach.holds(state.scope) {
 		return nil, nil, badRequest{fmt.Errorf("no such session: %s", sessionID)}
 	}
+	// a session of a scope a write found removed from the store, dropped or
+	// not yet dropped, before anything is read, marked or appended
+	// (ADR-0095 §6)
+	if refused := g.storeRemovedRefusal(sessionID, state, reach); refused != nil {
+		return nil, nil, refused
+	}
 	if !seen {
 		if !reach.every {
 			if held, scope, known := g.storedScope(sessionID); !known || held && !reach.holds(scope) {
@@ -3497,6 +3524,12 @@ func (g *gatewayService) sealHeld(sessionID string, reach scopeReach) (*vObject,
 		// a seal on disk. A retry of the seal finds the record, or writes it.
 		if errors.As(err, new(sealMayBeWritten)) {
 			state.sealed = true
+		}
+		// a seal refused while a removal of its scope holds the scope's key
+		// appended nothing, and is the store's to ask again: answered as an
+		// acquisition so refused is, 503 with Retry-After (ADR-0095 §2)
+		if faultOf(err) == faultScopeRemoving {
+			return nil, nil, err
 		}
 		return nil, nil, badRequest{err}
 	}
@@ -3733,7 +3766,7 @@ func (g *gatewayService) routes() http.Handler {
 		// refusal's own sentence, and a code of its own. Nothing was taken
 		// for empty or unused, and nothing ran; the call sent again is the
 		// remedy, which 400 would tell a client not to try.
-		if isStoreUnavailable(err) {
+		if isStoreUnavailable(err) || faultOf(err) == faultScopeRemoving {
 			w.Header().Set("Retry-After", strconv.Itoa(storeUnavailableRetryAfter))
 			sendRefusal(w, http.StatusServiceUnavailable, codeStoreUnavailable, map[string]any{"error": err.Error(), "code": storeUnavailableCode})
 			return

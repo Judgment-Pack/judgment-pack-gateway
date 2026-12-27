@@ -337,9 +337,10 @@ func TestAPostgresClaimNoScopeAnswersIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a writer outside the gateway's record: the view is let write without
-	// the identifier's row of the record, and the key refuses the series
+	// the identifier's row of the record, and the key refuses the series,
+	// answered by the key's name as a scope whose row is gone (ADR-0095 §2)
 	a.pool.recorded.add([]string{unrecorded.row})
-	if made, err := (pgIndexed{unrecorded}).makeSeries("orphan-1"); err == nil || made || pgCode(err) != pgForeignKeyViolation || pgConstraint(err) != "series_scope_row_fkey" {
+	if made, err := (pgIndexed{unrecorded}).makeSeries("orphan-1"); err == nil || made || faultOf(err) != faultScopeRemoved {
 		t.Fatalf("the series of a scope not recorded: %v %v", made, err)
 	}
 	if !db.super {

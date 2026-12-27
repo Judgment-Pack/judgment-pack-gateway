@@ -58,6 +58,18 @@ const (
 	// store went back under a writer that goes on, or another wrote into
 	// the series (#740).
 	faultNotFollowing storeFault = "not-following"
+	// faultScopeRemoved: the scope identifier the write is of was removed
+	// from the store while the call ran -- on the PostgreSQL kind its row of
+	// gateway.scope_rows is not there, and the write's key refused it -- and
+	// nothing was written (ADR-0095 §2). The instance serves the scope no
+	// more until a restart (ADR-0095 §6).
+	faultScopeRemoved storeFault = "scope-removed"
+	// faultScopeRemoving: the scope identifier is being removed from the
+	// store -- gateway store remove-scope holds the scope's advisory key --
+	// and the transaction ended at once, waiting for nothing and writing
+	// nothing (ADR-0095 §2). The removal may still be refused and leave the
+	// scope as it was, so nothing of the scope is dropped from memory.
+	faultScopeRemoving storeFault = "scope-removing"
 )
 
 // storeError is every failure a kind reports.

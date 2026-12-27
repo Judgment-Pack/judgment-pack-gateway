@@ -96,9 +96,17 @@ type pgPool struct {
 // (pgRowScope), that a kind recorded in gateway.scope_identifiers, each
 // once its transaction committed. A view inScope makes writes only once its
 // identifier is among them (#447).
+//
+// removed is the identifiers a write found removed from the store while
+// this kind served them (faultScopeRemoved, ADR-0095 §6): each is taken out
+// of rows at once and never added again, so no view of it writes again
+// until the process restarts, and onRemoved, where the service set it, is
+// called once for each, outside the lock.
 type pgRecorded struct {
-	mu   sync.Mutex
-	rows map[string]bool
+	mu        sync.Mutex
+	rows      map[string]bool
+	removed   map[string]bool
+	onRemoved func(row string)
 }
 
 func (r *pgRecorded) add(rows []string) {
@@ -108,8 +116,44 @@ func (r *pgRecorded) add(rows []string) {
 		r.rows = map[string]bool{}
 	}
 	for _, row := range rows {
-		r.rows[row] = true
+		if !r.removed[row] {
+			r.rows[row] = true
+		}
 	}
+}
+
+// removedFromStore takes row out of the recorded identifiers for the
+// process's life and tells onRemoved, the first time alone.
+func (r *pgRecorded) removedFromStore(row string) {
+	r.mu.Lock()
+	first := !r.removed[row]
+	if r.removed == nil {
+		r.removed = map[string]bool{}
+	}
+	r.removed[row] = true
+	delete(r.rows, row)
+	told := r.onRemoved
+	r.mu.Unlock()
+	if first && told != nil {
+		told(row)
+	}
+}
+
+// wasRemoved is whether a write found row removed from the store
+// (removedFromStore).
+func (r *pgRecorded) wasRemoved(row string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.removed[row]
+}
+
+// onScopeRemoved sets what the kind calls, once for each scope identifier,
+// when a write finds it removed from the store (pgRecorded.removedFromStore):
+// the scope identifier, not its row's form.
+func (k *pgKind) onScopeRemoved(fn func(scope string)) {
+	k.pool.recorded.mu.Lock()
+	defer k.pool.recorded.mu.Unlock()
+	k.pool.recorded.onRemoved = func(row string) { fn(strings.TrimPrefix(row, pgScopePrefix)) }
 }
 
 func (r *pgRecorded) holds(row string) bool {
@@ -471,6 +515,11 @@ func (e pgCommitUnknown) Unwrap() error { return e.error }
 // the commit are added to the pool's durations and, on a view timedBy
 // made, to its acquisition's (#769), each by the process's monotonic clock.
 func (k *pgKind) transact(mode pgMode, fn func(pgTx) error) error {
+	// a write of a scope a write found removed is refused before a
+	// connection is taken, so it sends nothing (ADR-0095 §6)
+	if mode.write && k.heldToRecord && k.pool.recorded.wasRemoved(k.row) {
+		return pgScopeRemoved("begin")
+	}
 	asked := time.Now()
 	deadline := asked.Add(k.operation)
 	if !k.endsBy.IsZero() && k.endsBy.Before(deadline) {
@@ -624,7 +673,11 @@ func pgServerVersion(params map[string]string) (int, bool) {
 	return parts[0]*10000 + parts[1], true
 }
 
-// settings sets this view's settings for the transaction c has begun.
+// settings sets this view's settings for the transaction c has begun. A
+// view of a scope identifier tries the scope's advisory key, shared, in the
+// same statement (pgScopeTry, ADR-0095 §2), so no round trip is added: a try
+// refused, while gateway store remove-scope holds the key, is
+// faultScopeRemoving, and the caller rolls the transaction back at once.
 func (k *pgKind) settings(c *pgConn) error {
 	query := pgSettings
 	from17, err := pgServerFrom(c, pgTransactionTimeoutVersion)
@@ -634,8 +687,23 @@ func (k *pgKind) settings(c *pgConn) error {
 	if from17 {
 		query = pgSettingsFrom17
 	}
-	_, err = c.exec(query, k.row, strconv.FormatInt(k.operation.Milliseconds(), 10), strconv.FormatInt(k.idle.Milliseconds(), 10))
-	return err
+	args := []any{k.row, strconv.FormatInt(k.operation.Milliseconds(), 10), strconv.FormatInt(k.idle.Milliseconds(), 10)}
+	tried := k.row != pgNoScope
+	if tried {
+		query += pgScopeTry
+		args = append(args, pgScopeKeyClass, pgScopeKey(k.row))
+	}
+	rows, err := c.exec(query, args...)
+	if err != nil || !tried {
+		return err
+	}
+	if len(rows.rows) != 1 || len(rows.rows[0]) == 0 {
+		return errors.New("store: the transaction's settings did not read")
+	}
+	if held, ok := pgBool(rows.rows[0][len(rows.rows[0])-1]); !ok || !held {
+		return pgScopeRemoving("begin")
+	}
+	return nil
 }
 
 // transactOn is transact on c, a connection the caller holds, by deadline,
@@ -656,6 +724,11 @@ func (k *pgKind) transactOn(c *pgConn, deadline time.Time, mode pgMode, fn func(
 // on c for the transaction when it fails.
 func (k *pgKind) begin(c *pgConn, deadline time.Time, mode pgMode) error {
 	if mode.write && k.heldToRecord && !k.pool.recorded.holds(k.row) {
+		// a scope a write found removed is refused here, with no round
+		// trip, by the fault that found it (ADR-0095 §6)
+		if k.pool.recorded.wasRemoved(k.row) {
+			return pgScopeRemoved("begin")
+		}
 		return errScopeNotRecorded
 	}
 	if err := c.conn.SetDeadline(deadline); err != nil {
@@ -684,7 +757,7 @@ func (k *pgKind) runBegun(c *pgConn, mode pgMode, fn func(pgTx) error) error {
 	}
 	if err := fn(pgTx{c}); err != nil {
 		k.rollback(c)
-		return err
+		return k.scopeRefusal(c, err)
 	}
 	if mode.write {
 		if err := k.holdFence(pgTx{c}); err != nil {
@@ -1335,12 +1408,23 @@ func (l pgLog) appendRecord(data []byte) (int, error) {
 // appended since its writer's last reading (registryRead), so the
 // transaction stays well within its idle bound, and the lock is held
 // briefly, whatever the log's size.
-func (l pgLog) appendJudged(build func(read func(from int64) ([]byte, error)) ([]byte, error)) (int, error) {
+//
+// From schema version 22 the append first reads, under the lock, the row of
+// each session its line names (pgJudgedRow, ADR-0095 §5): a line of a
+// session gateway store remove-scope took, or is taking, is refused, and
+// nothing is appended.
+func (l pgLog) appendJudged(sessions []judgedSession, build func(read func(from int64) ([]byte, error)) ([]byte, error)) (int, error) {
 	var refused error
 	var data []byte
 	made := false
 	err := l.k.transact(pgWriteCommitted, func(tx pgTx) error {
 		if _, err := tx.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgLogAppendLock)); err != nil {
+			return err
+		}
+		if err := l.k.pgJudgedRow(tx, sessions); err != nil {
+			if faultOf(err) != "" {
+				refused = err
+			}
 			return err
 		}
 		// a read's failure is the transaction's; what the read answers of

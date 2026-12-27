@@ -613,7 +613,15 @@ at version 22:
 | `action_abandonments` | the scope of the action journal | no key: the owner writes it, by `gateway store abandon-action-key`, and the run-time login reads it alone; it goes with the journal |
 | `removal_records`, `scope_identifiers`, `scope_removal_holders`, `scope_rows` | `'none'` alone, by a check | nothing: of no scope |
 | `references_recorded` | none; its `next_scope` is where `gateway store record-references` resumes, the owner's alone | nothing: of no scope |
-| `journal_records`, `key_history`, `log_records`, `logs`, `record_takes`, `rotated`, `schema_migrations`, `secrets`, `start_lease` | none | nothing: of no scope |
+| `journal_records` | none. It holds the operator journal and each configured scope's refusal journal, each under its `refusal-` name, a digest of the scope | nothing: of no scope. A refusal journal's append reads the journal's key under the journal's lock, and is refused once the key is gone |
+| `secrets` | none. Beside the gateway's own secrets it holds each refusal journal's key, under `refusal-key.` and a digest of the journal's name | nothing: of no scope |
+| `key_history`, `log_records`, `logs`, `record_takes`, `rotated`, `schema_migrations`, `start_lease` | none | nothing: of no scope |
+
+A refusal journal's forwarding cursor is a document of no scope (`'none'`), which names the
+journal by its digest. None of the three rows of a refusal journal names the scope identifier or
+has a key to the scope's row: `gateway store remove-scope` deletes them by the journal's name,
+under the journal's lock, and a cursor moves only under that lock, where the entry it moves to is
+still there.
 
 The run-time login now inserts the columns `scope` and `identifier` of `gateway.scope_identifiers`
 alone, and holds no `UPDATE` or `DELETE` there; it inserts a scope's row of `gateway.scope_rows`
@@ -625,6 +633,59 @@ identifier it carries in the new database before any row of its scope. `gateway 
 remove-scope` deletes the scope's citations before the scope's row, those of a scope that holds
 no session among them, and the scope's row before its identifier's. No engine configuration version
 goes with it.
+
+A write of a scope at version 22:
+
+- **Refused by the scope's row.** A write that a key to `gateway.scope_rows` refuses, by the name
+  of one of the eleven keys, is the scope's removal: the call is answered *the scope identifier was
+  removed from the store while the call ran*, and nothing of it is written. So is a receipt or a
+  session's holder refused by its key to `gateway.series` where a read of the scope's row, in a
+  transaction of no scope after the rollback, finds none; where the scope's row is there, the
+  refusal is answered as before, a session not there. A pin refused by its key to its blob, and a
+  receipt by its key to its payload, are answered as before. A refusal never carries the
+  database's error or the constraint's name.
+- **Refused at once while a removal holds the scope.** Every transaction of a scope's view tries
+  the scope's advisory key, shared, in its settings statement, so no round trip is added: the
+  two-key form, the class `0x5343504b` and the first four bytes of SHA-256 over the scope's row
+  (`scope:` and the identifier). While another session holds the key exclusive, or waits for it
+  exclusive, the try is refused, the transaction ends without waiting and gives its connection
+  back, and the call is answered `503 store_unavailable` with `Retry-After` and *the scope is being
+  removed from the store; nothing was written*. Two scopes whose keys are one, one in 2^32 for a
+  pair, refuse each other's writes while the key is held and change no outcome of the keys. A
+  statement of the run-time login that skips the try is held by the key: it waits on the scope's
+  row up to its `lock_timeout`.
+- **A seal, a hand-over record and a take-up line** read the named session's row of
+  `gateway.series` under the session's scope, after the registry's append lock, and try the
+  scope's key: a try refused is answered as the removal in progress, nothing appended. A session
+  whose row is not there is refused as the scope's removal only where the scope's row of
+  `gateway.scope_rows`, read in the same transaction, is gone too. `gateway store retain` deletes
+  a sealed session's rows and leaves its scope's row, so a seal asked again of a session it removed
+  is answered as before, *session already sealed*, and the scope is served on. A `/seal` refused
+  while the removal holds the key is answered as an `/acquire` is, `503 store_unavailable` with
+  `Retry-After`.
+- **At a stop.** A hand-over batch that names a session of a scope removed, or being removed,
+  leaves that scope's sessions out and is appended again, and the stop goes on with its next
+  batches; each session left out is named on the stop's output, with why. A session of a scope
+  being removed is left as it is for this stop: it goes with its scope if the removal completes,
+  and is left open in the store, to be sealed after the interruption (`gateway seal-open`), if it
+  does not.
+- **What the instance does.** At the first write refused as the scope's removal, the instance
+  records the scope as removed from the store, writes nothing of it again until it stops, says so
+  once on standard error (*store: the scope identifier was removed from the store while this
+  instance served it; it is no longer served here until a restart, and a restart refuses it while
+  it is marked removed*), and drops every session of the scope it holds. From then, an `/acquire`
+  of the scope and a `/seal` of one of its sessions are refused, to a caller granted the scope,
+  `scope_revoked` with *scope: the request's scope was removed from the store* (from engine
+  version 60; before it, as to every other caller), and to any other caller as for a source never
+  configured and a session not held. A session with a call in flight is dropped once its last call
+  ends. A platform re-read that adds the scope is refused (`reasonRecord`). Every other scope is
+  served as before. With `limits.shared`, the removed scope's rate leaves the shared count and every other
+  scope stays counted together; a lease refused while the removal runs is tried again.
+
+Nothing of this release removes a scope beside a running instance: `gateway store remove-scope`
+is still refused while one runs, and these answers are met only where a scope's rows went by
+another hand. A database restored to a time before a scope's row existed is one: the scope's first
+write marks it removed on the instance. A restart, once the scope is recorded again, serves it.
 
 The migration inserts the row `'none'` and a live row for each identifier recorded, recorded and
 never written alike, then adds each key and validates it. Before it changes anything it reads
@@ -3078,11 +3139,12 @@ The kind's tests take a server from the environment:
   `postgresql` sets it and runs the tests twice, in two legs side by side, each against the pinned
   image in a service container of its own, with synthetic credentials: as a superuser
   (`postgresql · superuser`), failing if any test skipped, and as a login that may make roles and
-  databases and nothing more, CREATEROLE and CREATEDB (`postgresql · non-superuser`). Four cases need a superuser to
+  databases and nothing more, CREATEROLE and CREATEDB (`postgresql · non-superuser`). Seven cases need a superuser to
   set up -- BYPASSRLS on the run-time login, for the migration and for the start, a setting of
-  `gateway.scope` stored on the run-time role, and an index of the store's marked not valid -- and
-  the second run skips those four, by one
-  message, and fails on any other skip (ADR-0031, "Consequences").
+  `gateway.scope` stored on the run-time role, an index of the store's marked not valid, and rows
+  the store's keys refuse, written past them -- and the second run skips those seven, by one
+  message, and fails on any other skip (ADR-0031, "Consequences"); `.github/workflows/ci.yml`
+  holds the count.
 
 Locally, one throwaway container from the same image, on loopback, kept for every run and removed
 with its volumes at the end. Its data directory is a tmpfs, so the image's data volume is never

@@ -99,6 +99,13 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	// an identifier a write of this kind found removed from the store is
+	// recorded again by no re-read or capture of this process (ADR-0095 §6)
+	for _, row := range rows {
+		if k.pool.recorded.wasRemoved(row) {
+			return pgScopeRemoved("record-scopes")
+		}
+	}
 	root := k.ofNoScope()
 	err := root.transact(pgWriteCommitted, func(tx pgTx) error {
 		for _, row := range rows {

@@ -32,6 +32,11 @@ func storeFaulted(err error) bool {
 	if err == nil || faultOf(err) == faultRefused {
 		return false
 	}
+	// a scope's removal in progress (ADR-0095 §2) is the store's, and the
+	// call sent again once the removal ends is answered as it then stands
+	if faultOf(err) == faultScopeRemoving {
+		return true
+	}
 	return errors.As(err, new(*pgTransportError)) || errors.As(err, new(*pgError))
 }
 

@@ -1458,7 +1458,7 @@ func acquireRefusalCode(err error) string {
 		switch {
 		// a granted caller's answers of a scope the source does not serve
 		// (ADR-0078 §2) are the scope refused, as at version 59
-		case text == scopeRefusal, text == scopeUnknownAnswer, text == scopeRevokedAnswer:
+		case text == scopeRefusal, text == scopeUnknownAnswer, text == scopeRevokedAnswer, text == scopeStoreRevokedAnswer:
 			return "scope"
 		case strings.HasPrefix(text, "unknown source: "):
 			return "source"
