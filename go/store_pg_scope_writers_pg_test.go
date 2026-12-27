@@ -462,7 +462,9 @@ func TestAPostgresAJudgedLineHoldsItsSession(t *testing.T) {
 	}
 	judged := registry.(judgedAppendLog)
 	line := func(n int) func(func(int64) ([]byte, error)) ([]byte, error) {
-		return func(func(int64) ([]byte, error)) ([]byte, error) { return []byte(fmt.Sprintf("{\"line\":%d}\n", n)), nil }
+		return func(func(int64) ([]byte, error)) ([]byte, error) {
+			return []byte(fmt.Sprintf("{\"line\":%d}\n", n)), nil
+		}
 	}
 	length := func() int {
 		data, err := registry.readLog(0)
@@ -580,7 +582,14 @@ func TestAPostgresAnInstanceServesAScopeFoundRemovedNoMore(t *testing.T) {
 		t.Fatalf("/seal by a caller of every source: %d %v", code, out)
 	}
 	g.identity = &id
-	// the other scope, served throughout
+	// the other scope, served throughout; while its key is held, its call
+	// is the store's, to be sent again, and nothing of it is dropped
+	release := pgHoldScopeKey(t, db, "scope-b")
+	status, header, out := postFull(t, server, "/acquire", acquireBodyFor("s-b", "screening-b", "scope-b"), tokenB)
+	if status != http.StatusServiceUnavailable || header.Get("Retry-After") == "" || fmt.Sprint(out["error"]) != errScopeBeingRemoved.Error() || fmt.Sprint(out["code"]) != storeUnavailableCode {
+		t.Fatalf("a call of a scope being removed: %d %v %v", status, header, out)
+	}
+	release()
 	if code, out := authed(t, server, "/acquire", acquireBodyFor("s-b", "screening-b", "scope-b"), tokenB); code != http.StatusOK {
 		t.Fatalf("the other scope: %d %v", code, out)
 	}
