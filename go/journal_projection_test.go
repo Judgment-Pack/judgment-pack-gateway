@@ -543,6 +543,14 @@ func TestExportByScopeRefusesWhereItCannotSign(t *testing.T) {
 	if err := export(otherKey()); !errors.Is(err, errProjectionSigner) {
 		t.Fatalf("signed by another key: %v", err)
 	}
+	// a signer naming the key in force that signs with another: the
+	// export judges the projection it signed against the files it wrote,
+	// and refuses it
+	impostor := otherKey()
+	impostor.keyID = keyIDFor(g.publicKey)
+	if err := export(impostor); err == nil || !strings.Contains(err.Error(), "judged against the files it wrote, is journal-projection-forged") {
+		t.Fatalf("signed by another key under the key in force's id: %v", err)
+	}
 	if err := export(newSigningKey(failingSigner{newSeedSigner(seed)})); err == nil || !strings.Contains(err.Error(), "could not be signed") {
 		t.Fatalf("a signer that cannot sign: %v", err)
 	}
