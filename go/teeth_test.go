@@ -2474,8 +2474,10 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-removal-key-statement-without-a-window", "v3-removal-key-window-changed", "v3-removal-key-withdrawn",
 		"v3-scope-export-holding-its-journal", "v3-scope-export-permit-early", "v3-scope-export-permit-forged",
 		"v3-scope-export-permit-missing", "v3-scope-export-projection-beside-journal",
-		"v3-scope-export-projection-holds", "v3-scope-export-projection-read-whole",
-		"v3-scope-export-projection-remove-scope-holds", "v3-scope-export-projection-removed-scope-seal",
+		"v3-scope-export-projection-holds", "v3-scope-export-projection-range-mismatch",
+		"v3-scope-export-projection-read-whole", "v3-scope-export-projection-remove-scope-holds",
+		"v3-scope-export-projection-removed-scope-seal", "v3-scope-export-projection-required-absent",
+		"v3-scope-export-projection-scope-removal-unheld",
 		"v3-scope-export-session-retained", "v3-scope-export-session-retained-without-the-option",
 		"v3-session-removed-record-with-a-permit", "v3-session-removed-record-with-an-acknowledgment",
 		"v3-session-retained-acknowledgment-as-permit", "v3-session-retained-acknowledgment-before-the-seal",
@@ -2589,8 +2591,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 526 {
-				t.Fatalf("%d store vectors read, want 526", count)
+			if count != 532 {
+				t.Fatalf("%d store vectors read, want 532", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
