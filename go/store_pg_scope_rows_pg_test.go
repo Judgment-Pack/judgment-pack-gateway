@@ -156,7 +156,7 @@ func TestSchemaVersionTwentyTwoKeysEveryRowOfAScopeToItsScopesRow(t *testing.T) 
 			t.Fatalf("the run-time role is to hold %v on gateway.%s, not %v", want, table, granted)
 		}
 	}
-	if columns := pgColumnPrivileges["scope_identifiers"]["INSERT"]; !slices.Equal(columns, []string{"identifier", "scope"}) || len(pgColumnPrivileges) != 1 || len(pgColumnPrivileges["scope_identifiers"]) != 1 {
+	if columns := pgColumnPrivileges["scope_identifiers"]["INSERT"]; !slices.Equal(columns, []string{"identifier", "scope"}) || len(pgColumnPrivileges["scope_identifiers"]) != 1 {
 		t.Fatalf("the run-time role's column privileges: %v", pgColumnPrivileges)
 	}
 	for _, grant := range []string{
@@ -304,7 +304,9 @@ func TestAPostgresStoreAtSchemaTwentyOneMigratesToTheScopeRows(t *testing.T) {
 		var read []string
 		for _, table := range pgScopeRowKeyed {
 			for _, row := range []string{pgNoScope, a} {
-				for _, r := range asOwnerIn(t, db, row, `SELECT '`+table+` ' || t::text FROM gateway.`+table+` t ORDER BY t::text`).rows {
+				// the columns of version 21: a later version's column
+				// (the series' time made, ADR-0099) is no row changed
+				for _, r := range asOwnerIn(t, db, row, `SELECT '`+table+` ' || (pg_catalog.to_jsonb(t) - 'made')::text FROM gateway.`+table+` t ORDER BY 1`).rows {
 					read = append(read, string(r[0]))
 				}
 			}

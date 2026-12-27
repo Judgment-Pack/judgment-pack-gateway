@@ -299,6 +299,109 @@ func TestAPostgresRuntimeLoginCannotRemoveASeriesRowOrDateOne(t *testing.T) {
 	}
 }
 
+// The run-time role's privileges on gateway.series are SELECT and an
+// INSERT of scope, name and holder alone, and no other table takes a
+// column privilege but scope_identifiers (ADR-0099 §2, ADR-0095).
+func TestTheRuntimeRoleInsertsASeriesRowWithoutItsTimeMade(t *testing.T) {
+	if granted := pgPrivileges["series"]; !reflect.DeepEqual(granted, []string{"SELECT"}) {
+		t.Fatalf("the run-time role holds %v on gateway.series", granted)
+	}
+	if columns := pgColumnPrivileges["series"]; len(columns) != 1 || !reflect.DeepEqual(columns["INSERT"], []string{"holder", "name", "scope"}) {
+		t.Fatalf("the run-time role's column privileges on gateway.series: %v", columns)
+	}
+	for table := range pgColumnPrivileges {
+		if table != "series" && table != "scope_identifiers" {
+			t.Fatalf("the run-time role holds column privileges on gateway.%s", table)
+		}
+	}
+	grants := pgShippedMigrations().grants
+	for grant, n := range map[string]int{
+		"\n    EXECUTE pg_catalog.format('GRANT SELECT ON gateway.series TO %I', runtime);":                       1,
+		"\n    EXECUTE pg_catalog.format('GRANT INSERT (scope, name, holder) ON gateway.series TO %I', runtime);": 1,
+	} {
+		if got := bytes.Count(grants, []byte(grant)); got != n {
+			t.Fatalf("grants.sql holds %q %d times", grant, got)
+		}
+	}
+	named := 0
+	for _, line := range bytes.Split(grants, []byte("\n")) {
+		if bytes.HasPrefix(bytes.TrimSpace(line), []byte("EXECUTE")) && (bytes.Contains(line, []byte("gateway.series ")) || bytes.Contains(line, []byte("gateway.series,"))) {
+			named++
+		}
+	}
+	if named != 2 {
+		t.Fatalf("grants.sql grants on gateway.series in %d statements, not 2", named)
+	}
+}
+
+// Migration 0023 moves a database of schema version 22 to 23: each series
+// row there reads no time made, the column's default is the database's
+// clock, the run-time role loses its INSERT on the table and keeps it on
+// scope, name and holder; this gateway starts on it, a second run applies
+// nothing, and a gateway whose migrations end at 22 refuses it (ADR-0099
+// §2, §9).
+func TestAPostgresStoreAtSchemaTwentyTwoMigratesToTheSeriesTimeMade(t *testing.T) {
+	db := newPgTestDB(t)
+	set := pgShippedMigrations()
+	if len(set.versions) < 23 || set.versions[22].name != "0023_series_made.sql" {
+		t.Fatalf("the shipped schema has %d versions: the test names version 23 as the series' time made", len(set.versions))
+	}
+	older := pgMigrationSet{versions: set.versions[:22], grants: pgGrantsOfVersion(t, set.grants, 22)}
+	if applied, err := migratePostgres(db.migrator, older, db.roles, time.Minute); err != nil || len(applied) != 22 {
+		t.Fatalf("schema version 22: %v %v", applied, err)
+	}
+	pgRecordAsOwner(t, db, "scope-a")
+	row := pgRowScope("scope-a")
+	asOwnerIn(t, db, row, `INSERT INTO gateway.series (scope, name) VALUES ($1, 'before-23')`, row)
+	privileges := func() string {
+		r := asOwnerIn(t, db, pgNoScope, `SELECT pg_catalog.has_table_privilege($1, 'gateway.series', 'INSERT')::text || ' ' ||
+			pg_catalog.has_table_privilege($1, 'gateway.series', 'SELECT')::text`, db.roles.runtime)
+		return string(r.rows[0][0])
+	}
+	if got := privileges(); got != "true true" {
+		t.Fatalf("the run-time role's INSERT, SELECT on gateway.series at 22: %s", got)
+	}
+	view := &pgKind{pool: newPgPool(db.runtime, 1), operation: pgDefaultOperation, clock: time.Now}
+	defer view.close()
+	if err := view.holdsItsConditions(set); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the database's schema is at version 22 and this gateway's is %d", len(set.versions))) {
+		t.Fatalf("this gateway's start on a database at 22: %v", err)
+	}
+	if applied, err := migratePostgres(db.migrator, set, db.roles, time.Minute); err != nil || !reflect.DeepEqual(applied, pgShippedFrom(23)) {
+		t.Fatalf("the migration from version 22: %v %v", applied, err)
+	}
+	r := asOwnerIn(t, db, row, `SELECT s.made IS NULL, pg_catalog.pg_get_expr(d.adbin, d.adrelid)
+		FROM gateway.series s, pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+		WHERE s.scope = $1 AND s.name = 'before-23' AND d.adrelid = 'gateway.series'::regclass AND a.attname = 'made'`, row)
+	if len(r.rows) != 1 {
+		t.Fatalf("the row before 23 or the column's default is not there")
+	}
+	if unknown, _ := pgBool(r.rows[0][0]); !unknown || string(r.rows[0][1]) != "clock_timestamp()" {
+		t.Fatalf("after the migration: the row before 23 of unknown age %v, the default %q", unknown, r.rows[0][1])
+	}
+	if got := privileges(); got != "false true" {
+		t.Fatalf("the run-time role's INSERT, SELECT on gateway.series at 23: %s", got)
+	}
+	columns := asOwnerIn(t, db, pgNoScope, `SELECT a.attname::text FROM pg_catalog.pg_attribute a
+		WHERE a.attrelid = 'gateway.series'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+		AND pg_catalog.has_column_privilege($1, 'gateway.series', a.attname, 'INSERT') ORDER BY 1`, db.roles.runtime)
+	if got := pgNames(columns); !reflect.DeepEqual(got, []string{"holder", "name", "scope"}) {
+		t.Fatalf("the columns the run-time role inserts at 23: %v", got)
+	}
+	if err := view.holdsItsConditions(set); err != nil {
+		t.Fatalf("the start after the migration: %v", err)
+	}
+	fingerprint := db.fingerprint(t)
+	if applied, err := migratePostgres(db.migrator, set, db.roles, time.Minute); err != nil || len(applied) != 0 {
+		t.Fatalf("the second run: %v %v", applied, err)
+	}
+	if _, err := migratePostgres(db.migrator, older, db.roles, time.Minute); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the database's schema is at version %d and this gateway's migrations reach version 22", len(set.versions))) {
+		t.Fatalf("an older gateway's migration: %v", err)
+	}
+	if after := db.fingerprint(t); after != fingerprint {
+		t.Fatalf("a refusal changed the database:\n%s\n%s", fingerprint, after)
+	}
+}
+
 // sweepServing is a one-instance gateway on a database of the current
 // schema, serving scope-a's screening-a, with a1 acquired; row of
 // scope-a's rows.
