@@ -515,7 +515,7 @@ session's receipts then carry two instances' clocks, perhaps out of order. ADR-0
   is the call's answer. The front's window counts the call once; the signer counts each request by
   its own limits.
 - **What the caller is told.** The result names the new session as every result does, and a member
-  `resentFrom` names the refused one. A diagnostics line says so. `docs/mcp-clients.md` states it,
+  `resentFrom` names the refused one. A diagnostics line says so. `docs/design/mcp-server.md` states it,
   so a caller that verifies a run by session joins the two.
 - **Why it is safe.** Both refusals come before the source runs (SPEC.md §6, `/acquire`;
   `go/open_sessions.go:74-78`), so nothing ran or was minted. A freshly drawn session cannot be held
@@ -610,7 +610,7 @@ owner nor a failover could fork refuses handed-over sessions.
 |---|---|---|---|
 | 1 | This record | small | — |
 | 2 | The drain and `GET /ready`: `storage.drainSeconds`, the gate's drain state, the sentence of `instance_stopping`, SPEC.md §6's route table, `docs/postgresql-store.md` | medium, about 500–700 lines with tests | 1 |
-| 3 | The resend at the front, and the relay of `session_handing_over` without a resend: `go/mcp.go`, `resentFrom`, `docs/mcp-clients.md` | small, about 300–400 | 1 |
+| 3 | The resend at the front, and the relay of `session_handing_over` without a resend: `go/mcp.go`, `resentFrom`, `docs/design/mcp-server.md` | small, about 300–400 | 1 |
 | 4 | Both lines and their order in SPEC.md (its own commit, leading), with `session_handing_over` and the `/seal` take-up in §6; both verifiers and the shared walk, with the nine findings of decision 2 and `handed-over`; the corpus vectors; `gateway conform` | large, about 1,800–2,500 with vectors | 1 |
 | 5 | Schema version 15: migration 0015, `stopping_since` and `stopping_seconds` on `gateway.start_lease`, the takeover and the new row's take writing them NULL, the start's check of the definitions, `docs/postgresql-store.md` | medium, about 300–450 | 1 |
 | 6 | The stopping mark with its bound and `session_handing_over`; writing the records at the drain's end and their delivery; `storage.handOver`; `docs/postgresql-store.md`, with the database's duties of decision 1 | medium, about 750–950 | 2, 4 and 5 merged |
