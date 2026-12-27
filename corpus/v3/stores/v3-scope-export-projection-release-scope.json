@@ -1,0 +1,34 @@
+{
+  "authority": "gateway:corpus",
+  "expected": {
+    "findings": [],
+    "observations": [
+      {
+        "journal": "operator",
+        "observation": "journal-projected",
+        "registryFrom": 360,
+        "removalFrom": 0,
+        "scope": "scope-a"
+      },
+      {
+        "observation": "session-removed",
+        "sessionId": "s1"
+      }
+    ],
+    "ok": true,
+    "scopeExport": {
+      "operatorJournal": "not-checked"
+    }
+  },
+  "files": {
+    "artifact-removals.jsonl": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"session-removal\",\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"scopeSalt\":\"6d88bffd12059d7b737f0ac69c72478ee534f807c1d57705574b1ea969e32b63\",\"sealSignature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\",\"sessionId\":\"s1\",\"signature\":\"651c84118eed8702ba1956cea35ceccb51ae1f2313cbf3c794df56644768896e2ede0e310183461c1234f5ddc174cdb4b60181f9b51f119180da93e9d7d3b70a\"}\n{\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"kind\":\"scope-removal\",\"openSessions\":0,\"payloads\":0,\"receipts\":2,\"removedAt\":\"2026-08-01T00:00:01Z\",\"removedBy\":\"operator-1\",\"scope\":\"scope-a\",\"sealedSessions\":1,\"signature\":\"e4058194fa07e582968b2e3c652c0b9c74d60a3fbd7715c80bdd4ebdc6c6e71ced5515ab6f8cbee221bae20b833fc11f7e8737a64572d3247375d03f68da8709\"}\n",
+    "journals/operator.projection.jsonl": "{\"hidden\":\"efd6f6584e80f7f85d5140682e5ee730de1acf8a3a25c98d984523e9b79c5767\"}\n{\"at\":\"2026-08-01T00:00:01Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"remove-scope\",\"registryFrom\":360,\"removalBytes\":900,\"removalDigest\":\"fac6438f562c62c4886ccfd90de466c55e0508c8d04be53595e9f6acefe03703\",\"removalFrom\":0,\"scope\":\"scope-a\"},\"entry\":\"8b1125337e8e7cb860a99d67417f7114393f831a6c9ef18c5bc07cd378008f09\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\"}\n{\"at\":\"2026-08-01T00:00:01Z\",\"body\":{\"by\":\"operator-1\",\"kind\":\"release-scope\",\"registryFrom\":360,\"removalFrom\":900,\"scope\":\"scope-a\"},\"entry\":\"4741fde6a5cc89832ee6ce883493e614fcc8d1291fb54dfda8f51d9ac32fc121\",\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\"}\n{\"at\":\"2026-08-01T00:00:02Z\",\"head\":\"d27496369fdef7f59e4c377d04f6f1c8d86d4d2a70cb1d40f6a8e58dd259f3ee\",\"items\":\"587194b6ea730a65f5b96804e0f7eade7de5602deb6f0455ea38f70cc0ebc216\",\"journalFrom\":{\"registryFrom\":360,\"removalFrom\":0},\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"projection\":\"operator\",\"projectionVersion\":\"1\",\"registry\":{\"bytes\":360,\"digest\":\"38c313ab30e892053505efe55f7eed3f237eb27aa52f2f78e4c2ecaaf9e0ab8f\"},\"removals\":{\"bytes\":900,\"digest\":\"fac6438f562c62c4886ccfd90de466c55e0508c8d04be53595e9f6acefe03703\"},\"salt\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"scope\":\"scope-a\",\"signature\":\"e91313e226edfe887210bba37be29318bf49e27706968687a6512454345838521cdc32991e7745638e09a235ae9dd0882c30ddd7db86e5d66f01a86a8e92bf0f\"}\n"
+  },
+  "name": "v3-scope-export-projection-release-scope",
+  "note": "v3-scope-export-projection-remove-scope-holds with the release-scope entry gateway store release-scope --scope scope-a makes after the removal's: the export's projection holds a hidden item, the remove-scope entry and the release-scope entry restated as own items, and the statement (ADR-0096 §1, §2; ADR-0095 §8). Read with --scope-export and --require-journal operator: no finding, the projection met, and journal-projected beside s1's session-removed.",
+  "registry": "{\"finalCount\":2,\"keyId\":\"ddb406e95cad582adc111a7d6fbff25d\",\"scopeDigest\":\"sha256:b3fc80f054d33c995d825b71c562fa16387085919a72c710cce56ad26960d4c0\",\"sealVersion\":\"3\",\"sealedAt\":\"2026-11-18T00:00:01Z\",\"sessionId\":\"s1\",\"signature\":\"b02a0ca41853297cea3cbf021e81cc66838a84c0269fdf61257574446ae86a06df087f2fb2fe24b92f19e6825b61ab650dc0b6931cf1d203f65b755253992e08\"}\n",
+  "requireJournal": [
+    "operator"
+  ],
+  "scopeExport": true
+}

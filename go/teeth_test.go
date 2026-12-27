@@ -2448,6 +2448,11 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		// states, a holder alone or an attempt past the last
 		"v3-journal-abandon-action-key", "v3-journal-abandon-action-key-no-state", "v3-journal-abandon-action-key-two-states",
 		"v3-journal-abandon-action-key-holder-alone", "v3-journal-abandon-action-key-attempt-past-the-last",
+		// an operator's release of a scope identifier marked removed
+		// (ADR-0095 §8), and the entry changed to name no scope, a member of
+		// another kind or a scope not an identifier, or after signing
+		"v3-journal-release-scope", "v3-journal-release-scope-no-scope", "v3-journal-release-scope-member-of-another-kind",
+		"v3-journal-release-scope-scope-not-an-identifier", "v3-journal-release-scope-changed-after-signing",
 	}
 	retentionStating = append(retentionStating, journal...)
 	retentionObserving = append(retentionObserving, journal...)
@@ -2476,6 +2481,7 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-scope-export-permit-missing", "v3-scope-export-projection-beside-journal",
 		"v3-scope-export-projection-holds", "v3-scope-export-projection-range-mismatch",
 		"v3-scope-export-projection-read-whole", "v3-scope-export-projection-remove-scope-holds",
+		"v3-scope-export-projection-release-scope",
 		"v3-scope-export-projection-removed-scope-seal", "v3-scope-export-projection-required-absent",
 		"v3-scope-export-projection-scope-removal-unheld",
 		"v3-scope-export-session-retained", "v3-scope-export-session-retained-without-the-option",
@@ -2591,8 +2597,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 532 {
-				t.Fatalf("%d store vectors read, want 532", count)
+			if count != 538 {
+				t.Fatalf("%d store vectors read, want 538", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2775,7 +2781,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{532, 141, 511, 3, 36, 207, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{538, 143, 516, 3, 36, 213, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {

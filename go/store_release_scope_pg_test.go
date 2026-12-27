@@ -145,6 +145,9 @@ func TestAPostgresAStartNamingARemovedScopeIsRefusedWholeUntilItsRelease(t *test
 		t.Fatalf("the release: %d %q %q", code, stdout, stderr)
 	}
 	_, bodies := journalBodiesOf(t, pgRowsFile(t, b.db, "journal_records"))
+	if len(bodies) == 0 {
+		t.Fatal("the release wrote no entry")
+	}
 	last := bodies[len(bodies)-1]
 	if len(last) != 5 || last["kind"] != releaseScopeKind || last["by"] != "operator-1" || last["scope"] != "scope-a" || last["registryFrom"] == nil || last["removalFrom"] == nil {
 		t.Fatalf("the release's entry: %v", last)

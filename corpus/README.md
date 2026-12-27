@@ -294,7 +294,7 @@ the question for them too.
 
 ## Version 3 vectors, and when they arbitrate
 
-**`v3/stores/*.json`** — 410 vectors for receipt version 3 (`SPEC.md` §1.2a,
+**`v3/stores/*.json`** — 416 vectors for receipt version 3 (`SPEC.md` §1.2a,
 §4 steps 5 to 8), in the same shape as `stores/` plus an optional
 `decisionRecords` map, materialized as the directory a verifier is handed for
 §4 step 6, and an optional `witnesses` in `expected` (below). Ten of them,
@@ -357,7 +357,12 @@ action key (ADR-0097 §9), as the gateway's writer writes them: one by an answer
 attempt with its claim's holder and time written, and one by an attempt alone (no finding,
 `journal-from`); and the last of them changed to name no state, to name both an answer's digest and
 an attempt, to carry a holder with no time written, and to name attempt 17, each signed again
-(`journal-entry-forged`, at ordinal 3). They cover: a valid sealed version 3 session; an action receipt whose
+(`journal-entry-forged`, at ordinal 3). The five `v3-journal-release-scope*` vectors are
+`v3-journal-remove-scope-refusal-journal` with a third operator entry, an operator's release of
+`corpus-a` after its removal (ADR-0095 §8), as `gateway store release-scope` writes it, naming
+`by` and `scope` (no finding, `journal-from`); and that entry with its `scope` dropped, with an
+abandonment's `entry` member added, or with a `scope` holding a tab, each signed again, or with
+its `by` changed after signing (`journal-entry-forged`, at ordinal 2). They cover: a valid sealed version 3 session; an action receipt whose
 citation and decision record both resolve; `citation-unresolved` for a wrong
 signature; `malformed` for the right signature cited in another case, since a
 cited signature has the form §1.2a gives it; `decision-record-mismatch`,
@@ -716,7 +721,9 @@ export gives `journal-projected` beside `s1` `session-removed` (`remove-scope-ho
 `removalDigest` changed (`range-mismatch`), and the item taken away so that the scope-removal
 record lies in no own range (`scope-removal-unheld`), each signed again, are
 `journal-projection-mismatch`; and the export without the file, its removal file holding records,
-is `journal-missing` (`required-absent`). A verifier written
+is `journal-missing` (`required-absent`). `release-scope` is of that journal with the entry
+`gateway store release-scope --scope scope-a` makes after the removal's: the projection restates
+both as own items (ADR-0095 §8), `journal-projected`. A verifier written
 before the statement (v0.56.0, in Go and in TypeScript) loads none and reads every record under a
 removal key as one no key it reached signed, `sealed-session-missing`.
 
