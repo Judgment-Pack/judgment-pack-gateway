@@ -132,7 +132,10 @@ func TestTheFaultsOfAScopesRemovalAriseOnThePostgresKindAlone(t *testing.T) {
 			}
 			if made != "" {
 				found++
-				if !strings.HasPrefix(name, "store_pg") {
+				// the refusal journal's PostgreSQL writer is of the kind
+				// too: it refuses an append or a key draw of a scope whose
+				// row is gone (ADR-0095 §3, step 6)
+				if !strings.HasPrefix(name, "store_pg") && name != "refusal_journal_pg.go" {
 					t.Errorf("%s makes %s outside the PostgreSQL kind's files", name, made)
 				}
 			}
