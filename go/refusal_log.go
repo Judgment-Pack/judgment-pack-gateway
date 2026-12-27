@@ -212,7 +212,7 @@ func refusedErrorCode(err error, fallback string) string {
 			return codeScopeRefused
 		case text == scopeUnknownAnswer:
 			return codeUnknownScope
-		case text == scopeRevokedAnswer || text == sealScopeRevokedAnswer:
+		case text == scopeRevokedAnswer || text == sealScopeRevokedAnswer || text == scopeStoreRevokedAnswer:
 			return codeScopeRevoked
 		case strings.HasPrefix(text, "unknown source: "):
 			return codeUnknownSource

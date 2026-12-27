@@ -564,12 +564,17 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 	case pgCode(err) == pgLockNotAvailable:
 		c.later(sh, sharedBusyRetry)
 		return leaseBusy
+	case c.scopeOut(sh, err):
+		return leaseBusy
 	case err != nil:
 		c.unreachable(err)
 		sh.pending.Store(false)
 		return leaseFailed
 	case got.missing:
 		if err := c.rates.makeRow(sh.row); err != nil {
+			if c.scopeOut(sh, err) {
+				return leaseBusy
+			}
 			c.unreachable(err)
 			sh.pending.Store(false)
 			return leaseFailed
@@ -587,6 +592,28 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 	}
 	c.settle(sh)
 	return leaseTaken
+}
+
+// scopeOut is whether err is the scope's removal from the store, which
+// takes that scope alone out of the shared count, and every other scope
+// stays counted together (ADR-0095 §6): a lease or a row's making whose
+// scope's advisory key gateway store remove-scope holds
+// (faultScopeRemoving) is tried again after sharedBusyRetry, as a row
+// another transaction holds is, since the removal may still be refused and
+// leave the scope as it was; one whose scope's row is gone
+// (faultScopeRemoved) leases the scope no more, as a re-read's removal
+// leaves it (sharedScope.gone). Neither is the database unreachable.
+func (c *sharedCount) scopeOut(sh *sharedScope, err error) bool {
+	switch faultOf(err) {
+	case faultScopeRemoving:
+		c.later(sh, sharedBusyRetry)
+		return true
+	case faultScopeRemoved:
+		sh.gone.Store(true)
+		sh.pending.Store(false)
+		return true
+	}
+	return false
 }
 
 // settle is the refill done with the scope; a request that found it
