@@ -195,7 +195,7 @@ func (g *gatewayService) takeUpLeftOpen(sessionID, scope string, h *takeUpHoldin
 		if takeupBeforeAppend != nil {
 			takeupBeforeAppend()
 		}
-		if _, err := g.registry.appendTakeup(sessionID, at, func(key *signingKey) (*vObject, error) {
+		if _, err := g.registry.appendTakeup(sessionID, scope, at, func(key *signingKey) (*vObject, error) {
 			return takeupLeftOpenLine(key, sessionID, count, head, chain.scopeDigest, me, takeupStamp())
 		}); err != nil {
 			switch {

@@ -295,7 +295,11 @@ func (w *registryWriter) appendHandoverBatch(outs []handoverOut, sign func(*sign
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
 	var appended, namedAlready []string
-	_, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
+	sessions := make([]judgedSession, 0, len(ids))
+	for _, id := range ids {
+		sessions = append(sessions, judgedSession{id, named[id].scope})
+	}
+	_, err := log.appendJudged(sessions, func(read func(int64) ([]byte, error)) ([]byte, error) {
 		appended, namedAlready = nil, nil
 		var taken map[string]bool
 		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {

@@ -456,7 +456,7 @@ func TestAKeyServiceSignsTheTakeUpLine(t *testing.T) {
 		if err != nil || at.found != takeupFromRecord {
 			t.Fatalf("%s: the read: %v %v", k.algorithm(), at.found, err)
 		}
-		if _, err := w.appendTakeup("s1", at, func(key *signingKey) (*vObject, error) {
+		if _, err := w.appendTakeup("s1", "", at, func(key *signingKey) (*vObject, error) {
 			return takeupLine(key, at.record, "s1", handoverHolders["B"], stopStamp)
 		}); err != nil {
 			t.Fatalf("%s: the append: %v", k.algorithm(), err)
@@ -499,7 +499,7 @@ func TestARenewalThatFindsTheDatabaseGoneBackBeforeTheAppendStopsTheTakeUp(t *te
 	w.read.guard = &takeupGuard{}
 	w.read.guard.stop(takeupLeaseWentBack)
 	signed := false
-	if _, err := w.appendTakeup("s1", at, func(key *signingKey) (*vObject, error) {
+	if _, err := w.appendTakeup("s1", "", at, func(key *signingKey) (*vObject, error) {
 		signed = true
 		return takeupLine(key, at.record, "s1", handoverHolders["B"], stopStamp)
 	}); !errors.Is(err, errTakeupStopped) || signed || string(log.bytes()) != before {

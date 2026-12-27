@@ -613,7 +613,14 @@ func newRegistryWriterRead(log appendLog, name string, seed []byte, signing *sig
 // missing -- seals nothing, here as for /acquire (§6), and the new seal is
 // appended beside it.
 func (w *registryWriter) seal(sessionID string, finalCount int64, sealedAt string) (*vObject, error) {
-	return w.appendSeal(sessionID, func(key *signingKey) (*vObject, error) {
+	return w.sealNaming(sessionID, "", finalCount, sealedAt)
+}
+
+// sealNaming is seal of a session of the scope identifier scope ("" for
+// none) in §3's form: the line names no scope, and the append reads the
+// session's row in its scope (judgedSession).
+func (w *registryWriter) sealNaming(sessionID, scope string, finalCount int64, sealedAt string) (*vObject, error) {
+	return w.appendSeal(sessionID, scope, func(key *signingKey) (*vObject, error) {
 		signature, err := key.signVerified(sealSigningInputFor(key.alg, sessionID, finalCount, sealedAt, key.keyID))
 		if err != nil {
 			return nil, err
@@ -642,13 +649,13 @@ func (w *registryWriter) seal(sessionID string, finalCount int64, sealedAt strin
 // naming a scope is of version 3.
 func (w *registryWriter) sealOfScope(sessionID string, finalCount int64, sealedAt, scope, salt string) (*vObject, error) {
 	if scope == "" || finalCount == 0 {
-		return w.seal(sessionID, finalCount, sealedAt)
+		return w.sealNaming(sessionID, scope, finalCount, sealedAt)
 	}
 	// what a reader would not load is not written
 	if !isScopeIdentifier(scope) || !isScopeSalt(salt) || finalCount < 1 || finalCount > maxSafeInteger || !witnessTimeForm.MatchString(sealedAt) {
 		return nil, fmt.Errorf("a seal of version 3 names a scope identifier of its form over a scope salt of 64 lowercase hexadecimal characters, counts from 1 to 2^53-1 receipts and is stamped YYYY-MM-DDThh:mm:ssZ")
 	}
-	return w.appendSeal(sessionID, func(key *signingKey) (*vObject, error) {
+	return w.appendSeal(sessionID, scope, func(key *signingKey) (*vObject, error) {
 		record := newObject()
 		record.set("finalCount", vInt(finalCount))
 		record.set("keyId", vString(key.keyID))
@@ -721,7 +728,7 @@ func (w *registryWriter) sealAfterInterruptionHeld(sessionID string, finalCount 
 	if salt != "" && (scope == "" || !isScopeSalt(salt)) {
 		return nil, fmt.Errorf("a seal after an interruption names a scope salt of 64 lowercase hexadecimal characters with a scope identifier, or none")
 	}
-	return w.appendSealHeld(sessionID, judged, func(key *signingKey) (*vObject, error) {
+	return w.appendSealHeld(sessionID, scope, judged, func(key *signingKey) (*vObject, error) {
 		record := newObject()
 		record.set("finalCount", vInt(finalCount))
 		record.set("headSignature", vString(head))
@@ -774,8 +781,16 @@ type judgedAppendLog interface {
 	// cursor to its end, in the append's transaction, which sees every
 	// record committed before the lock was taken, and no other until its
 	// commit. A refusal of build appends nothing and is answered as it is.
-	appendJudged(build func(read func(from int64) ([]byte, error)) ([]byte, error)) (int, error)
+	// sessions are the sessions the line names, each with its scope: a
+	// kind that holds a session's row reads it first, in the append's
+	// transaction, and refuses the line where the session's scope was
+	// removed from the store or is being removed (ADR-0095 §5).
+	appendJudged(sessions []judgedSession, build func(read func(from int64) ([]byte, error)) ([]byte, error)) (int, error)
 }
+
+// judgedSession is a session a judged append's line names, and the scope
+// identifier its receipts carry, "" for none.
+type judgedSession struct{ id, scope string }
 
 // afterSealJudged, where a test sets it, runs once a seal appended to a
 // judgedAppendLog was judged and before it is appended.
@@ -783,14 +798,14 @@ var afterSealJudged func()
 
 // appendSeal appends the record a session's seal is, once the registry,
 // read as the verifier reads it, holds no seal for the session.
-func (w *registryWriter) appendSeal(sessionID string, build func(*signingKey) (*vObject, error)) (*vObject, error) {
-	return w.appendSealHeld(sessionID, nil, build)
+func (w *registryWriter) appendSeal(sessionID, scope string, build func(*signingKey) (*vObject, error)) (*vObject, error) {
+	return w.appendSealHeld(sessionID, scope, nil, build)
 }
 
 // appendSealHeld is appendSeal where judged, when it is not nil, is the
 // session's lines of the two kinds the registry must still hold
 // (sealLinesHeld), read as the seal's own judgment reads it.
-func (w *registryWriter) appendSealHeld(sessionID string, judged *[]handoverLine, build func(*signingKey) (*vObject, error)) (*vObject, error) {
+func (w *registryWriter) appendSealHeld(sessionID, scope string, judged *[]handoverLine, build func(*signingKey) (*vObject, error)) (*vObject, error) {
 	if err := requireSession(sessionID); err != nil {
 		return nil, err
 	}
@@ -798,7 +813,7 @@ func (w *registryWriter) appendSealHeld(sessionID string, judged *[]handoverLine
 	defer w.switching.Unlock()
 	key := w.signing.key()
 	if log, ok := w.log.(judgedAppendLog); ok {
-		return w.appendSealJudged(log, sessionID, judged, key, build)
+		return w.appendSealJudged(log, judgedSession{sessionID, scope}, judged, key, build)
 	}
 	// the registry is read as the verifier reads it (readRegistryBytes): a
 	// registry that is there and cannot be read -- a link to nothing, a
@@ -843,12 +858,13 @@ func (w *registryWriter) appendSealHeld(sessionID string, judged *[]handoverLine
 // registry is judged in the append's transaction, under its lock
 // (judgedAppendLog), as read and walked since the writer's last reading of
 // it (registryRead).
-func (w *registryWriter) appendSealJudged(log judgedAppendLog, sessionID string, judged *[]handoverLine, key *signingKey, build func(*signingKey) (*vObject, error)) (*vObject, error) {
+func (w *registryWriter) appendSealJudged(log judgedAppendLog, session judgedSession, judged *[]handoverLine, key *signingKey, build func(*signingKey) (*vObject, error)) (*vObject, error) {
+	sessionID := session.id
 	var record *vObject
 	boundary := 0
 	w.read.mu.Lock()
 	defer w.read.mu.Unlock()
-	n, err := log.appendJudged(func(read func(int64) ([]byte, error)) ([]byte, error) {
+	n, err := log.appendJudged([]judgedSession{session}, func(read func(int64) ([]byte, error)) ([]byte, error) {
 		sealed := false
 		var lines []handoverLine
 		more, err := w.read.judgeWith(read, key.held(), func(walk, kept *registryWalk) {
