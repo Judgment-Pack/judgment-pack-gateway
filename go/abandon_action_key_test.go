@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +163,41 @@ func TestAbandonActionKeyDispatchedWithoutAnAnswerEndsWithItsScopesRemoval(t *te
 	plantFile(t, g.storeRoot, scope, entry, actionDispatchName(1), "")
 	if code, stderr := remove(); code != 1 || !strings.Contains(stderr, refused) || strings.Contains(stderr, "abandoned") {
 		t.Fatalf("the scope re-created: %d %q", code, stderr)
+	}
+}
+
+// A removal of a scope with sessions that fails after its entry is written
+// has ended the scope's abandonments: its error says that a second run refuses
+// the key as pending until it is abandoned again, and that is what the second
+// run does (ADR-0097 §9).
+func TestARemovalThatFailsAfterItsEntryTellsOfTheAbandonmentItEnded(t *testing.T) {
+	skipWithoutActionJournals(t)
+	g, config := retainStore(t, [3]string{"a1", "a", "only-a"})
+	entry := testNamespace("begun", testScope)
+	plantFile(t, g.storeRoot, testScope, entry, actionDispatchName(1), "")
+	if code, _, stderr := abandonFs(config, testScope, entry); code != 0 {
+		t.Fatalf("the abandonment: %d %q", code, stderr)
+	}
+	remove := func() (int, string) {
+		var stdout, stderr bytes.Buffer
+		code := cmdRemoveScopeAt([]string{"--config", config, "--scope", testScope, "--by", "operator-2"}, &stdout, &stderr, fixedStamp(removalStamp))
+		return code, stderr.String()
+	}
+	removalCutOff = func() error { return errors.New("cut off") }
+	code, stderr := remove()
+	removalCutOff = nil
+	if code != 1 || !strings.Contains(stderr, "cut off; the records stand, and a second run completes the removal; the removal's entry has ended the scope's 1 abandonment(s), so a second run refuses a key abandoned before as pending until gateway abandon-action-key abandons it again") {
+		t.Fatalf("the run cut off: %d %q", code, stderr)
+	}
+	pending := "is pending in the scope identifier's action journal: " + pendingUndispatched
+	if code, stderr := remove(); code != 1 || !strings.Contains(stderr, pending) {
+		t.Fatalf("the second run: %d %q", code, stderr)
+	}
+	if code, _, stderr := abandonFs(config, testScope, entry); code != 0 {
+		t.Fatalf("the abandonment again: %d %q", code, stderr)
+	}
+	if code, stderr := remove(); code != 0 {
+		t.Fatalf("the third run: %d %q", code, stderr)
 	}
 }
 

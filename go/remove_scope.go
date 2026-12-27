@@ -481,15 +481,24 @@ func removeScopeFrom(storeRoot, authority string, priv *signingKey, walk *regist
 			return out, err
 		}
 	}
+	// the removal's entry has ended every abandonment of the scope: a run
+	// that fails from here on is completed by a second run, which finds a
+	// key abandoned before pending again
+	endsAbandonments := func(err error) error {
+		if err == nil || len(abandoned) == 0 {
+			return err
+		}
+		return fmt.Errorf("%v; the removal's entry has ended the scope's %d abandonment(s), so a second run refuses a key abandoned before as pending until gateway abandon-action-key abandons it again", err, len(abandoned))
+	}
 	if err := carryOutRemoval(storeRoot, plan); err != nil {
-		return out, err
+		return out, endsAbandonments(err)
 	}
 	if err := actions.removeScope(o.scope, &out); err != nil {
-		return out, err
+		return out, endsAbandonments(err)
 	}
 	if refusal != nil {
 		if err := refusal.remove(); err != nil {
-			return out, err
+			return out, endsAbandonments(err)
 		}
 		if len(refusal.data) > 0 {
 			out.notes = append(out.notes, fmt.Sprintf("the scope's refusal journal, %d bytes, its key and its cursor are removed", len(refusal.data)))
