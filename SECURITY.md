@@ -1267,10 +1267,15 @@ key: check the key's target, through the write source itself, before the
 release.
 
 The removal runs beside serving instances (ADR-0095 §3). A party with the
-run-time login, or any login that connects, can hold the scope's advisory key,
-the migration's lock or an open transaction of the scope, and so delay a removal:
-each run waits no longer than its `--timeout` and ends with nothing removed, and
-`pg_locks` names the backend. It cannot make the removal take another scope's
+run-time login, or any login that connects -- the database checks no privilege
+for advisory locks -- can hold the scope's advisory key, the migration's lock,
+the start lease's or the log's lock, or an open transaction of the scope, and
+so delay a removal: each run waits no longer than its `--timeout` (2 seconds
+for the start lease's and the log's) and ends with nothing removed, and
+`pg_locks` names the backend. The scope is out of service from the removal's
+request of its key, so such a holder keeps it so for up to `--timeout` a run.
+The operator ends the backend (`pg_terminate_backend`) and, for a holder that is
+not an instance, rotates the run-time login's password (docs/postgresql-store.md). It cannot make the removal take another scope's
 rows, keep a row of the scope past the commit, or clear the mark. A caller of
 another scope learns nothing of the removal: its calls take none of the scope's
 locks, and the two shared locks the removal takes -- the start lease's, then the

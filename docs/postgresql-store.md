@@ -2061,9 +2061,13 @@ The removal runs while instances serve the database
 
 What callers meet:
 
-- **Before the removal holds the scope.** Calls are answered as before. A transaction of the
-  scope already running ends first: the removal waits for it.
-- **While it holds the scope** (from its second step to its commit). Every call of the scope, a
+- **Before the removal asks for the scope's key.** Calls are answered as before.
+- **From its request of the key** (its second step) **to its commit.** A transaction of the scope
+  already running -- a call, a seal, an export, a platform re-read adding the scope, or any login
+  holding the key -- ends first: the removal waits for it, for as long as `--timeout`, and a run
+  that times out removes nothing. The scope is out of service for all that wait as well as for the
+  removal itself, since the database answers a call's try of the key with a refusal while the
+  removal's request waits. Every call of the scope, a
   new session's included, is answered 503 with `Retry-After` and *the scope is being removed from
   the store; nothing was written*, at once, before its source runs where the call is refused at
   its admission; a seal of a session of the scope is answered the same, and the session stays
@@ -2129,11 +2133,29 @@ Lock order, beside each other writer:
 | seal-open | reads every scope's sessions | refused while any scope's key is held, nothing sealed | none |
 | an export of the scope | the scope's key by a try | refused at once, exit 1 | none |
 
-A login that can connect, the run-time login among them, can hold any advisory key or leave a
-transaction of the scope open: the removal waits for it no longer than `--timeout`, and ends with
-nothing removed. Run again once it ends; `pg_locks` names the backend that holds the key. Other
-scopes are not delayed by it. It cannot make the removal remove another scope's rows or keep one
-of the scope's rows past the commit.
+`--timeout` is the longest the scope is out of service for a run that cannot go in: a few seconds
+more than the scope's longest write (a call's store write, a seal) is enough, 10 to 30 in most
+stores. Run an export of the scope before the removal, not beside it. A run that times out removes
+nothing; run it again.
+
+Any login that can connect to the database, the run-time login among them, can hold any advisory
+key (the database checks no privilege for them) or leave a transaction of the scope open: the
+removal waits for it no longer than `--timeout`, and ends with nothing removed. Holding the start
+lease's lock or the log's, it makes the removal give up after 2 seconds. Where a run keeps ending
+so, find the holder and end it, then run again:
+
+```sql
+SELECT l.pid, a.usename, a.application_name, a.state, a.xact_start
+FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' OR a.state = 'idle in transaction';
+SELECT pg_catalog.pg_terminate_backend(<pid>);  -- as a login granted pg_signal_backend
+```
+
+A holder that is not one of the gateway's instances means the login's secret is held by someone it
+should not be: rotate the run-time login's password, then restart the instances with the new one.
+It cannot make the removal remove another scope's rows or keep one of the scope's rows past the
+commit. An instance whose start lease expired while its process was frozen is not a holder: its
+writes fail at the lease's fence, and it stops within its keep window.
 
 ### Releasing a removed scope identifier
 
