@@ -2473,8 +2473,9 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 		"v3-removal-key-statement-window-zero", "v3-removal-key-statement-without-a-journal",
 		"v3-removal-key-statement-without-a-window", "v3-removal-key-window-changed", "v3-removal-key-withdrawn",
 		"v3-scope-export-holding-its-journal", "v3-scope-export-permit-early", "v3-scope-export-permit-forged",
-		"v3-scope-export-permit-missing", "v3-scope-export-session-retained",
-		"v3-scope-export-session-retained-without-the-option",
+		"v3-scope-export-permit-missing", "v3-scope-export-projection-beside-journal",
+		"v3-scope-export-projection-holds", "v3-scope-export-projection-read-whole",
+		"v3-scope-export-session-retained", "v3-scope-export-session-retained-without-the-option",
 		"v3-session-removed-record-with-a-permit", "v3-session-removed-record-with-an-acknowledgment",
 		"v3-session-retained-acknowledgment-as-permit", "v3-session-retained-acknowledgment-before-the-seal",
 		"v3-session-retained-acknowledgment-changed-after-signing",
@@ -2587,8 +2588,8 @@ func TestCorpusCatchesAVerifierThatReportsNoObservationsOrIgnoresTheOption(t *te
 			if err != nil {
 				t.Fatalf("no run: %v", err)
 			}
-			if count != 514 {
-				t.Fatalf("%d store vectors read, want 514", count)
+			if count != 525 {
+				t.Fatalf("%d store vectors read, want 525", count)
 			}
 			disagreeing := map[string]bool{}
 			for _, failure := range failures {
@@ -2771,7 +2772,7 @@ func TestCorpusReadsAnAnswersMembersByTheirExactNames(t *testing.T) {
 	// observes in.
 	if got, want := []int{len(stores), len(okTrue), len(withFindings), len(withWitnesses), len(withRotations), len(stating),
 		len(witnesses), len(refusals), len(readings), len(okReadings), len(withHead)},
-		[]int{514, 136, 494, 3, 36, 199, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
+		[]int{525, 139, 505, 3, 36, 202, 54, 9, 45, 14, 8}; !slices.Equal(got, want) {
 		t.Fatalf("the corpus's vectors, by what their answers give: %v, want %v", got, want)
 	}
 	for name := range stating {
