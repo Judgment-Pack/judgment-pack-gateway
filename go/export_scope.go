@@ -355,6 +355,9 @@ func exportAttribution(in exportInputs, cut *storeCut, removals []byte, present 
 		sel.kept[sessionID] = true
 	}
 	sel.judged = judged
+	// the walk the attribution read the registry by, its statements
+	// admitted: what the operator journal's projection is judged under
+	sel.walk = walk
 	sel.leftOut = func(removal []byte) map[int64]bool {
 		return keyedRecordsLeftOut(keyedReadingOf(walk, log, removal, journal, walk.continuation != nil), walk.seals)
 	}
@@ -515,18 +518,28 @@ func admissionsOfCut(data []byte, sel *scopeCut) []byte {
 // a session of the cut, its seals among them. A line naming another
 // session, or none, is left out.
 func registryOfCut(log []byte, sel *scopeCut) []byte {
+	return keptBytes(log, registryLinesOfCut(log, sel))
+}
+
+// registryLinesOfCut is where each line registryOfCut keeps lies in the
+// registry: what the operator journal's projection restates offsets over
+// (ADR-0096 §2).
+func registryLinesOfCut(log []byte, sel *scopeCut) []keptLine {
 	of := map[string]bool{}
 	for _, id := range sel.Sessions {
 		of[id] = true
 	}
-	var out []byte
+	var out []keptLine
+	at := int64(0)
 	for _, line := range strings.SplitAfter(string(log), "\n") {
+		from := at
+		at += int64(len(line))
 		text := strings.TrimSuffix(line, "\n")
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
 		if kind, _ := rotationKindOf(text); kind != "" || removalKeyLine(text) != nil || of[sessionIDOfLine(text)] {
-			out = append(out, line...)
+			out = append(out, keptLine{from, at})
 		}
 	}
 	return out
@@ -541,6 +554,13 @@ func registryOfCut(log []byte, sel *scopeCut) []byte {
 // in the cut, or session-removed where a record under a reached key, which
 // the cut keeps, names it too.
 func removalsOfCut(data []byte, sel *scopeCut) []byte {
+	return keptBytes(data, removalLinesOfCut(data, sel))
+}
+
+// removalLinesOfCut is where each line removalsOfCut keeps lies in the
+// removal file: what the operator journal's projection restates offsets and
+// ranges over (ADR-0096 §2).
+func removalLinesOfCut(data []byte, sel *scopeCut) []keptLine {
 	of := map[string]bool{}
 	for _, id := range sel.Sessions {
 		of[id] = true
@@ -549,7 +569,7 @@ func removalsOfCut(data []byte, sel *scopeCut) []byte {
 	if sel.leftOut != nil {
 		leftOut = sel.leftOut(data)
 	}
-	var out []byte
+	var out []keptLine
 	at := int64(0)
 	for _, line := range strings.SplitAfter(string(data), "\n") {
 		from := at
@@ -574,7 +594,7 @@ func removalsOfCut(data []byte, sel *scopeCut) []byte {
 		default:
 			continue
 		}
-		out = append(out, line...)
+		out = append(out, keptLine{from, at})
 	}
 	return out
 }
