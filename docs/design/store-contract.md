@@ -275,7 +275,7 @@ of a removal key does not ask for one, and the verdict says the journal was not 
 Where the store's operator journal holds an entry, the export carries
 `store/journals/operator.projection.jsonl` in its place (SPEC.md §3f; ADR-0096): one line for each
 entry whose body names the scope (`retain --scope`, `remove-scope`, `removed-scope-seal`,
-`abandon-action-key`), its offsets and ranges restated in the export's own registry and removal
+`abandon-action-key`, `release-scope`), its offsets and ranges restated in the export's own registry and removal
 file; one salted digest for each run of other entries, whatever its length; and a statement signed
 by the key in force, binding the export's registry and removal file. The salt is drawn afresh for
 each export. On the filesystem kind the journal is read before the cut, on the PostgreSQL kind in

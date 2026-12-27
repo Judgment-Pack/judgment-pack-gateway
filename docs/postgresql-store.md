@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 24 (below) is the last of this release.
+0010. Schema version 25 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -555,8 +555,9 @@ rows for each action key ever dispatched. Migration 0020 is one-way: a gateway w
 end at version 19 (v0.58.0 and earlier) refuses a database at schema version 20, by its start and
 by its `gateway store migrate` alike, and going back means restoring a backup. Stop every
 instance and back the database up, then run `gateway store migrate` once before the instances of
-this release start (`"schemaVersion":20`); a store of v0.57.0 takes 18, 19 and 20 in that run,
-and then `gateway store record-references` as schema version 19 says.
+this release start (`"schemaVersion":20`); one run takes every version the store lacks, so a
+store of v0.57.0 takes 18, 19, 20 and each later version in it, and then `gateway store
+record-references` as schema version 19 says.
 
 Schema version 21 (migration 0021, #839,
 [ADR-0097](adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md) §9)
@@ -708,7 +709,8 @@ Where the rows are to stay, record the identifier as the owner, a row of no scop
 again.
 
 Its cost: the check walks each table's index on the scope, one probe a scope, and reads
-`gateway.entry_citations`, which has no index on the scope, once whole; the validation reads each
+`gateway.entry_citations`, which has no index on the scope at version 22 (schema version 25 adds
+one, after this migration in the same run), once whole; the validation reads each
 of the eleven tables once, whole, from its heap (the data of a large blob, kept out of line, is
 not read). Measured on PostgreSQL 16 with the database in memory, a store of 1.5 GB holding two
 million sessions, two million blobs of 200 bytes and a million dispatch claims of 1000 scopes, and
@@ -742,7 +744,8 @@ statement takes the table's ACCESS EXCLUSIVE lock, and the migration's transacti
 commit, through the build: no reader or writer of `gateway.series` runs until then. The cost is
 one pass over `gateway.series`, with every instance stopped, the migration's one cost that grows
 with the table.
-Interrupted, its transaction leaves schema version 22 as it was, and a rerun runs it whole.
+Every pending migration runs in one transaction, so an interrupted run leaves the store at the
+version it started at, and a rerun runs every pending migration again, whole.
 Migration 0023 is one-way: a gateway whose migrations end at version 22 refuses a database at
 schema version 23, by its start and by its `gateway store migrate` alike, and going back means
 restoring a backup. Stop every instance and back the database up, then run `gateway store migrate`
@@ -769,6 +772,35 @@ whose migrations end at version 23 refuses a database at schema version 24, by i
 `gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
 back the database up, then run `gateway store migrate` once before the instances of this release
 start (`"schemaVersion":24`).
+
+Schema version 25 (migration 0025,
+[ADR-0095](adr/0095-store-remove-scope-runs-beside-live-instances-and-a-removed-identifier-waits-for-an-explicit-release.md),
+amendment of 2026-12-27) adds an index of the receipts' citations by scope:
+
+- `entry_citations_scope_idx`, on `gateway.entry_citations (scope)`.
+
+From version 22 the citations' `scope` refers to the scope's row of `gateway.scope_rows`
+(`entry_citations_scope_row_fkey`), and before 25 no index of the table started with the scope: its
+primary key starts with the series, and its other index is on the cited session. So the check of
+that key, when `gateway store remove-scope` deletes the scope's row, read every citation of every
+scope, and it runs at the removal's last step, under the start lease's lock and the log's append
+lock, which every scope's seals, hand-overs, take-ups and starts wait for. A release review
+measured the removal beside 2,000,000 citations of another scope: 178 ms in that key's check, the
+ten other keys' checks 3 ms or less each, and 0.5 ms for that check with the index. The bound of 2
+seconds on the removal's waits bounds lock waits, not this read. With the index, the check reads the scope's
+citations alone, and so do the removal's count of the scope's citations and its delete of them.
+Retention's reads of the citations are by the cited session and by the series, as before. No row
+changes, and the grants are unchanged: the index needs none. No engine configuration version goes
+with it. Its cost: one build of the index over `gateway.entry_citations`, in the migration's
+transaction, which holds the table against writes while it builds, with every instance stopped. On
+PostgreSQL 16 with the data in memory, a table of the same columns and keys holding 2,000,000
+citations of one scope (a heap of 160 MB) gave 164 to 170 ms for the key's check at the delete of
+another scope's row without the index and 0.25 ms or less with it, and the index's build took
+0.8 s. Migration 0025 is one-way: a gateway
+whose migrations end at version 24 refuses a database at schema version 25, by its start and by its
+`gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
+back the database up, then run `gateway store migrate` once before the instances of this release
+start (`"schemaVersion":25`).
 
 #### Abandoning an action key
 
@@ -3261,7 +3293,9 @@ MiB, or one receipt larger.
 
 Not changed by #826, and left to the planner's choice: `gateway store remove-scope`'s count of a
 scope's receipts and its read of the receipts that name a reconciliation, each one statement for the
-scope it removes, which the index serves where the planner picks it.
+scope it removes, which the index serves where the planner picks it. From schema version 25 its
+count and delete of the scope's citations, and the check of the citations' key when it deletes the
+scope's row, have the index of the citations by scope (`entry_citations_scope_idx`) to read by.
 
 **An export's own bound.** `gateway export --timeout <seconds>`, 1 to 3600, bounds each of the
 export's store operations on this kind, the cut's one transaction and each page of receipts read

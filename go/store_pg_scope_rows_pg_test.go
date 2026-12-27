@@ -227,13 +227,24 @@ func TestSchemaVersionTwentyTwoKeysEveryRowOfAScopeToItsScopesRow(t *testing.T) 
 			t.Fatalf("the write %d is of %s, not of %s", i, w.table, pgScopeRowKeyed[i])
 		}
 	}
+	// the refusal runs in migration 0022's step, so it reads the schema of
+	// version 22: an index a later migration makes (0025's of the
+	// citations) is not there yet
+	later := func(index string) bool {
+		for _, m := range set.versions[pgScopeRowsVersion:] {
+			if bytes.Contains(m.sql, []byte(" "+index+" ")) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, table := range pgScopeRowKeyed {
 		indexed := false
 		for _, d := range pgDefinitions {
-			indexed = indexed || (d.table == table && d.kind == "index" && strings.Contains(d.definition, " USING btree (scope"))
+			indexed = indexed || (d.table == table && d.kind == "index" && strings.Contains(d.definition, " USING btree (scope") && !later(d.name))
 		}
 		if indexed == pgScopeRowScanned[table] {
-			t.Errorf("gateway.%s has an index leading with the scope: %v; the refusal reads it in one pass: %v", table, indexed, pgScopeRowScanned[table])
+			t.Errorf("gateway.%s has an index leading with the scope at version 22: %v; the refusal reads it in one pass: %v", table, indexed, pgScopeRowScanned[table])
 		}
 	}
 	for table := range pgScopeRowScanned {

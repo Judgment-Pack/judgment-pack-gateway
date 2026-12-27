@@ -57,6 +57,7 @@
 -- default alone: the INSERT on gateway.series names the columns scope, name
 -- and holder, and the migration login, acting as the owner, removes an
 -- empty row no one names (ADR-0099).
+-- The index of the citations by scope (schema version 25) needs no grant.
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$
