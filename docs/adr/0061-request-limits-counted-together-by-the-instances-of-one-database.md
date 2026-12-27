@@ -196,7 +196,10 @@ Write N for the live instances, B for the burst, T for the interval, and b for t
   values between instances, so an instance started with others beside it serves under its own:
   instances without the member each count the whole limit, and instances of other values lease
   one row under other intervals and bursts. Stop every instance, change the configuration, then
-  start them. A start refusal is gateway #630.
+  start them. A start refusal is gateway #630. *(Amended by ADR-0100: from schema version 24 each
+  row of the start lease records `limits.shared` and the values of each scope its instance serves,
+  and a start beside a live instance of the other `limits.shared`, or of other values for a scope
+  both serve, is refused, `instance-mismatch`.)*
 
 ## What is not established
 
@@ -204,7 +207,7 @@ Write N for the live instances, B for the burst, T for the interval, and b for t
   Neither drift nor a database clock that steps is modelled.
 - A fallback does not divide what is left of the shared bucket, and the instances still sharing do
   not account for one counting alone: the mixed-state bound of section 3 is stated, not lowered
-  (gateway #629).
+  (gateway #629; ADR-0100, sections 6 to 10, proposes a mark on the start lease that lowers it).
 
 ## Tests
 

@@ -528,7 +528,9 @@ appended best effort as every refused re-read's entry is (section 8).
 ### 11. Several PostgreSQL instances (D7)
 
 - Each instance re-reads its own file. Nothing coordinates them, and `admitBeside` does not
-  compare the platform sets, as before.
+  compare the platform sets, as before. *(Amended by ADR-0100: under `limits.shared`, a start,
+  and a re-read that adds a scope, is compared on the limit values of each scope it shares with a
+  live instance, and the add writes the instance's row of the start lease before its entry.)*
 - While the instances disagree, a scope is served only by the instances that name it.
 - Under `limits.shared`, N stays the live lease count. An instance that does not serve a scope
   still counts toward N, so the in-flight and per-caller caps of that scope, ceil(limit/N) on each

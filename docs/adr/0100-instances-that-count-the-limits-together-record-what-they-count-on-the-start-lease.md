@@ -1,0 +1,354 @@
+---
+status: proposed
+date: 2026-12-27
+deciders: maintainer
+---
+
+# PostgreSQL instances that count the request limits together record what they count on the start lease, and an instance counting alone is accounted for by the others
+
+> **Summary.**
+>
+> - **Part 1 (gateway #630), built.** Each row of the start lease records how its instance counts
+>   the request limits: `off`, or, under `limits.shared`, one entry for each scope its
+>   configuration's platforms serve, the scope's identifier and the limit values counted for it,
+>   each by a digest (schema version 24, migration `0024_lease_shared_limits.sql`). A start in the
+>   several-instances mode is refused, `instance-mismatch`, beside a live row of the other
+>   `limits.shared`, beside a live row that counts a scope this instance serves by other values,
+>   and beside a live row that records nothing. A re-read under `limits.shared` that adds a scope
+>   writes its row first, and is refused where a live instance counts that scope by other values.
+> - **Part 2 (gateway #629), proposed here and built in a change of its own.** An instance that
+>   counts alone marks its row, and the instances still sharing lease each scope's rate less the
+>   alone instances' shares. The mark covers an instance that can still write its row; one that
+>   cannot is held by the start lease's own rule, which stops it serving within 25 seconds. The
+>   bound and what the mark does not cover are in section 9.
+> - **No engine version.** The rule holds from schema version 24 at every engine version.
+> - **Amends** ADR-0061 (Consequences, "a stop-all change"; section 3, "Some instances alone"),
+>   ADR-0064 §5 (an add's setup under `limits.shared`) and §11 (what a start compares), and
+>   ADR-0091 §3 (the comparisons of a start).
+
+## Context and problem statement
+
+`admitBeside` (`go/store_pg_lease.go`) compares, beside live instances, the mode, the key id, the
+authority, the reading of sessions, the key history and the engine version. It does not compare
+`limits.shared` or the limit values. So an instance with `limits.shared: true` serves beside
+instances without it, and instances under `limits.shared` with other values for a scope lease one
+row of `gateway.limit_rates` under other intervals and bursts. The admitted rate is then bounded by
+neither configuration's statement. ADR-0061 calls enabling the member, or changing a value, a
+stop-all change, and held it by nothing (#630).
+
+Separately, an instance counting alone (ADR-0061 §4) admits from its own bucket while the others,
+which do not know it, keep leasing the whole shared bucket: up to k/N of the rate above the shared
+bound for as long as it lasts (#629).
+
+## Decision drivers
+
+- No two live instances count one scope by two sets of values, and no live instance counts together
+  beside one that does not.
+- Fail closed: a live row whose counting is not known refuses a start.
+- The comparison runs under the serialization the start lease already has (its transaction
+  advisory lock), so two starts at once are not both admitted.
+- A rolling re-read that adds a platform under `limits.shared` keeps working
+  (`TestTwoPostgresInstancesDisagreeingServeAScopeWhereItIsNamed`): ADR-0064 lets a re-read add a
+  scope with its own `limits.scopes` entry.
+- A refusal names the instance and the scope, and never a limit value.
+- A wrongly set mark admits less, never more.
+
+## Considered options (part 1)
+
+- **A1, one digest of the whole member, compared for equality.** Simple, the key history's shape.
+  But a re-read that adds a scope changes it, so the row goes stale unless every such re-read
+  rewrites it, and a third instance started from the new file during a rolling re-read is refused
+  beside the instances on the old one. Worse, equal members are not equal counting where the
+  instances serve different platforms: one serves scope X by the default, the other adds X at a
+  re-read with an entry of its own, and the two count X two ways with no change of any start's
+  comparison.
+- **A2, the digest of the member's parts a re-read cannot change.** Leaves out `limits.scopes`,
+  the values #630 names.
+- **A3, one entry per served scope, compared on the scopes both instances serve.** Chosen.
+
+## Decision outcome
+
+Chosen option: "A3".
+
+### 1. What a row records
+
+`gateway.start_lease` gains `shared_limits text COLLATE "C"`, NULL-able, with no default, checked to
+be `off` or the form below. Every take writes it, the takeover of an expired row and a new row's
+take alike, in either mode, as it writes the engine version (ADR-0091 §2). A take that names none
+is refused before it reads a row.
+
+- **`off`**: the configuration has no `limits` member, or has it without `limits.shared: true`.
+  Each such instance counts its own limits (ADR-0057), so its values are not recorded.
+- **Under `limits.shared`**: `1` followed, for each scope key the configuration's platforms serve
+  (each identifier, and `unscoped` where a platform is of none), in the order of the key digests,
+  by a space and `<key digest>:<values digest>`:
+  - the key digest is the first 16 bytes, in lowercase hex, of SHA-256 over
+    `gateway limits scope 1`, a zero byte, and the key's bytes;
+  - the values digest is the first 16 bytes, in lowercase hex, of SHA-256 over the canonical bytes
+    (`canon`) of the object `{"form":"1","limited":L,…}`: `L` is whether the scope has an effective
+    entry (its own `limits.scopes` entry, or `default`); where it has, the object carries the
+    entry's `requestsPerMinute`, `burst` and `inFlight` that are given, and `perCaller` with the
+    same three of its own where it is given, as `/posture`'s `limits` member spells them.
+
+The members are what the shared count reads of a scope (`newSharedCount`, `newScope`,
+`splitValues` in `go/limits_shared.go`): the rate and burst (the bucket, its batch and its
+interval), the in-flight cap and the per-caller values (each split by N). `beforeScope` and
+`total` are each instance's own (ADR-0061 §3, ADR-0057's amendment of 2026-12-22) and a re-read
+changes them, so they are left out. A scope served unlimited is recorded too, so an instance that
+serves it unlimited is never beside one that counts it.
+
+**Canonical and versioned.** Each digest is of canonical bytes, so the file's member order and
+spelling do not change it, and a scope's entry, its default, and the platforms that name it give
+one value where their effective entry is one. The leading `1`, and `"form":"1"` inside each values
+digest, name the form. A later release that adds a member the shared count reads adds it to the
+object only where a configuration gives it: a configuration that does not keeps its digest, so
+equal configurations stay equal; one that does gets another, so different ones are never equal
+(short of a collision of 128 bits). A release that changes how the count reads a member already
+covered writes form `2`, which no row of form `1` equals.
+
+### 2. The comparison at a start
+
+`admitBeside` compares, after the engine version (ADR-0091) and in the several-instances mode, the
+start's record with each live row's:
+
+- a row recording none (NULL), or a record that does not read as `off` or form `1`: refused,
+  whatever this instance records, since how that instance counts is not known;
+- `off` beside form `1`, either way round: refused, naming `limits.shared`;
+- form `1` beside form `1`: refused where a key both list has two values digests, naming the scope
+  (this instance's own identifier for the key) and the instance; a scope only one of them serves
+  is not compared;
+- `off` beside `off`: admitted.
+
+The refusal reads, for the member:
+
+> gateway instance `<holder>` serves the database counting the request limits together
+> (limits.shared), and this instance counts each limit alone; every instance serving one database
+> at once counts the limits one way: limits.shared is not set one instance at a time; stop every
+> instance, and start them all with one limits member (ADR-0100)
+
+(or the two reversed), and for a scope:
+
+> gateway instance `<holder>` serves the database counting the requests of scope `"<scope>"`
+> together by other limit values than this instance's (limits.shared); every instance serving one
+> database at once counts a scope by one set of values: a limit value is not changed one instance
+> at a time; stop every instance, and start them all with one limits member (ADR-0100)
+
+It names no value and no digest. It is an operator's start refusal: the start's error on stderr,
+and `gateway seal-open`'s, as every refusal beside live instances is; no caller reads it. It is
+made under the lease's advisory lock, after the rows are read and before a row is taken, so of two
+starts at once the second reads the first's committed row.
+
+Rows that ran out are not compared (ADR-0035, decision 8). `gateway seal-open` records its
+configuration's record, as it records its engine version, so it is admitted beside the instances
+of its file. `gateway store rotate` takes the lease in the one-instance mode, refused beside any
+live row first.
+
+**A row recording none.** A row from before schema version 24 reads NULL. The migration runs with
+every instance stopped and is refused while a row is live, and every take of this binary writes a
+record, so no such row is live after it; only a row written outside the gateway can be. It is
+refused whatever this instance records, with `limits.shared` or without: an instance without the
+member beside one that counts together is the mismatch itself, and ADR-0091 refuses a row of
+unknown version alike. (The alternative, admitting a start without `limits.shared` beside it, is
+not taken: it would admit exactly the mixed state this record refuses whenever the unknown row
+counts together.)
+
+### 3. A re-read under `limits.shared`
+
+Under `limits.shared` a re-read never changes a value of a scope that stays, nor `default` nor
+`shared` (ADR-0057's amendment, `limitsInFlightBlind`): those are refused today, and stay so. It
+may add a scope, with its own `limits.scopes` entry or by the default, and remove one (ADR-0064 §4).
+Without a write, the row would then list what the instance served at its start, and a start or a
+re-read elsewhere would compare against it.
+
+- **An added scope.** Before its journal entry (so a refusal leaves nothing applied), the re-read
+  takes the lease's advisory lock in a transaction on the kind's pool, fenced as every write of the
+  instance is, reads the live rows, and refuses where another live row lists an added scope by
+  other values; otherwise it writes its row as the union of what it serves and what it adds. The
+  refusal is `an added scope could not be set up` (an existing reason; no journal or posture
+  sentence changes), and stderr names the scope and the instance. A write that fails refuses the
+  re-read the same way.
+- **A removed scope** stays listed on the row until the instance stops: a listed scope the instance
+  no longer serves can only refuse more, a start or an add elsewhere that counts it by other values,
+  naming this instance. So a scope's values are not changed by removing it from every instance and
+  adding it back with others: that stays a stop-all change. An instance that adds back a scope it
+  served is refused where the values are other than the ones it listed.
+- **A re-read refused after its write** leaves the added scope listed, the same way, until the
+  instance stops.
+- **Without `limits.shared`** a re-read writes nothing: the record is `off` for the instance's life.
+
+So the documented stop-all change becomes a refused one: setting `limits.shared`, or changing a
+limit value of a scope two instances serve, is refused at the start that would make it, and is
+refused at a re-read as before. Adding a platform under `limits.shared` stays a rolling change, and
+a third instance started from the new file is admitted beside instances on either file, since they
+count every scope they share one way.
+
+### 4. The schema
+
+Migration 0024 is one `ALTER TABLE … ADD COLUMN` with its check. The definitions the start holds the
+schema to gain the column and the check. The grants are unchanged: the run-time role holds UPDATE
+on `gateway.start_lease` already, and a write of the record names the instance's own row
+(`WHERE holder = $1`) and ends with the fence, so it commits only while that row is the instance's
+and live. The table holds every instance's row under one login, so no grant can keep a write to one
+row; that is unchanged (SECURITY.md).
+
+### 5. Upgrade
+
+A schema step, as every one: stop every instance, back up, `gateway store migrate`, start them all.
+A gateway whose migrations end at 23 refuses a database at 24, at its start and at its migrate; this
+gateway refuses a database at 23. There is no rolling upgrade across it, and none is needed: the
+binary's rule applies at the first start after the migration.
+
+## Part 2 (gateway #629): an instance counting alone, marked on its row
+
+### 6. Is the proposal sound?
+
+Partly. An instance counts alone when a refill fails other than by its row's lock, or a spent
+scope's refill waited longer than 4 seconds (ADR-0061 §4). Two states are real:
+
+- **R, it cannot lease in time but can write its lease row.** The refill runs on its own
+  connection with a 2-second bound; the renewal on the lease's own connection with a 5-second
+  bound. A database answering in 3 seconds, a refill connection refused for want of server
+  connections, an error on `gateway.limit_rates` alone, or many scopes' leases queued past 4
+  seconds, each leave the renewals succeeding. R can last indefinitely, and it is what the
+  documented alert is about. The mark covers it.
+- **U, it cannot reach the database at all.** It cannot write a mark. But it cannot renew either:
+  the lease's rule (`keep`, `loss`) stops it serving once less than one renewal interval of its
+  lease is certainly left, at most 25 seconds after its last renewal that took effect, and its row
+  runs out 5 seconds or more after that. So U lasts at most 25 seconds per outage, and the mark
+  cannot shorten it: the others would see a stale row only after 15 seconds and count it at their
+  next recount, up to 10 seconds later.
+
+An instance whose lease has run out is in neither: it has stopped serving (it stops with 5 seconds
+of the lease left at least), its row is not live, and it is in neither N nor k.
+
+### 7. The mark
+
+- **The column** (schema version 25, a migration of its own): `limits_alone integer`, NULL-able,
+  1 or more: NULL while the instance counts together or is not under `limits.shared`; n while it
+  counts alone at ⌈limit/n⌉.
+- **Written** by the instance on its own row: at each move, to alone and back, by a statement on the
+  lease's connection within the lease's bound, off the request path (a move made by a request hands
+  it to the lease's goroutine, which never waits); and by every renewal, which carries the state as
+  it stands, so a mark whose own write failed is written by the next renewal. A take writes it
+  NULL: a row taken over never carries its last holder's mark.
+- **N while alone never falls**: a count while counting alone may raise N, never lower it, so the
+  share an alone instance admits is never above the share its mark states. Back to counting
+  together, the next count sets N as before.
+- **Read** at each count of the instances (every 10 seconds, on the refill's connection): the live
+  rows other than the instance's own, their marks with their n. A count that fails keeps the last
+  marks with the last N.
+- **The effect**: each instance still sharing leases each scope from the one row with
+  rpm′ = rpm − Σᵢ ⌈rpm/nᵢ⌉ and B′ = B − Σᵢ ⌈B/nᵢ⌉ over the alone rows i, its interval and room
+  computed from them as today; where either is 0 or less, it leases none of that scope's rate.
+  In flight and per caller are unchanged.
+
+### 8. A wrong mark admits less
+
+- A mark on an instance that in fact shares: the others lease less, and it leases from the same
+  row; every request leased still costs at least T of the bucket's time, so the sum stays within
+  the shared bound, and below it by that share.
+- A mark left by an instance that ended without a stop: counted until its row runs out (at most
+  35 seconds), then not live. A clean stop expires the row at once.
+- Instances whose counts read different marks lease one row under different intervals; every
+  interval is at least T and every room at most B·T, so together they admit no more than the
+  shared bound B + ⌈W/T⌉ + N·b.
+
+### 9. The bound
+
+Over any window W, with k instances alone (the i-th dividing by nᵢ), once every instance still
+sharing has read their marks, the instances admit at most
+
+  B + ⌈W/T⌉ + N·b + k
+
+(the shared row at rpm′ and B′, plus each alone bucket's ⌈B/nᵢ⌉ + ⌈W/T_{nᵢ}⌉, sum to the shared
+bound, and each ceiling adds at most one). Before then, each move to alone is not accounted for a
+time D: the mark's write (within 5 seconds, or by the next renewal, within 15), then one count
+interval (10 seconds) and the count's bound (2 seconds): D ≤ 17 seconds where the move's own write
+succeeds, and 27 at most. An instance in U is unaccounted for its whole spell, at most 25 seconds.
+So over any window the excess above the shared bound is at most
+
+  Σᵢ (⌈B/nᵢ⌉ + ⌈Uᵢ/T_{nᵢ}⌉) + k,
+
+Uᵢ the time within the window that instance i counted alone and was not yet accounted, at most
+D per move to alone (or 25 seconds in U). With the example of ADR-0061 (6000 a minute, B 50,
+b 10, N 3, one alone with n = 3, T_N 30 ms) a lasting spell admits at most 1081 in 10 seconds, the
+shared 1080 plus one, once every instance has read the mark; its first 17 seconds stay at the bound
+of ADR-0061 §3.
+
+**Not covered:** a spell shorter than D (an instance that moves back and forth faster than the
+others count) is never accounted, and the bound of ADR-0061 §3 stands for it, since its own bucket
+carries over and admits at most ⌈B/n⌉ + ⌈W/T_n⌉ over the window however often it moves; a sharing
+instance whose counts fail keeps its last marks and misses a new one; and the assumption of
+ADR-0061 that each instance's clock runs at the database clock's rate.
+
+### 10. Part 2's tests and posture
+
+- A PostgreSQL test of two instances on one database, one marked alone: the other's lease from a
+  fresh row takes B′ exactly and moves the bucket's time by T′ a request, read from the database's
+  answer (no sleep); the mark written at the move and by a renewal, cleared at the return, written
+  NULL by a take; a sharing instance marked alone, and an ended instance's mark, each lowering
+  admission and nothing else.
+- The `request-limits` posture line's mixed-state clause becomes: while k of the N instances count
+  alone, each marks its row and the others lease the rest of the rate, so a window W admits the
+  shared bound plus at most k, once each instance has counted them (within 27 s of the move); a
+  spell shorter than that, or an instance that cannot reach the database, is not accounted and
+  admits up to k·(ceil(B/N) + ceil(W/T_N)) more.
+
+## Threats
+
+The run-time login writes the record and (part 2) the mark of its own row, and holds UPDATE on
+every row of the table (SECURITY.md, ADR-0091).
+
+- **A lying record.** Whoever holds the login can write any row's record: to refuse every start
+  beside it until it runs out, or to admit a start of other values beside it. That is the reach it
+  has over the engine version and the key history today; the record adds no new kind of harm. It
+  cannot make an instance count by another's values: each counts by its own configuration.
+- **A lying mark (part 2).** A mark lowers what the others lease, never raises it: a mark of n = 1
+  on every row makes the sharing instances lease nothing, which the same login can already do by
+  moving a scope's `tat` of `gateway.limit_rates` ahead. It cannot raise the admitted rate above
+  the shared bound, since no mark adds to what the row leases.
+- **What a refusal says.** It names the instance, the member or the scope, on the operator's
+  stderr. It never names a value or a digest, and no caller reads it.
+
+## Consequences
+
+- Good: setting `limits.shared` one instance at a time, or giving instances other values for a
+  scope they both serve, is refused at the start that would make it, by name.
+- Good: a rolling re-read that adds a platform under `limits.shared` still works, and a third
+  instance started from either file is admitted where its scopes agree.
+- Bad: a re-read under `limits.shared` that adds a scope takes the lease's lock and writes the
+  database before its journal entry; while a removal or a migration holds the lock it waits up to
+  its bound and is refused.
+- Bad: one more column of the lease, read by every start; a row of a configuration serving many
+  scopes holds 66 bytes a scope.
+- Bad: the migration is one-way.
+
+## Test obligations
+
+- The record: each member of an entry changes its values digest; `beforeScope`, `total`, the member
+  order and a scope's entry spelled as the default it equals do not; a scope served unlimited is
+  listed; without `limits.shared`, `off`.
+- `admitBeside`: each refusal and its sentence, naming no value; same records admitted; a scope
+  served by one alone not compared; NULL and an unreadable record refused either way.
+- PostgreSQL: starts refused beside another `limits.shared` and another value, both ways, and
+  `gateway seal-open` with them; same values admitted; a take over a row of another record writes
+  the taker's; a live NULL row refused; two starts of two records at once admit one; the migration
+  from 23, a gateway at 23 refusing 24 and this one refusing 23; the re-read rules: an add whose
+  scope another instance counts otherwise refused with nothing applied, an add agreeing admitted and
+  its row written, a removed scope still listed.
+
+## Mutants
+
+The comparison dropped; one member left out of the values digest; the NULL rule inverted; the
+re-read's write dropped; the re-read's comparison dropped; and, for part 2, the mark ignored by the
+others; the mark never cleared.
+
+## What is not established
+
+- Two instances under `limits.shared` that serve different platform sets are admitted where they
+  share no scope or count every shared scope one way; their in-flight and per-caller splits still
+  use the live lease count, which ADR-0061 states.
+- A record is compared at a start and at a re-read's add; nothing compares it while instances serve.
+  A row rewritten by hand while instances serve is not noticed until a start or an add reads it.
+- Part 2's bound rests on the lease's timing: the renewal's 5-second bound and 10-second interval,
+  the count's 10 seconds, and the stop at 25 seconds after the last renewal.
