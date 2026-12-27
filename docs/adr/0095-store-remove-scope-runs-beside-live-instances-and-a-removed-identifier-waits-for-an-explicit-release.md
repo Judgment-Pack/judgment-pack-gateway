@@ -1120,9 +1120,20 @@ As built (§17 item 4):
   not `--timeout`: a wait past it ends the run, nothing removed, naming the lock. No writer takes
   the log's lock and then the lease's (a start takes the lease's alone; migrate, rotate-key,
   release-scope and the retention removal take either under the migration's lock, which the
-  removal holds from step 1), so the new order adds no cycle. The
-  measured hold of the log's lock was about 6 ms (`TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder`,
-  which also holds each lock from a run-time login and finds the other scope's seal answered).
+  removal holds from step 1), so the new order adds no cycle. The operator journal's entry is
+  signed at step 7, before either shared lock (`removalLine`), and inserted under them
+  (`insertLine`, which reads the journal's end again and runs the removal again where it moved),
+  as `gateway store retain` does: everything the entry binds -- the journal's end, ordinal and
+  previous digest, and the registry's and removal file's lengths, read at step 1; the records; the
+  body -- is fixed before step 8, and the registry's read under the log's lock adds nothing to it.
+  A key-service signer's call (`keyServiceDeadline`, 5 s) is so made with neither lock held
+  (`TestPostgresRemoveScopeSignsItsJournalEntryBeforeTheSharedLocks`). The 2 s bound is per wait,
+  not a total: under the lease's lock the removal can wait for the log's, and under both for the
+  operator journal's next row, so a start waits at most about 4 s of waits and a seal about 2, beside
+  the statements' own time (the registry's read grows with it), and the run stops at `--timeout`.
+  Measured with the in-process seed signer on a small store, the log's lock was held about 6 ms
+  (`TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder`, which also holds each lock from a
+  run-time login and finds the other scope's seal answered).
 - §9 for the refusal journal: the removal deletes the scope's refusal key, records and cursor at
   step 6 whatever the journal holds, a key with no entry included. An instance's append to the
   journal, and its draw of the key, read under the journal's lock in their transaction whether the

@@ -1149,3 +1149,111 @@ func TestPostgresRemoveScopeBesideAHostileLeaseOrLogLockHolder(t *testing.T) {
 	t.Logf("the removal held the log's lock %v", held)
 	wantNoRowOf(t, b.db, "scope-a")
 }
+
+// blockingSigner is a signer that, once armed, holds each signature until
+// it is let go: a key service slow to answer.
+type blockingSigner struct {
+	signer
+	armed   *atomic.Bool
+	waiting chan struct{}
+	letGo   chan struct{}
+}
+
+func (s blockingSigner) sign(message []byte) ([]byte, error) {
+	if s.armed.Load() {
+		s.waiting <- struct{}{}
+		<-s.letGo
+	}
+	return s.signer.sign(message)
+}
+
+// A removal whose signer is slow to answer its operator journal's entry:
+// the entry is signed before the start lease's and the log's locks, so
+// while the signer holds it another scope's seal and a start are answered
+// at once; the removal then completes, the scope's rows gone and its entry
+// in the journal. (The removal runs at this gateway's engine version, which
+// keeps the operator journal.)
+func TestPostgresRemoveScopeSignsItsJournalEntryBeforeTheSharedLocks(t *testing.T) {
+	b := newBesideBed(t)
+	for _, c := range []struct{ session, scope string }{{"s-a", "scope-a"}, {"s-b", "scope-b"}} {
+		if code, _, out, _ := b.call(t, c.session, c.scope); code != http.StatusOK {
+			t.Fatalf("%s: %d %v", c.session, code, out)
+		}
+	}
+	seed, err := loadSeed(b.seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := blockingSigner{signer: newSeedSigner(seed), armed: &atomic.Bool{}, waiting: make(chan struct{}), letGo: make(chan struct{})}
+	entries := func() int {
+		return len(asOwnerIn(t, b.db, pgNoScope, `SELECT 1 FROM gateway.journal_records WHERE journal = $1`, operatorJournal).rows)
+	}
+	before := entries()
+	withRemovalStep(t, func(step int, _ *pgConn) error {
+		if step == 7 {
+			slow.armed.Store(true)
+		}
+		return nil
+	})
+	removed := make(chan error, 1)
+	go func() {
+		o := storeRemoveScopeOptions{roles: b.db.roles, scope: "scope-a", by: "operator-1", timeout: time.Minute, engineVersion: engineVersion}
+		_, err := removeScopeRows(b.db.migrator, o, newSigningKey(slow), fixedStamp(removalStamp))
+		removed <- err
+	}()
+	select {
+	case <-slow.waiting:
+	case err := <-removed:
+		t.Fatalf("the removal signed no entry after its records: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the removal did not reach its entry's signature")
+	}
+	slow.armed.Store(false)
+	// while the signer holds the entry
+	sealed := make(chan string, 1)
+	go func() {
+		code, out := post(t, b.server, "/seal", `{"session":"s-b"}`)
+		sealed <- fmt.Sprintf("%d %v", code, out)
+	}()
+	started := make(chan error, 1)
+	go func() {
+		kind := b.db.open(t, nil)
+		kind.instance = instanceFor(&storageSpec{several: true}, testSeed, "gateway:test", engineVersion)
+		lease, err := kind.takeStartLease(newTestLeaseHolder(t), pgStartLeasePeriod, pgStartLeaseRenewal)
+		if err == nil {
+			lease.closeOwn()
+		}
+		started <- err
+	}()
+	for what, ch := range map[string]func() (string, bool){
+		"the seal of scope-b": func() (string, bool) {
+			select {
+			case got := <-sealed:
+				return got, strings.HasPrefix(got, "200 ")
+			case <-time.After(time.Second):
+				return "no answer within 1s", false
+			}
+		},
+		"a start": func() (string, bool) {
+			select {
+			case err := <-started:
+				return fmt.Sprint(err), err == nil || errors.Is(err, errStartLeaseHeld)
+			case <-time.After(time.Second):
+				return "no answer within 1s", false
+			}
+		},
+	} {
+		if got, ok := ch(); !ok {
+			slow.letGo <- struct{}{}
+			t.Fatalf("%s while the removal's signer held its entry: %s", what, got)
+		}
+	}
+	slow.letGo <- struct{}{}
+	if err := <-removed; err != nil {
+		t.Fatalf("the removal after its signer answered: %v", err)
+	}
+	if got := entries(); got != before+1 {
+		t.Fatalf("the operator journal holds %d entries, was %d", got, before)
+	}
+	wantNoRowOf(t, b.db, "scope-a")
+}

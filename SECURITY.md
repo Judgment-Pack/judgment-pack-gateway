@@ -1280,9 +1280,13 @@ rows, keep a row of the scope past the commit, or clear the mark. A caller of
 another scope learns nothing of the removal: its calls take none of the scope's
 locks, and the two shared locks the removal takes -- the start lease's, then the
 log's, both at its eighth step and to its commit -- it holds only through its
-last few statements, waiting no longer than 2 seconds for any lock from its
-seventh step, so a holder of either delays another scope's seal or start by its
-own hold alone (ADR-0095 §3, as built). A caller of the scope learns that it is being removed, and then that it
+last few statements. It signs its operator journal entry before taking either,
+so a key-service signer's call is made with neither held, and from its seventh
+step no one lock wait lasts longer than 2 seconds: the bound is per wait, and a
+start waits behind it for at most about 4 seconds of waits, a seal for about 2,
+beside the statements' own time, the run as a whole stopping at `--timeout`.
+A holder of either lock delays another scope's seal or start by its own hold
+alone (ADR-0095 §3, as built). A caller of the scope learns that it is being removed, and then that it
 was removed, by fixed sentences that name no identifier.
 
 A dispatch claim and a take hold only as long as the database keeps its

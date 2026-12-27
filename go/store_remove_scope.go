@@ -856,6 +856,26 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 	if err := removalAt(7, c); err != nil {
 		return bounded(err)
 	}
+	// the operator journal's entry, signed here, before the shared locks: a
+	// signer that is a key service makes a network call
+	// (keyServiceDeadline), and none is made while a lock another scope's
+	// writer needs is held. What the entry binds is fixed before this
+	// point -- the journal's end, ordinal and previous digest, and the
+	// registry's and removal file's lengths, as read at step 1; the
+	// records; the body, its refusal journal's part from step 6 -- and the
+	// registry read again under the log's lock adds nothing to it. Under
+	// the locks insertLine reads the journal's end again: one another
+	// writer moved runs the removal again, as an entry inserted meanwhile
+	// does (ADR-0095 §3, as built)
+	journaled := len(lines) > 0 || len(removed) > 0 || marks
+	var entry []byte
+	if journaled {
+		signed, signErr := journal.removalLine(lines, body)
+		if signErr != nil {
+			return failed(fmt.Errorf("journal: %w", signErr))
+		}
+		entry = signed
+	}
 
 	// step 8: the start lease's lock where the call marks, taken before
 	// the log's so a holder of it delays no seal; the registry re-read
@@ -874,9 +894,9 @@ func removeScopeRun(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, stam
 		return bounded(err)
 	}
 	waiting = "a row another transaction writes"
-	if len(lines) > 0 || len(removed) > 0 || marks {
+	if journaled {
 		// the entry naming the records, in their transaction (ADR-0056 §5)
-		if err := journal.removalEntry(tx, lines, body); err != nil {
+		if err := journal.insertLine(tx, entry); err != nil {
 			if pgCode(err) == pgUniqueViolation {
 				return failed(fmt.Errorf("%w: %v", errJournalChanged, err))
 			}

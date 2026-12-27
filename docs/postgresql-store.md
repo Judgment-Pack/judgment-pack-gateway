@@ -2084,16 +2084,23 @@ What callers meet:
 - **Other scopes** see nothing: their calls take none of the removal's locks but the log's, which
   a seal takes, and the start lease's, which a start takes. The removal takes the start lease's
   lock first and the log's last, at its eighth step, and holds both to its commit; from its
-  seventh step it waits for no lock longer than 2 seconds. Past that it gives up, exit 1: *the
+  seventh step no one lock wait lasts longer than 2 seconds. Past that it gives up, exit 1: *the
   start lease's lock* (or *the log's lock*, or *a row another transaction writes*) *was held by
   another transaction for 2s, and other scopes' writers would wait behind this removal; run it
   again; nothing was removed*. So a seal or a start of another scope waits for the removal only
-  through its last statements -- the registry read again, the operator journal's entry, the
-  holders, the scope's row and its identifier -- with at most 2 seconds for any lock wait among
-  them. That hold grows with the registry, which it reads again, not with the scope's records,
-  written before it. In the tests the removal held the log's lock about 6 milliseconds, and a call
-  of another scope beside a removal under load took no longer than the same call alone, within a
-  few tens of milliseconds.
+  through its last statements: the registry read again, the operator journal's entry inserted, the
+  holders, the scope's row and its identifier. The entry is signed before either lock is taken, so
+  a signer that is a key service makes its call (up to its 5-second deadline) with neither held.
+  The 2-second bound is per wait, not a total: holding the start lease's lock the removal can wait
+  for the log's, and holding both for the operator journal's next row (a seal's or a re-read's
+  entry inserted at the same ordinal, which then runs the removal again); the scope's own rows are
+  held since its second step, and no other writer locks the rest. So a start waits behind a
+  removal for at most about 4 seconds of such waits, and a seal for at most about 2, beside the
+  statements' own time, which grows with the registry, read again, not with the scope's records,
+  written before; and the run as a whole stops at `--timeout`. Measured in the tests, with the
+  seed's in-process signer on a small store, the removal held the log's lock about 6 milliseconds,
+  and a call of another scope beside a removal under load took no longer than the same call alone,
+  within a few tens of milliseconds.
 
 The order of the removal's transaction, and what a failure at each step leaves (every step is in
 the one transaction; a failure or a dropped connection at any of them rolls back the whole, the
@@ -2108,8 +2115,8 @@ step):
 | 4 | the counts and the action journal | the scope's row recorded meanwhile: the run goes again |
 | 5 | the rows deleted, each held to its count | — |
 | 6 | the refusal journal, under its lock | — |
-| 7 | the records; from here every lock wait is at most 2 seconds | — |
-| 8 | the start lease's lock, then the log's, both to the commit; the registry read again; the operator journal's entry | a line naming one of the scope's sessions, or an entry inserted meanwhile: the run goes again |
+| 7 | the records; the operator journal's entry signed; from here each lock wait is at most 2 seconds | — |
+| 8 | the start lease's lock, then the log's, both to the commit; the registry read again; the operator journal's end read again and the entry inserted | a line naming one of the scope's sessions, or the journal's end moved: the run goes again |
 | 9 | the live instances recorded as holders | — |
 | 10 | the scope's row deleted; the identifier marked | — |
 | 11 | the commit | — |
