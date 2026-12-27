@@ -26,7 +26,9 @@ const pgRetainJournalProbe = `SELECT EXISTS (SELECT 1 FROM gateway.action_entrie
 // dispatch claims by the index on their scope (schema version 20), and
 // each answer alone, of which only its key, whether it is uncertain and its
 // action receipt's place are kept, so that one answer, at most 16 MiB, is
-// held at a time. A journal that holds no entry is not answered. A read
+// held at a time. A journal that holds no entry is not answered. A key a
+// row of gateway.action_abandonments of the scope names at the state it is
+// in (ADR-0097 §9), read in tx as the owner, is marked abandoned. A read
 // that fails is the run's error, never a journal of no keys.
 func pgRetainJournals(tx pgTx, inScope func(row string) error, scopes []string) ([]retainScopeKeys, error) {
 	var journals []retainScopeKeys
@@ -64,6 +66,11 @@ func pgRetainJournals(tx pgTx, inScope func(row string) error, scopes []string) 
 			}
 			j.keys = append(j.keys, k)
 		}
+		abandoned, err := pgActionAbandonments(tx, row)
+		if err != nil {
+			return nil, err
+		}
+		abandoned.mark(j.keys)
 		journals = append(journals, j)
 	}
 	return journals, nil

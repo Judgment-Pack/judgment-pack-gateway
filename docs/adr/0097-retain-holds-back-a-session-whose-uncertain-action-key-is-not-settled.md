@@ -16,7 +16,7 @@ deciders: maintainer
 > that exit from the others. The rule is the one `gateway store remove-scope` and `gateway store
 > rotate` refuse by, in the same words. On the PostgreSQL kind it reads the action journal of
 > each scope that holds a due session, and no receipt beyond what the run reads today; migration
-> 0020 adds the abandonment table and an index on the attempts by scope. The filesystem kind's
+> 0020 adds an index on the attempts by scope, and migration 0021 the abandonment table. The filesystem kind's
 > `gateway retain` takes the same rule. Two parts were the maintainer's choice and are decided:
 > a key whose action receipt's session a removal record names, and no series holds, stops
 > counting as pending for scope removal and rotation, and is named as retired (§7); and a command
@@ -182,7 +182,7 @@ Retention is one call over every scope, in one transaction (`go/store_retain.go:
 many keys, or many scopes with due sessions, can stop retention for every scope.
 
 **Decided: the index comes with this change.** Migration 0020 adds an index on
-`gateway.action_attempts (scope)` beside the abandonment table (§9), as migration 0018 added the
+`gateway.action_attempts (scope)`, and migration 0021 the abandonment table (§9), as migration 0018 added the
 receipts' index by scope. The schema step is taken for that table in any case, and the index on a
 table of a few thousand rows builds at once. Without it, a scope's read costs what the other scopes
 hold. With it, each scope's read is that scope's journal. A deployment with one scope of very many
@@ -427,13 +427,17 @@ not pending, where its marker is held by a live instance within its bound (`acti
     the PostgreSQL kind the rows go with the scope (below). On the filesystem kind an abandonment
     followed in the operator journal by a removal of its scope counts for nothing, since a first
     attempt there can match the old one byte for byte.
-- **On the PostgreSQL kind** it writes, in one transaction, a row of a new table (migration 0020)
+- **On the PostgreSQL kind** it writes, in one transaction, a row of a new table (migration 0021; this record first said 0020, which the index took)
   and an operator-journal entry of a new kind naming the same: the scope, the entry, and the answer
   digest or the attempt. The table has forced row security by scope, as the action tables do. A
-  check constraint allows exactly one of the two forms. It has no grant to the run-time role, and
-  the row is the authority (§10). `remove-scope` deletes the scope's rows of it in its
+  check constraint allows exactly one of the two forms. It has no write grant to the run-time role;
+  the run-time role holds `SELECT` alone, under the table's row security by scope, as on
+  `gateway.removal_records`, because `store rotate` reads the old database as the run-time login
+  and must read the scope's abandonments there (decided by the maintainer after this record was
+  first written). The row is the authority (§10). `remove-scope` deletes the scope's rows of it in its
   transaction, with the scope's journal (`go/store_remove_scope.go:548–556`), and counts them with
-  the other rows it holds (`:693–696`). A rotation does not carry them, as it carries no entry.
+  the other rows it holds (`:693–696`). A rotation reads them, names each key abandoned in its note, and does not carry them, as it
+  carries no entry.
 - **On the filesystem kind** nothing in the store is beyond the serving process. It holds the
   signing key and can write the store, the operator journal included. The abandonment is the
   operator-journal entry alone, matched as above. It counts where the journal's chain and its
@@ -488,7 +492,8 @@ The change needs a security review before release, because it changes what reten
    that is today's trust in the instances, unchanged.
 4. **A forged abandonment.** The run-time login holds `INSERT` on the action tables and on the
    operator journal, and instances hold the signing key. So on the PostgreSQL kind an abandonment
-   counts only from the owner-only table, which the run-time login cannot write. The journal entry
+   counts only from the owner-written table, which the run-time login can read, under row security
+   by scope, and cannot write (no `INSERT`, `UPDATE` or `DELETE`). The journal entry
    is the trail, not the authority. On the filesystem kind a serving process can write an
    abandonment (§9): a limit of that kind.
 5. **A removal record as a settlement (§7).** The run-time login holds `SELECT` alone on

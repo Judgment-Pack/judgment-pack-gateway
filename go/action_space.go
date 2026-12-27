@@ -40,8 +40,10 @@ type actionSpace interface {
 	// identifier with no journal has none. A key retire retires (ADR-0097
 	// §7), its action's session removed under a record and gone from the
 	// store, is not pending, and is named in a note of retired; nil
-	// retires none.
-	pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement) (refused, retired []string, err error)
+	// retires none. So is a key an abandonment of abandoned names at the
+	// state it is in (ADR-0097 §9); the caller reads them, from the table
+	// the owner alone writes on the PostgreSQL kind.
+	pendingKeys(scope string, all []*storedReceipt, retire *keyRetirement, abandoned actionAbandonments) (refused, retired []string, err error)
 	// removeScope removes the scope identifier's journal whole, entries and
 	// first scopes together as a reader sees them: a removal that fails part
 	// way leaves nothing a second run reads as pending, and the second run
@@ -183,7 +185,7 @@ func (actionsUnsupported) journal(string) (keyJournal, error) {
 func (actionsUnsupported) recordTaken(string) (*recordTake, error) {
 	return nil, actionJournalUnsupported()
 }
-func (actionsUnsupported) pendingKeys(string, []*storedReceipt, *keyRetirement) ([]string, []string, error) {
+func (actionsUnsupported) pendingKeys(string, []*storedReceipt, *keyRetirement, actionAbandonments) ([]string, []string, error) {
 	return nil, nil, actionJournalUnsupported()
 }
 func (actionsUnsupported) removeScope(string, *removalOutcome) error {

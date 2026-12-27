@@ -27,6 +27,7 @@ var pgRotationTables = map[string]string{
 	"scope_identifiers":   "carried: the identifier of each scope whose first scopes are carried, recorded before its rows",
 	"action_records":      "not carried: a key's answer, mark and not-dispatched answers stay with its entry in the old database",
 	"action_attempts":     "not carried: a key's dispatch claims stay with its entry in the old database",
+	"action_abandonments": "not carried: an abandonment names a key's state in the old database, which the new one does not hold (ADR-0097 §9)",
 	"logs":                "made: the registry, holding the store continuation alone (SPEC.md §3d)",
 	"log_records":         "made: the registry's one record, the store continuation (SPEC.md §3d)",
 	"key_history":         "made: the key history the continuation names (SPEC.md §3e)",
@@ -277,7 +278,7 @@ func TestAPostgresStoreRotationCarriesWhatARunCutOffLeftOutAndRefusesOtherAction
 	wantContent(t, "the old database", pgActionContent(t, b.db, rows), source)
 	forced := asOwnerIn(t, target, pgNoScope, `SELECT c.relname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'gateway' AND c.relname::text LIKE $1 AND c.relrowsecurity AND c.relforcerowsecurity`, "action\\_%")
-	if got := pgNames(forced); strings.Join(got, ",") != "action_attempts,action_entries,action_key_index,action_records" {
+	if got := pgNames(forced); strings.Join(got, ",") != "action_abandonments,action_attempts,action_entries,action_key_index,action_records" {
 		t.Fatalf("row security forced on the owner, after the reruns, on %v", got)
 	}
 }

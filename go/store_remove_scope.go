@@ -281,6 +281,9 @@ type pgScopeRows struct {
 	// its entries, their answers, marks and not-dispatched answers, their
 	// dispatch claims, and its keys' first scopes
 	actionEntries, actionRecords, actionAttempts, actionIndex int64
+	// actionAbandonments are the rows of gateway.action_abandonments of
+	// the scope (schema version 21, ADR-0097 §9), which go with its journal
+	actionAbandonments int64
 }
 
 // none is whether the scope holds no session and no row of one; its labels
@@ -291,7 +294,7 @@ func (h pgScopeRows) none() bool {
 
 // actions is whether the scope holds a row of its action journal.
 func (h pgScopeRows) actions() bool {
-	return h.actionEntries != 0 || h.actionRecords != 0 || h.actionAttempts != 0 || h.actionIndex != 0
+	return h.actionEntries != 0 || h.actionRecords != 0 || h.actionAttempts != 0 || h.actionIndex != 0 || h.actionAbandonments != 0
 }
 
 // pgOwnerRemoval is a removal's transaction on this kind, begun: the
@@ -486,12 +489,21 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	// every row a DELETE below removes was judged here: the call is
 	// refused, naming each key, while one is pending (ADR-0054, "Removal");
 	// a key retired (ADR-0097 §7), its action's session removed under a
-	// record and its rows gone, is named and holds nothing back
+	// record and its rows gone, is named and holds nothing back, as is a
+	// key abandoned at the state it is in (§9), by a row of the owner's
+	// gateway.action_abandonments read here, held to the count
 	var retired []string
 	if held.actions() {
 		var pending []string
+		abandoned, err := pgActionAbandonments(tx, row)
+		if err != nil {
+			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
+		}
+		if int64(len(abandoned)) != held.actionAbandonments {
+			return failed(errors.New("the scope's rows changed while they were read"))
+		}
 		admissions := onceAdmissions(func() []byte { return admitted })
-		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, r.keyed(admissions), admissions, removalPending)
+		pending, retired, err = pgScopeActionsPending(tx, row, walk, r.removals, r.keyed(admissions), admissions, removalPending, abandoned)
 		if err != nil {
 			return failed(fmt.Errorf("the scope identifier's action journal could not be read: %v", err))
 		}
@@ -570,7 +582,7 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 		for _, d := range []struct {
 			table string
 			want  int64
-		}{{"action_records", held.actionRecords}, {"action_attempts", held.actionAttempts}, {"action_key_index", held.actionIndex}, {"action_entries", held.actionEntries}} {
+		}{{"action_abandonments", held.actionAbandonments}, {"action_records", held.actionRecords}, {"action_attempts", held.actionAttempts}, {"action_key_index", held.actionIndex}, {"action_entries", held.actionEntries}} {
 			done, err := c.exec(`DELETE FROM gateway.`+d.table+` WHERE scope = $1`, row)
 			if err != nil {
 				return failed(err)
@@ -579,7 +591,11 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 				return failed(errors.New("the scope's rows changed while they were removed"))
 			}
 		}
-		notes = append(notes, "removed the scope identifier's action journal")
+		if held.actionAbandonments > 0 {
+			notes = append(notes, fmt.Sprintf("removed the scope identifier's action journal, with its %d abandonment(s)", held.actionAbandonments))
+		} else {
+			notes = append(notes, "removed the scope identifier's action journal")
+		}
 	}
 	// the scope's shared request rate (schema version 11, ADR-0061): a
 	// bucket's time and nothing a record names, so its row goes uncounted
@@ -714,7 +730,8 @@ func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 		(SELECT count(*) FROM gateway.action_entries WHERE scope = $1),
 		(SELECT count(*) FROM gateway.action_records WHERE scope = $1),
 		(SELECT count(*) FROM gateway.action_attempts WHERE scope = $1),
-		(SELECT count(*) FROM gateway.action_key_index WHERE scope = $1)`, row)
+		(SELECT count(*) FROM gateway.action_key_index WHERE scope = $1),
+		(SELECT count(*) FROM gateway.action_abandonments WHERE scope = $1)`, row)
 	if err != nil {
 		return h, err
 	}
@@ -722,7 +739,7 @@ func pgScopeHeld(tx pgTx, row string) (pgScopeRows, error) {
 		return h, errors.New("store: the scope's rows did not count")
 	}
 	for i, n := range []*int64{&h.entries, &h.blobs, &h.documents, &h.takeUps, &h.labels, &h.citations, &h.pins,
-		&h.actionEntries, &h.actionRecords, &h.actionAttempts, &h.actionIndex} {
+		&h.actionEntries, &h.actionRecords, &h.actionAttempts, &h.actionIndex, &h.actionAbandonments} {
 		v, ok := pgInt8(counts.rows[0][i])
 		if !ok {
 			return h, errors.New("store: the scope's rows did not count")

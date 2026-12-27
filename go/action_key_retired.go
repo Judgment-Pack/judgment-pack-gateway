@@ -122,33 +122,44 @@ func (r *keyRetirement) recordedRemoved(session, scope string) bool {
 
 // standing is how the key stands for a command that removes its scope
 // identifier's journal or rotates the store (ADR-0054, "Removal"; ADR-0097
-// §7): why it is pending among all, which holds the command back; or, where
-// it is not, the session it is retired with; both "" for a key settled. It
-// is the one place a key that is not settled stops holding such a command
-// back: one pending for want of a read-back alone (pendingUnresolved), whose
-// action's session retire finds removed under a record and gone from the
-// store.
-func (k actionKeyRead) standing(all []*storedReceipt, scope string, retire *keyRetirement, held storeHoldsSession) (pending, retired string, err error) {
+// §7, §9): why it is pending among all, which holds the command back; or,
+// where it is not, the session it is retired with, or whether it is
+// abandoned; "" and false for a key settled. It is the one place a key that
+// is not settled stops holding such a command back: one pending for want of
+// a read-back alone (pendingUnresolved), whose action's session retire
+// finds removed under a record and gone from the store; or one retired or
+// abandoned, an abandonment that counts naming the state it is in
+// (actionAbandonments.mark).
+func (k actionKeyRead) standing(all []*storedReceipt, scope string, retire *keyRetirement, held storeHoldsSession) (pending, retired string, abandoned bool, err error) {
 	pending = k.pendingWhy(all)
-	if pending != pendingUnresolved {
-		return pending, "", nil
+	if pending == pendingUnresolved {
+		if retired, err = retire.retiredAt(scope, k.at, held); err != nil {
+			return pending, "", false, err
+		}
+		if retired != "" {
+			return "", retired, false, nil
+		}
 	}
-	if retired, err = retire.retiredAt(scope, k.at, held); err != nil || retired == "" {
-		return pending, "", err
+	if pending != "" && k.abandoned {
+		return "", "", true, nil
 	}
-	return "", retired, nil
+	return pending, "", false, nil
 }
 
 // keysPending judges each key of a journal read, of scope, for a command
 // that removes it or rotates the store: a refusal for each key pending, and
-// a note for each retired, each worded by words, in the journal's order. A
-// look at the store that fails is the call's error.
-func keysPending(keys []actionKeyRead, all []*storedReceipt, scope string, words pendingWords, retire *keyRetirement, held storeHoldsSession) (refused, retired []string, err error) {
+// a note for each retired or abandoned, each worded by words, in the
+// journal's order. The keys abandoned marks are abandoned. A look at the
+// store that fails is the call's error.
+func keysPending(keys []actionKeyRead, all []*storedReceipt, scope string, words pendingWords, retire *keyRetirement, held storeHoldsSession, abandoned actionAbandonments) (refused, retired []string, err error) {
+	abandoned.mark(keys)
 	for _, k := range keys {
-		why, session, err := k.standing(all, scope, retire, held)
+		why, session, gaveUp, err := k.standing(all, scope, retire, held)
 		switch {
 		case err != nil:
 			return nil, nil, err
+		case gaveUp:
+			retired = append(retired, abandonedNote(k, words))
 		case why != "":
 			refused = append(refused, fmt.Sprintf("action %s is pending in %s: %s; settle it before %s", k.named, words.journal, why, words.before))
 		case session != "":

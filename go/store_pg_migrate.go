@@ -485,10 +485,14 @@ var pgPrivileges = map[string][]string{
 	"record_takes":      {"SELECT", "INSERT"},
 	// the mark that the references are recorded complete (schema version
 	// 19): nothing, the owner's alone
+	// the abandonments of action keys (schema version 21): SELECT alone,
+	// under row security by scope, so that an instance cannot abandon a key
+	// and store rotate, reading as the run-time login, reads them
+	"action_abandonments": {"SELECT"},
 }
 
 // pgTables are the schema's tables, in the order the start reads them.
-var pgTables = []string{"action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "references_recorded", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
+var pgTables = []string{"action_abandonments", "action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "references_recorded", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
 
 // pgScopedTables are the tables whose rows carry a scope identifier: row
 // security is enabled and forced on each. The scope identifiers' rows
@@ -500,8 +504,9 @@ var pgTables = []string{"action_attempts", "action_entries", "action_key_index",
 // version 13) are of the receipt's and the capture's; the action journal's
 // entries, records, dispatch claims and first scopes (schema version 16)
 // are of their journal's; a single-use record's take carries no scope, as
-// the takes are the store's.
-var pgScopedTables = []string{"action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "limit_rates", "removal_records", "scope_identifiers", "series", "series_holders", "session_labels"}
+// the takes are the store's; an action key's abandonment (schema version
+// 21) is of the journal it names.
+var pgScopedTables = []string{"action_abandonments", "action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "limit_rates", "removal_records", "scope_identifiers", "series", "series_holders", "session_labels"}
 
 // pgTablePrivileges are the privileges a table has (pgPrivilegesHold); from
 // PostgreSQL 17 a table has MAINTAIN besides (pgTablePrivilegesOn).

@@ -35,7 +35,7 @@ func TestRemoveScopeReadBackMustResolveTheAction(t *testing.T) {
 		return nil, nil
 	}
 	all, _ := read()
-	if refused, _, err := pendingScopedKeys(h.g.storeRoot, callerScopeB, all, nil); err != nil || len(refused) != 0 {
+	if refused, _, err := pendingScopedKeys(h.g.storeRoot, callerScopeB, all, nil, nil); err != nil || len(refused) != 0 {
 		t.Fatalf("the resolved key is pending: %v %v", refused, err)
 	}
 	for name, spoil := range map[string]func(*storedReceipt){
@@ -44,7 +44,7 @@ func TestRemoveScopeReadBackMustResolveTheAction(t *testing.T) {
 	} {
 		all, back := read()
 		spoil(back)
-		if refused, _, _ := pendingScopedKeys(h.g.storeRoot, callerScopeB, all, nil); len(refused) != 1 || !strings.Contains(refused[0], key) {
+		if refused, _, _ := pendingScopedKeys(h.g.storeRoot, callerScopeB, all, nil, nil); len(refused) != 1 || !strings.Contains(refused[0], key) {
 			t.Errorf("a read-back %s settled the key: %v", name, refused)
 		}
 	}

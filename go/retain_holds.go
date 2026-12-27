@@ -26,12 +26,19 @@ const retainOverdue = 7 * 24 * time.Hour
 // first-scope index or its answer holds it; why it is pending whatever the
 // store's receipts hold, "" where nothing makes it so; and, where it was
 // answered uncertain, the place of its action's receipt, nil where the
-// answer names none that reads.
+// answer names none that reads. answerDigest is the SHA-256, lowercase
+// hex, of its answer's bytes where they were read, whether or not they
+// parse, and begun its last begun attempt where it was dispatched without
+// an answer: the states an abandonment names (ADR-0097 §9). abandoned is
+// whether one that counts names the state it is in.
 type actionKeyRead struct {
 	entry, named string
 	pending      string
 	uncertain    bool
 	at           *vObject
+	answerDigest string
+	begun        actionBegun
+	abandoned    bool
 }
 
 // The reasons a key is pending, in the words the refusals of remove-scope
@@ -72,6 +79,9 @@ const (
 	// dispatched without an answer: no receipt of it is in the store and
 	// the journal names no session, so it is named and holds nothing
 	retainNamesKey
+	// abandoned by an operator at the state it is in (ADR-0097 §9): named,
+	// and holds nothing
+	retainAbandoned
 )
 
 // retainHoldOf is what the entry k holds back, and the session its
@@ -80,9 +90,12 @@ const (
 // sessionId, no callIndex, or a sessionId that is not a session name is one
 // that does not read: retention cannot tell which session to keep, so it
 // fails closed, where remove-scope and rotate pass over such a place and
-// leave the key pending.
+// leave the key pending. A key abandoned at the state it is in holds
+// nothing, whatever that state.
 func retainHoldOf(k actionKeyRead) (retainKeyHold, string) {
 	switch {
+	case k.abandoned:
+		return retainAbandoned, ""
 	case k.pending == pendingUndispatched:
 		return retainNamesKey, ""
 	case k.pending != "":
@@ -192,6 +205,7 @@ func (c *retentionChoice) holdsOf(journals []retainScopeKeys, resolved func(k ac
 	named := &reason{more: "%d more action key(s) dispatched without an answer are pending, and not named here; no session is held back for them"}
 	cited := &reason{more: "%d more session(s) are held back with a session that cites them, and not named here"}
 	late := &reason{more: "%d more session(s) have been held back more than 7 days past their due date, and are not named here"}
+	abandoned := &reason{more: "%d more action key(s) abandoned by an operator are not named here; no session is held back for them"}
 	note := func(r *reason, text string) {
 		if r.n++; r.n <= retainNoteCap {
 			r.notes = append(r.notes, text)
@@ -221,6 +235,8 @@ func (c *retentionChoice) holdsOf(journals []retainScopeKeys, resolved func(k ac
 				}
 			case retainNamesKey:
 				note(named, fmt.Sprintf("action %s is pending in %s: %s; no session is held back for it", k.named, journal, k.pending))
+			case retainAbandoned:
+				note(abandoned, fmt.Sprintf("action %s in %s was abandoned by an operator (abandon-action-key); no session is held back for it", k.named, journal))
 			}
 		}
 	}
@@ -246,14 +262,14 @@ func (c *retentionChoice) holdsOf(journals []retainScopeKeys, resolved func(k ac
 			h.overdue++
 		case now.Sub(due) > retainOverdue:
 			h.overdue++
-			note(late, fmt.Sprintf("session %s has been held back more than 7 days past its due date, %s; the run exits 4 until the action key that holds it is settled", session, due.UTC().Format(time.RFC3339)))
+			note(late, fmt.Sprintf("session %s has been held back more than 7 days past its due date, %s; the run exits 4 until the action key that holds it is settled, or abandoned by an operator (abandon-action-key)", session, due.UTC().Format(time.RFC3339)))
 		}
 	}
 	h.unsettled = len(h.held)
-	for _, r := range []*reason{keyed, unread, named, cited, late} {
+	for _, r := range []*reason{keyed, unread, named, abandoned, cited, late} {
 		h.notes = append(h.notes, r.notes...)
 	}
-	for _, r := range []*reason{keyed, unread, named, cited, late} {
+	for _, r := range []*reason{keyed, unread, named, abandoned, cited, late} {
 		if r.n > retainNoteCap {
 			h.notes = append(h.notes, fmt.Sprintf(r.more, r.n-retainNoteCap))
 		}

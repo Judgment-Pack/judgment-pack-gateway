@@ -405,18 +405,21 @@ func scopedActionJournalPath(storeRoot, scope string) string {
 // does not read is pending: the call fails closed. A key retire retires
 // (ADR-0097 §7), its action's session removed under a record and its
 // directory gone, is named in a note of retired instead; nil retires none.
-func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt, retire *keyRetirement) (refused, retired []string, err error) {
+// So is a key an abandonment of abandoned names at the state it is in
+// (ADR-0097 §9).
+func pendingScopedKeys(storeRoot, scope string, all []*storedReceipt, retire *keyRetirement, abandoned actionAbandonments) (refused, retired []string, err error) {
 	keys, err := readScopedKeys(storeRoot, scope)
 	if err != nil {
 		return nil, nil, err
 	}
-	return keysPending(keys, all, scope, removalPending, retire, fsSessionHeld(storeRoot))
+	return keysPending(keys, all, scope, removalPending, retire, fsSessionHeld(storeRoot), abandoned)
 }
 
 // readScopedKeys reads the scope identifier's journal as the pending rule
 // reads it (actionKeyRead): each entry in name order, none where the
 // journal is not there. Each answer is read alone, and of it only its key,
-// whether it is uncertain and its action receipt's place are kept.
+// whether it is uncertain, its action receipt's place and the digest of its
+// bytes are kept; of an entry with no answer, its last begun attempt.
 func readScopedKeys(storeRoot, scope string) ([]actionKeyRead, error) {
 	path := scopedActionJournalPath(storeRoot, scope)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -486,14 +489,19 @@ func readScopedKeys(storeRoot, scope string) ([]actionKeyRead, error) {
 			if key != "" {
 				k.named = "key " + key
 			}
-			k.uncertain, k.at = uncertain, actionPlace(action)
+			k.uncertain, k.at, k.answerDigest = uncertain, actionPlace(action), journalDigest(saved)
 		case errors.Is(readErr, os.ErrNotExist):
 			// attempt counts a dispatch record that does not read as begun
-			if _, begun, err := claim.attempt(); err == nil && begun {
-				k.pending = pendingUndispatched
+			if n, begun, err := claim.attempt(); err == nil && begun {
+				k.pending, k.begun = pendingUndispatched, actionBegun{n: n}
 			}
 		default:
+			// an answer that does not parse is named by its bytes, where
+			// they read as a journal file
 			k.pending = pendingRecordUnread
+			if raw, err := readActionRecordBytes(sub, "action.json", actionJournalResponseLimit); err == nil {
+				k.answerDigest = journalDigest(raw)
+			}
 		}
 		sub.Close()
 		read = append(read, k)

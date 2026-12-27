@@ -728,6 +728,19 @@ func (c *actionClaim) read(name string, limit int) ([]byte, error) {
 
 // readActionRecord reads one bounded, private, regular journal file under root.
 func readActionRecord(root *os.Root, name string, limit int) ([]byte, error) {
+	raw, err := readActionRecordBytes(root, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = parseJSON(raw); err != nil {
+		return nil, fmt.Errorf("action-journal-invalid: malformed record: %w", err)
+	}
+	return raw, nil
+}
+
+// readActionRecordBytes is readActionRecord's bytes, not parsed: what an
+// abandonment of an answer that does not read names (ADR-0097 §9).
+func readActionRecordBytes(root *os.Root, name string, limit int) ([]byte, error) {
 	before, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -747,9 +760,6 @@ func readActionRecord(root *os.Root, name string, limit int) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil || len(raw) > limit {
 		return nil, errors.New("action-journal-invalid: record could not be read within its bound")
-	}
-	if _, err = parseJSON(raw); err != nil {
-		return nil, fmt.Errorf("action-journal-invalid: malformed record: %w", err)
 	}
 	return raw, nil
 }

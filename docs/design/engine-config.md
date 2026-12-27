@@ -3265,6 +3265,26 @@ write may be sent a second time: **before the scope identifier is used again, ch
 each key so named, through the write source itself, for whether its write took effect.** The
 filesystem kind's `gateway store rotate` reads no action journal, and carries the takes alone.
 
+**Abandoning an action key.** A key that will never settle (its write's outcome checked through
+the write source itself, and nothing to read back) is abandoned with `gateway abandon-action-key
+--config <file> --scope <id> --key <key or entry> --by <label>`, the gateway stopped (on the
+PostgreSQL kind, `gateway store abandon-action-key`, docs/postgresql-store.md, "Abandoning an
+action key";
+[ADR-0097](../adr/0097-retain-holds-back-a-session-whose-uncertain-action-key-is-not-settled.md)
+§9). It writes one operator journal entry of kind `abandon-action-key` (SPEC.md §3f), signed by
+the signing key in force, which begins the operator journal where the store has none. The entry
+names one state of the key: a key answered uncertain, or whose answer does not read, by the
+SHA-256 of its answer's bytes; a key dispatched without an answer by its last begun attempt. It is
+refused, writing nothing, where the scope's journal holds no such key, where the key is not
+pending, and where that state is abandoned already. From then on `gateway retain` and `gateway
+remove-scope` read the key as not pending and name it in a note (*... was abandoned by an operator
+(abandon-action-key) ...*), while the entry stands where the journal's chain and signatures hold
+and no later entry removes its scope. A later answer, or a later attempt, matches it no longer,
+and the key holds back again. `gateway remove-scope` of the scope writes the removal's entry
+before the journal goes, also where it removes no session, so no abandonment applies to the scope
+re-created under the identifier: the same key's first attempt there is pending again. A key
+abandoned is not settled: a caller that sends it again may write twice.
+
 **Upgrading.** A file of version 37 or earlier loads as before. To retain, raise
 `engineVersion` to `"38"` and add the member. A gateway older than this one refuses a
 version-38 file by its version.
