@@ -198,7 +198,9 @@ func TestPostgresRemoveScopeBesideAnInstanceServingTwoScopes(t *testing.T) {
 		took  time.Duration
 		phase int32
 	}
-	var phase atomic.Int32 // 0 before the key, 1 while it is held, 2 after the commit
+	// 0 before the removal, 1 from its first step (the key may be taken
+	// from here), 2 once the key is held, 3 after the commit
+	var phase atomic.Int32
 	var mu sync.Mutex
 	var answersA, answersB []answer
 	stop := make(chan struct{})
@@ -231,15 +233,18 @@ func TestPostgresRemoveScopeBesideAnInstanceServingTwoScopes(t *testing.T) {
 	var duringOut map[string]any
 	var duringTook time.Duration
 	withRemovalStep(t, func(step int, _ *pgConn) error {
-		if step == 2 {
+		if step == 1 {
 			phase.Store(1)
+		}
+		if step == 2 {
+			phase.Store(2)
 			duringCode, duringHeader, duringOut, duringTook = b.call(t, "during-a", "scope-a")
 			duringB, _, _, _ = b.call(t, "during-b", "scope-b")
 		}
 		return nil
 	})
 	code, _, stderr := b.remove("scope-a")
-	phase.Store(2)
+	phase.Store(3)
 	removalStep = nil
 	if code != 0 || !strings.Contains(stderr, "the gateway instances live at the removal") {
 		t.Fatalf("the removal: %d %q", code, stderr)
@@ -272,9 +277,11 @@ func TestPostgresRemoveScopeBesideAnInstanceServingTwoScopes(t *testing.T) {
 	removed := map[string]bool{errScopeRemovedWhileRan.Error(): true, scopeStoreRevokedAnswer: true, "unknown source: screening-a": true}
 	for _, a := range answersA {
 		switch {
-		case a.code == http.StatusOK && a.phase/10 == 0:
+		// served: sent before the key was surely held; being removed: ended
+		// after the removal began; removed: ended after the commit
+		case a.code == http.StatusOK && a.phase/10 <= 1:
 		case a.code == http.StatusServiceUnavailable && a.err == errScopeBeingRemoved.Error() && a.phase%10 >= 1:
-		case a.code != http.StatusOK && removed[a.err] && a.phase%10 == 2:
+		case a.code != http.StatusOK && removed[a.err] && a.phase%10 == 3:
 		default:
 			t.Fatalf("a call of scope-a under load: %+v", a)
 		}
