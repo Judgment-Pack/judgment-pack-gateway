@@ -147,20 +147,35 @@ func (g *gatewayService) scopeRemovedFromStore(scope string) {
 }
 
 // dropStoreRemovedSessions drops, under g.mu, every session of scope this
-// instance holds, remembering each, so a /seal of one is answered as the
-// scope's removal (storeRemovedRefusal).
+// instance holds with no call in flight, remembering each, so a /seal of
+// one is answered as the scope's removal (storeRemovedRefusal). A session
+// with a call in flight is dropped by that call's release, once its last
+// call ends (dropIfStoreRemoved): the call's release finishes its admission
+// at the gate, which a session not held would skip, so a closure waiting
+// for it would wait out its bound.
 func (g *gatewayService) dropStoreRemovedSessions(scope string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for id, state := range g.sessions {
 		if state.scope == scope {
-			g.removals.dropSession(id, scope)
-			delete(g.sessions, id)
+			g.dropIfStoreRemoved(id, state)
 		}
 	}
 	if g.afterStoreRemovedDropped != nil {
 		g.afterStoreRemovedDropped(scope)
 	}
+}
+
+// dropIfStoreRemoved drops, under g.mu, the session id (state) where its
+// scope was found removed from the store and no call is in flight in it,
+// and says whether it did.
+func (g *gatewayService) dropIfStoreRemoved(id string, state *sessionState) bool {
+	if state.inFlight > 0 || !g.removals.removedFromStore(state.scope) {
+		return false
+	}
+	g.removals.dropSession(id, state.scope)
+	delete(g.sessions, id)
+	return true
 }
 
 // storeRemovedRefusal is, under g.mu, the refusal of a /seal of a session of

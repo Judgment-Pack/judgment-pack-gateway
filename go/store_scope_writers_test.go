@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	goparser "go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,5 +141,64 @@ func TestTheFaultsOfAScopesRemovalAriseOnThePostgresKindAlone(t *testing.T) {
 	}
 	if found == 0 {
 		t.Fatal("no file makes the faults: the test reads nothing")
+	}
+}
+
+// A session with a call in flight when a write finds its scope removed from
+// the store (ADR-0095 §6) is dropped by that call's release, not before it:
+// the release finishes the call's admission at the gate, so a closure
+// waiting for the call drains as soon as it ends. A session of the scope
+// with no call in flight is dropped at once, and one of another scope is
+// left.
+func TestACallInFlightWhenItsScopeIsFoundRemovedLetsADrainEnd(t *testing.T) {
+	var said syncBuffer
+	g := &gatewayService{sessions: map[string]*sessionState{}, gate: newAdmissionGate()}
+	g.reports = newDiagnosticStream(func() io.Writer { return &said })
+	dropped := make(chan string, 1)
+	g.afterStoreRemovedDropped = func(scope string) { dropped <- scope }
+	g.sessions["s-busy"] = &sessionState{scope: "scope-a", index: 1}
+	g.sessions["s-idle"] = &sessionState{scope: "scope-a", index: 1}
+	g.sessions["s-other"] = &sessionState{scope: "scope-b", index: 1}
+	g.mu.Lock()
+	g.sessions["s-busy"].inFlight++
+	g.gate.admitLocked()
+	g.mu.Unlock()
+	g.scopeRemovedFromStore("scope-a")
+	select {
+	case <-dropped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scope's sessions were not dropped")
+	}
+	held := func() (busy, idle, other bool) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		_, busy = g.sessions["s-busy"]
+		_, idle = g.sessions["s-idle"]
+		_, other = g.sessions["s-other"]
+		return busy, idle, other
+	}
+	if busy, idle, other := held(); !busy || idle || !other {
+		t.Fatalf("held once dropped: busy %v, idle %v, other %v", busy, idle, other)
+	}
+	drained := g.closeAdmission()
+	select {
+	case <-drained:
+		t.Fatal("the closure drained with a call in flight")
+	default:
+	}
+	g.release("s-busy")
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the closure did not drain once the call ended")
+	}
+	if busy, _, other := held(); busy || !other {
+		t.Fatalf("held once the call ended: busy %v, other %v", busy, other)
+	}
+	if scope, ok := g.removals.droppedSession("s-busy"); !ok || scope != "scope-a" {
+		t.Fatalf("the session's drop recorded: %q %v", scope, ok)
+	}
+	if g.gate.pending != 0 {
+		t.Fatalf("pending at the gate: %d", g.gate.pending)
 	}
 }

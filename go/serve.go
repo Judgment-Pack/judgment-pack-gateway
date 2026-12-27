@@ -3317,6 +3317,11 @@ func (g *gatewayService) release(sessionID string) {
 	if c := g.gate.finishLocked(); c != nil {
 		g.gateReports().drained(c)
 	}
+	// a session of a scope a write found removed from the store, its last
+	// call ended, goes as its scope's other sessions went (ADR-0095 §6)
+	if g.dropIfStoreRemoved(sessionID, state) {
+		return
+	}
 	// A session this process created stays known whatever it holds: its
 	// directory is on disk and is this process's own (sessionState.created).
 	if state.inFlight <= 0 && state.index == 0 && !state.sealed && !state.created {
