@@ -1884,16 +1884,33 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			return refusal(reasonChecks, err)
 		}
 	}
+	// the added identifiers' keys, held shared from here to their record
+	// (ADR-0095 §17, item 4): no removal marks one between the read of
+	// their state below and the record's read after the entry, since a
+	// removal's exclusive request waits for the release; one a removal
+	// holds or waits for refuses the re-read here, before its entry
+	unhold := func() {}
+	if len(record) > 0 {
+		release, err := g.kind.(*pgKind).holdScopesShared(record)
+		if err != nil {
+			unhold()
+			discard()
+			return refusal(reasonRecord, err)
+		}
+		unhold = release
+	}
 	// an added identifier marked removed (ADR-0095 §7) is refused before
 	// the entry, so the journal holds one refused entry for the re-read and
 	// no applied one, and before any refusal journal draws its key
 	if len(record) > 0 {
 		marked, err := g.kind.(*pgKind).markedAmong(record)
 		if err != nil {
+			unhold()
 			discard()
 			return refusal(reasonRecord, err)
 		}
 		if marked != nil {
+			unhold()
 			discard()
 			return refusal(reasonRecord, markedPlatformRefusal(d.added, marked.scope))
 		}
@@ -1904,6 +1921,7 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	for _, later := range journalLater {
 		rs, err := g.refusals.newScope(later.key, g.refusals.clock())
 		if err != nil {
+			unhold()
 			discard()
 			return refusal(reasonSetup, err)
 		}
@@ -1924,15 +1942,19 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 	}
 	// the scope-id record, the store write a start makes for a scope. It
 	// reads each identifier's state again, in the transaction that inserts,
-	// and refuses a marked one: the backstop of the read above. Until
-	// gateway store remove-scope runs beside a live instance (ADR-0095 §17,
-	// part 4) no mark can land between the two reads, as a removal waits for
-	// every instance to stop; once it can, a mark landing there refuses the
-	// re-read here, after its applied entry, which a refused entry then
-	// follows, and the refusal journal keys drawn above stay in
-	// gateway.secrets, unused, for an add that is never applied.
+	// and refuses a marked one: the backstop of the read above. The keys
+	// held from before that read keep a removal beside a live instance from
+	// marking one in between; an instance of an earlier release holds none,
+	// and a mark landing there refuses its re-read here, after its applied
+	// entry, which a refused entry then follows, its refusal journal keys
+	// drawn above left in gateway.secrets, unused (ADR-0095 §17, item 4)
 	if len(record) > 0 {
-		if err := g.kind.(*pgKind).recordScopes(record); err != nil {
+		if rereadBeforeRecord != nil {
+			rereadBeforeRecord()
+		}
+		err := g.kind.(*pgKind).recordScopes(record)
+		unhold()
+		if err != nil {
 			discard()
 			var marked *errScopeMarkedRemoved
 			if errors.As(err, &marked) {
@@ -2159,3 +2181,8 @@ func (r *platformReread) postureLines(everySource, operator bool) []postureLine 
 		fmt.Sprintf("the configuration in force has SHA-256 %s; its platforms member has SHA-256 %s and names %d platforms; it is read again at SIGHUP and when the file's digest changes (ADR-0064); %s",
 			v.digest, v.platformsDigest, v.platforms, last)}}
 }
+
+// rereadBeforeRecord is set by tests alone: called in a re-read after its
+// entry, before the record of its added scope identifiers, while their keys
+// are held.
+var rereadBeforeRecord func()

@@ -462,3 +462,84 @@ func TestAPostgresAnExportByARemovedScopeSaysItIsMarked(t *testing.T) {
 		}
 	}
 }
+
+// A re-read holds its added identifiers' keys shared from its read of
+// their state, before its entry, to their record after it (ADR-0095 §17,
+// item 4): a removal's exclusive request made between the two waits for
+// the record, so no mark lands between them; and an added identifier whose
+// removal holds its key refuses the re-read before its entry, nothing
+// drawn, recorded or applied (its set-up's read of the scope's sessions
+// meets the key first).
+func TestAPostgresARereadHoldsItsAddedScopesFromItsReadToItsRecord(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA)+`,"refusalJournal":{}`, "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := f.pgInstance(t, path)
+	text := f.text(t, "53", rereadCallers(), rereadPgLimits(callerScopeA, callerScopeB)+`,"refusalJournal":{}`, "alpha", "beta")
+	outcomes := func() []any {
+		_, bodies := journalBodiesOf(t, pgRowsFile(t, db, "journal_records"))
+		var got []any
+		for _, body := range bodies {
+			if body["kind"] == platformRereadKind && body["config"] == rereadDigest([]byte(text)) {
+				got = append(got, body["outcome"])
+			}
+		}
+		return got
+	}
+
+	// the added identifier's removal holds its key
+	before := pgScopeRecords(t, db)
+	removing := pgHoldScopeKey(t, db, callerScopeB)
+	h.write(text)
+	said := h.reread()
+	removing()
+	// met first by the added scope's set-up, whose read of its sessions
+	// tries the key; the hold is the record's, after it
+	if !strings.HasPrefix(said, "reread: refused: ") || !strings.Contains(said, errScopeBeingRemoved.Error()) {
+		t.Fatalf("stderr beside a removal: %q", said)
+	}
+	if got := outcomes(); len(got) != 1 || got[0] != rereadRefused {
+		t.Fatalf("the journal's entries beside a removal: %v", got)
+	}
+	if key := rereadPgSecret(t, h, callerScopeB); key != nil || pgScopeRecords(t, db) != before || h.g.limiter.scopeOf(callerScopeB) != nil {
+		t.Fatal("the re-read refused beside a removal drew a key or changed the records")
+	}
+
+	// a removal's request between the two reads waits for the record
+	waited := make(chan error, 1)
+	rereadBeforeRecord = func() {
+		rereadBeforeRecord = nil
+		go func() {
+			c, err := pgConnect(db.inDB, time.Now().Add(time.Minute))
+			if err != nil {
+				waited <- err
+				return
+			}
+			defer c.close()
+			_, err = c.exec(`SELECT pg_catalog.pg_advisory_lock(($1)::int4, ($2)::int4)`, pgScopeKeyClass, pgScopeKey(pgRowScope(callerScopeB)))
+			if err == nil && pgIdentifierState(t, db, callerScopeB) != "live" {
+				err = errors.New("the identifier was not recorded when the key was released")
+			}
+			waited <- err
+		}()
+		pgWaitForLockWaiter(t, db, "advisory")
+	}
+	t.Cleanup(func() { rereadBeforeRecord = nil })
+	h.write(text + " ")
+	said = h.reread()
+	if !strings.Contains(said, "reread: applied") {
+		t.Fatalf("stderr of the re-read held: %q", said)
+	}
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the key was not released after the record")
+	}
+}
