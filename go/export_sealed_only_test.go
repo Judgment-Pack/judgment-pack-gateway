@@ -591,6 +591,9 @@ func TestAnExportBySealedOnlyRefusesOnOneLineAndTheDryRunListsEveryOne(t *testin
 	}
 	dry := func() string {
 		t.Helper()
+		// what the dry run may not change: the store and its registry, and
+		// the configuration's directory
+		store, beside := treeOf(t, filepath.Dir(g.storeRoot)), treeOf(t, filepath.Dir(config))
 		code, stdout, stderr := run("--config", config, "--scope", testScope, "--sealed-only", "--dry-run")
 		if code != 0 || stderr != "" {
 			t.Fatalf("the dry run: exit %d, %q %q", code, stdout, stderr)
@@ -598,6 +601,8 @@ func TestAnExportBySealedOnlyRefusesOnOneLineAndTheDryRunListsEveryOne(t *testin
 		if left, err := os.ReadDir(here); err != nil || len(left) != 0 {
 			t.Fatalf("the dry run made %v: %v", left, err)
 		}
+		sameTree(t, "the store and its registry by a dry run", treeOf(t, filepath.Dir(g.storeRoot)), store)
+		sameTree(t, "the configuration directory by a dry run", treeOf(t, filepath.Dir(config)), beside)
 		return stdout
 	}
 	out := filepath.Join(t.TempDir(), "export")
