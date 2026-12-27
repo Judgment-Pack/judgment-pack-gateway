@@ -524,7 +524,7 @@ func TestThePostgresKindReadsNoDatabaseClock(t *testing.T) {
 		}
 		if len(found) > 0 {
 			reads++
-			if len(found) != 2 || !strings.Contains(literal, "s.made <= pg_catalog.clock_timestamp()") || !strings.Contains(literal, "l.expires > pg_catalog.clock_timestamp()") {
+			if len(found) != 2 || !strings.Contains(literal, "s.made <= (SELECT pg_catalog.clock_timestamp()") || !strings.Contains(literal, "l.expires > pg_catalog.clock_timestamp()") {
 				t.Errorf("a statement of the retention run's sweep reads the database's clock for something but a series row's age and its holder's lease: %s", literal)
 			}
 		}

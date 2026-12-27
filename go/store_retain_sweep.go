@@ -9,26 +9,45 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
 
 // retainSweepPage is the most rows a page of the sweep takes: each page is
-// one transaction, holding the registry's append lock from its tail read of
-// the signed lines to its commit (ADR-0099 §6). A test may lower it.
+// one transaction, which reads what names its rows holding no lock and
+// then holds the registry's append lock from its tail read of the signed
+// lines to its commit (ADR-0099 §6). A test may lower it.
 var retainSweepPage = 64
+
+// retainSweepLockWait is the longest a statement of a page waits on a lock
+// while the page holds the registry's append lock: a wait past it fails the
+// statement (55P03), and the page is rolled back and its rows kept, as a
+// page whose removal a citation's key refuses (23503) is. It is well under
+// the server's deadlock_timeout as shipped (1 s), so a writer the page meets
+// is never the one a deadlock ends.
+const retainSweepLockWait = 100 * time.Millisecond
 
 // retainSweepNotCleared begins what a run says where its sweep did not run
 // to its end; retainSweepLockNote is said where the migration's lock was
-// held by another command when the sweep tried it.
+// held by another command when the sweep tried it; retainSweepKeptNote is
+// said, with the count, where pages were kept for a writer they met.
 const (
 	retainSweepNotCleared = "the empty series were not cleared: "
 	retainSweepLockNote   = retainSweepNotCleared + "the migration's lock is held; a later run clears them"
+	retainSweepKeptNote   = "the empty series of %d page(s) were kept: a writer held a row or a key the sweep met; a later run clears them"
 )
 
+// retainSweepRead, where a test sets it, runs once a page has read what
+// names its rows, holding no lock, before it takes the registry's append
+// lock, with the page's scope row and its names. An error ends the sweep as
+// a failed statement does.
+var retainSweepRead func(row string, names []string) error
+
 // retainSweepHeld, where a test sets it, runs once a page's rows are held,
-// before they are read again and removed, with the page's scope row and
-// the names held. An error ends the sweep as a failed statement does.
+// under the registry's append lock, before they are read again and
+// removed, with the page's scope row and the names held. An error ends the
+// sweep as a failed statement does.
 var retainSweepHeld func(row string, names []string) error
 
 // retainSweepPaged, where a test sets it, runs after each page commits,
@@ -36,20 +55,24 @@ var retainSweepHeld func(row string, names []string) error
 // interrupted run.
 var retainSweepPaged func(cleared int) error
 
-// pgSweepCandidates are the rows of the transaction's scope row ($1) past
-// the name $2 that hold no receipt and no take-up turn, whose holder holds
-// no live row of the start lease, and whose time made is known and no
-// later than the database's clock less the window ($3): ADR-0099 §1.1 to
-// §1.4. A NULL made is never old. $4 limits them; $5, where it is not
-// ”, names the rows read (space-separated), as a page's held rows.
-const pgSweepConditions = `s.scope = $1 AND s.made IS NOT NULL AND s.made <= pg_catalog.clock_timestamp() - $3::interval
+// pgSweepConditions are the rows of the transaction's scope row ($1) that
+// hold no receipt and no take-up turn, whose holder holds no live row of
+// the start lease, and whose time made is known and no later than the
+// database's clock less the window ($3): ADR-0099 §1.1 to §1.4. A NULL made
+// is never old. Each is read by an index: the time made by series_made_idx,
+// the bound read once (a subquery) so that the index's scan ends there, the
+// receipts and the turns by their keys.
+const pgSweepConditions = `s.scope = $1 AND s.made IS NOT NULL AND s.made <= (SELECT pg_catalog.clock_timestamp() - $3::interval)
 	AND NOT EXISTS (SELECT 1 FROM gateway.entries e WHERE e.scope = s.scope AND e.series = s.name)
 	AND NOT EXISTS (SELECT 1 FROM gateway.series_holders h WHERE h.scope = s.scope AND h.series = s.name)
 	AND NOT EXISTS (SELECT 1 FROM gateway.start_lease l WHERE l.holder = s.holder AND l.expires > pg_catalog.clock_timestamp())`
 
 const (
-	pgSweepCandidates = `SELECT s.name FROM gateway.series s WHERE s.name > $2 AND ` + pgSweepConditions + `
-	ORDER BY s.name LIMIT $4`
+	// pgSweepCandidates: the rows past ($2 the time made, $5 the name) in
+	// the order of series_made_idx, $4 at most, with their time made as
+	// this connection writes it
+	pgSweepCandidates = `SELECT s.name, s.made::text FROM gateway.series s WHERE (s.made, s.name) > ($2::timestamptz, $5) AND ` + pgSweepConditions + `
+	ORDER BY s.made, s.name LIMIT $4`
 	pgSweepHold = `SELECT s.name FROM gateway.series s WHERE s.name = ANY (pg_catalog.string_to_array($2, ' ')) AND ` + pgSweepConditions + `
 	ORDER BY s.name FOR UPDATE OF s SKIP LOCKED`
 	pgSweepStill = `SELECT s.name FROM gateway.series s WHERE s.name = ANY (pg_catalog.string_to_array($2, ' ')) AND ` + pgSweepConditions + `
@@ -59,27 +82,46 @@ const (
 	pgSweepNamedInScope = `SELECT n FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ' ')) n
 	WHERE EXISTS (SELECT 1 FROM gateway.entry_citations c WHERE c.cited = n)
 	OR EXISTS (SELECT 1 FROM gateway.session_labels l WHERE l.series = n)`
-	// pgSweepNamedByActions: the names of $1 the bytes of an action row of
-	// the transaction's scope row spell as a JSON string
-	pgSweepNamedByActions = `SELECT n FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ' ')) n,
-	LATERAL (SELECT pg_catalog.convert_to('"' || n || '"', 'UTF8') AS p) q
-	WHERE EXISTS (SELECT 1 FROM gateway.action_records r WHERE position(q.p IN r.data) > 0)
-	OR EXISTS (SELECT 1 FROM gateway.action_key_index k WHERE position(q.p IN k.record) > 0)
-	OR EXISTS (SELECT 1 FROM gateway.action_entries a WHERE position(q.p IN coalesce(a.intent, ''::bytea)) > 0
-		OR position(q.p IN coalesce(a.delegated_scope, ''::bytea)) > 0)`
-	// pgSweepNamedBySigned: the names of $1 a line of the registry (its
-	// records from the offset $2), a removal record or a journal line (past
-	// the ordinal $3's JSON object gives its journal) spells as a JSON
-	// string; read of no scope
-	pgSweepNamedBySigned = `SELECT n FROM pg_catalog.unnest(pg_catalog.string_to_array($1, ' ')) n,
-	LATERAL (SELECT pg_catalog.convert_to('"' || n || '"', 'UTF8') AS p) q
-	WHERE EXISTS (SELECT 1 FROM gateway.log_records r WHERE r.log = 'registry' AND r.stop > $2 AND position(q.p IN r.data) > 0)
-	OR EXISTS (SELECT 1 FROM gateway.removal_records m WHERE m.ordinal > $4 AND position(q.p IN m.line) > 0)
-	OR EXISTS (SELECT 1 FROM gateway.journal_records j
-		LEFT JOIN pg_catalog.json_each_text($3::json) w ON w.key = j.journal
-		WHERE j.ordinal > coalesce(w.value::int8, -1) AND position(q.p IN j.line) > 0)`
+	// pgSweepNamedByActions: the names the pattern $1 (retainSweepPattern)
+	// finds as a JSON string in an action row of the transaction's scope
+	// row, each row read once whatever the number of names; where $2 is not
+	// '', in the rows a transaction wrote at or after the transaction id $2
+	// alone (pgSweepSince), the bytes of no other row read
+	pgSweepNamedByActions = `SELECT DISTINCT m.found[1] FROM (
+		SELECT r.data AS b FROM gateway.action_records r WHERE ($2 = '' OR ((r.xmin::text::int8 - nullif($2, '')::int8 + 4294967296) % 4294967296) < 2147483648)
+		UNION ALL SELECT k.record FROM gateway.action_key_index k WHERE ($2 = '' OR ((k.xmin::text::int8 - nullif($2, '')::int8 + 4294967296) % 4294967296) < 2147483648)
+		UNION ALL SELECT a.intent FROM gateway.action_entries a WHERE a.intent IS NOT NULL AND ($2 = '' OR ((a.xmin::text::int8 - nullif($2, '')::int8 + 4294967296) % 4294967296) < 2147483648)
+		UNION ALL SELECT a.delegated_scope FROM gateway.action_entries a WHERE a.delegated_scope IS NOT NULL AND ($2 = '' OR ((a.xmin::text::int8 - nullif($2, '')::int8 + 4294967296) % 4294967296) < 2147483648)) t,
+	LATERAL pg_catalog.regexp_matches(pg_catalog.convert_from(t.b, 'UTF8'), $1, 'g') m(found)`
+	// pgSweepSince: the oldest transaction id the database still runs, as
+	// a transaction id of 32 bits: a row written by a transaction not ended
+	// when this is read holds an id at or after it, modulo 2^32
+	pgSweepSince = `SELECT (pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text::int8 % 4294967296)::text`
+	// pgSweepNamedBySigned: the names the pattern $1 finds as a JSON string
+	// in a line of the registry, a removal record or a journal line, each
+	// read whole and once; read of no scope
+	pgSweepNamedBySigned = `SELECT DISTINCT m.found[1] FROM (
+		SELECT r.data AS b FROM gateway.log_records r WHERE r.log = 'registry'
+		UNION ALL SELECT rr.line FROM gateway.removal_records rr
+		UNION ALL SELECT j.line FROM gateway.journal_records j) t,
+	LATERAL pg_catalog.regexp_matches(pg_catalog.convert_from(t.b, 'UTF8'), $1, 'g') m(found)`
+	// pgSweepNamedBySignedTail: the same, of what was appended past the
+	// ends pgSweepSignedEnds read, each by its index: the registry's
+	// records from the offset $2 by its key (a record begins where the
+	// last ended), the removal records past the ordinal $4 by theirs, and
+	// each journal, listed by its key one name at a time, past the ordinal
+	// its member of the JSON object $3 gives
+	pgSweepNamedBySignedTail = `WITH RECURSIVE js(journal) AS (
+		SELECT (SELECT pg_catalog.min(journal) FROM gateway.journal_records)
+		UNION ALL SELECT (SELECT pg_catalog.min(j.journal) FROM gateway.journal_records j WHERE j.journal > js.journal) FROM js WHERE js.journal IS NOT NULL)
+	SELECT DISTINCT m.found[1] FROM (
+		SELECT r.data AS b FROM gateway.log_records r WHERE r.log = 'registry' AND r.start >= $2
+		UNION ALL SELECT rr.line FROM gateway.removal_records rr WHERE rr.ordinal > $4
+		UNION ALL SELECT l.line FROM js, LATERAL (SELECT j.line FROM gateway.journal_records j WHERE j.journal = js.journal
+			AND j.ordinal > coalesce(($3::jsonb ->> js.journal)::int8, -1)) l) t,
+	LATERAL pg_catalog.regexp_matches(pg_catalog.convert_from(t.b, 'UTF8'), $1, 'g') m(found)`
 	// pgSweepSignedEnds: where the signed lines end, read before the
-	// first scan of them: the registry's last offset, each journal's last
+	// whole read of them: the registry's last offset, each journal's last
 	// ordinal as a JSON object, and the last removal record's ordinal
 	pgSweepSignedEnds = `SELECT (SELECT coalesce(pg_catalog.max(r.stop), 0)::int8 FROM gateway.log_records r WHERE r.log = 'registry'),
 	(SELECT coalesce(pg_catalog.json_object_agg(j.journal, j.last)::text, '{}') FROM
@@ -114,7 +156,7 @@ func retainSweep(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			}
 		}
 	}()
-	rows, every, err := retainSweepRows(c, roles, o)
+	rows, err := retainSweepRows(c, roles, o)
 	if err != nil {
 		return 0, "", err
 	}
@@ -123,13 +165,17 @@ func retainSweep(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	for _, a := range acks {
 		acked[a.sessionID] = true
 	}
+	kept := 0
 	for _, row := range rows {
-		after := ""
+		after := retainSweepAfter{made: "-infinity"}
 		for {
-			n, last, more, err := retainSweepPageOf(c, roles, row, after, window, every, acked)
+			n, last, more, held, err := retainSweepPageOf(c, roles, row, after, window, acked)
 			cleared += n
 			if err != nil {
 				return cleared, "", err
+			}
+			if held {
+				kept++
 			}
 			if retainSweepPaged != nil {
 				if err := retainSweepPaged(cleared); err != nil {
@@ -142,8 +188,30 @@ func retainSweep(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 			after = last
 		}
 	}
-	return cleared, "", nil
+	if kept > 0 {
+		note = fmt.Sprintf(retainSweepKeptNote, kept)
+	}
+	return cleared, note, nil
 }
+
+// retainSweepSpelled is a name pgSweepNamedByActions's pattern reads: a
+// session id's form (ADR-0099 §3).
+var retainSweepSpelled = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+// retainSweepPattern is the pattern of a JSON string that is one of names,
+// each spelled as retainSweepSpelled reads it: "(a|b)", a dot escaped.
+func retainSweepPattern(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = regexp.QuoteMeta(n)
+	}
+	return `"(` + strings.Join(quoted, "|") + `)"`
+}
+
+// retainSweepAfter is where a page of the sweep ends, in the order of
+// series_made_idx: the last row's time made, as the connection writes it,
+// and its name.
+type retainSweepAfter struct{ made, name string }
 
 // retainSweepBegin begins a transaction on c as the owner, of the scope
 // row row.
@@ -171,12 +239,11 @@ func retainSweepEnd(c *pgConn, err error) error {
 }
 
 // retainSweepRows reads, under the lock, the schema's version and the
-// rotation mark, then the scope rows the sweep clears (rows) and every
-// scope row a citation or a label may be read in (every): each scope
-// identifier's, whatever its state, and no scope's.
-func retainSweepRows(c *pgConn, roles pgRoles, o retainOptions) (rows, every []string, err error) {
+// rotation mark, then the scope rows the sweep clears: o.scope's where it
+// names one, else each live identifier's and no scope's.
+func retainSweepRows(c *pgConn, roles pgRoles, o retainOptions) (rows []string, err error) {
 	if err := retainSweepBegin(c, roles, pgNoScope, "READ ONLY"); err != nil {
-		return nil, nil, retainSweepEnd(c, err)
+		return nil, retainSweepEnd(c, err)
 	}
 	err = func() error {
 		set := pgShippedMigrations()
@@ -193,38 +260,83 @@ func retainSweepRows(c *pgConn, roles pgRoles, o retainOptions) (rows, every []s
 		if err := pgRefuseRotated(c); err != nil {
 			return err
 		}
-		ids, err := c.exec(`SELECT identifier, state = 'live' FROM gateway.scope_identifiers ORDER BY identifier`)
+		every, err := retainSweepScopeRows(c)
 		if err != nil {
 			return err
 		}
-		for _, r := range ids.rows {
-			if len(r) != 2 {
-				return errors.New("store: the scope identifiers did not read")
-			}
+		for _, r := range every {
 			// the column holds the scope row's form, 'scope:' and the
 			// identifier
-			row := string(r[0])
-			every = append(every, row)
-			if live, _ := pgBool(r[1]); live && (o.scope == "" || pgRowScope(o.scope) == row) {
-				rows = append(rows, row)
+			if r.live && (o.scope == "" || pgRowScope(o.scope) == r.row) {
+				rows = append(rows, r.row)
 			}
 		}
-		every = append(every, pgNoScope)
 		if o.scope == "" {
 			rows = append(rows, pgNoScope)
 		}
 		return nil
 	}()
-	return rows, every, retainSweepEnd(c, err)
+	return rows, retainSweepEnd(c, err)
 }
 
-// retainSweepPageOf is one page of the sweep of row, past the name after:
-// how many it removed, the last name it read, and whether more may follow.
-func retainSweepPageOf(c *pgConn, roles pgRoles, row, after, window string, every []string, acked map[string]bool) (cleared int, last string, more bool, err error) {
-	if err := retainSweepBegin(c, roles, row, "READ WRITE"); err != nil {
-		return 0, "", false, retainSweepEnd(c, err)
+// retainSweepScopeRow is a row of gateway.scope_identifiers: its scope
+// row, and whether it is live.
+type retainSweepScopeRow struct {
+	row  string
+	live bool
+}
+
+// retainSweepScopeRows reads every scope identifier, whatever its state, in
+// a transaction of no scope.
+func retainSweepScopeRows(c *pgConn) ([]retainSweepScopeRow, error) {
+	ids, err := c.exec(`SELECT identifier, state = 'live' FROM gateway.scope_identifiers ORDER BY identifier`)
+	if err != nil {
+		return nil, err
 	}
-	cleared, last, more, err = func() (int, string, bool, error) {
+	var out []retainSweepScopeRow
+	for _, r := range ids.rows {
+		if len(r) != 2 {
+			return nil, errors.New("store: the scope identifiers did not read")
+		}
+		live, _ := pgBool(r[1])
+		out = append(out, retainSweepScopeRow{string(r[0]), live})
+	}
+	return out, nil
+}
+
+// retainSweepPageOf is one page of the sweep of row, past after: how many
+// it removed, where it ended, whether more may follow, and whether the
+// page was kept for a writer it met (retainSweepLockWait).
+//
+// It reads, holding no lock, the candidates, what names them that is read
+// whole (the signed lines, the citations and labels of every scope row,
+// the action rows of the row and of no scope, the kept acknowledgments)
+// and notes where the signed lines ended and the oldest transaction then
+// running. It then takes the registry's append lock and, each statement
+// bounded by retainSweepLockWait, reads by index what was appended to the
+// signed lines past their ends, holds the rows a writer does not, reads §1
+// of them again, reads the action rows written since (the one read under
+// the lock that is no index's: a pass over the action rows that reads a
+// row's bytes only where its transaction id is that recent), and removes
+// what is left.
+//
+// What a read before the lock misses is kept by: a seal, a hand-over or a
+// journal line, the tail read; a citation, its key, which refuses the
+// removal (23503) or waits for the page; a label, its order, since a label
+// is recorded for an id no session holds (labelledSession) before its row
+// is made, so a label of a row older than the window was there before the
+// read; an action row, the read of the rows written since, under the lock
+// and just before the removal; an action written after that read and
+// before the commit, the receipt it writes, which finds the row gone and
+// makes it again (stampInto), its answer written after its receipt; a
+// kept acknowledgment, written by gateway store retain alone, which this
+// run's lock holds off.
+func retainSweepPageOf(c *pgConn, roles pgRoles, row string, after retainSweepAfter, window string, acked map[string]bool) (cleared int, last retainSweepAfter, more, kept bool, err error) {
+	if err := retainSweepBegin(c, roles, row, "READ WRITE"); err != nil {
+		return 0, after, false, false, retainSweepEnd(c, err)
+	}
+	last = after
+	cleared, more, err = func() (int, bool, error) {
 		inScope := func(r string) error {
 			_, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, r)
 			return err
@@ -242,120 +354,149 @@ func retainSweepPageOf(c *pgConn, roles pgRoles, row, after, window string, ever
 			}
 			return out, nil
 		}
-		// the rows the cheap conditions take, held by nothing yet
-		cands, err := names(c.exec(pgSweepCandidates, row, after, window, retainSweepPage))
-		if err != nil || len(cands) == 0 {
-			return 0, "", false, err
-		}
-		last, more := cands[len(cands)-1], len(cands) == retainSweepPage
 		named := map[string]bool{}
+		add := func(found []string, err error) error {
+			for _, n := range found {
+				named[n] = true
+			}
+			return err
+		}
+		// the oldest transaction running before any read of what names the
+		// rows: a row written after the reads holds an id at or after it
+		since, err := names(c.exec(pgSweepSince))
+		if err != nil {
+			return 0, false, err
+		}
+		if len(since) != 1 {
+			return 0, false, errors.New("store: the oldest transaction running did not read")
+		}
+		// the rows the cheap conditions take, by series_made_idx
+		read, err := c.exec(pgSweepCandidates, row, after.made, window, retainSweepPage, after.name)
+		if err != nil || len(read.rows) == 0 {
+			return 0, false, err
+		}
+		var cands []string
+		for _, r := range read.rows {
+			if len(r) != 2 {
+				return 0, false, errors.New("store: a sweep's read did not answer two columns")
+			}
+			cands = append(cands, string(r[0]))
+			last = retainSweepAfter{made: string(r[1]), name: string(r[0])}
+		}
+		more := len(cands) == retainSweepPage
+		list := strings.Join(cands, " ")
+		pattern := retainSweepPattern(cands)
 		for _, n := range cands {
-			if acked[n] {
+			// a name the action rows' pattern cannot spell is kept, as
+			// one they name
+			if acked[n] || !retainSweepSpelled.MatchString(n) {
 				named[n] = true
 			}
 		}
-		// the signed lines, read whole with no lock held, then their tail
-		// under the registry's append lock (ADR-0099 §3)
+		// the signed lines read whole, where they ended noted first; the
+		// scope rows; the kept acknowledgments, documents of no scope
 		if err := inScope(pgNoScope); err != nil {
-			return 0, last, more, err
+			return 0, more, err
 		}
 		ends, err := c.exec(pgSweepSignedEnds)
 		if err != nil {
-			return 0, last, more, err
+			return 0, more, err
 		}
 		if len(ends.rows) != 1 || len(ends.rows[0]) != 3 {
-			return 0, last, more, errors.New("store: where the signed lines end did not read")
+			return 0, more, errors.New("store: where the signed lines end did not read")
 		}
 		stop, ok1 := pgInt8(ends.rows[0][0])
 		removal, ok2 := pgInt8(ends.rows[0][2])
 		if !ok1 || !ok2 {
-			return 0, last, more, errors.New("store: where the signed lines end did not read")
+			return 0, more, errors.New("store: where the signed lines end did not read")
 		}
 		journals := string(ends.rows[0][1])
-		list := strings.Join(cands, " ")
-		signed, err := names(c.exec(pgSweepNamedBySigned, list, int64(-1), "{}", int64(-1)))
+		if err := add(names(c.exec(pgSweepNamedBySigned, pattern))); err != nil {
+			return 0, more, err
+		}
+		every, err := retainSweepScopeRows(c)
 		if err != nil {
-			return 0, last, more, err
+			return 0, more, err
 		}
-		for _, n := range signed {
-			named[n] = true
-		}
-		if _, err := c.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgLogAppendLock)); err != nil {
-			return 0, last, more, err
-		}
-		tail, err := names(c.exec(pgSweepNamedBySigned, list, stop, journals, removal))
-		if err != nil {
-			return 0, last, more, err
-		}
-		for _, n := range tail {
-			named[n] = true
-		}
-		// the kept acknowledgments, documents of no scope
 		var docs []string
 		byDoc := map[string]string{}
 		for _, n := range cands {
 			d := pgRetentionAckName(n)
 			docs, byDoc[d] = append(docs, d), n
 		}
-		kept, err := names(c.exec(`SELECT name FROM gateway.documents WHERE name = ANY (pg_catalog.string_to_array($1, ' '))`, strings.Join(docs, " ")))
+		keptAcks, err := names(c.exec(`SELECT name FROM gateway.documents WHERE name = ANY (pg_catalog.string_to_array($1, ' '))`, strings.Join(docs, " ")))
 		if err != nil {
-			return 0, last, more, err
+			return 0, more, err
 		}
-		for _, d := range kept {
+		for _, d := range keptAcks {
 			named[byDoc[d]] = true
 		}
-		// the rows held, skipping any a writer holds, and read again
-		if err := inScope(row); err != nil {
-			return 0, last, more, err
-		}
-		held, err := names(c.exec(pgSweepHold, row, list, window))
-		if err != nil {
-			return 0, last, more, err
-		}
-		if len(held) == 0 {
-			return 0, last, more, nil
-		}
-		if retainSweepHeld != nil {
-			if err := retainSweepHeld(row, held); err != nil {
-				return 0, last, more, err
-			}
-		}
-		still, err := names(c.exec(pgSweepStill, row, strings.Join(held, " "), window))
-		if err != nil {
-			return 0, last, more, err
-		}
-		if len(still) == 0 {
-			return 0, last, more, nil
-		}
-		list = strings.Join(still, " ")
 		// a citation or a label in every scope row, by index, of the
-		// page's own names alone
-		for _, r := range every {
-			if err := inScope(r); err != nil {
-				return 0, last, more, err
+		// page's own names alone: row security reads one scope row a
+		// statement
+		for _, r := range append(every, retainSweepScopeRow{row: pgNoScope}) {
+			if err := inScope(r.row); err != nil {
+				return 0, more, err
 			}
-			found, err := names(c.exec(pgSweepNamedInScope, list))
-			if err != nil {
-				return 0, last, more, err
-			}
-			for _, n := range found {
-				named[n] = true
+			if err := add(names(c.exec(pgSweepNamedInScope, list))); err != nil {
+				return 0, more, err
 			}
 		}
 		// an action row of the series' scope or of no scope
-		for _, r := range []string{row, pgNoScope} {
+		actionRows := []string{row}
+		if row != pgNoScope {
+			actionRows = append(actionRows, pgNoScope)
+		}
+		for _, r := range actionRows {
 			if err := inScope(r); err != nil {
-				return 0, last, more, err
+				return 0, more, err
 			}
-			found, err := names(c.exec(pgSweepNamedByActions, list))
-			if err != nil {
-				return 0, last, more, err
+			if err := add(names(c.exec(pgSweepNamedByActions, pattern, ""))); err != nil {
+				return 0, more, err
 			}
-			for _, n := range found {
-				named[n] = true
+		}
+		if retainSweepRead != nil {
+			if err := retainSweepRead(row, cands); err != nil {
+				return 0, more, err
 			}
-			if row == pgNoScope {
-				break
+		}
+		// under the registry's append lock from here to the commit, each
+		// wait bounded
+		if _, err := c.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgLogAppendLock)); err != nil {
+			return 0, more, err
+		}
+		if _, err := c.exec(`SELECT pg_catalog.set_config('lock_timeout', $1, true)`, fmt.Sprintf("%d", retainSweepLockWait.Milliseconds())); err != nil {
+			return 0, more, err
+		}
+		if err := inScope(pgNoScope); err != nil {
+			return 0, more, err
+		}
+		if err := add(names(c.exec(pgSweepNamedBySignedTail, pattern, stop, journals, removal))); err != nil {
+			return 0, more, err
+		}
+		// the rows held, skipping any a writer holds, and read again
+		if err := inScope(row); err != nil {
+			return 0, more, err
+		}
+		held, err := names(c.exec(pgSweepHold, row, list, window))
+		if err != nil || len(held) == 0 {
+			return 0, more, err
+		}
+		if retainSweepHeld != nil {
+			if err := retainSweepHeld(row, held); err != nil {
+				return 0, more, err
+			}
+		}
+		still, err := names(c.exec(pgSweepStill, row, strings.Join(held, " "), window))
+		if err != nil || len(still) == 0 {
+			return 0, more, err
+		}
+		for _, r := range actionRows {
+			if err := inScope(r); err != nil {
+				return 0, more, err
+			}
+			if err := add(names(c.exec(pgSweepNamedByActions, retainSweepPattern(still), since[0]))); err != nil {
+				return 0, more, err
 			}
 		}
 		var gone []string
@@ -365,24 +506,33 @@ func retainSweepPageOf(c *pgConn, roles pgRoles, row, after, window string, ever
 			}
 		}
 		if len(gone) == 0 {
-			return 0, last, more, nil
+			return 0, more, nil
 		}
 		if err := inScope(row); err != nil {
-			return 0, last, more, err
+			return 0, more, err
 		}
 		removed, err := names(c.exec(`DELETE FROM gateway.series s WHERE s.scope = $1 AND s.name = ANY (pg_catalog.string_to_array($2, ' ')) RETURNING s.name`, row, strings.Join(gone, " ")))
 		if err != nil {
-			return 0, last, more, err
+			return 0, more, err
 		}
 		if len(removed) != len(gone) {
-			return 0, last, more, fmt.Errorf("store: the sweep removed %d of the %d empty series rows it held", len(removed), len(gone))
+			return 0, more, fmt.Errorf("store: the sweep removed %d of the %d empty series rows it held", len(removed), len(gone))
 		}
-		return len(removed), last, more, nil
+		return len(removed), more, nil
 	}()
-	if err := retainSweepEnd(c, err); err != nil {
-		return 0, last, false, err
+	if code := pgCode(err); code == pgLockNotAvailable || code == "23503" {
+		// a writer held what the page waited for, or a citation's key
+		// refused the removal: the page is rolled back and its rows kept
+		retainSweepEnd(c, err)
+		if c.broken {
+			return 0, last, false, false, err
+		}
+		return 0, last, more, true, nil
 	}
-	return cleared, last, more, nil
+	if err := retainSweepEnd(c, err); err != nil {
+		return 0, last, false, false, err
+	}
+	return cleared, last, more, false, nil
 }
 
 // retainSweepOf runs the sweep after a run of retainRows on c and puts what

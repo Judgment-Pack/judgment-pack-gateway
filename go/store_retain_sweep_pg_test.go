@@ -142,6 +142,15 @@ func TestAPostgresRetainSweepClearsOnlyTheOldEmptyRowsNoOneNames(t *testing.T) {
 		{name: "e-key", why: "an action key's first scope record names it",
 			set: exec(rowA, `INSERT INTO gateway.action_key_index (scope, key, record) VALUES ($1, $2, $3)`,
 				rowA, strings.Repeat("2", 64), []byte(`{"session":"e-key"}`))},
+		{name: "e-intent", why: "an action's intent names it",
+			set: exec(rowA, `INSERT INTO gateway.action_entries (scope, name, intent) VALUES ($1, $2, $3)`,
+				rowA, strings.Repeat("4", 64), []byte(`{"kind":"intent","session":"e-intent"}`))},
+		{name: "e-delegated", why: "an action's delegated scope names it",
+			set: exec(rowA, `INSERT INTO gateway.action_entries (scope, name, delegated_scope) VALUES ($1, $2, $3)`,
+				rowA, strings.Repeat("5", 64), []byte(`{"sessions":["other","e-delegated"]}`))},
+		{name: "e-action-none", why: "an action row of no scope names it",
+			set: exec(pgNoScope, `INSERT INTO gateway.action_records (scope, entry, name, data) VALUES ('none', $1, 'not-dispatched-1', $2)`,
+				strings.Repeat("6", 64), []byte(`{"session":"e-action-none"}`))},
 		{name: "e-ack-kept", why: "a kept acknowledgment of it is there",
 			set: exec(pgNoScope, `INSERT INTO gateway.documents (scope, name, revision, data) VALUES ('none', $1, $2, $3)`,
 				pgRetentionAckName("e-ack-kept"), strings.Repeat("3", 32), []byte("{}"))},
@@ -202,6 +211,86 @@ func TestAPostgresRetainSweepClearsOnlyTheOldEmptyRowsNoOneNames(t *testing.T) {
 	}
 	if got := len(sweepNames(t, db, "scope-a")); got != len(left) {
 		t.Fatalf("the sweep of every scope cleared %d more of scope-a's rows", len(left)-got)
+	}
+}
+
+// What names a row and is committed after the page's reads and before its
+// lock is seen: a seal, by the read of the signed lines' tail under the
+// lock, and an action row, by the read of the action rows written since;
+// a citation committed there refuses the removal by its key, and the page
+// is kept and said (ADR-0099 §3, §4).
+func TestAPostgresRetainSweepSeesWhatIsWrittenBeforeItsLock(t *testing.T) {
+	db := newSweepDB(t)
+	old := 40 * 24 * time.Hour
+	// made in the order of their names, which a page reads them in
+	for _, n := range []string{"l-action", "l-plain", "l-sealed"} {
+		sweepRow(t, db, "scope-a", n, "", old)
+	}
+	rowA := pgRowScope("scope-a")
+	setHook(t, &retainSweepRead, func(row string, names []string) error {
+		if !reflect.DeepEqual(names, []string{"l-action", "l-plain", "l-sealed"}) {
+			return fmt.Errorf("the page read %v", names)
+		}
+		asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.logs (name) VALUES ('registry') ON CONFLICT DO NOTHING`)
+		asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.log_records (log, start, data)
+			SELECT 'registry', coalesce(pg_catalog.max(stop), 0), $1 FROM gateway.log_records WHERE log = 'registry'`, []byte(`{"kind":"seal","sessionId":"l-sealed"}`+"\n"))
+		asOwnerIn(t, db, rowA, `INSERT INTO gateway.action_records (scope, entry, name, data) VALUES ($1, $2, 'answer', $3)`,
+			rowA, strings.Repeat("7", 64), []byte(`{"receipt":{"sessionId":"l-action"}}`))
+		return nil
+	})
+	if cleared, note, err := runSweep(t, db, "scope-a"); err != nil || note != "" || cleared != 1 {
+		t.Fatalf("the sweep: %d cleared, %q, %v", cleared, note, err)
+	}
+	if got := sweepNames(t, db, "scope-a"); !reflect.DeepEqual(got, []string{"l-action", "l-sealed"}) {
+		t.Fatalf("after the sweep scope-a holds %v", got)
+	}
+	// a citation from scope-b's receipt, committed before the lock
+	sweepRow(t, db, "scope-a", "l-cited", "", old)
+	rowB := pgRowScope("scope-b")
+	setHook(t, &retainSweepRead, func(row string, names []string) error {
+		sweepRow(t, db, "scope-b", "s-b-late", "", 0)
+		asOwnerIn(t, db, rowB, `INSERT INTO gateway.entries (scope, series, name, data) VALUES ($1, 's-b-late', '0', pg_catalog.convert_to('{}', 'UTF8'))`, rowB)
+		asOwnerIn(t, db, rowB, `INSERT INTO gateway.entry_citations (scope, series, name, cited) VALUES ($1, 's-b-late', '0', 'l-cited')`, rowB)
+		return nil
+	})
+	if cleared, note, err := runSweep(t, db, "scope-a"); err != nil || note != fmt.Sprintf(retainSweepKeptNote, 1) || cleared != 0 {
+		t.Fatalf("the sweep beside a late citation: %d cleared, %q, %v", cleared, note, err)
+	}
+	if got := sweepNames(t, db, "scope-a"); !reflect.DeepEqual(got, []string{"l-action", "l-cited", "l-sealed"}) {
+		t.Fatalf("after the sweep beside a late citation scope-a holds %v", got)
+	}
+}
+
+// The reads of what names a page's rows hold no lock a seal waits for: a
+// seal while they run is answered, where the registry's append lock held
+// over them would hold it to the page's commit (ADR-0099 §6).
+func TestAPostgresRetainSweepsSlowReadsHoldNoSeal(t *testing.T) {
+	s := newSweepServing(t)
+	sweepRow(t, s.db, "scope-a", "e-slow", "", 40*24*time.Hour)
+	type answer struct {
+		code int
+		out  map[string]any
+	}
+	var sealed answer
+	setHook(t, &retainSweepRead, func(row string, names []string) error {
+		done := make(chan answer, 1)
+		go func() {
+			code, out := post(t, s.server, "/seal", `{"session":"a1"}`)
+			done <- answer{code, out}
+		}()
+		select {
+		case sealed = <-done:
+			return nil
+		case <-time.After(20 * time.Second):
+			return errors.New("the seal was not answered while the page read what names its rows")
+		}
+	})
+	cleared, _, err := runSweep(t, s.db, "scope-a")
+	if err != nil || cleared != 1 {
+		t.Fatalf("the sweep: %d cleared, %v", cleared, err)
+	}
+	if sealed.code != http.StatusOK {
+		t.Fatalf("the seal beside the sweep's reads: %d %v", sealed.code, sealed.out)
 	}
 }
 

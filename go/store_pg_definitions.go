@@ -276,6 +276,7 @@ var pgDefinitions = []pgDefinition{
 	{"series", "constraint", "series_scope_check", `CHECK (((scope = 'none'::text) OR ((substr(scope, 1, 6) = 'scope:'::text) AND ((octet_length(scope) >= 7) AND (octet_length(scope) <= 134)))))`},
 	{"series", "constraint", "series_scope_name_key", `UNIQUE (scope, name)`},
 	{"series", "constraint", "series_scope_row_fkey", `FOREIGN KEY (scope) REFERENCES gateway.scope_rows("row")`},
+	{"series", "index", "series_made_idx", `CREATE INDEX series_made_idx ON gateway.series USING btree (scope, made, name) WHERE (made IS NOT NULL)`},
 	{"series", "index", "series_pkey", `CREATE UNIQUE INDEX series_pkey ON gateway.series USING btree (name)`},
 	{"series", "index", "series_scope_name_key", `CREATE UNIQUE INDEX series_scope_name_key ON gateway.series USING btree (scope, name)`},
 	{"series_holders", "column", "holder", `text COLLATE pg_catalog."C" NOT NULL`},

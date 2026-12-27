@@ -14,6 +14,12 @@
 -- after, and applies to the rows inserted from then on alone. Neither
 -- statement rewrites or scans the table: each is a change of the catalog,
 -- made under the table's lock for as long as that takes.
+--
+-- series_made_idx holds the rows whose time made is known, in the order the
+-- sweep reads them: a run reads the rows older than the window by it alone,
+-- and a younger row is never read. Every row there before reads NULL, so
+-- the index is built holding no row; its build reads the table once.
 
 ALTER TABLE gateway.series ADD COLUMN made timestamptz;
 ALTER TABLE gateway.series ALTER COLUMN made SET DEFAULT pg_catalog.clock_timestamp();
+CREATE INDEX series_made_idx ON gateway.series (scope, made, name) WHERE made IS NOT NULL;
