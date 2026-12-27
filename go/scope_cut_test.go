@@ -787,12 +787,11 @@ func TestTheScopeOptionsOnTheCommandLine(t *testing.T) {
 		{"--scope", "", "store", "registry", "gateway:test"},
 		{"--scope"},
 		// --scope-export after --scope, before every other option, never
-		// requiring the operator journal nor with decision records
+		// with decision records; it may require the operator journal, which
+		// the export's projection meets (ADR-0096)
 		{"--ordinary-seals-only", "--scope-export", "store", "registry", "gateway:test"},
 		{"--scope-export", "--scope", testScope, "store", "registry", "gateway:test"},
 		{"--scope-export", "--scope-export", "store", "registry", "gateway:test"},
-		{"--scope-export", "--require-journal", "operator", "store", "registry", "gateway:test"},
-		{"--scope", testScope, "--scope-export", "--require-journal", "operator", "store", "registry", "gateway:test"},
 		{"--scope-export", "store", "registry", "gateway:test", "records"},
 	} {
 		if code := cmdVerify(args); code != 2 {
