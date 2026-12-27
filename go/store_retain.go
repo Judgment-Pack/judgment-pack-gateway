@@ -1048,7 +1048,7 @@ func retainPhase(c *pgConn, roles pgRoles, o retainOptions, cfg *retentionConfig
 	// Every row scope there is -- no scope, and each identifier recorded --
 	// and the sessions of each, read under its row security. The receipts
 	// are read later, a page at a time (retainEachEntry).
-	ids, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers ORDER BY identifier`)
+	ids, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE state = 'live' ORDER BY identifier`)
 	if err != nil {
 		return failed(err)
 	}

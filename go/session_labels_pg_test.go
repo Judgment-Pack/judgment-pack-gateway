@@ -286,11 +286,13 @@ func TestAPostgresStoreRemoveScopeFreesTheScopesLabels(t *testing.T) {
 		t.Fatalf("scope-b's labels after the removal: %v", got)
 	}
 
-	// a label of a scope that holds no session
+	// a label of a scope that holds no session, the scope recorded again
+	// first: its key refuses a row of a scope not recorded
 	orphan, err := mintSessionID()
 	if err != nil {
 		t.Fatal(err)
 	}
+	pgRecordAsOwner(t, db, "scope-a")
 	asOwnerIn(t, db, pgRowScope("scope-a"), `INSERT INTO gateway.session_labels (scope, label, series) VALUES ($1, 'failed-run', $2)`, pgRowScope("scope-a"), orphan)
 	if code, stdout, stderr := remove(); code != 0 || !strings.Contains(stderr, "its 1 session label(s), naming no session, are removed") {
 		t.Fatalf("remove-scope of labels alone: %d %q %q", code, stdout, stderr)

@@ -254,6 +254,13 @@ func migratePostgresThen(dsn pgDSN, set pgMigrationSet, roles pgRoles, timeout t
 		}
 	}
 	for _, m := range set.versions[len(recorded):] {
+		// migration 0022 keys every row of a scope to its scope's record: a
+		// row of a scope no identifier records refuses it by name first
+		if m.version == pgScopeRowsVersion {
+			if err := pgUnrecordedScopeRefusal(pgTx{c}); err != nil {
+				return failed(err)
+			}
+		}
 		if err := c.script(string(m.sql)); err != nil {
 			return failed(fmt.Errorf("store: migration %s: %w", m.name, err))
 		}
@@ -470,7 +477,9 @@ var pgPrivileges = map[string][]string{
 	"secrets":           {"SELECT", "INSERT"},
 	"documents":         {"SELECT", "INSERT", "UPDATE", "DELETE"},
 	"start_lease":       {"SELECT", "INSERT", "UPDATE"},
-	"scope_identifiers": {"SELECT", "INSERT"},
+	// the scope identifiers: SELECT, and INSERT of two columns alone
+	// (pgColumnPrivileges) from schema version 22
+	"scope_identifiers": {"SELECT"},
 	"removal_records":   {"SELECT"},
 	"rotated":           {"SELECT", "INSERT"},
 	"key_history":       {"SELECT"},
@@ -489,10 +498,26 @@ var pgPrivileges = map[string][]string{
 	// under row security by scope, so that an instance cannot abandon a key
 	// and store rotate, reading as the run-time login, reads them
 	"action_abandonments": {"SELECT"},
+	// the rows of the scopes (schema version 22): a start, a re-read and a
+	// capture insert the row of each identifier they record
+	"scope_rows": {"SELECT", "INSERT"},
+	// the instances live at a scope's removal (schema version 22): the
+	// owner's to write
+	"scope_removal_holders": {"SELECT"},
+}
+
+// pgColumnPrivileges is what the run-time role holds on some columns of a
+// table and not on the table, by table and privilege, the columns in byte
+// order: grants.sql gives exactly this. From schema version 22 its INSERT
+// on the scope identifiers is of the columns scope and identifier alone, so
+// a row it inserts takes the state 'live' by its default, and it can name
+// neither the state nor the time of a removal (ADR-0095 §1, threat 6).
+var pgColumnPrivileges = map[string]map[string][]string{
+	"scope_identifiers": {"INSERT": {"identifier", "scope"}},
 }
 
 // pgTables are the schema's tables, in the order the start reads them.
-var pgTables = []string{"action_abandonments", "action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "references_recorded", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "secrets", "series", "series_holders", "session_labels", "start_lease"}
+var pgTables = []string{"action_abandonments", "action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "journal_records", "key_history", "limit_rates", "log_records", "logs", "record_takes", "references_recorded", "removal_records", "rotated", "schema_migrations", "scope_identifiers", "scope_removal_holders", "scope_rows", "secrets", "series", "series_holders", "session_labels", "start_lease"}
 
 // pgScopedTables are the tables whose rows carry a scope identifier: row
 // security is enabled and forced on each. The scope identifiers' rows
@@ -505,8 +530,23 @@ var pgTables = []string{"action_abandonments", "action_attempts", "action_entrie
 // entries, records, dispatch claims and first scopes (schema version 16)
 // are of their journal's; a single-use record's take carries no scope, as
 // the takes are the store's; an action key's abandonment (schema version
-// 21) is of the journal it names.
-var pgScopedTables = []string{"action_abandonments", "action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "limit_rates", "removal_records", "scope_identifiers", "series", "series_holders", "session_labels"}
+// 21) is of the journal it names; the rows of the scopes and the instances
+// live at a scope's removal (schema version 22) are each of no scope, as
+// the scope identifiers' rows are.
+var pgScopedTables = []string{"action_abandonments", "action_attempts", "action_entries", "action_key_index", "action_records", "blobs", "capture_pins", "documents", "entries", "entry_citations", "limit_rates", "removal_records", "scope_identifiers", "scope_removal_holders", "scope_rows", "series", "series_holders", "session_labels"}
+
+// pgScopeRowKeyed are the tables whose column scope refers to the scope's
+// row of gateway.scope_rows by a foreign key, <table>_scope_row_fkey (schema
+// version 22, ADR-0095 §1): every table a write of a scope inserts a row of
+// a scope into, but a receipt and a take-up, held through their series'
+// key, which names the scope; the abandonments, which no instance writes;
+// and a citation, whose key to its receipt names no scope (0013) and which
+// no key of version 22 holds.
+var pgScopeRowKeyed = []string{"series", "session_labels", "blobs", "capture_pins", "documents", "limit_rates", "action_entries", "action_records", "action_attempts", "action_key_index"}
+
+// pgScopeRowsVersion is the schema version whose migration keys the rows of
+// pgScopeRowKeyed to the rows of their scopes (migration 0022).
+const pgScopeRowsVersion = 22
 
 // pgTablePrivileges are the privileges a table has (pgPrivilegesHold); from
 // PostgreSQL 17 a table has MAINTAIN besides (pgTablePrivilegesOn).
@@ -661,6 +701,18 @@ func pgPrivilegesHold(tx pgTx) error {
 		onColumn, _ := pgBool(row[3])
 		want := contains(pgPrivileges[table], privilege)
 		columnar := privilege == "SELECT" || privilege == "INSERT" || privilege == "UPDATE" || privilege == "REFERENCES"
+		if columns, byColumn := pgColumnPrivileges[table][privilege]; byColumn {
+			// a privilege given on some columns alone: never on the table,
+			// and on exactly those columns
+			if onTable {
+				return fmt.Errorf("store: the run-time login holds %s on gateway.%s, which the store gives on the columns %s alone", privilege, table, strings.Join(columns, ", "))
+			}
+			if err := pgColumnPrivilegesHold(tx, table, privilege, columns); err != nil {
+				return err
+			}
+			seen[table]++
+			continue
+		}
 		if onTable && !want || onColumn && !want {
 			return fmt.Errorf("store: the run-time login holds %s on gateway.%s, which the store does not give it", privilege, table)
 		}
@@ -672,6 +724,31 @@ func pgPrivilegesHold(tx pgTx) error {
 	for _, table := range pgTables {
 		if seen[table] != len(privileges) {
 			return fmt.Errorf("store: the table gateway.%s is not there", table)
+		}
+	}
+	return nil
+}
+
+// pgColumnPrivilegesHold holds the run-time login to privilege on exactly
+// columns of gateway.table: one it lacks, or one it holds on another
+// column, refuses the start.
+func pgColumnPrivilegesHold(tx pgTx, table, privilege string, columns []string) error {
+	held, err := tx.exec(`SELECT a.attname::text FROM pg_catalog.pg_attribute a
+		JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'gateway' AND c.relname = $1 AND a.attnum > 0 AND NOT a.attisdropped
+		AND pg_catalog.has_column_privilege(c.oid, a.attnum, $2) ORDER BY a.attname`, table, privilege)
+	if err != nil {
+		return err
+	}
+	got := pgNames(held)
+	for _, column := range got {
+		if !contains(columns, column) {
+			return fmt.Errorf("store: the run-time login holds %s on gateway.%s (%s), which the store does not give it", privilege, table, column)
+		}
+	}
+	for _, column := range columns {
+		if !contains(got, column) {
+			return fmt.Errorf("store: the run-time login lacks %s on gateway.%s (%s); apply the store's migrations naming it the run-time role", privilege, table, column)
 		}
 	}
 	return nil

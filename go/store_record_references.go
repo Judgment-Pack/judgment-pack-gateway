@@ -339,7 +339,7 @@ func recordPage(c *pgConn, roles pgRoles, now func() time.Time) (step recordStep
 		if _, err := c.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
 			return failed(err)
 		}
-		next, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE identifier > $1 ORDER BY identifier LIMIT 1`, row)
+		next, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE identifier > $1 AND state = 'live' ORDER BY identifier LIMIT 1`, row)
 		if err != nil {
 			return failed(err)
 		}

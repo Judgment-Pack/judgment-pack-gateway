@@ -59,7 +59,7 @@ func pgActionsPendingAtRotation(k *pgKind, walk *registryWalk, registry []byte) 
 	var recorded []string
 	var removals, admitted, journal []byte
 	err = k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
-		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
+		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, pgNoScope)
 		if err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func pgActionsToCarry(k *pgKind) (*pgCarriedActions, error) {
 	c := &pgCarriedActions{}
 	var recorded []string
 	err := k.ofNoScope().transact(pgReadSnapshot, func(tx pgTx) error {
-		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
+		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, pgNoScope)
 		if err != nil {
 			return err
 		}
@@ -249,12 +249,17 @@ func pgCarryActions(tx pgTx, c *pgCarriedActions) error {
 		}
 	}
 	// each identifier is recorded before any row of its scope is written,
-	// as a gateway's start records it
+	// as a gateway's start records it, and its row of gateway.scope_rows,
+	// which the keys of the scope's rows refer to (schema version 22),
+	// after it
 	for _, s := range c.scopes {
 		if s.row == pgNoScope {
 			continue
 		}
 		if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ($1, $2) ON CONFLICT (identifier) DO NOTHING`, pgNoScope, s.row); err != nil {
+			return err
+		}
+		if _, err := tx.exec(pgScopeRowInsert, pgNoScope, s.row); err != nil {
 			return err
 		}
 	}
@@ -308,7 +313,7 @@ func pgCarriedHeld(tx pgTx, c *pgCarriedActions) error {
 	if !pgCarriedEqual(pgActionRowsOf(takes), c.takes) {
 		return differ("record_takes", pgNoScope)
 	}
-	recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
+	recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, pgNoScope)
 	if err != nil {
 		return err
 	}

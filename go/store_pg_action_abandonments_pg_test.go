@@ -68,6 +68,7 @@ func TestAPostgresStoreAtSchemaTwentyMigratesToTheAbandonmentsOfActionKeys(t *te
 		t.Fatalf("this gateway's start on a database at 20: %v", err)
 	}
 	row := pgRowScope("scope-a")
+	pgRecordAsOwner(t, db, "scope-a")
 	asOwnerIn(t, db, row, `INSERT INTO gateway.action_attempts (scope, namespace, attempt, closed, holder, written)
 		VALUES ($1, pg_catalog.repeat('a', 64), 1, false, 'instance-' || pg_catalog.repeat('c', 32), '2026-12-01T00:00:00Z')`, row)
 	rows := func() string {

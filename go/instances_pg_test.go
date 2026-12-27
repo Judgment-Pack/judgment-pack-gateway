@@ -324,7 +324,10 @@ func TestAPostgresSessionWithNoReceiptIsTakenUpOnlyOnceItsHoldersRowExpired(t *t
 
 // A claim that no scope answers -- the session's name taken by a series of
 // a scope the record of scope identifiers does not hold -- is refused, as a
-// session that could not be read, and never admitted here.
+// session that could not be read, and never admitted here. From schema
+// version 22 the series' key refuses such a row (ADR-0095 §1); a restore
+// that ran without the keys' triggers can still leave one, and a superuser
+// writes it so here.
 func TestAPostgresClaimNoScopeAnswersIsRefused(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
@@ -333,12 +336,16 @@ func TestAPostgresClaimNoScopeAnswersIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a writer outside the gateway's record, as a partial restore is: the
-	// view is let write without the identifier's row of the record
+	// a writer outside the gateway's record: the view is let write without
+	// the identifier's row of the record, and the key refuses the series
 	a.pool.recorded.add([]string{unrecorded.row})
-	if made, err := (pgIndexed{unrecorded}).makeSeries("orphan-1"); err != nil || !made {
+	if made, err := (pgIndexed{unrecorded}).makeSeries("orphan-1"); err == nil || made || pgCode(err) != pgForeignKeyViolation || pgConstraint(err) != "series_scope_row_fkey" {
 		t.Fatalf("the series of a scope not recorded: %v %v", made, err)
 	}
+	if !db.super {
+		t.Skip("the series of a scope not recorded is written past its key by a superuser alone")
+	}
+	pgWritePastTheKeys(t, db, `INSERT INTO gateway.series (scope, name) VALUES ($1, 'orphan-1')`, unrecorded.row)
 	got, _, err := a.claimSeries("orphan-1", "")
 	if err == nil || faultOf(err) != faultUnreadable {
 		t.Fatalf("a claim no scope answered: %v %v", got, err)

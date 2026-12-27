@@ -89,9 +89,12 @@ func (k *pgKind) recordScopes(scopes []string) error {
 }
 
 // recordScopeRows inserts the record of each row's scope identifier where
-// it is not there and, once the insert committed, lets the views of those
-// identifiers write (pgRecorded): a commit whose answer never came lets
-// none.
+// it is not there, and the identifier's row of gateway.scope_rows after it,
+// which every row of the scope refers to (schema version 22), and, once the
+// inserts committed, lets the views of those identifiers write
+// (pgRecorded): a commit whose answer never came lets none. An identifier
+// whose record is not live has no row there to make: the row's key refuses
+// it, and the record fails.
 func (k *pgKind) recordScopeRows(rows []string) error {
 	if len(rows) == 0 {
 		return nil
@@ -101,6 +104,9 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 		for _, row := range rows {
 			if _, err := tx.exec(`INSERT INTO gateway.scope_identifiers (scope, identifier) VALUES ($1, $2)
 				ON CONFLICT (identifier) DO NOTHING`, root.row, row); err != nil {
+				return err
+			}
+			if _, err := tx.exec(pgScopeRowInsert, root.row, row); err != nil {
 				return err
 			}
 		}
@@ -122,7 +128,7 @@ func (k *pgKind) recordScopeRows(rows []string) error {
 func (k *pgKind) everyScope(mode pgMode, fn func(tx pgTx, row string) error) error {
 	root := k.ofNoScope()
 	return root.transact(mode, func(tx pgTx) error {
-		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, root.row)
+		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, root.row)
 		if err != nil {
 			return err
 		}
@@ -190,7 +196,7 @@ func (k *pgKind) ownScopeFirst(mode pgMode, own *pgKind, fn func(tx pgTx, row st
 		if _, err := tx.exec(`SELECT pg_catalog.set_config('gateway.scope', $1, true)`, pgNoScope); err != nil {
 			return err
 		}
-		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
+		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, pgNoScope)
 		if err != nil {
 			return err
 		}
@@ -449,7 +455,7 @@ func (k *pgKind) exportCutOf(scope string) (*storeCut, error) {
 	r := newPgCutReads(k)
 	root := k.ofNoScope()
 	err = root.transact(pgReadSnapshot, func(tx pgTx) error {
-		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, root.row)
+		recorded, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, root.row)
 		if err != nil {
 			return err
 		}

@@ -115,6 +115,9 @@ func TestAPostgresPlatformRereadAddsAScopeUnderLimitsShared(t *testing.T) {
 	if rows := asOwnerIn(t, db, pgNoScope, `SELECT identifier FROM gateway.scope_identifiers WHERE identifier = $1`, pgRowScope(callerScopeB)); len(rows.rows) != 1 {
 		t.Fatalf("the added scope's identifier: %v", rows.rows)
 	}
+	if rows := asOwnerIn(t, db, pgNoScope, `SELECT state FROM gateway.scope_rows WHERE "row" = $1`, pgRowScope(callerScopeB)); len(rows.rows) != 1 || string(rows.rows[0][0]) != "live" {
+		t.Fatalf("the added scope's row of the scope rows: %v", rows.rows)
+	}
 	_, bodies := journalBodiesOf(t, pgRowsFile(t, db, "journal_records"))
 	last := bodies[len(bodies)-1]
 	if last["kind"] != platformRereadKind || last["outcome"] != rereadApplied || last["config"] != rereadDigest([]byte(text)) {

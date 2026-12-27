@@ -638,6 +638,13 @@ func removeScopeRows(dsn pgDSN, o storeRemoveScopeOptions, priv *signingKey, sta
 	if len(removed) > 0 {
 		notes = append(notes, fmt.Sprintf("the scope's refusal journal, %d bytes, its key and its cursor are removed", len(removed)))
 	}
+	// the scope's row of gateway.scope_rows, before its identifier's, whose
+	// key it holds (schema version 22): every key of the scope's rows checks
+	// this delete, so a row of the scope left in any of their tables refuses
+	// it, and the removal rolls back whole
+	if _, err := c.exec(`DELETE FROM gateway.scope_rows WHERE scope = $1 AND "row" = $2`, pgNoScope, row); err != nil {
+		return failed(err)
+	}
 	gone, err := c.exec(`DELETE FROM gateway.scope_identifiers WHERE scope = $1 AND identifier = $2`, pgNoScope, row)
 	if err != nil {
 		return failed(err)

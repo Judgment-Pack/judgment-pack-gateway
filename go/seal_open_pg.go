@@ -234,7 +234,7 @@ func readPgSealOpenStore(k *pgKind) (*pgSealOpenStore, error) {
 		if err := pgRemovalsSound(tx); err != nil {
 			return err
 		}
-		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 ORDER BY identifier`, pgNoScope)
+		rows, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE scope = $1 AND state = 'live' ORDER BY identifier`, pgNoScope)
 		recorded = pgNames(rows)
 		return err
 	})

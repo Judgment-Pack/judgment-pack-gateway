@@ -295,7 +295,7 @@ func rotateKeyRows(dsn pgDSN, roles pgRoles, from, to *signingKey, timeout time.
 	if err := heldUnderAnotherKey(data, walk.keys, from.public, nil, nil); err != nil {
 		return failed(err)
 	}
-	ids, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers ORDER BY identifier`)
+	ids, err := tx.exec(`SELECT identifier FROM gateway.scope_identifiers WHERE state = 'live' ORDER BY identifier`)
 	if err != nil {
 		return failed(err)
 	}
