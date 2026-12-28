@@ -342,7 +342,7 @@ func TestThreePostgresInstancesWithOneMarkedAloneAdmitTheSharedBoundPlusOne(t *t
 
 	// a's next count reads the mark
 	a.shared.recount()
-	if got := a.shared.aloneNow(); !slices.Equal(got, []int64{3}) || a.shared.live.Load() != 3 {
+	if got := a.shared.aloneNow(); !slices.Equal(marksN(got), []int64{3}) || a.shared.live.Load() != 3 {
 		t.Fatalf("a's count: marks %v, N %d", got, a.shared.live.Load())
 	}
 	leased2, alone2, took2 := phase(steps)
@@ -384,7 +384,7 @@ func TestAPostgresMarkOnASharingInstanceOrAnEndedOneLowersTheLeaseAndNothingElse
 	markAsOwner(t, db, leaseB.holder, 3)
 	markAsOwner(t, db, leaseA.holder, 2)
 	l.shared.recount()
-	if got := l.shared.aloneNow(); !slices.Equal(got, []int64{3}) || l.shared.live.Load() != 3 || !l.shared.available.Load() || l.shared.aloneMark() != 0 || l.scopes["scope-a"].inFlightCap() != 2 {
+	if got := l.shared.aloneNow(); !slices.Equal(marksN(got), []int64{3}) || l.shared.live.Load() != 3 || !l.shared.available.Load() || l.shared.aloneMark() != 0 || l.scopes["scope-a"].inFlightCap() != 2 {
 		t.Fatalf("beside a sharing instance marked alone: marks %v, N %d, available %v, own mark %d, in flight %d",
 			got, l.shared.live.Load(), l.shared.available.Load(), l.shared.aloneMark(), l.scopes["scope-a"].inFlightCap())
 	}
@@ -427,7 +427,7 @@ func TestAPostgresMarkOnASharingInstanceOrAnEndedOneLowersTheLeaseAndNothingElse
 	// a start beside the mark reads it with its first N
 	kindD, leaseD := severalKind(t, db, testSeed, pgStartLeasePeriod)
 	d, _ := sharedOnKind(t, kindD, nil, map[string]limitEntry{"scope-a": entry})
-	if got := d.shared.aloneNow(); !slices.Equal(slices.Sorted(slices.Values(got)), []int64{2, 3}) || d.shared.live.Load() != 4 {
+	if got := d.shared.aloneNow(); !slices.Equal(slices.Sorted(slices.Values(marksN(got))), []int64{2, 3}) || d.shared.live.Load() != 4 {
 		t.Fatalf("a start beside two rows marked: %v of N=%d", got, d.shared.live.Load())
 	}
 	if err := leaseD.release(); err != nil {
@@ -436,12 +436,89 @@ func TestAPostgresMarkOnASharingInstanceOrAnEndedOneLowersTheLeaseAndNothingElse
 	// c ended without a stop, marked: counted until its row runs out
 	markAsOwner(t, db, leaseC.holder, 3)
 	l.shared.recount()
-	if got := l.shared.aloneNow(); !slices.Equal(got, []int64{3, 3}) || l.shared.live.Load() != 3 {
+	if got := l.shared.aloneNow(); !slices.Equal(marksN(got), []int64{3, 3}) || l.shared.live.Load() != 3 {
 		t.Fatalf("beside an ended instance's live row: %v of N=%d", got, l.shared.live.Load())
 	}
 	leftOpenExpire(t, db, leaseC.holder)
 	l.shared.recount()
-	if got := l.shared.aloneNow(); !slices.Equal(got, []int64{3}) || l.shared.live.Load() != 2 || l.scopes["scope-a"].inFlightCap() != 3 {
+	if got := l.shared.aloneNow(); !slices.Equal(marksN(got), []int64{3}) || l.shared.live.Load() != 2 || l.scopes["scope-a"].inFlightCap() != 3 {
 		t.Fatalf("once its row ran out: %v of N=%d, in flight %d", got, l.shared.live.Load(), l.scopes["scope-a"].inFlightCap())
+	}
+}
+
+// recordingKind is an instance in the several-instances mode whose row of
+// the start lease records limits.shared with entries over the scopes
+// given, as its configuration's platforms would serve them.
+func recordingKind(t *testing.T, db *pgTestDB, entries map[string]limitEntry, serves ...string) (*pgKind, *pgStartLease) {
+	t.Helper()
+	keys := map[string]bool{}
+	for _, scope := range serves {
+		keys[scope] = true
+	}
+	kind := db.open(t, nil)
+	kind.instance = instanceFor(&storageSpec{several: true}, testSeed, "gateway:test", engineVersion)
+	kind.instance.sharedLimits, kind.instance.sharedScopeNames = sharedLimitsRecord(&limitsConfig{shared: true, scopes: entries}, keys)
+	return kind, pgTakeForTest(t, kind, pgStartLeasePeriod, pgStartLeaseRenewal)
+}
+
+// A mark lowers, on the database, the scopes its row lists and no other
+// (ADR-0100 §3): three instances, c counting alone at n = 3 and serving
+// scope-a alone, a and b serving scope-a and scope-b, each at 6000 a minute
+// with a burst of 50. a's count reads c's mark with the scopes c's row
+// lists: scope-a is leased at the rest, 4000 a minute (15 ms) with a burst
+// of 33 (495 ms), and from a fresh row takes 33 exactly; scope-b at its
+// configured 10 ms and 500 ms, and takes 50.
+func TestAPostgresMarkLowersOnlyTheScopesTheMarkedRowLists(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 50), "scope-b": rateOf(6000, 50)}
+	kindA, _ := recordingKind(t, db, entries, "scope-a", "scope-b")
+	recordingKind(t, db, entries, "scope-a", "scope-b")
+	_, leaseC := recordingKind(t, db, entries, "scope-a")
+	markAsOwner(t, db, leaseC.holder, 3)
+	if err := kindA.recordScopes([]string{"scope-a", "scope-b"}); err != nil {
+		t.Fatal(err)
+	}
+	l, line := sharedOnKind(t, kindA, nil, entries)
+	if !strings.Contains(line, "counted together by the 3 live instances") || strings.Contains(line, "lease none") {
+		t.Fatalf("start line: %s", line)
+	}
+	marks := l.shared.aloneNow()
+	if !slices.Equal(marksN(marks), []int64{3}) || !marks[0].lowers(sharedLimitsKeyDigest("scope-a")) || marks[0].lowers(sharedLimitsKeyDigest("scope-b")) {
+		t.Fatalf("a's count of c's mark: %+v", marks)
+	}
+	rates := newPgSharedRates(kindA)
+	defer rates.close()
+	for _, tc := range []struct {
+		scope          string
+		interval, room int64
+		took           int64
+	}{{"scope-a", 15000, 495000, 33}, {"scope-b", 10000, 500000, 50}} {
+		var sh *sharedScope
+		for _, s := range l.shared.scopesNow() {
+			if s.row == pgRowScope(tc.scope) {
+				sh = s
+			}
+		}
+		interval, room, none := sh.terms(marks)
+		if interval != tc.interval || room != tc.room || none {
+			t.Fatalf("%s's terms beside c's mark: %d %d %v", tc.scope, interval, room, none)
+		}
+		// a fresh row of the scope's entry, leased at those terms
+		fresh := tc.scope + "-fresh"
+		if err := kindA.recordScopes([]string{fresh}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rates.makeRow(pgRowScope(fresh)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := rates.lease(pgRowScope(fresh), 100, interval, room)
+		if err != nil || got.took != tc.took || got.ahead != 0 {
+			t.Fatalf("%s from a fresh row beside c's mark: %+v %v", tc.scope, got, err)
+		}
+	}
+	posture := sharedPosture(l, entries)
+	if strings.Contains(posture, "lease none") || !strings.Contains(posture, "N=3 live instances") {
+		t.Fatalf("posture: %s", posture)
 	}
 }

@@ -230,12 +230,14 @@ const (
 		WHERE expires > pg_catalog.clock_timestamp()`
 	// pgStartLeaseLiveMarks reads each live row's holder and its mark of
 	// counting the request limits alone (limits_alone, schema version 26;
-	// ADR-0100 §7), NULL where its instance counts together: the count of
-	// the instances under limits.shared, at the start (on the kind's pool)
-	// and every sharedInstancesInterval (on the refill's connection). It
-	// holds no row.
-	pgStartLeaseLiveMarks = `SELECT holder, limits_alone::int8 FROM gateway.start_lease
-		WHERE expires > pg_catalog.clock_timestamp() ORDER BY holder`
+	// ADR-0100 §7), NULL where its instance counts together, and, of a
+	// marked row alone, its record of how it counts them (shared_limits,
+	// schema version 24), whose scopes the mark lowers: the count of the
+	// instances under limits.shared, at the start (on the kind's pool) and
+	// every sharedInstancesInterval (on the refill's connection). It holds
+	// no row.
+	pgStartLeaseLiveMarks = `SELECT holder, limits_alone::int8, CASE WHEN limits_alone IS NOT NULL THEN shared_limits END
+		FROM gateway.start_lease WHERE expires > pg_catalog.clock_timestamp() ORDER BY holder`
 	// pgSeriesHolder reads, in a transaction of the series' scope ($1), the
 	// series $2: the instance that holds it -- its last take-up's, or the
 	// series' own holder (NULL for none) -- and that turn; whether it holds a
@@ -883,17 +885,46 @@ func (l *pgStartLease) markBy(c *sharedCount) {
 	c.onMove.Store(&moved)
 }
 
+// aloneMark is the mark of another live instance counting the request
+// limits alone (ADR-0100 §7): its n, and the key digests of the scopes its
+// row's record lists (shared_limits, ADR-0100 §1): every scope it serves,
+// so every scope it can count alone, since a re-read writes an added scope
+// on the row before it serves it, and a removed one stays listed. scopes
+// is nil where the record does not read as form 1 listing a scope -- none,
+// off, a form this gateway does not read, or form 1 listing nothing -- and
+// the mark then lowers every scope. A start under limits.shared is refused
+// beside a live row of none, off or an unread form (sharedLimitsRefusal),
+// and an instance that counts a scope alone lists it, so only a row
+// written outside the gateway carries such a mark; one whose scopes are
+// not known admits less, never more.
+type aloneMark struct {
+	n      int64
+	scopes map[string]string
+}
+
+// lowers is whether the mark takes its share of the scope whose key digest
+// is kd.
+func (m aloneMark) lowers(kd string) bool {
+	if m.scopes == nil {
+		return true
+	}
+	_, listed := m.scopes[kd]
+	return listed
+}
+
 // pgLiveMarks reads the rows pgStartLeaseLiveMarks answers: the live
 // instances, own among them, and the mark of each other one counting the
-// request limits alone, its n (ADR-0100 §7). A row with no mark (NULL)
-// counts together, or is not under limits.shared. A mark that does not read
-// as a whole number of 1 or more fails the read: the count that made it
-// keeps the last N and the last marks, and the start's count fails the
-// start, as every count that fails does.
-func pgLiveMarks(rows pgRows, own string) (int, []int64, error) {
-	var alone []int64
+// request limits alone, its n and the scopes its record lists (ADR-0100
+// §7). A row with no mark (NULL) counts together, or is not under
+// limits.shared. A mark that does not read as a whole number of 1 or more
+// fails the read: the count that made it keeps the last N and the last
+// marks, and the start's count fails the start, as every count that fails
+// does. A marked row's record that does not read as form 1 lowers every
+// scope (aloneMark).
+func pgLiveMarks(rows pgRows, own string) (int, []aloneMark, error) {
+	var alone []aloneMark
 	for _, r := range rows.rows {
-		if len(r) != 2 || r[0] == nil {
+		if len(r) != 3 || r[0] == nil {
 			return 0, nil, errors.New("store: the live instances did not read")
 		}
 		if string(r[0]) == own || r[1] == nil {
@@ -903,7 +934,13 @@ func pgLiveMarks(rows pgRows, own string) (int, []int64, error) {
 		if !ok || n < 1 {
 			return 0, nil, fmt.Errorf("store: the mark of gateway instance %s counting the request limits alone did not read", r[0])
 		}
-		alone = append(alone, n)
+		mark := aloneMark{n: n}
+		if r[2] != nil {
+			if record, ok := readSharedLimits(string(r[2])); ok && !record.off && len(record.scopes) > 0 {
+				mark.scopes = record.scopes
+			}
+		}
+		alone = append(alone, mark)
 	}
 	return len(rows.rows), alone, nil
 }

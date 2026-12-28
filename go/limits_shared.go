@@ -133,9 +133,9 @@ type sharedLease struct {
 // refill's goroutine alone once it runs (and by the start before then).
 type sharedRates interface {
 	// liveInstances counts the rows of the start lease that are live, and
-	// reads the mark of each other one counting the limits alone, its n
-	// (pgLiveMarks).
-	liveInstances() (int, []int64, error)
+	// reads the mark of each other one counting the limits alone, its n and
+	// the scopes its row lists (pgLiveMarks).
+	liveInstances() (int, []aloneMark, error)
 	// makeRow makes the row of a scope (as pgRowScope writes it) where it
 	// is not there, and keeps one that is.
 	makeRow(row string) error
@@ -175,8 +175,9 @@ type sharedCount struct {
 	// marked alone from then on, and not before, when it admits nothing
 	on atomic.Bool
 	// alone are the marks of the other live instances counting alone, each
-	// its n, as the last count that succeeded read them; nil for none
-	alone atomic.Pointer[[]int64]
+	// its n and its scopes, as the last count that succeeded read them; nil
+	// for none
+	alone atomic.Pointer[[]aloneMark]
 	// onMove hands a move to alone or back to the start lease's renewal
 	// (pgStartLease.markBy); it never waits. nil where nothing marks it.
 	onMove atomic.Pointer[func()]
@@ -193,9 +194,10 @@ type sharedCount struct {
 type sharedScope struct {
 	count *sharedCount
 	s     *scopeLimiter
-	// row is the scope as the row of gateway.limit_rates holds it
-	row   string
-	scope limitValues
+	// row is the scope as the row of gateway.limit_rates holds it, and kd
+	// its key's digest, as a row of the start lease lists it (ADR-0100 §1)
+	row, kd string
+	scope   limitValues
 	// perCaller is nil where the entry has none
 	perCaller *limitValues
 	// batch is b; interval and room are the bucket's interval and its
@@ -255,7 +257,7 @@ func (c *sharedCount) newScope(key string, e limitEntry, s *scopeLimiter) *share
 	if key != unscopedMarker {
 		scope = key
 	}
-	sh := &sharedScope{count: c, s: s, row: pgRowScope(scope), scope: e.scope, perCaller: e.perCaller}
+	sh := &sharedScope{count: c, s: s, row: pgRowScope(scope), kd: sharedLimitsKeyDigest(key), scope: e.scope, perCaller: e.perCaller}
 	if g := gcraOf(e.scope); g != nil {
 		sh.batch = sharedBatchOf(e.scope)
 		sh.interval = (g.interval + int64(time.Microsecond) - 1) / int64(time.Microsecond)
@@ -525,7 +527,7 @@ func (c *sharedCount) aloneMark() int64 {
 }
 
 // aloneNow is the other live instances' marks as the last count read them.
-func (c *sharedCount) aloneNow() []int64 {
+func (c *sharedCount) aloneNow() []aloneMark {
 	if p := c.alone.Load(); p != nil {
 		return *p
 	}
@@ -533,7 +535,7 @@ func (c *sharedCount) aloneNow() []int64 {
 }
 
 // markedAlone takes in the marks a count read.
-func (c *sharedCount) markedAlone(alone []int64) {
+func (c *sharedCount) markedAlone(alone []aloneMark) {
 	c.alone.Store(&alone)
 }
 
@@ -710,23 +712,29 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 // terms are the interval and the room, in microseconds, at which this
 // instance leases the scope's row beside the other live instances marked
 // alone, each n of alone (ADR-0100 §7): the scope's rate and burst less
-// each alone instance's share, ceil(limit/n), the interval and the room
-// computed from them as from the configured ones; none where either is 0 or
-// less, and this instance then leases none of the scope's rate. The room is
+// the share, ceil(limit/n), of each alone instance whose row lists the
+// scope (aloneMark.lowers; one that does not serve it takes none of it),
+// the interval and the room computed from them as from the configured
+// ones; none where either is 0 or less, and this instance then leases none
+// of the scope's rate. The room is
 // never above the configured one, B times T: instances whose counts read
 // other marks lease one row under other intervals, each at least T, and so
 // admit together no more than the shared bound (§8). A scope of a rate so
 // low that its interval left is longer than B times T leases nothing: it
-// admits less. With no mark, the configured interval and room.
-func (sh *sharedScope) terms(alone []int64) (interval, room int64, none bool) {
-	if len(alone) == 0 {
-		return sh.interval, sh.room, false
-	}
+// admits less. With no mark that lowers the scope, the configured interval
+// and room.
+func (sh *sharedScope) terms(alone []aloneMark) (interval, room int64, none bool) {
 	rpm, burst := int64(sh.scope.requestsPerMinute), int64(sh.scope.burst)
 	rate, left := rpm, burst
-	for _, n := range alone {
-		rate -= (rpm + n - 1) / n
-		left -= (burst + n - 1) / n
+	for _, m := range alone {
+		if !m.lowers(sh.kd) {
+			continue
+		}
+		rate -= (rpm + m.n - 1) / m.n
+		left -= (burst + m.n - 1) / m.n
+	}
+	if rate == rpm && left == burst {
+		return sh.interval, sh.room, false
 	}
 	if rate <= 0 || left <= 0 {
 		return 0, 0, true
@@ -834,9 +842,9 @@ type pgSharedRates struct {
 // start lease, read on the kind's pool by the start, once it holds its own
 // row. A read that fails, or counts no live row, fails the start: N is
 // never taken to be 1.
-func (k *pgKind) sharedLiveAtStart() (int, []int64, error) {
+func (k *pgKind) sharedLiveAtStart() (int, []aloneMark, error) {
 	n := 0
-	var alone []int64
+	var alone []aloneMark
 	err := k.ofNoScope().transact(pgRead, func(tx pgTx) error {
 		rows, err := tx.exec(pgStartLeaseLiveMarks)
 		if err != nil {
@@ -878,9 +886,9 @@ func (p *pgSharedRates) on(row string, mode pgMode, fn func(pgTx) error) error {
 	return view.transactOn(p.conn, deadline, mode, fn)
 }
 
-func (p *pgSharedRates) liveInstances() (int, []int64, error) {
+func (p *pgSharedRates) liveInstances() (int, []aloneMark, error) {
 	n := 0
-	var alone []int64
+	var alone []aloneMark
 	err := p.on(pgNoScope, pgRead, func(tx pgTx) error {
 		rows, err := tx.exec(pgStartLeaseLiveMarks)
 		if err != nil {

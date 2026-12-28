@@ -15,7 +15,7 @@ import (
 // answers alone as the other instances' marks.
 type fakeSharedRates struct {
 	live              int
-	alone             []int64
+	alone             []aloneMark
 	leases            atomic.Int64
 	counts            atomic.Int64
 	mu                sync.Mutex
@@ -30,7 +30,7 @@ func (f *fakeSharedRates) set(fn func(*fakeSharedRates)) {
 	fn(f)
 }
 
-func (f *fakeSharedRates) liveInstances() (int, []int64, error) {
+func (f *fakeSharedRates) liveInstances() (int, []aloneMark, error) {
 	f.counts.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()

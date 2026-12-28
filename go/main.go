@@ -1230,7 +1230,7 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 		err = labelsAtStart(service)
 	}
 	sharedLive := 0
-	var sharedAlone []int64
+	var sharedAlone []aloneMark
 	if err == nil && service.limiter != nil && service.limiter.shared != nil {
 		// limits.shared (ADR-0061): the first N, counted beside the start
 		// lease on the kind's pool, with the marks of the instances

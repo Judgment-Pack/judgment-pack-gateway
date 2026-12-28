@@ -13,6 +13,25 @@ import (
 // start lease, and the instances still sharing lease the rest of each
 // scope's rate (ADR-0100 §7, amendment of 2026-12-28; gateway #629).
 
+// marksOf are marks of each n given whose rows' records are not known, so
+// each lowers every scope (aloneMark).
+func marksOf(ns ...int64) []aloneMark {
+	var out []aloneMark
+	for _, n := range ns {
+		out = append(out, aloneMark{n: n})
+	}
+	return out
+}
+
+// marksN is the n of each mark.
+func marksN(marks []aloneMark) []int64 {
+	var out []int64
+	for _, m := range marks {
+		out = append(out, m.n)
+	}
+	return out
+}
+
 // leaseAsked is a fakeSharedRates that records the interval and the room of
 // each lease it answers.
 type leaseAsked struct {
@@ -43,17 +62,17 @@ func TestASharingInstanceLeasesTheRestOfEachScopesRateBesideTheInstancesMarkedAl
 	for _, tc := range []struct {
 		name           string
 		rpm, burst     int
-		alone          []int64
+		alone          []aloneMark
 		interval, room int64
 		none           bool
 	}{
 		{"no mark", 6000, 50, nil, 10000, 500000, false},
-		{"one of three alone", 6000, 50, []int64{3}, 15000, 495000, false},
-		{"two of three alone", 6000, 50, []int64{3, 3}, 30000, 480000, false},
-		{"three of three alone", 6000, 50, []int64{3, 3, 3}, 0, 0, true},
-		{"one alone of one", 6000, 50, []int64{1}, 0, 0, true},
-		{"one alone of a large N", 6000, 50, []int64{1 << 30}, 10002, 490098, false},
-		{"the room held to B times T", 4, 6, []int64{3}, 30000000, 90000000, false},
+		{"one of three alone", 6000, 50, marksOf(3), 15000, 495000, false},
+		{"two of three alone", 6000, 50, marksOf(3, 3), 30000, 480000, false},
+		{"three of three alone", 6000, 50, marksOf(3, 3, 3), 0, 0, true},
+		{"one alone of one", 6000, 50, marksOf(1), 0, 0, true},
+		{"one alone of a large N", 6000, 50, marksOf(1 << 30), 10002, 490098, false},
+		{"the room held to B times T", 4, 6, marksOf(3), 30000000, 90000000, false},
 	} {
 		interval, room, none := scope(tc.rpm, tc.burst).terms(tc.alone)
 		if interval != tc.interval || room != tc.room || none != tc.none {
@@ -85,7 +104,7 @@ func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	if got := *rates.asked.Load(); got != [2]int64{10000, 500000} {
 		t.Fatalf("with no mark, the lease asked %v", got)
 	}
-	rates.set(func(f *fakeSharedRates) { f.alone = []int64{3} })
+	rates.set(func(f *fakeSharedRates) { f.alone = marksOf(3) })
 	l.shared.recount()
 	leaseNow()
 	if got := *rates.asked.Load(); got != [2]int64{15000, 495000} {
@@ -97,7 +116,7 @@ func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	if got := *rates.asked.Load(); got != [2]int64{15000, 495000} || l.shared.live.Load() != 3 {
 		t.Fatalf("after a count that failed, the lease asked %v of N=%d: the last marks are kept", got, l.shared.live.Load())
 	}
-	rates.set(func(f *fakeSharedRates) { f.liveErr = nil; f.alone = []int64{1} })
+	rates.set(func(f *fakeSharedRates) { f.liveErr = nil; f.alone = marksOf(1) })
 	l.shared.recount()
 	before := rates.leases.Load()
 	if got := leaseNow(); got != leaseNone || rates.leases.Load() != before {
@@ -195,9 +214,10 @@ func TestAnInstanceCountingAloneIsMarkedWithAnNThatNeverFalls(t *testing.T) {
 }
 
 // The live rows' marks as the count reads them: the live instances, own
-// among them; the mark of each other row, its own row's left out; a row
-// with no mark (NULL) counting together. A mark that is not a whole number
-// of 1 or more, which the column's check refuses, fails the read whole.
+// among them; the mark of each other row, its own row's left out, with the
+// scopes its record lists; a row with no mark (NULL) counting together. A
+// mark that is not a whole number of 1 or more, which the column's check
+// refuses, fails the read whole.
 func TestTheCountReadsTheOtherLiveRowsMarksAndARowWithNoneCountsTogether(t *testing.T) {
 	int8 := func(n int64) []byte {
 		b := make([]byte, 8)
@@ -206,18 +226,60 @@ func TestTheCountReadsTheOtherLiveRowsMarksAndARowWithNoneCountsTogether(t *test
 		}
 		return b
 	}
+	record, _ := sharedLimitsRecord(&limitsConfig{shared: true}, map[string]bool{"scope-a": true})
 	own, other, third := "instance-"+strings.Repeat("a", 32), "instance-"+strings.Repeat("b", 32), "instance-"+strings.Repeat("c", 32)
-	rows := pgRows{rows: [][][]byte{{[]byte(own), int8(5)}, {[]byte(other), nil}, {[]byte(third), int8(3)}}}
+	rows := pgRows{rows: [][][]byte{{[]byte(own), int8(5), []byte(record)}, {[]byte(other), nil, nil}, {[]byte(third), int8(3), []byte(record)}}}
 	live, alone, err := pgLiveMarks(rows, own)
-	if err != nil || live != 3 || !slices.Equal(alone, []int64{3}) {
-		t.Fatalf("own marked, one NULL, one marked 3: %d %v %v", live, alone, err)
+	if err != nil || live != 3 || !slices.Equal(marksN(alone), []int64{3}) || !alone[0].lowers(sharedLimitsKeyDigest("scope-a")) || alone[0].lowers(sharedLimitsKeyDigest("scope-b")) {
+		t.Fatalf("own marked, one NULL, one marked 3 listing scope-a: %d %+v %v", live, alone, err)
 	}
-	if live, alone, err := pgLiveMarks(pgRows{rows: [][][]byte{{[]byte(own), nil}, {[]byte(other), nil}}}, own); err != nil || live != 2 || len(alone) != 0 {
+	if live, alone, err := pgLiveMarks(pgRows{rows: [][][]byte{{[]byte(own), nil, nil}, {[]byte(other), nil, nil}}}, own); err != nil || live != 2 || len(alone) != 0 {
 		t.Fatalf("no mark: %d %v %v", live, alone, err)
 	}
 	for _, bad := range [][]byte{int8(0), int8(-1), {0, 0, 0, 3}, {}} {
-		if _, _, err := pgLiveMarks(pgRows{rows: [][][]byte{{[]byte(own), nil}, {[]byte(other), bad}}}, own); err == nil || !strings.Contains(err.Error(), "gateway instance "+other) {
+		if _, _, err := pgLiveMarks(pgRows{rows: [][][]byte{{[]byte(own), nil, nil}, {[]byte(other), bad, []byte(record)}}}, own); err == nil || !strings.Contains(err.Error(), "gateway instance "+other) {
 			t.Fatalf("a mark of %x: %v", bad, err)
+		}
+	}
+	// a marked row whose record lists no scope this gateway can match --
+	// none, off, a form it does not read, form 1 listing nothing -- lowers
+	// every scope: admits less
+	for _, unmatched := range [][]byte{nil, []byte(sharedLimitsOff), []byte("2 " + strings.Repeat("0", 32) + ":" + strings.Repeat("0", 32)), []byte("1"), []byte("")} {
+		_, alone, err := pgLiveMarks(pgRows{rows: [][][]byte{{[]byte(own), nil, nil}, {[]byte(other), int8(2), unmatched}}}, own)
+		if err != nil || len(alone) != 1 || alone[0].n != 2 || !alone[0].lowers(sharedLimitsKeyDigest("scope-a")) || !alone[0].lowers(sharedLimitsKeyDigest("scope-b")) {
+			t.Fatalf("a mark beside the record %q: %+v %v", unmatched, alone, err)
+		}
+	}
+}
+
+// A mark lowers the scopes its row lists and no other (ADR-0100 §3: the
+// instances may serve different scope sets). Three instances, ADR-0061's
+// example at 6000 a minute with a burst of 50: c counts alone at n = 3 and
+// serves scope-a alone; a, serving scope-a and scope-b, leases scope-a at
+// the rest, 4000 a minute (15 ms) with a burst of 33 (495 ms), and scope-b
+// at its configured 10 ms and 500 ms. A mark whose record is not known
+// lowers both.
+func TestAMarkLowersOnlyTheScopesItsRowLists(t *testing.T) {
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 50), "scope-b": rateOf(6000, 50)}
+	l := mustLimiter(t, monotonicLimitClock(), 64, entries)
+	c := newSharedCount(l, entries)
+	cRecord, _ := sharedLimitsRecord(&limitsConfig{shared: true, scopes: entries}, map[string]bool{"scope-a": true})
+	read, ok := readSharedLimits(cRecord)
+	if !ok {
+		t.Fatal(cRecord)
+	}
+	listing := []aloneMark{{n: 3, scopes: read.scopes}}
+	for _, sh := range c.scopes {
+		interval, room, none := sh.terms(listing)
+		want := [2]int64{10000, 500000}
+		if sh.row == pgRowScope("scope-a") {
+			want = [2]int64{15000, 495000}
+		}
+		if [2]int64{interval, room} != want || none {
+			t.Errorf("%s beside a mark listing scope-a: %d %d %v, want %v", sh.row, interval, room, none, want)
+		}
+		if interval, room, none := sh.terms(marksOf(3)); interval != 15000 || room != 495000 || none {
+			t.Errorf("%s beside a mark of an unknown record: %d %d %v", sh.row, interval, room, none)
 		}
 	}
 }
