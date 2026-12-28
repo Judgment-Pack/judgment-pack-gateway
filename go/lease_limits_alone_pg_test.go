@@ -401,6 +401,62 @@ func TestThreePostgresInstancesWithOneMarkedAloneAdmitTheSharedBoundPlusOne(t *t
 	}
 }
 
+// The total beside a stale mark, on the database (ADR-0100 §9, the floor
+// beside a stale mark): a, the only instance, goes alone at n = 1 and its
+// renewal marks its row 1; b and c then start, count 2 and 3, read a's mark,
+// and lease the floor, one of the burst at one a minute (60 s, 60 s of
+// room), from the shared row. At 6000 a minute with a burst of 50 the three
+// admit at once a's 50 and one more, S+1, and not 50 + ceil(50/2) as a whole
+// share for a sharing instance would.
+func TestThreePostgresInstancesBesideAStaleMarkOfOneAdmitTheAloneSharePlusOne(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 50)}
+	kindA, leaseA := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	if err := kindA.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	a := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
+	a.shared.probeEvery = time.Hour
+	leaseA.markBy(a.shared)
+	refused := errors.New("the refill's connection was refused")
+	a.shareOn(&fakeSharedRates{live: 1, liveErr: refused, leaseErr: refused}, 1)
+	if err := leaseA.renew(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pgAloneMarks(t, db)[leaseA.holder]; a.shared.available.Load() || got != "1 live" {
+		t.Fatalf("a alone: available %v, its row %s", a.shared.available.Load(), got)
+	}
+	total := chargeMany(a, "scope-a", 51)
+	if total != 50 {
+		t.Fatalf("a alone at n = 1 admitted %d at once, want 50", total)
+	}
+	for _, live := range []int{2, 3} {
+		kind, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
+		if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+			t.Fatal(err)
+		}
+		l := sharedLimiter(t, monotonicLimitClock(), entries)
+		l.shared.probeEvery = time.Hour
+		rates := &leaseRecording{sharedRates: newPgSharedRates(kind)}
+		n, marks, err := kind.sharedLiveAtStart()
+		if err != nil || n != live || !slices.Equal(marksN(marks), []int64{1}) {
+			t.Fatalf("the start of instance %d of %d: its count %d %v %v", live, live, n, marksN(marks), err)
+		}
+		l.shared.markedAlone(marks)
+		if line := l.shareOn(rates, n); !strings.Contains(line, "counted together") || !l.shared.available.Load() {
+			t.Fatalf("the start of instance %d of %d: %s", live, live, line)
+		}
+		if got := rates.leases(); len(got) == 0 || got[0][0] != 60000000 || got[0][1] != 60000000 {
+			t.Fatalf("instance %d of %d leased %v, want the floor of 1: 60 s, 60 s of room", live, live, got)
+		}
+		total += chargeMany(l, "scope-a", 50)
+	}
+	if total != 51 {
+		t.Fatalf("%d admitted at once beside a stale mark of 1, want the alone share plus one, 51", total)
+	}
+}
+
 // A mark is read from the other live rows alone, and lowers what a sharing
 // instance leases and nothing else: beside a sharing instance whose row is
 // marked alone, and with its own row marked, an instance counts N as before,
