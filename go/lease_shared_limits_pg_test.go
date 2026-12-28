@@ -422,3 +422,39 @@ func TestAPostgresRereadAddingAScopeAnotherInstanceCountsOtherwiseIsRefused(t *t
 		t.Fatalf("the removal changed b's row: %v, then %v", got, after)
 	}
 }
+
+// A re-read under limits.shared that adds a scope, writes it on the
+// instance's row of the start lease, and is then refused -- here for the
+// added identifier marked removed -- leaves the scope listed on the row, and
+// its refusal says so (a review found it unsaid). A refusal before the
+// write, as for the same add once the row lists it, says nothing of it.
+func TestAPostgresRereadRefusedAfterItWroteTheStartLeasesRecordSaysTheScopeStaysListed(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	f, dir := rereadPgFixture(t, db)
+	path := filepath.Join(dir, "engine.json")
+	both := f.text(t, "53", rereadCallers(), sharedLimitsScopes(true, map[string]int{callerScopeA: 600, callerScopeB: 600}), "alpha", "beta")
+	if err := os.WriteFile(path, []byte(f.text(t, "53", rereadCallers(), sharedLimitsScopes(true, map[string]int{callerScopeA: 600}), "alpha")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := f.pgInstance(t, path)
+	holder := b.g.kind.(*pgKind).fence
+	before := pgLeaseLimits(t, db)[holder]
+	asOwnerIn(t, db, pgNoScope, `INSERT INTO gateway.scope_identifiers (scope, identifier, state, removed_at) VALUES ($1, $2, 'removed', pg_catalog.now())
+		ON CONFLICT (identifier) DO UPDATE SET state = 'removed', removed_at = pg_catalog.now() RETURNING identifier`, pgNoScope, pgRowScope(callerScopeB))
+	b.write(both)
+	said := b.reread()
+	if !strings.Contains(said, "reread: refused: "+reasonRecord) || !strings.Contains(said, rereadSharedRecordStays) {
+		t.Fatalf("the add of a marked scope, refused after the row's write: %q", said)
+	}
+	listed := pgLeaseLimits(t, db)[holder]
+	if listed == before {
+		t.Fatalf("the row was not written before the refusal: %q", listed)
+	}
+	if said := b.reread(); !strings.Contains(said, "reread: refused: "+reasonRecord) || strings.Contains(said, rereadSharedRecordStays) {
+		t.Fatalf("the same add again, the row already listing the scope: %q", said)
+	}
+	if after := pgLeaseLimits(t, db)[holder]; after != listed {
+		t.Fatalf("the second refusal changed the row: %q, then %q", listed, after)
+	}
+}

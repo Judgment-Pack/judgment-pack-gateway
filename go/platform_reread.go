@@ -361,6 +361,13 @@ type rereadTeardown struct {
 	sources   map[string]bool
 }
 
+// rereadSharedRecordStays is what a re-read under limits.shared refused
+// after it wrote the scopes it adds on the instance's row of the start lease
+// adds to its refusal: the row is not written back, so those scopes stay
+// listed, which can only refuse more (ADR-0100 §3), until the instance
+// stops.
+const rereadSharedRecordStays = "the scopes this re-read adds were written on this instance's row of the start lease before it was refused, and stay listed there, which can only refuse more, until the instance stops"
+
 // heldScopes refuses an added platform whose scope key is one a teardown
 // that has not ended tears down (ADR-0064 §6): the scope's limiter scope,
 // shared count and refusal journal are still the removed ones, and an add
@@ -1916,6 +1923,14 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			return refusal(reasonSetup, err)
 		}
 		r.sharedLimits, r.sharedScopeNames = union, names
+		// a refusal from here on leaves what this re-read wrote on the
+		// row, and says so (a review found it unsaid)
+		if union != in {
+			plain := refusal
+			refusal = func(reason string, err error) *rereadRefusal {
+				return plain(reason, fmt.Errorf("%w; %s", err, rereadSharedRecordStays))
+			}
+		}
 	}
 	// the added identifiers' keys, held shared from here to their record
 	// (ADR-0095 §17, item 4): no removal marks one between the read of

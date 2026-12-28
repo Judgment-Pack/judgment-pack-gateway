@@ -3902,7 +3902,10 @@ configuration may carry a top-level `limits` member. Below that version it is re
     stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
     instance of the other `shared`, or of other values for a scope both serve, is refused,
     `instance-mismatch`, naming the instance and the scope and no value; a re-read that adds a
-    scope is refused where a live instance counts it by other values.
+    scope is refused where a live instance counts it by other values. A re-read writes the scopes
+    it adds on its instance's row of the start lease before its later checks; one refused after
+    that write leaves them listed there, which can only refuse more, until the instance stops, and
+    its refusal says so.
   - *`beforeScope`* stays each instance's own.
   - *The start line* ends `counted together by the instances of this database (limits.shared)`,
     and a second line names the live instances once the first batches are leased. The
