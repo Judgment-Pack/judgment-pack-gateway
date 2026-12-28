@@ -813,6 +813,16 @@ func (l *pgStartLease) heldUntil() time.Time {
 // at s+20 s, or one sent before then is in flight; either ends within its
 // bound, and fails then as a loss: the stop comes by s+25 s.
 //
+// Nor is one sent sooner than its bound after s, so that they come one per
+// bound at most, whatever the period, the interval and the time a renewal
+// takes: where the period is not longer than an interval and a bound, a
+// renewal can take effect once one interval before heldUntil has passed,
+// and the next would then be sent at once, and so on without a pause.
+// Where the period is three intervals and the bound half one, as every
+// start's are, this moves none: s+10 s and s+20 s both come after s+5 s.
+// One that failed is followed by the next of the interval, one interval
+// after it, or by the one at the limit above, whose failure is a loss.
+//
 // A move of the shared count to alone or back (moved, ADR-0100 §7) is
 // written at once by one more renewal, which carries the mark, after the
 // renewal in flight where one is: within two of the lease's bounds of the
@@ -832,8 +842,12 @@ func (l *pgStartLease) keepBy(ctx context.Context, renew func() error, lost func
 	timer := time.NewTimer(l.every)
 	defer timer.Stop()
 	for {
-		if last := l.heldUntil().Add(-l.every); last.Before(due) {
+		held := l.heldUntil()
+		if last := held.Add(-l.every); last.Before(due) {
 			due = last
+		}
+		if first := held.Add(l.bound - l.period); due.Before(first) {
+			due = first
 		}
 		timer.Reset(time.Until(due))
 		ofTheInterval := false

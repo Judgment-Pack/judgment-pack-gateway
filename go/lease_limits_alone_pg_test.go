@@ -169,12 +169,16 @@ func TestAPostgresStoreAtSchemaTwentyFiveMigratesToTheMarkOfCountingAlone(t *tes
 // a move to alone is written at once, by a renewal keep sends for it, with
 // the N it counts alone by, and the move back clears it; a mark whose write
 // was lost is written by the next renewal; and a take over the row once it
-// has run out writes it NULL. The lease's renewal interval is an hour here,
-// so no write is a tick's.
+// has run out writes it NULL. The lease's renewal interval is three minutes
+// here, and its period nine, the production ratio within the schema's ten
+// minutes, so no write is a renewal of the interval's: keep sends none
+// sooner than an interval after the take, nor later than one before the
+// lease's end, and an interval longer than the period would have it renew
+// at each bound.
 func TestAPostgresInstanceCountingAloneMarksItsRowAtEachMoveAndEachRenewal(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
-	_, lease := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	_, lease := severalKind(t, db, testSeed, 9*time.Minute)
 	severalKind(t, db, testSeed, pgStartLeasePeriod)
 	if got := pgAloneMarks(t, db)[lease.holder]; got != "NULL live" {
 		t.Fatalf("a new row's take: %s", got)
@@ -182,7 +186,7 @@ func TestAPostgresInstanceCountingAloneMarksItsRowAtEachMoveAndEachRenewal(t *te
 	entries := map[string]limitEntry{"scope-a": rateOf(6000, 40)}
 	l := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
 	l.shared.probeEvery = 20 * time.Millisecond
-	lease.every = time.Hour
+	lease.every = 3 * time.Minute
 	lease.markBy(l.shared)
 	ctx, end := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -242,16 +246,17 @@ func TestAPostgresInstanceCountingAloneMarksItsRowAtEachMoveAndEachRenewal(t *te
 // An alone instance whose count rises writes the raised count to its row
 // at once, by the renewal a move sends, and not at the next routine renewal
 // (a review found the row keeping the lower n until then): the routine
-// renewal is an hour away, the instance's leases are refused and its counts
-// answer, and a count of 3 after its start's count of 2 marks its row 3.
+// renewal is three minutes away, in a period of nine, the instance's leases
+// are refused and its counts answer, and a count of 3 after its start's
+// count of 2 marks its row 3.
 func TestAPostgresAloneInstanceWhoseCountRisesMarksItsRowWithTheRaisedCountAtOnce(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
-	_, lease := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	_, lease := severalKind(t, db, testSeed, 9*time.Minute)
 	entries := map[string]limitEntry{"scope-a": rateOf(6000, 40)}
 	l := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
 	l.shared.probeEvery = time.Hour
-	lease.every = time.Hour
+	lease.every = 3 * time.Minute
 	lease.markBy(l.shared)
 	ctx, end := context.WithCancel(context.Background())
 	done := make(chan struct{})

@@ -179,6 +179,62 @@ func TestTheStartLeaseKeepStopsWithHalfAnIntervalLeftWhateverTheMoves(t *testing
 	}
 }
 
+// keep sends no renewal of the interval sooner than its bound after the
+// send of the last renewal that took effect, whatever the period and the
+// time a renewal takes. Under a period not longer than an interval, every
+// renewal takes effect with less than one interval of the lease left, and
+// the next was sent at once, and so on without a pause (a review found it
+// so); under one longer by less than a bound, the next was sent within the
+// bound; and renewals that take effect later than the period less an
+// interval, under the production ratio, are each sent once the last has
+// ended, never sooner than its bound after it.
+func TestTheStartLeaseKeepSendsNoRenewalSoonerThanItsBoundAfterOneThatTookEffect(t *testing.T) {
+	const every = 600 * time.Millisecond
+	for _, tc := range []struct {
+		name   string
+		period time.Duration
+		// wait is how long each renewal waits before it takes effect
+		wait time.Duration
+	}{
+		{name: "a period shorter than an interval", period: every / 2},
+		{name: "a period of one interval", period: every},
+		{name: "a period longer than an interval by less than a bound", period: every * 6 / 5},
+		{name: "renewals that take effect after the period less an interval", period: 3 * every, wait: 2*every + every/10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, end := context.WithCancel(context.Background())
+			defer end()
+			l := &pgStartLease{holder: "instance-x", period: tc.period, every: every, bound: every / 2, moved: make(chan struct{}, 1)}
+			l.acknowledged(time.Now(), 0, 1)
+			waits := map[int]time.Duration{}
+			for i := range 16 {
+				waits[i] = tc.wait
+			}
+			// every renewal takes effect
+			r := &keepRun{l: l, acks: 1 << 30, waits: waits, ctx: ctx}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				l.keepBy(ctx, r.renew, func(err error) { t.Errorf("the lease was lost: %v", err) })
+			}()
+			time.Sleep(4 * every)
+			end()
+			<-done
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if len(r.sends) < 2 {
+				t.Fatalf("%d renewals sent in four intervals", len(r.sends))
+			}
+			for i := 1; i < len(r.sends); i++ {
+				if gap := r.sends[i].Sub(r.sends[i-1]); gap < l.bound {
+					t.Fatalf("%d renewals sent in four intervals, renewal %d %s after the one before it, which took effect; the bound is %s", len(r.sends), i, gap, l.bound)
+				}
+			}
+		})
+	}
+}
+
 // sinceEach is each time of ts, after from.
 func sinceEach(from time.Time, ts []time.Time) []time.Duration {
 	out := make([]time.Duration, 0, len(ts))
