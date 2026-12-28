@@ -577,3 +577,78 @@ func TestAPostgresARereadWhoseEntryFailsLetsGoOfItsAddedScopesKeys(t *testing.T)
 		t.Fatalf("%d advisory locks of the added scope remain after the refused re-read", n)
 	}
 }
+
+// lockProbingSigner signs as its signer does, each signature after probe.
+type lockProbingSigner struct {
+	signer
+	probe func()
+}
+
+func (s *lockProbingSigner) sign(message []byte) ([]byte, error) {
+	s.probe()
+	return s.signer.sign(message)
+}
+
+// gateway store release-scope signs its entry before it takes the start
+// lease's lock, and waits for that lock no longer than
+// removalSharedLockBound on the server, as gateway store remove-scope
+// waits for its shared locks (the release review of v0.59.0): a signer
+// that is a key service makes a network call, and starts and re-reads wait
+// for that lock. Held by another transaction, the lock makes the release
+// give up within the bound, far inside its timeout, saying so and changing
+// nothing; once let go, the release signs while another connection can
+// still take the lock, and releases.
+func TestAPostgresReleaseScopeSignsBeforeTheStartLeasesLockAndWaitsForItWithinTheBound(t *testing.T) {
+	b := newPgActionBed(t)
+	b.release(t, b.kind)
+	if code, _, stderr := b.remove("scope-a"); code != 0 {
+		t.Fatalf("the removal: %d %q", code, stderr)
+	}
+	probe, err := pgConnect(b.db.migrator, time.Now().Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(probe.close)
+	var free []bool
+	sig := &lockProbingSigner{signer: newSeedSigner(testSeed), probe: func() {
+		rows, err := probe.exec(`SELECT pg_catalog.pg_try_advisory_lock($1)`, int64(pgStartLeaseLock))
+		if err != nil || len(rows.rows) != 1 {
+			t.Errorf("the probe of the start lease's lock: %v", err)
+			return
+		}
+		got, _ := pgBool(rows.rows[0][0])
+		if got {
+			if _, err := probe.exec(`SELECT pg_catalog.pg_advisory_unlock($1)`, int64(pgStartLeaseLock)); err != nil {
+				t.Errorf("the probe's unlock: %v", err)
+			}
+		}
+		free = append(free, got)
+	}}
+	o := storeReleaseOptions{roles: b.db.roles, scope: "scope-a", by: "operator-1", timeout: 30 * time.Second, stamp: func() string { return "2026-11-15T12:00:01Z" }}
+	before, journal := pgScopeRecords(t, b.db), pgRowsFile(t, b.db, "journal_records")
+	holding := pgOwnerHolding(t, b.db, fmt.Sprintf(`SELECT pg_catalog.pg_advisory_xact_lock(%d)`, int64(pgStartLeaseLock)))
+	began := time.Now()
+	_, _, err = pgReleaseScope(b.db.migrator, o, newSigningKey(sig))
+	took := time.Since(began)
+	want := "the start lease's lock was held by another transaction for 2s, and starts and re-reads would wait behind this release; run it again; nothing was released"
+	if err == nil || err.Error() != want || took >= o.timeout/2 {
+		t.Fatalf("the release beside a holder of the start lease's lock, after %s: %v; want %q within %s", took.Round(time.Millisecond), err, want, removalSharedLockBound)
+	}
+	if pgScopeRecords(t, b.db) != before || pgRowsFile(t, b.db, "journal_records") != journal {
+		t.Fatal("a release that gave up waiting for the start lease's lock changed the store")
+	}
+	if err := holding.script("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	free = nil
+	line, _, err := pgReleaseScope(b.db.migrator, o, newSigningKey(sig))
+	if err != nil || !bytes.Contains(line, []byte(`"kind":"release-scope"`)) {
+		t.Fatalf("the release once the lock was let go: %q %v", line, err)
+	}
+	if !slices.Equal(free, []bool{true}) {
+		t.Fatalf("the start lease's lock as each signature began: %v, want one signature, the lock free", free)
+	}
+	if state, _ := pgMarkOf(t, b.db, "scope-a"); state != "" {
+		t.Fatalf("the identifier after the release: %q", state)
+	}
+}

@@ -239,6 +239,47 @@ func TestAPostgresInstanceCountingAloneMarksItsRowAtEachMoveAndEachRenewal(t *te
 	}
 }
 
+// An alone instance whose count rises writes the raised count to its row
+// at once, by the renewal a move sends, and not at the next routine renewal
+// (a review found the row keeping the lower n until then): the routine
+// renewal is an hour away, the instance's leases are refused and its counts
+// answer, and a count of 3 after its start's count of 2 marks its row 3.
+func TestAPostgresAloneInstanceWhoseCountRisesMarksItsRowWithTheRaisedCountAtOnce(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	_, lease := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 40)}
+	l := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
+	l.shared.probeEvery = time.Hour
+	lease.every = time.Hour
+	lease.markBy(l.shared)
+	ctx, end := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lease.keep(ctx, func(err error) { t.Errorf("the lease was lost: %v", err) })
+	}()
+	t.Cleanup(func() {
+		end()
+		<-done
+	})
+	rates := &fakeSharedRates{live: 2, leaseErr: errors.New("the lease's write was refused")}
+	l.shareOn(rates, 2)
+	marked := func(want string) {
+		t.Helper()
+		if !sharedWaitUntil(2*pgStartLeaseBound, func() bool { return pgAloneMarks(t, db)[lease.holder] == want }) {
+			t.Fatalf("the row reads %q, want %q", pgAloneMarks(t, db)[lease.holder], want)
+		}
+	}
+	marked("2 live")
+	rates.set(func(f *fakeSharedRates) { f.live = 3 })
+	l.shared.recount()
+	if l.shared.available.Load() || l.shared.aloneMark() != 3 {
+		t.Fatalf("a count of 3 while alone: available %v, mark %d", l.shared.available.Load(), l.shared.aloneMark())
+	}
+	marked("3 live")
+}
+
 // ADR-0061's example: 6000 requests a minute (T = 10 ms, b = 10) with a
 // burst of 50 on three live instances, one of which counts alone at
 // ceil(limit/3) (2000 a minute, T_3 = 30 ms, a burst of 17) and has marked
@@ -357,6 +398,62 @@ func TestThreePostgresInstancesWithOneMarkedAloneAdmitTheSharedBoundPlusOne(t *t
 	t.Logf("over both: %d in all; the shared bound plus one plus one count interval's share of the alone instance is %d", total1+total2, whole)
 	if total1+total2 > whole {
 		t.Fatalf("over both, %d admitted, above %d", total1+total2, whole)
+	}
+}
+
+// The total beside a stale mark, on the database (ADR-0100 §9, the floor
+// beside a stale mark): a, the only instance, goes alone at n = 1 and its
+// renewal marks its row 1; b and c then start, count 2 and 3, read a's mark,
+// and lease the floor, one of the burst at one a minute (60 s, 60 s of
+// room), from the shared row. At 6000 a minute with a burst of 50 the three
+// admit at once a's 50 and one more, S+1, and not 50 + ceil(50/2) as a whole
+// share for a sharing instance would.
+func TestThreePostgresInstancesBesideAStaleMarkOfOneAdmitTheAloneSharePlusOne(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 50)}
+	kindA, leaseA := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	if err := kindA.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	a := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
+	a.shared.probeEvery = time.Hour
+	leaseA.markBy(a.shared)
+	refused := errors.New("the refill's connection was refused")
+	a.shareOn(&fakeSharedRates{live: 1, liveErr: refused, leaseErr: refused}, 1)
+	if err := leaseA.renew(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pgAloneMarks(t, db)[leaseA.holder]; a.shared.available.Load() || got != "1 live" {
+		t.Fatalf("a alone: available %v, its row %s", a.shared.available.Load(), got)
+	}
+	total := chargeMany(a, "scope-a", 51)
+	if total != 50 {
+		t.Fatalf("a alone at n = 1 admitted %d at once, want 50", total)
+	}
+	for _, live := range []int{2, 3} {
+		kind, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
+		if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+			t.Fatal(err)
+		}
+		l := sharedLimiter(t, monotonicLimitClock(), entries)
+		l.shared.probeEvery = time.Hour
+		rates := &leaseRecording{sharedRates: newPgSharedRates(kind)}
+		n, marks, err := kind.sharedLiveAtStart()
+		if err != nil || n != live || !slices.Equal(marksN(marks), []int64{1}) {
+			t.Fatalf("the start of instance %d of %d: its count %d %v %v", live, live, n, marksN(marks), err)
+		}
+		l.shared.markedAlone(marks)
+		if line := l.shareOn(rates, n); !strings.Contains(line, "counted together") || !l.shared.available.Load() {
+			t.Fatalf("the start of instance %d of %d: %s", live, live, line)
+		}
+		if got := rates.leases(); len(got) == 0 || got[0][0] != 60000000 || got[0][1] != 60000000 {
+			t.Fatalf("instance %d of %d leased %v, want the floor of 1: 60 s, 60 s of room", live, live, got)
+		}
+		total += chargeMany(l, "scope-a", 50)
+	}
+	if total != 51 {
+		t.Fatalf("%d admitted at once beside a stale mark of 1, want the alone share plus one, 51", total)
 	}
 }
 

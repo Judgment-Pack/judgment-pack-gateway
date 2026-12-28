@@ -611,6 +611,32 @@ func TestAfterARotationTheFrontsForwardsAreComparedWithTheFile(t *testing.T) {
 	}
 }
 
+// A signing-key change and an mcp.signer change in one edit, at the front's
+// version (below httpReloadVersion, where a rotation beside other members is
+// the rotation alone), is refused as one change per re-read, naming both, and
+// nothing is rotated: it was applied as the rotation, the mcp.signer change
+// dropped (a review found it). The key alone then rotates.
+func TestARotationBesideAnMCPSignerChangeIsRefusedNotApplied(t *testing.T) {
+	skipKeyFileRule(t)
+	standInKeyService(t)
+	key := newRereadEdKey(t, "f-1")
+	h := newFrontRig(t, nil, []rereadEdKey{key}, false)
+	signing := `,"signingKeyVersion":"` + ksVersion1 + `","signingPublicKey":"` + hex.EncodeToString(ksKey("one").Public().(ed25519.PublicKey)) + `"`
+	before := h.r.inForce.digest
+	h.write(h.f.text(t, frontUnitVersion, rereadCallers(), frontMember(t, h.frontFile, "front-unit-0002")+signing, "alpha"))
+	said := h.reread()
+	if !strings.Contains(said, "reread: refused: "+reasonOneChange+": the signing key and mcp.signer both changed") || strings.Contains(said, "rotate:") {
+		t.Fatalf("the key and mcp.signer in one edit: %q", said)
+	}
+	if h.r.inForce.digest != before {
+		t.Fatal("the refused edit changed the configuration in force")
+	}
+	h.write(h.f.text(t, frontUnitVersion, rereadCallers(), frontMember(t, h.frontFile, frontSubjectT)+signing, "alpha"))
+	if said := h.reread(); !strings.Contains(said, "rotate: the gateway's key is rotated to the key service's key version "+ksVersion1) {
+		t.Fatalf("the key alone: %q", said)
+	}
+}
+
 // Where one key file is both, and its caller identity entry is journaled
 // but its front entry's append fails, the front's set stays and its file
 // is not taken as seen: the watcher tries it again, and applies it once the

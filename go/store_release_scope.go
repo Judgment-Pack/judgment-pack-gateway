@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -293,12 +294,32 @@ func pgReleaseScope(dsn pgDSN, o storeReleaseOptions, priv *signingKey) (line []
 	// the entry is the release's trail whatever the configuration's
 	// version: the journal is begun here if it is not there yet
 	journal := beginPgOperatorJournalFrom(journalRows, operatorJournalVersion, priv, walk, registry, removals, o.stamp)
+	// the entry, signed here, before the start lease's lock: a signer that
+	// is a key service makes a network call (keyServiceDeadline), and none
+	// is made while starts and re-reads wait for that lock, as gateway
+	// store remove-scope signs before its shared locks. What the entry
+	// binds -- the journal's end, the registry's and the removal file's
+	// lengths, the body -- is read above; the journal's end is read again
+	// under the lock, before the insert
+	if line, err = journal.entryLine(releaseScopeBody(o.by, o.scope)); err != nil {
+		return refused(fmt.Errorf("journal: %w", err))
+	}
 
 	// the holders, each an instance live at the removal, read under the
 	// start lease's lock held to the commit: a holder whose row of the
 	// lease is live now refuses the release, naming it; one stopped, or
-	// whose row ran out after a crash, does not
+	// whose row ran out after a crash, does not. The wait for the lock,
+	// and every wait after it, is bounded on the server by
+	// removalSharedLockBound (lock_timeout), not by --timeout, so a start
+	// or a re-read waits behind this release no longer than behind a
+	// removal: past the bound the release gives up, nothing released
+	if _, err := c.exec(`SELECT pg_catalog.set_config('lock_timeout', $1, true)`, strconv.FormatInt(removalSharedLockBound.Milliseconds(), 10)); err != nil {
+		return failed(err)
+	}
 	if _, err := c.exec(`SELECT pg_catalog.pg_advisory_xact_lock($1)`, int64(pgStartLeaseLock)); err != nil {
+		if pgCode(err) == pgLockNotAvailable {
+			return refused(fmt.Errorf("the start lease's lock was held by another transaction for %s, and starts and re-reads would wait behind this release; run it again", removalSharedLockBound))
+		}
 		return failed(err)
 	}
 	holders, err := c.exec(`SELECT holder FROM gateway.scope_removal_holders WHERE scope = $1 AND identifier = $2 ORDER BY holder`, pgNoScope, row)
@@ -335,11 +356,9 @@ func pgReleaseScope(dsn pgDSN, o storeReleaseOptions, priv *signingKey) (line []
 	if gone.tag != "DELETE 1" {
 		return refused(errors.New("the scope identifier's record changed while the call read it"))
 	}
-	// the entry, of no scope, in the same transaction
+	// the entry, of no scope, in the same transaction, at the end it was
+	// signed at
 	if err := journal.atEnd(tx); err != nil {
-		return refused(fmt.Errorf("journal: %w", err))
-	}
-	if line, err = journal.entryLine(releaseScopeBody(o.by, o.scope)); err != nil {
 		return refused(fmt.Errorf("journal: %w", err))
 	}
 	if err := pgInsertJournalRow(tx, journal.ordinal, line); err != nil {

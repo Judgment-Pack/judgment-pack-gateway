@@ -361,6 +361,13 @@ type rereadTeardown struct {
 	sources   map[string]bool
 }
 
+// rereadSharedRecordStays is what a re-read under limits.shared refused
+// after it wrote the scopes it adds on the instance's row of the start lease
+// adds to its refusal: the row is not written back, so those scopes stay
+// listed, which can only refuse more (ADR-0100 §3), until the instance
+// stops.
+const rereadSharedRecordStays = "the scopes this re-read adds were written on this instance's row of the start lease before it was refused, and stay listed there, which can only refuse more, until the instance stops"
+
 // heldScopes refuses an added platform whose scope key is one a teardown
 // that has not ended tears down (ADR-0064 §6): the scope's limiter scope,
 // shared count and refusal journal are still the removed ones, and an add
@@ -811,6 +818,12 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	case keyChanged && platformsChanged:
 		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and the platforms both changed", digest: digest})
 		return false
+	case keyChanged && mcpSignerChanged(r.inForce.doc, doc):
+		// below httpReloadVersion a rotation beside other members is the
+		// rotation alone; a change of mcp.signer, which a re-read refuses
+		// (ADR-0075 §6), is refused beside it too, not dropped (gateway #714)
+		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and mcp.signer both changed", digest: digest})
+		return false
 	case keyChanged:
 		return r.rotate(g, cfg, doc, digest, said, stop)
 	}
@@ -994,6 +1007,14 @@ type rereadDiff struct {
 	inFlightChanged []string
 }
 
+// mcpSignerChanged is whether doc adds, removes or changes mcp.signer from
+// in, the change a re-read refuses in both units (ADR-0075 §6).
+func mcpSignerChanged(in, doc *vObject) bool {
+	inMCP, _ := in.get("mcp")
+	nextMCP, _ := doc.get("mcp")
+	return outsideDifference("mcp", inMCP, nextMCP, nil, nil) == "mcp.signer"
+}
+
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
 // to the configuration in force (ADR-0064 §4): platform by platform by
 // name, then every member outside platforms.
@@ -1002,10 +1023,8 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 	// (ADR-0075 §6): adding or removing it changes how gateway mcp looks up
 	// the platforms' users (mcpAccount), so the front would otherwise say
 	// a platform's user changed (#708)
-	inMCP, _ := in.doc.get("mcp")
-	nextMCP, _ := doc.get("mcp")
-	if member := outsideDifference("mcp", inMCP, nextMCP, nil, nil); member == "mcp.signer" {
-		return rereadDiff{}, &rereadRefusal{reason: reasonOutside, detail: "member " + member + " changed; " + outsideMayChange}
+	if mcpSignerChanged(in.doc, doc) {
+		return rereadDiff{}, &rereadRefusal{reason: reasonOutside, detail: "member mcp.signer changed; " + outsideMayChange}
 	}
 	oldPlatforms, _ := in.doc.get("platforms")
 	newPlatforms, _ := doc.get("platforms")
@@ -1916,6 +1935,14 @@ func (r *platformReread) apply(g *gatewayService, cfg engineConfig, bindings map
 			return refusal(reasonSetup, err)
 		}
 		r.sharedLimits, r.sharedScopeNames = union, names
+		// a refusal from here on leaves what this re-read wrote on the
+		// row, and says so (a review found it unsaid)
+		if union != in {
+			plain := refusal
+			refusal = func(reason string, err error) *rereadRefusal {
+				return plain(reason, fmt.Errorf("%w; %s", err, rereadSharedRecordStays))
+			}
+		}
 	}
 	// the added identifiers' keys, held shared from here to their record
 	// (ADR-0095 §17, item 4): no removal marks one between the read of

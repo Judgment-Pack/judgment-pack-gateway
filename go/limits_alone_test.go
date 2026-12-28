@@ -239,7 +239,7 @@ func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	for _, want := range []string{
 		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, never less than the floor below, so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); ",
 		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to its own share more, ceil(B/n) + ceil(W/T_n) for each such instance, n the count it counts alone by (its mark) and T_n the interval of ceil(rate/n), for as long as that lasts, so a lasting fallback is an alert condition; ",
-		"where the alone shares leave less than one share of a scope's burst or rate, ceil(limit/N), the instances still sharing lease that share, held so that it and the alone shares, S, come to at most N shares, and never less than 1, so the instances together admit up to max(N times ceil(limit/N), S+1) of that burst or rate: within N shares, what N instances counting alone admit, except where the alone shares by themselves already reach N shares, which takes a stale mark (an alone instance whose own count last succeeded when fewer instances were live, so its n is below N and its share above one of N), and the instances still sharing then add 1; a stale mark lasts until that instance's count succeeds or its row expires; ",
+		"where the alone shares leave less than one share of a scope's burst or rate, ceil(limit/N), the instances still sharing lease that share, held so that it and the alone shares, S, come to at most N shares, and never less than 1, so the instances together admit up to max(N times ceil(limit/N), S+1) of that burst or rate: within N shares, what N instances counting alone admit, except where the alone shares by themselves already reach N shares, which takes a stale mark (an alone instance whose own count last succeeded when fewer instances were live, so its n is below N and its share above one of N), and the instances still sharing then add 1; a stale mark lasts until that instance's count succeeds or its row expires, and until then an instance still sharing may lease as little as 1 request of a scope's burst and 1 a minute of its rate (as where three instances alone marked 3 and a fourth counts 4); ",
 	} {
 		if !strings.Contains(posture, want) {
 			t.Fatalf("the posture does not say %q:\n%s", want, posture)
@@ -277,8 +277,8 @@ func TestAnInstanceCountingAloneIsMarkedWithAnNThatNeverFalls(t *testing.T) {
 	}
 	rates.set(func(f *fakeSharedRates) { f.live = 2 })
 	l.shared.recount()
-	if l.shared.live.Load() != 3 || l.shared.aloneMark() != 3 {
-		t.Fatalf("alone, a count of 2 lowered N to %d (mark %d)", l.shared.live.Load(), l.shared.aloneMark())
+	if l.shared.live.Load() != 3 || l.shared.aloneMark() != 3 || moves.Load() != 1 {
+		t.Fatalf("alone, a count of 2 lowered N to %d (mark %d, %d moves)", l.shared.live.Load(), l.shared.aloneMark(), moves.Load())
 	}
 	// alone at ceil(40/3) = 14 at once, not ceil(40/2)
 	if got := chargeMany(l, "scope-a", 40); got != 14 {
@@ -286,14 +286,15 @@ func TestAnInstanceCountingAloneIsMarkedWithAnNThatNeverFalls(t *testing.T) {
 	}
 	rates.set(func(f *fakeSharedRates) { f.live = 4 })
 	l.shared.recount()
-	if l.shared.live.Load() != 4 || l.shared.aloneMark() != 4 {
-		t.Fatalf("alone, a count of 4: N %d, mark %d", l.shared.live.Load(), l.shared.aloneMark())
+	// a raised mark is handed over as a move is, so the row carries it at once
+	if l.shared.live.Load() != 4 || l.shared.aloneMark() != 4 || moves.Load() != 2 {
+		t.Fatalf("alone, a count of 4: N %d, mark %d, %d moves", l.shared.live.Load(), l.shared.aloneMark(), moves.Load())
 	}
 	rates.set(func(f *fakeSharedRates) { f.leaseErr = nil; f.live = 2 })
 	if !sharedWaitUntil(2*time.Second, func() bool { return l.shared.available.Load() }) {
 		t.Fatal("the shared count did not return")
 	}
-	if l.shared.aloneMark() != 0 || moves.Load() != 2 {
+	if l.shared.aloneMark() != 0 || moves.Load() != 3 {
 		t.Fatalf("back together: mark %d, %d moves", l.shared.aloneMark(), moves.Load())
 	}
 	l.shared.recount()
@@ -311,6 +312,48 @@ func TestAnInstanceCountingAloneIsMarkedWithAnNThatNeverFalls(t *testing.T) {
 	if m.shared.aloneMark() != 2 || started.Load() != 1 {
 		t.Fatalf("a start that could not lease: mark %d, %d moves", m.shared.aloneMark(), started.Load())
 	}
+}
+
+// An alone instance whose count rises writes the raised count to its row at
+// once, not at the next routine renewal (a review found the row keeping the
+// lower, stale n until then): the row of the in-memory database is written
+// only by a move handed over (fakeSharedDB.join), and no renewal runs. The
+// count that succeeds while every lease fails raises the mark from 1 to 3 and
+// the row with it; a count that would lower it writes nothing.
+func TestAnAloneInstanceWhoseCountRisesWritesTheRaisedCountToItsRowAtOnce(t *testing.T) {
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 50)}
+	db := &fakeSharedDB{tat: map[string]int64{}, down: true}
+	l := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
+	l.shared.probeEvery = time.Hour
+	side := db.join(l)
+	l.shareOn(&leaseRefused{sharedRates: side}, 1)
+	if l.shared.available.Load() || db.mark(0) != 1 {
+		t.Fatalf("alone from the start: available %v, its row marked %d", l.shared.available.Load(), db.mark(0))
+	}
+	db.set(func(db *fakeSharedDB) {
+		db.down = false
+		db.marks = append(db.marks, 0, 0)
+	})
+	l.shared.recount()
+	if l.shared.available.Load() || l.shared.live.Load() != 3 || db.mark(0) != 3 {
+		t.Fatalf("a count of 3 while alone: available %v, N %d, its row marked %d, want 3 at once", l.shared.available.Load(), l.shared.live.Load(), db.mark(0))
+	}
+	db.set(func(db *fakeSharedDB) {
+		db.marks = db.marks[:2]
+		db.marks[0] = 0
+	})
+	l.shared.recount()
+	if l.shared.live.Load() != 3 || db.mark(0) != 0 {
+		t.Fatalf("a count of 2 while alone: N %d, its row written %d, want N kept and nothing written", l.shared.live.Load(), db.mark(0))
+	}
+}
+
+// leaseRefused is a side of the database whose every lease is refused, and
+// whose count answers.
+type leaseRefused struct{ sharedRates }
+
+func (leaseRefused) lease(string, int64, int64, int64) (sharedLease, error) {
+	return sharedLease{}, errors.New("the lease's write was refused")
 }
 
 // The live rows' marks as the count reads them: the live instances, own

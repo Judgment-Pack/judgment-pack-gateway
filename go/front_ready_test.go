@@ -93,7 +93,9 @@ var readyStates = []struct {
 
 // GET and HEAD /ready on mcp.signer.listen, with no token at all, answer the
 // state of the instance exactly as the main listener answers it: status,
-// Retry-After, headers and body.
+// Retry-After, headers and body; and the front listener then closes the
+// connection, as after a refused front token, so that no party with no token
+// holds connections open there to the idle bound (a review found it).
 func TestTheFrontListenerAnswersReadyWithNoTokenAsTheMainListenerDoes(t *testing.T) {
 	for _, state := range readyStates {
 		f := newReadyFront(t, true)
@@ -102,6 +104,12 @@ func TestTheFrontListenerAnswersReadyWithNoTokenAsTheMainListenerDoes(t *testing
 			for _, target := range []string{"/ready", "/ready?x=1"} {
 				onFront := ask(t, f.front, method, target, nil)
 				onMain := ask(t, f.main, method, target, nil)
+				// the front listener closes the connection after it, as after
+				// a 401, and the main listener does not; the answer is the same
+				if !onFront.closed || onMain.closed {
+					t.Errorf("%s: %s %s: the connection closed after the answer: on the front listener %v, on the main %v", state.name, method, target, onFront.closed, onMain.closed)
+				}
+				onFront.closed = onMain.closed
 				if !sameAnswer(onFront, onMain) {
 					t.Errorf("%s: %s %s: the front listener answers\n  %s\nthe main listener\n  %s", state.name, method, target, onFront, onMain)
 				}
@@ -310,5 +318,59 @@ func TestTheFrontReachLineNamesTheOpenProbe(t *testing.T) {
 	}
 	if len(after) != 1 || !strings.Contains(after[0].reason, "GET /ready with no token") || !strings.HasPrefix(after[0].reason, frontReachEnforced) {
 		t.Fatalf("from %s the line does not name the probe: %+v", drainVersion, after)
+	}
+}
+
+// OPTIONS * on either listener, served as serve serves it (listenerServer),
+// goes to the listener's handler and is answered as its route table answers
+// it, and not 200 by net/http's general handler ahead of the admission (a
+// review found it answered so): on mcp.signer.listen 401 with no front
+// token, as any request, and with the front's token as the route table
+// answers a path it does not serve (404); on the main listener 400, as its
+// route table answers that target.
+func TestOptionsStarOnEitherListenerIsAnsweredByItsHandlerNotNetHTTP(t *testing.T) {
+	f := newReadyFront(t, true)
+	serve := func(handler http.Handler) string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := listenerServer(l.Addr(), handler)
+		go func() { _ = server.Serve(l) }()
+		t.Cleanup(func() { _ = server.Close() })
+		return l.Addr().String()
+	}
+	optionsStar := func(addr, token string) reply {
+		t.Helper()
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		head := "OPTIONS * HTTP/1.1\r\nHost: engine.example\r\n"
+		if token != "" {
+			head += frontAuthorizationHeader + ": Bearer " + token + "\r\n"
+		}
+		if _, err := io.WriteString(conn, head+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return reply{status: resp.StatusCode, header: resp.Header, closed: resp.Close, body: string(body)}
+	}
+	front := serve(f.g.frontHandler(f.g.routes()))
+	main := serve(f.g.handler())
+	if got := optionsStar(front, ""); got.status != http.StatusUnauthorized || !got.closed || !strings.Contains(got.body, `"code":"`+codeFrontIdentityMissing+`"`) {
+		t.Errorf("OPTIONS * on mcp.signer.listen with no token: %s", got)
+	}
+	if got := optionsStar(front, f.frontToken); got.status != http.StatusNotFound || !strings.Contains(got.body, `"code":"`+codeFrontRouteNotServed+`"`) {
+		t.Errorf("OPTIONS * on mcp.signer.listen with the front's token: %s", got)
+	}
+	if got := optionsStar(main, ""); got.status != http.StatusBadRequest || !got.closed {
+		t.Errorf("OPTIONS * on the main listener: %s", got)
 	}
 }

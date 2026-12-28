@@ -326,12 +326,28 @@ func (c *sharedCount) swapScopes(added, removed []*sharedScope) {
 // instance counts alone, by live only where it is above the N its values
 // are split by: N never falls while alone (ADR-0100 §7). Back to counting
 // together, the next count sets N as before.
+//
+// A count that raises N while the instance counts alone raises its mark,
+// and is handed to the start lease's renewal as a move is, so the row
+// carries the higher n at once and not at the next routine renewal: the
+// others' floor beside a stale mark lasts no longer than it must. The
+// hand-off is made once moving is released, as every move's is.
 func (c *sharedCount) setLive(live int) {
+	if c.split(live) {
+		c.moved()
+	}
+}
+
+// split is setLive under moving; it answers whether it raised the mark of
+// an instance counting alone.
+func (c *sharedCount) split(live int) (raised bool) {
 	c.moving.Lock()
 	defer c.moving.Unlock()
 	live = max(1, live)
 	if c.on.Load() && !c.available.Load() {
-		live = max(live, int(c.live.Load()))
+		before := int(c.live.Load())
+		raised = live > before
+		live = max(live, before)
 	}
 	c.live.Store(int64(live))
 	for _, sh := range c.scopesNow() {
@@ -344,6 +360,7 @@ func (c *sharedCount) setLive(live int) {
 			sh.callerRate.Store(gcraOf(callers))
 		}
 	}
+	return raised
 }
 
 // inFlightCap is the scope's cap on its requests in flight on this
