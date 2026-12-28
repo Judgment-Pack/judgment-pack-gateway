@@ -13,6 +13,7 @@
     ".dockerignore",
     ".github/check_lanes.py",
     ".github/go_test_shard.py",
+    ".github/go_test_slowest.py",
     ".github/workflows/release.yml",
     ".goreleaser.yml",
     "Dockerfile",
