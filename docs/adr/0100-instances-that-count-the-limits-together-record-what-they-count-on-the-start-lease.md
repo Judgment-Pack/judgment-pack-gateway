@@ -19,11 +19,12 @@ deciders: maintainer
 > - **Part 2 (gateway #629), in force from schema version 26 (migration
 >   `0026_lease_limits_alone.sql`; amendment of 2026-12-28).** An instance that counts alone marks
 >   its row, and the instances still sharing lease each scope's rate less the alone instances'
->   shares. The mark covers an instance that can still write its row; one that cannot is held by
->   the start lease's own rule, which stops it serving within 25 seconds. The bound and what the
->   mark does not cover are in section 9; the amendment corrects the schema version, the time a
->   move takes to be accounted where a renewal is in flight, and the room a sharing instance
->   leases with.
+>   shares, never less than one instance's share. The mark covers an instance that can still write
+>   its row; one that cannot is held by the start lease's own rule, which stops it serving within
+>   25 seconds. The bound and what the mark does not cover are in section 9; the amendment corrects
+>   the schema version, the time a move takes to be accounted where a renewal is in flight, and the
+>   room a sharing instance leases with, and replaces a strict rest, which could leave a scope
+>   unleased and every instance alone, with a floor of one share (point 9).
 > - **No engine version.** The rule holds from schema version 24 at every engine version.
 > - **Amends** ADR-0061 (Consequences, "a stop-all change"; section 3, "Some instances alone"),
 >   ADR-0064 §5 (an add's setup under `limits.shared`) and §11 (what a start compares), and
@@ -242,21 +243,29 @@ of the lease left at least), its row is not live, and it is in neither N nor k.
   rows other than the instance's own, their marks with their n. A count that fails keeps the last
   marks with the last N.
 - **The effect**: each instance still sharing leases each scope from the one row with
-  rpm′ = rpm − Σᵢ ⌈rpm/nᵢ⌉ and B′ = B − Σᵢ ⌈B/nᵢ⌉ over the alone rows i, its interval and room
-  computed from them as today; where either is 0 or less, it leases none of that scope's rate.
-  In flight and per caller are unchanged. *(Amended 2026-12-28: the move's write is a renewal sent
-  at once, and the room is held to B·T; see the amendment.)*
+  rpm′ = rpm − Σᵢ ⌈rpm/nᵢ⌉ and B′ = B − Σᵢ ⌈B/nᵢ⌉ over the alone rows i, each taken at no less
+  than one instance's share, ⌈rpm/N⌉ and ⌈B/N⌉, its interval and room computed from them as
+  today. In flight and per caller are unchanged. *(Amended 2026-12-28: the move's write is a
+  renewal sent at once; the room is held to B·T, or to one share's burst where that is more; and
+  the floor of one share replaces a strict rest that could leave a scope unleased; see the
+  amendment, points 3 and 9.)*
 
 ### 8. A wrong mark admits less
 
 - A mark on an instance that in fact shares: the others lease less, and it leases from the same
   row; every request leased still costs at least T of the bucket's time, so the sum stays within
-  the shared bound, and below it by that share.
+  the shared bound, and below it by that share, never below one share (amendment, point 9).
 - A mark left by an instance that ended without a stop: counted until its row runs out (at most
   35 seconds), then not live. A clean stop expires the row at once.
-- Instances whose counts read different marks lease one row under different intervals; every
-  interval is at least T and every room at most B·T, so together they admit no more than the
-  shared bound B + ⌈W/T⌉ + N·b.
+- Instances whose counts read different marks, or a different N, lease one row under different
+  terms; every interval I is at least T and every room R less its interval at most (B − 1)·T, so
+  together they admit from the row at most B + W/T, and in all no more than the shared bound
+  B + ⌈W/T⌉ + N·b. The last lease of a window W, c requests at I within R, found the row's time
+  at most W + R − c·I past the window's start; the requests leased in the window before it moved
+  that time at least T each, so they number at most (W + R − c·I)/T, and with c·I ≥ I + (c − 1)·T
+  all of them, its own included, come to at most 1 + (W + (B − 1)·T)/T = B + W/T. *(Amended
+  2026-12-28: this read "every room at most B·T", which the floor's room can exceed, at a burst of
+  1 by one share's interval; see the amendment, points 3 and 9.)*
 
 ### 9. The bound
 
@@ -266,11 +275,20 @@ sharing has read their marks, the instances admit at most
   B + ⌈W/T⌉ + N·b + k
 
 (the shared row at rpm′ and B′, plus each alone bucket's ⌈B/nᵢ⌉ + ⌈W/T_{nᵢ}⌉, sum to the shared
-bound, and each ceiling adds at most one). Before then, each move to alone is not accounted for a
-time D: the mark's write (within 5 seconds, or by the next renewal, within 15), then one count
-interval (10 seconds) and the count's bound (2 seconds): D ≤ 17 seconds where the move's own write
-succeeds, and 27 at most. *(Amended 2026-12-28: 17 holds with no renewal in flight at the move;
-with one in flight, D ≤ 22 where the move's own write succeeds, and 27 at most still.)* An instance in U is unaccounted for its whole spell, at most 25 seconds.
+bound, and each ceiling adds at most one), where rpm′ and B′ are each at least one instance's
+share, ⌈rpm/N⌉ and ⌈B/N⌉. *(Amended 2026-12-28:)* where one is less, the row is leased at that
+share instead (amendment, point 9), and of that burst or rate L the instances admit at most
+⌈L/N⌉ + Σᵢ ⌈L/nᵢ⌉ ≤ (k + 1)·⌈L/N⌉ ≤ N·⌈L/N⌉ ≤ L + N − 1, with nᵢ ≥ N and k ≤ N − 1 (nᵢ < N
+is the amendment's, point 9); so in all, once counted, at most
+
+  N·⌈B/N⌉ + ⌈W·N·⌈rpm/N⌉/60 s⌉ + N·b + k,
+
+the burst and the rate N instances counting alone admit. Before then, each move to alone is not
+accounted for a time D: the mark's write (within 5 seconds, or by the next renewal, within 15),
+then one count interval (10 seconds) and the count's bound (2 seconds): D ≤ 17 seconds where the
+move's own write succeeds, and 27 at most. *(Amended 2026-12-28: 17 holds with no renewal in
+flight at the move; with one in flight, D ≤ 22 where the move's own write succeeds, and 27 at most
+still.)* An instance in U is unaccounted for its whole spell, at most 25 seconds.
 So over any window the excess above the shared bound is at most
 
   Σᵢ (⌈B/nᵢ⌉ + ⌈Uᵢ/T_{nᵢ}⌉) + k,
@@ -298,7 +316,9 @@ ADR-0061 that each instance's clock runs at the database clock's rate.
   alone, each marks its row and the others lease the rest of the rate, so a window W admits the
   shared bound plus at most k, once each instance has counted them (within 27 s of the move); a
   spell shorter than that, or an instance that cannot reach the database, is not accounted and
-  admits up to k·(ceil(B/N) + ceil(W/T_N)) more.
+  admits up to k·(ceil(B/N) + ceil(W/T_N)) more. *(Amended 2026-12-28: and where the alone shares
+  leave less than one share of a scope's burst or rate, the instances still sharing lease that
+  share, and the instances admit up to N·ceil(limit/N) of it.)*
 
 ## Amendment of 2026-12-28: part 2 in force (gateway #629)
 
@@ -322,8 +342,12 @@ choices the sections left open:
    scope's rate is rounded off more than its burst: at 4 a minute with a burst of 6 on three
    instances, one alone, B′·T′ = 4·30 s = 120 s against B·T = 90 s, and section 8's "every room at
    most B·T" fails for instances that read different marks. A sharing instance leases at T′ with a
-   room of min(B′·T′, B·T). This only lowers what a row leases; at a low rate it may lease fewer
-   than B′.
+   room of min(B′·T′, B·T), or of one share's burst, ⌈B/N⌉·T′, where that is more: at a burst of 1
+   the floor's T′ is above T, and B·T would hold no request (point 9). Either way the interval is at
+   least T and the room less the interval at most (B − 1)·T, since an interval of at least
+   ⌈rpm/N⌉ is at most N·T and (⌈B/N⌉ − 1)·N ≤ B − 1: section 8, as amended, needs no more. The cap
+   only lowers what a row leases; at a low rate it may lease fewer than B′, never fewer than one
+   share's burst.
 4. **The first count reads the marks.** The start reads the live rows' marks with its first N, on
    the kind's pool, and a first count that fails fails the start, as it did.
 5. **A row with no mark counts together; a mark that cannot be read fails the count.** NULL is
@@ -332,15 +356,12 @@ choices the sections left open:
    fails. A row of an earlier release carries no mark, and none is live beside this one: the
    migration is a stop-all step (a gateway whose migrations end at 25 refuses schema version 26,
    and this one refuses 25), a row left from before reads NULL, and a take writes NULL.
-6. **A scope that leases none** (rpm′ or B′ 0 or less) asks the database nothing, is not a failed
-   lease, and leaves the instance counting together: its requests are refused `scope-rate` with a
-   Retry-After of the next count, 10 seconds. *(Corrected after a review found it:)* where every
-   limited scope leases none, nothing was leased, and that is no return to the shared count: a
-   start stays counting alone, marked, and a probe leaves the instance alone, so neither reads as
-   counting together without having asked the database. Its counts still run (each probe's and
-   every 10 seconds), and a count that fails, which keeps the last N and marks, is said on
-   `/posture`. The start line and `/posture` say how many limited scopes lease none beside the
-   marks, naming none.
+6. **The counts go on, and a failed one is said.** Each probe counts the instances before it
+   leases, and every instance counts them every 10 seconds, on the refill's connection; a count
+   that fails keeps the last N and the last marks, by which every lease goes on, and `/posture`
+   says that the last count failed, naming no scope. Every limited scope is leased (point 9), so a
+   start or a probe that finds the database answering is counting together, and a probe returns
+   an instance whatever the marks it counted.
 7. **N while alone never falls** is ordered against the moves by a lock held in memory alone, so a
    count that reads a lower N as the instance moves to alone cannot lower the N its mark states.
 8. **A mark lowers the scopes its row lists.** Section 3 lets instances serve different scope sets,
@@ -352,18 +373,40 @@ choices the sections left open:
    `1` listing nothing) lowers every scope: the start refuses beside a live row of the first three
    (section 2), and an instance counting a scope alone lists it, so only a row written outside the
    gateway carries one, and lowering every scope admits less.
-9. **No floor.** rpm′ and B′ are taken strictly: where Σᵢ ⌈B/nᵢ⌉ ≥ B or Σᵢ ⌈rpm/nᵢ⌉ ≥ rpm over
-   the marks that lower a scope, every instance still sharing leases none of it, and refuses its
-   requests `scope-rate` with a Retry-After of 10 seconds, for as long as those instances stay
-   alone and until the next count after. The alone instances still serve it, each at ⌈B/nᵢ⌉ and
-   ⌈rpm/nᵢ⌉, so a floor would admit above the bound. One alone instance does it to a scope of a
-   burst or rate of 1: at a burst of 1 on three instances, one alone at n = 3, B′ = 1 − 1 = 0, and
-   the two sharing instances refuse that scope for the whole spell while the alone one admits it
-   at 2000 a minute with a burst of 1. k alone do it to a scope of a burst or rate of k or less
-   (and to some above, such as a burst of 4 with two of three alone). The start says, naming no
-   scope, how many limited scopes have a burst or a rate below the live instances; the remedy is a
-   burst and a rate of at least the instance count for every scope under `limits.shared`, and a
-   lasting fallback is an alert condition.
+9. **A floor of one share.** rpm′ and B′ are each taken at no less than one instance's share,
+   ⌈rpm/N⌉ and ⌈B/N⌉ (L′ = max(L − Σᵢ ⌈L/nᵢ⌉, ⌈L/N⌉) for each apart), so no mark leaves a scope
+   unleased. N is the live count the sharing instance splits its own values by and would count
+   alone by (its last count of the live rows): one share is the share it would admit alone, so the
+   instances still sharing lease together at least what one of them alone would. Instances count
+   the same live rows by the same statement every 10 seconds, so they hold the same N except within
+   a count of a start, a stop or a row running out, or while one's counts fail; another N changes
+   only the size of the floor, and section 8, as amended, bounds the row under any mix of terms.
+
+   *The strict rule it replaces.* The rest was first built strict: where Σᵢ ⌈L/nᵢ⌉ ≥ L over the
+   marks that lower a scope, every instance still sharing leased none of it, since the alone
+   instances still serve it and a floor admits above the shared bound. A review found two faults.
+   At a burst of 1 on three instances, one alone at n = 3 left B′ = 1 − 1 = 0, and the two sharing
+   instances refused that scope `scope-rate` for the whole spell while the alone one admitted it.
+   And where (N − 1)·⌈L/N⌉ ≥ L, instances that all went alone in one outage never returned: at a
+   burst of 51 on ten instances, all ten alone at ⌈51/10⌉ = 6, each probe read the other nine
+   marks, 54 ≥ 51, leased none, so did not return or clear its own mark, and all ten stayed alone
+   until a restart. With the floor, the first probe leases one share, 6 at 600 a minute (100 ms,
+   600 ms of room), returns and clears its mark, and each next probe reads one mark fewer.
+
+   *The bound.* Of a burst or rate L, once every sharing instance has counted the marks, the
+   instances admit L where the floor does not apply, and ⌈L/N⌉ + Σᵢ ⌈L/nᵢ⌉ where it does; with
+   nᵢ ≥ N and k ≤ N − 1 that is at most (k + 1)·⌈L/N⌉ ≤ N·⌈L/N⌉ ≤ L + N − 1, what N instances
+   counting alone admit. Over a window W, at most N·⌈B/N⌉ + ⌈W·N·⌈rpm/N⌉/60 s⌉ + N·b + k (section
+   9), and the shared bound plus k where neither floor applies, as in ADR-0061's example with one
+   alone (B′ = 33 ≥ 17, rpm′ = 4000 ≥ 2000): 1081 in 10 seconds still. With every mark honest
+   (nᵢ = N), the floor applies with k alone where (k + 1)·⌈L/N⌉ > L, so with N − 1 alone exactly
+   where N does not divide L: in that example with two of three alone, B′ = 16 is below 17 and the
+   row is leased at 17 (30 ms, 510 ms of room), 51 of the burst in all, one above B. An instance
+   that moved alone before a start raised N has nᵢ < N and admits its own larger share, as ADR-0061
+   §3 counts it; the floor never leases the row above rpm and B, so the instances stay within §3's
+   bound. The room is held to B·T or one share's burst (point 3), so section 8's bound on the row
+   holds with the floor. A false mark still only lowers what the row leases, now never below one
+   share.
 
 **Locks.** The renewal is the statement it was with one more column set: it updates the
 instance's own row (a FOR NO KEY UPDATE row lock, which the start's fence, FOR KEY SHARE, does not
@@ -381,6 +424,11 @@ real time the run took read from the database's clock and added to the window: o
 seconds before the sharing instance counted the mark, 1484 to 1553 admitted across runs, above the
 shared bound and within ADR-0061 §3's (1500 to 1569 with the run's real time); over the 10 seconds
 after, 1040 to 1051, within the shared bound plus one (1112 to 1129 with the run's real time).
+A floor case (6000 a minute, B 4, N 3, two alone at n = 3, the sharing instance leasing one share,
+30 ms with 60 ms of room), driven the same way in steps of 30 ms: 6 admitted at once, 3·⌈4/3⌉;
+over 6 seconds, 618 to 627 across runs, within the ceiling N·⌈B/N⌉ + ⌈(W + the real time)/T_3⌉ +
+2·⌈W/T_3⌉ (620 to 629). Ten instances alone at a burst of 51 return one by one (in memory), and
+three at a burst of 4 on the database.
 
 ## Threats
 
@@ -392,8 +440,9 @@ every row of the table (SECURITY.md, ADR-0091).
   has over the engine version and the key history today; the record adds no new kind of harm. It
   cannot make an instance count by another's values: each counts by its own configuration.
 - **A lying mark (part 2).** A mark lowers what the others lease, never raises it: a mark of n = 1
-  on every row makes the sharing instances lease nothing, which the same login can already do by
-  moving a scope's `tat` of `gateway.limit_rates` ahead. It cannot raise the admitted rate above
+  on every row leaves the sharing instances one share of each scope together, ⌈limit/N⌉ (amendment,
+  point 9), and the same login can already lower it further by moving a scope's `tat` of
+  `gateway.limit_rates` ahead. It cannot raise the admitted rate above
   the shared bound, since no mark adds to what the row leases. It reaches every shared scope of
   every sharing instance of the database, and nothing else: not the in-flight or per-caller
   limits, not an instance's own bucket while it counts alone, not an instance outside
@@ -416,12 +465,12 @@ every row of the table (SECURITY.md, ADR-0091).
 - Bad: one more column of the lease, read by every start; a row of a configuration serving many
   scopes holds 66 bytes a scope.
 - Bad: the migration is one-way.
-- Bad (part 2): the alone shares have no floor, so a scope whose burst or rate is at most the sum
-  of the alone instances' shares is refused `scope-rate` on every sharing instance for as long as
-  they stay alone (amendment, point 9); and an instance whose every limited scope leases none
-  beside the others' marks stays alone, so two instances alone, each beside the other's mark,
-  stay alone until one's mark clears. The bound holds in both; the remedy is the same burst and
-  rate of at least the instance count.
+- Good (part 2): every scope stays served on the instances still sharing, at one share at least,
+  and instances that all went alone return one by one once the database answers, whatever their
+  marks (amendment, point 9).
+- Bad (part 2): where the alone shares leave less than one share of a scope's burst or rate, the
+  floor admits above the shared bound: up to N·⌈L/N⌉ of it, at most N − 1 above L, what N
+  instances counting alone admit (amendment, point 9).
 
 ## Test obligations
 
@@ -443,7 +492,9 @@ The comparison dropped; one member left out of the values digest; the NULL rule 
 re-read's write dropped; the re-read's comparison dropped; and, for part 2, the mark ignored by the
 others; the mark never cleared; the mark never written by a renewal; a move not written at once; a
 take over keeping its last holder's mark; a row with no mark read as alone at 1; an unreadable mark
-read; N lowered while alone; and the room not held to B·T.
+read; N lowered while alone; the room not held to B·T; and, for the floor, the floor removed,
+the floor on the burst and not the rate, a floor of the whole limit, the room held to B·T without
+one share's burst, and a probe's return not handed to the renewal that clears the mark.
 
 ## What is not established
 
@@ -458,8 +509,6 @@ read; N lowered while alone; and the room not held to B·T.
   outage), a spell alone shorter than D, or a new mark a sharing instance whose counts fail has not
   read; each stays within ADR-0061 §3's bound. Part 2's tests drive the rows' time and an
   instance's clock; that the two run at one rate is ADR-0061's assumption, not tested here.
-- That a scope with a small burst or rate stays served under `limits.shared` while instances count
-  alone: with no floor (amendment, point 9), at a burst of 1 on three instances one alone instance
-  leaves the two sharing ones none of that scope, refused `scope-rate` (Retry-After 10 seconds) on
-  both for the whole spell; the operator's remedy is a burst and a rate of at least the instance
-  count, and a lasting fallback is an alert condition.
+- The return of ten instances all alone is tested in memory, with the database's statements
+  emulated; on PostgreSQL it is tested at three. The floor's bound is derived (amendment, point 9)
+  and measured in one case, a burst of 4 on three instances with two alone.

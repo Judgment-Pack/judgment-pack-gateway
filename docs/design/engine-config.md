@@ -3876,18 +3876,18 @@ configuration may carry a top-level `limits` member. Below that version it is re
     returns it. From schema version 26 (ADR-0100, part 2) an instance counting alone marks its row
     of the start lease, and the instances still sharing, at their next count, lease each scope at
     requestsPerMinute − Σ ceil(requestsPerMinute/n) and `burst` − Σ ceil(`burst`/n) over the
-    marks, the room held to `burst`·T: once each has counted them, within 27 seconds of a move,
+    marks, each never below one instance's share, ceil(`burst`/N) and ceil(requestsPerMinute/N),
+    the room held to `burst`·T or to one share's burst: once each has counted them, within 27
+    seconds of a move,
     a window W admits at most `burst` + ceil(W/T) + N·b + k with k of N alone. A spell alone
     shorter than that, or an instance that cannot reach the database, is not accounted and admits
     up to k·(ceil(`burst`/N) + ceil(W/T_N)) more, T_N the interval of
     ceil(requestsPerMinute/N), so a lasting fallback is still an alert condition. A mark lowers
-    only the scopes its instance's row lists. The shares have no floor: where they take a scope's
-    whole `burst` or requestsPerMinute, every instance still sharing leases none of it and refuses
-    its requests `scope-rate`, Retry-After 10 seconds, for as long as the alone instances stay
-    alone, while they still serve it at ceil(`burst`/n). At a `burst` of 1 on three instances, one
-    alone at n = 3 leaves the two sharing instances none of that scope for the whole spell. Give
-    every scope under `shared` a `burst` and a requestsPerMinute of at least the instance count; the
-    start says, naming no scope, how many fall below the live instances.
+    only the scopes its instance's row lists. Where the alone instances' shares leave less than one
+    share, as at a `burst` of 1 on three instances with one alone, the instances still sharing
+    lease that one share and serve the scope, and an instance whose probe finds the database
+    returns whatever the marks; the instances then admit up to N·ceil(`burst`/N) of the burst and
+    N·ceil(requestsPerMinute/N) of the rate, what N instances counting alone admit.
   - *A stop-all change.* Setting `shared`, or changing a limit value under it, needs every instance
     stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
     instance of the other `shared`, or of other values for a scope both serve, is refused,

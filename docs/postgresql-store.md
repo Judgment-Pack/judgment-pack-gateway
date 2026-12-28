@@ -813,22 +813,17 @@ counting the request limits alone ("Several instances on one database", below):
   and back, and by every renewal after, so a mark whose write failed is written by the next. A take
   writes it NULL, so a row taken over never carries its last holder's mark.
 - The instances still sharing read the other live rows' marks with N, at the start and at each
-  count after, and lease each scope's rate less the alone instances' shares. A mark lowers only the
-  scopes its row's `shared_limits` lists; a marked row whose record lists none the gateway can
-  match (NULL, `off`, an unread form, or a form listing nothing) lowers every scope, which admits
-  less. A row with no mark counts together; a mark that does not read fails the count, which keeps
-  the last N and marks, or fails the start, and a count that fails later is said on `/posture`.
-- An instance whose every limited scope leases none beside the marks asks no lease and stays as it
-  was: a start counts alone, marked, and a probe leaves it alone; the start line and `/posture` say
-  how many limited scopes lease none.
-- The shares have no floor. Where the alone instances' shares take a scope's whole burst or rate,
-  every instance still sharing leases none of it and refuses its requests `scope-rate`, with a
-  Retry-After of 10 seconds, for as long as they stay alone and until the next count after; the
-  alone instances still serve it at ceil(B/n). At a burst of 1 on three instances, one alone at
-  n = 3 leaves B' = 1 - 1 = 0, and both sharing instances refuse that scope for the whole spell.
-  Give every scope under `limits.shared` a burst and a rate of at least the instance count (the
-  start says how many scopes fall below the live instances, naming none), and treat a lasting
-  fallback as an alert condition.
+  count after, and lease each scope's rate less the alone instances' shares, never less than one
+  instance's share, ceil(limit/N). A mark lowers only the scopes its row's `shared_limits` lists;
+  a marked row whose record lists none the gateway can match (NULL, `off`, an unread form, or a
+  form listing nothing) lowers every scope, which admits less. A row with no mark counts
+  together; a mark that does not read fails the count, which keeps the last N and marks, or fails
+  the start, and a count that fails later is said on `/posture`.
+- Where the alone instances' shares leave less than one share of a scope's burst or rate, as at
+  a burst of 1 on three instances with one alone, the instances still sharing lease that one
+  share and serve the scope, and an instance whose probe finds the database returns, whatever the
+  marks, and clears its own; the instances then admit up to N times ceil(limit/N) of that burst or
+  rate, what N instances counting alone admit. Treat a lasting fallback as an alert condition.
 - The grants are unchanged: the run-time role holds UPDATE on the table already. The column has no
   default and no index, and adds no key.
 
@@ -1448,11 +1443,12 @@ records itself as the session's holder when it admits the call, before the sourc
   and why. With many limited scopes that sum can keep an instance alone (at 25 ms a lease, about
   160 scopes). From schema version 26 an instance counting alone marks its row of
   `gateway.start_lease` with its N, and the instances still sharing, at their next count, lease
-  each scope at rpm − Σ ceil(rpm/n) and B − Σ ceil(B/n) over the marks (none where either is 0 or
-  less, its requests then refused `scope-rate` until the next count), the room held to B·T. Once
+  each scope at rpm − Σ ceil(rpm/n) and B − Σ ceil(B/n) over the marks, each never below one
+  instance's share, ceil(rpm/N) and ceil(B/N), the room held to B·T or to one share's burst. Once
   every sharing instance has counted the marks, within 22 seconds of a move whose own write succeeds
   and 27 at most, a window W admits at most B + ceil(W/T) + N·b + k with k of N alone: at 6000 a
-  minute, a burst of 50 and one of three alone, 1081 in 10 seconds against 1080 shared. Not
+  minute, a burst of 50 and one of three alone, 1081 in 10 seconds against 1080 shared. Where the
+  shares leave less than one share of the burst or the rate, up to N·ceil(limit/N) of it. Not
   accounted: a spell alone shorter than that, an instance that cannot reach the database (it stops
   serving 25 seconds after its last renewal that took effect), and a sharing instance whose counts
   fail; for them a window admits up to k·(ceil(B/N) + ceil(W/T_N)) more, T_N the interval of
