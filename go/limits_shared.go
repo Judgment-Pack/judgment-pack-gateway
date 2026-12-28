@@ -49,9 +49,12 @@ package main
 // raise N and never lowers it, so the share admitted alone is never above
 // the share the mark states. Each count of the instances reads the other
 // live rows' marks, and the instance leases each scope's row at the rate
-// and burst left by the alone instances' shares (sharedScope.terms): so
-// once every instance has counted the marks, the instances together admit
-// what the shared bound admits, plus one for each alone instance.
+// and burst left by the alone instances' shares, never less than one
+// instance's share, ceil(limit/N) (sharedScope.terms): so once every
+// instance has counted the marks, the instances together admit what the
+// shared bound admits, plus one for each alone instance, and, where the
+// shares leave less than one share of a scope's burst or rate, at most
+// what N instances alone admit of it, N times ceil(limit/N).
 //
 // The gateway-wide cap (beforeScope) stays this instance's alone.
 
@@ -179,9 +182,8 @@ type sharedCount struct {
 	// for none
 	alone atomic.Pointer[[]aloneMark]
 	// countFailed is the failure of the last count of the instances, ""
-	// where it succeeded: it keeps the last N and the last marks, and
-	// /posture says so (an instance whose every limited scope leases none
-	// asks the database nothing else)
+	// where it succeeded: it keeps the last N and the last marks, by which
+	// every lease goes on, and /posture says so
 	countFailed atomic.Value // string
 	// onMove hands a move to alone or back to the start lease's renewal
 	// (pgStartLease.markBy); it never waits. nil where nothing marks it.
@@ -439,76 +441,11 @@ func (l *requestLimiter) shareOn(rates sharedRates, live int) string {
 	ctx, end := context.WithCancel(context.Background())
 	c.end, c.done = end, make(chan struct{})
 	go c.run(ctx)
-	none, limited := c.leasingNone()
 	if !c.available.Load() {
 		reason, _ := c.failed.Load().(string)
 		return fmt.Sprintf("request limits: the shared count is unavailable (%s); this instance counts alone at ceil(limit/N) of %d instances until a probe, tried every %s, leases every limited scope's batch, one scope after another, all within %s", reason, c.live.Load(), c.probeEvery, 2*c.bound)
 	}
-	line := fmt.Sprintf("request limits: counted together by the %d live instances of this database (limits.shared): each scope's rate is leased in batches, and its in-flight cap and per-caller limits are split ceil(limit/N); the gateway-wide cap is this instance's alone", c.live.Load())
-	if none > 0 {
-		line += "; " + sharedNoneClause(none, limited)
-	}
-	return line
-}
-
-// sharedNoneClause says that none of the limited scopes, of limited, lease
-// any of their rate beside the marks of the instances counting alone. It
-// names no scope.
-func sharedNoneClause(none, limited int) string {
-	return fmt.Sprintf("%d of the %d limited scopes lease none of their rate beside the marks of the instances counting alone, and refuse scope-rate until a count reads fewer marks", none, limited)
-}
-
-// sharedAllNone is the reason of an instance whose every limited scope
-// leases none beside the marks: no lease was asked, so none returned it to
-// the shared count.
-func sharedAllNone(limited int) string {
-	return fmt.Sprintf("each of the %d limited scopes leases none of its rate beside the marks of the instances counting alone, and no lease was asked", limited)
-}
-
-// leasingNone is how many of the limited scopes lease none of their rate
-// beside the marks the last count read (sharedScope.terms), of how many
-// are limited.
-func (c *sharedCount) leasingNone() (none, limited int) {
-	alone := c.aloneNow()
-	for _, sh := range c.scopesNow() {
-		if sh.batch == 0 {
-			continue
-		}
-		limited++
-		if _, _, n := sh.terms(alone); n {
-			none++
-		}
-	}
-	return none, limited
-}
-
-// sharedThinLine is the start's line where a limited scope has a burst or a
-// rate a minute below the live instances, and "" where none has: with as
-// many of the other instances counting alone as that burst or rate, their
-// shares take all of it (sharedScope.terms), and each instance still
-// sharing leases none of the scope and refuses it scope-rate for as long
-// as they stay alone; at a burst or rate of 1, one instance alone does it.
-// It names no scope and no value.
-func (l *requestLimiter) sharedThinLine() string {
-	if l == nil || l.shared == nil {
-		return ""
-	}
-	c := l.shared
-	live := c.live.Load()
-	thin, limited := 0, 0
-	for _, sh := range c.scopesNow() {
-		if sh.batch == 0 {
-			continue
-		}
-		limited++
-		if int64(sh.scope.burst) < live || int64(sh.scope.requestsPerMinute) < live {
-			thin++
-		}
-	}
-	if thin == 0 {
-		return ""
-	}
-	return fmt.Sprintf("request limits: %d of the %d limited scopes have a burst or a rate a minute below the %d live instances (limits.shared): while as many of the other instances as that burst or rate count alone, their shares take all of it, and each instance still sharing leases none of the scope and refuses it scope-rate, Retry-After 10, for as long as they stay alone (at a burst or rate of 1, one instance alone is enough); give each scope under limits.shared a burst and a rate of at least the instance count, and treat a lasting fallback as an alert condition", thin, limited, live)
+	return fmt.Sprintf("request limits: counted together by the %d live instances of this database (limits.shared): each scope's rate is leased in batches, and its in-flight cap and per-caller limits are split ceil(limit/N); the gateway-wide cap is this instance's alone", c.live.Load())
 }
 
 // leaseAll leases each limited scope's batch up to b, the first failure
@@ -522,48 +459,32 @@ func (l *requestLimiter) sharedThinLine() string {
 // there is nothing to lease. rows makes each scope's row first, as the
 // start does.
 //
-// A scope that leases none beside the marks of the instances counting alone
-// (sharedScope.terms) asks the database nothing; where every limited scope
-// does, nothing was leased, and the instance stays as it was: a start
-// counts alone, and a probe leaves it alone. Leasing nothing is never a
-// return to the shared count, which would hide a database it never asked.
+// Every limited scope is leased beside the marks of the instances counting
+// alone, at no less than one instance's share of its rate and burst
+// (sharedScope.terms): so each asks the database, and a probe that finds it
+// answering returns the instance to the shared count whatever the marks it
+// counted, which clears its own mark.
 func (c *sharedCount) leaseAll(rows bool) {
 	began := sharedSince()
-	rated, leased, none := 0, 0, 0
-	alone := c.aloneNow()
+	rated, leased := 0, 0
 	for _, sh := range c.scopesNow() {
 		if sh.batch == 0 {
 			continue
 		}
+		rated++
 		if rows {
 			if err := c.rates.makeRow(sh.row); err != nil {
 				c.unreachable(err)
 				return
 			}
 		}
-		if _, _, n := sh.terms(alone); n {
-			// the alone instances' shares take the scope's whole rate or
-			// burst: there is nothing of it to lease
-			none++
-			continue
-		}
-		rated++
 		sh.pending.Store(true)
 		switch c.lease(sh) {
 		case leaseFailed:
 			return
 		case leaseTaken:
 			leased++
-		case leaseNone:
-			rated--
-			none++
 		}
-	}
-	if rated == 0 && none > 0 {
-		if !c.available.Load() {
-			c.failed.Store(sharedAllNone(none))
-		}
-		return
 	}
 	if rated > 0 && leased == 0 {
 		if !c.available.Load() {
@@ -671,8 +592,8 @@ func (c *sharedCount) run(ctx context.Context) {
 // a count that fails, or counts no live instance (this one holds its
 // lease), keeps the last N and the last marks and moves nothing: whether
 // the database answers is for the refills to say. Its failure is kept for
-// /posture (countFailed), since an instance whose every limited scope
-// leases none beside the marks sends no refill to say it.
+// /posture (countFailed), since the leases go on by marks it could not
+// read again.
 func (c *sharedCount) recount() {
 	n, alone, err := c.rates.liveInstances()
 	if err == nil && n < 1 {
@@ -746,25 +667,15 @@ const (
 	leaseBusy
 	// leaseFailed: the database unreachable
 	leaseFailed
-	// leaseNone: the alone instances' shares take the scope's whole rate
-	// or burst, and nothing was asked of the database
-	leaseNone
 )
 
-// lease is one lease topping the scope's batch up to b. A row another
+// lease is one lease topping the scope's batch up to b, at the terms the
+// last count's marks and N give (sharedScope.terms). A row another
 // transaction holds is tried again after sharedBusyRetry; a bucket with
 // less room than asked is tried again once it has room; any other failure
 // is the database unreachable.
 func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
-	interval, room, none := sh.terms(c.aloneNow())
-	if none {
-		// nothing of the scope's rate is this instance's until a count
-		// reads fewer marks: the scope is handed over again then
-		sh.asked.Store(0)
-		sh.wait.Store(int64(sharedInstancesInterval))
-		c.later(sh, sharedInstancesInterval)
-		return leaseNone
-	}
+	interval, room := sh.terms(c.aloneNow(), c.live.Load())
 	want := max(0, sh.batch-sh.tokens.Load())
 	got, err := c.rates.lease(sh.row, want, interval, room)
 	sh.asked.Store(0)
@@ -804,22 +715,26 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 
 // terms are the interval and the room, in microseconds, at which this
 // instance leases the scope's row beside the other live instances marked
-// alone, each n of alone (ADR-0100 §7): the scope's rate and burst less
-// the share, ceil(limit/n), of each alone instance whose row lists the
-// scope (aloneMark.lowers; one that does not serve it takes none of it),
-// the interval and the room computed from them as from the configured
-// ones; none where either is 0 or less, and this instance then leases none
-// of the scope's rate. That is strict, with no floor: the alone instance
-// still admits ceil(limit/n) of the scope, so at a burst of 1 one alone
-// instance leaves the others none, and they refuse the scope scope-rate
-// for as long as it stays alone (sharedThinLine). The room is
-// never above the configured one, B times T: instances whose counts read
-// other marks lease one row under other intervals, each at least T, and so
-// admit together no more than the shared bound (§8). A scope of a rate so
-// low that its interval left is longer than B times T leases nothing: it
-// admits less. With no mark that lowers the scope, the configured interval
-// and room.
-func (sh *sharedScope) terms(alone []aloneMark) (interval, room int64, none bool) {
+// alone, each n of alone, live being the N its own values are split by
+// (ADR-0100 §7 and the amendment's point 9). Of the scope's rate and of its
+// burst, each apart: what the share, ceil(limit/n), of each alone instance
+// whose row lists the scope leaves (aloneMark.lowers; one that does not
+// serve it takes none of it), and never less than one instance's share,
+// ceil(limit/live), the share this instance itself counts by alone
+// (splitValues). So no mark leaves a scope unleased: the instances still
+// sharing serve it at least as one instance alone would, and an alone
+// instance whose probe finds the database leases and returns, whatever the
+// marks. The interval and the room are computed from them as from the
+// configured ones; the room is held to the configured one, B times T, or
+// to one share's burst at the interval leased where that is more, so it
+// always holds one request. Either way the interval is at least T and the
+// room less the interval at most (B-1) times T (an interval of at least
+// ceil(rate/live) is at most live times T, and (ceil(B/live)-1) times live
+// is at most B-1): instances whose counts read other marks or another N
+// lease one row under other terms and admit from it together no more than
+// the shared bound (§8). With no mark that lowers the scope, the
+// configured interval and room.
+func (sh *sharedScope) terms(alone []aloneMark, live int64) (interval, room int64) {
 	rpm, burst := int64(sh.scope.requestsPerMinute), int64(sh.scope.burst)
 	rate, left := rpm, burst
 	for _, m := range alone {
@@ -830,14 +745,17 @@ func (sh *sharedScope) terms(alone []aloneMark) (interval, room int64, none bool
 		left -= (burst + m.n - 1) / m.n
 	}
 	if rate == rpm && left == burst {
-		return sh.interval, sh.room, false
+		return sh.interval, sh.room
 	}
-	if rate <= 0 || left <= 0 {
-		return 0, 0, true
-	}
+	// the floor: one instance's share of each, as this instance splits
+	// the values alone; a limited scope has a rate and a burst of 1 or
+	// more, so each share is 1 or more
+	share := splitValues(sh.scope, int(max(1, live)))
+	rate = max(rate, int64(share.requestsPerMinute))
+	left = max(left, int64(share.burst))
 	g := gcraOf(limitValues{requestsPerMinute: int(rate), burst: int(left)})
 	interval = (g.interval + int64(time.Microsecond) - 1) / int64(time.Microsecond)
-	return interval, min(left*interval, sh.room), false
+	return interval, max(min(left*interval, sh.room), int64(share.burst)*interval)
 }
 
 // scopeOut is whether err is the scope's removal from the store, which
@@ -892,11 +810,7 @@ type sharedState struct {
 	available bool
 	// slow is whether it is unavailable because a refill waited too long
 	slow bool
-	// none of the limited scopes lease none of their rate beside the marks
-	// of the instances counting alone, of limited
-	none, limited int
-	// countFailed is the failure of the last count of the instances, ""
-	// where it succeeded
+	// countFailed is whether the last count of the instances failed
 	countFailed bool
 }
 
@@ -905,9 +819,8 @@ func (l *requestLimiter) sharedState() *sharedState {
 		return nil
 	}
 	c := l.shared
-	none, limited := c.leasingNone()
 	failed, _ := c.countFailed.Load().(string)
-	return &sharedState{live: c.live.Load(), available: c.available.Load(), slow: c.slow.Load(), none: none, limited: limited, countFailed: failed != ""}
+	return &sharedState{live: c.live.Load(), available: c.available.Load(), slow: c.slow.Load(), countFailed: failed != ""}
 }
 
 // The shared count's statements. $1 is the scope's row; the lease's $2 is

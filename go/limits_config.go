@@ -270,21 +270,17 @@ func limitsShared(state *sharedState) string {
 		"so over any span the instances admit no more than the bucket leased plus the batches they held at its start, at most N times b, " +
 		"and a scope's rate may go unadmitted by the up to (N-1) times b the other instances hold; " +
 		"each instance holds a scope's in-flight cap and each caller's limits at ceil(limit/N), so at most cap+N-1 requests of a scope are in flight in all; " +
-		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); " +
+		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, never less than one instance's share, ceil(limit/N), so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); " +
 		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to k times (ceil(B/N) + ceil(W/T_N)) more, T_N the interval of ceil(rate/N), for as long as that lasts, so a lasting fallback is an alert condition; " +
+		"where the alone shares leave less than one share of a scope's burst or rate, the instances still sharing lease that one share, and the instances together admit up to N times ceil(limit/N) of that burst or rate, what N instances counting alone admit; " +
 		"the gateway-wide cap is each instance's own"
 	facts := ""
-	if state != nil && state.available && state.none > 0 {
-		facts += "; " + sharedNoneClause(state.none, state.limited)
-	}
 	if state != nil && state.countFailed {
 		facts += "; the last count of the instances failed, so the last N and the last marks of the instances counting alone are kept"
 	}
 	switch {
 	case state == nil:
 		return bounds
-	case !state.available && state.limited > 0 && state.none == state.limited:
-		return fmt.Sprintf("the shared count is unavailable: %s, so this instance counts alone at ceil(limit/N) of N=%d, and returns to the shared count once a probe, tried every %s, leases a limited scope's batch, which it asks once a count reads fewer marks%s; %s", sharedAllNone(state.limited), state.live, sharedProbeInterval, facts, bounds)
 	case !state.available && state.slow:
 		return fmt.Sprintf("the shared count is unavailable: a scope's refill waited longer than %s with its batch spent, so this instance counts alone at ceil(limit/N) of N=%d, and returns to the shared count once a probe, tried every %s, leases every limited scope's batch, one scope after another, all within %s%s; %s", 2*sharedRefillBound, state.live, sharedProbeInterval, 2*sharedRefillBound, facts, bounds)
 	case !state.available:

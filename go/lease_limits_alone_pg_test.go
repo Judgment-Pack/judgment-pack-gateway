@@ -396,9 +396,9 @@ func TestAPostgresMarkOnASharingInstanceOrAnEndedOneLowersTheLeaseAndNothingElse
 			shB = sh
 		}
 	}
-	interval, room, none := shB.terms(l.shared.aloneNow())
-	if interval != 15000 || room != 495000 || none {
-		t.Fatalf("scope-b's terms: %d %d %v", interval, room, none)
+	interval, room := shB.terms(l.shared.aloneNow(), l.shared.live.Load())
+	if interval != 15000 || room != 495000 {
+		t.Fatalf("scope-b's terms: %d %d", interval, room)
 	}
 	if err := kindA.recordScopes([]string{"scope-c"}); err != nil {
 		t.Fatal(err)
@@ -480,7 +480,7 @@ func TestAPostgresMarkLowersOnlyTheScopesTheMarkedRowLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, line := sharedOnKind(t, kindA, nil, entries)
-	if !strings.Contains(line, "counted together by the 3 live instances") || strings.Contains(line, "lease none") {
+	if !strings.Contains(line, "counted together by the 3 live instances") {
 		t.Fatalf("start line: %s", line)
 	}
 	marks := l.shared.aloneNow()
@@ -500,9 +500,9 @@ func TestAPostgresMarkLowersOnlyTheScopesTheMarkedRowLists(t *testing.T) {
 				sh = s
 			}
 		}
-		interval, room, none := sh.terms(marks)
-		if interval != tc.interval || room != tc.room || none {
-			t.Fatalf("%s's terms beside c's mark: %d %d %v", tc.scope, interval, room, none)
+		interval, room := sh.terms(marks, l.shared.live.Load())
+		if interval != tc.interval || room != tc.room {
+			t.Fatalf("%s's terms beside c's mark: %d %d", tc.scope, interval, room)
 		}
 		// a fresh row of the scope's entry, leased at those terms
 		fresh := tc.scope + "-fresh"
@@ -517,21 +517,20 @@ func TestAPostgresMarkLowersOnlyTheScopesTheMarkedRowLists(t *testing.T) {
 			t.Fatalf("%s from a fresh row beside c's mark: %+v %v", tc.scope, got, err)
 		}
 	}
-	posture := sharedPosture(l, entries)
-	if strings.Contains(posture, "lease none") || !strings.Contains(posture, "N=3 live instances") {
+	if posture := sharedPosture(l, entries); !strings.Contains(posture, "N=3 live instances") {
 		t.Fatalf("posture: %s", posture)
 	}
 }
 
-// The reproduction of a start that leases nothing: one scope at 6000 a
-// minute with a burst of 1, beside one other live row marked alone of three.
-// The start asks no lease, and stays counting alone, marked on its row with
-// its N, and its start line and /posture say each limited scope leases none
-// beside the marks, naming none. Its probes still count the instances on
-// the refill's connection: with that connection cut, the count fails and
-// /posture reports it; once it answers and the mark is gone, a probe leases
-// and returns the instance, and the mark is cleared.
-func TestAPostgresStartLeasingNothingBesideTheMarksCountsAloneAndKeepsCounting(t *testing.T) {
+// A start beside a mark whose share takes a scope's whole burst, on the
+// database (a review found the strict rule refusing the scope on every
+// instance still sharing): one scope at 6000 a minute with a burst of 1,
+// beside one other live row marked alone of three. The start leases one
+// share from the scope's row, 1 at 15 ms with 15 ms of room, counts
+// together, and its row stays unmarked. Its counts go on on the refill's
+// connection: one that fails on a cut connection is said on /posture and
+// moves nothing, and the next clears it; the scope's request is admitted.
+func TestAPostgresStartBesideAMarkTakingTheWholeBurstLeasesOneShareAndCountsTogether(t *testing.T) {
 	db := newPgTestDB(t)
 	db.migrate(t)
 	kindA, leaseA := severalKind(t, db, testSeed, pgStartLeasePeriod)
@@ -547,44 +546,222 @@ func TestAPostgresStartLeasingNothingBesideTheMarksCountsAloneAndKeepsCounting(t
 	l.shared.probeEvery = time.Hour
 	pg := newPgSharedRates(kindA)
 	pg.dsn = via
-	rates := &leaseCounting{sharedRates: pg}
+	rates := &leaseRecording{sharedRates: pg}
 	live, marks, err := kindA.sharedLiveAtStart()
 	if err != nil || live != 3 || !slices.Equal(marksN(marks), []int64{3}) {
 		t.Fatalf("the start's count: %d %+v %v", live, marks, err)
 	}
 	l.shared.markedAlone(marks)
 	leaseA.markBy(l.shared)
-	line := l.shareOn(rates, live)
-	allNone := "each of the 1 limited scopes leases none of its rate beside the marks of the instances counting alone, and no lease was asked"
-	if !strings.Contains(line, "the shared count is unavailable ("+allNone+")") || strings.Contains(line, "counted together by the 3") {
+	if line := l.shareOn(rates, live); !strings.Contains(line, "counted together by the 3 live instances") {
 		t.Fatalf("start line: %s", line)
 	}
 	if err := leaseA.renew(); err != nil {
 		t.Fatal(err)
 	}
-	if got := pgAloneMarks(t, db)[leaseA.holder]; l.shared.available.Load() || got != "3 live" || rates.leases.Load() != 0 {
-		t.Fatalf("a start leasing nothing: available %v, its row %s, %d leases asked", l.shared.available.Load(), got, rates.leases.Load())
+	if got, row := rates.leases(), pgAloneMarks(t, db)[leaseA.holder]; !slices.Equal(got, [][3]int64{{15000, 15000, 1}}) || !l.shared.available.Load() || row != "NULL live" {
+		t.Fatalf("a start beside a mark taking the whole burst: leases %v, available %v, its row %s", got, l.shared.available.Load(), row)
 	}
-	if got := sharedPosture(l, entries); !strings.Contains(got, "the shared count is unavailable: "+allNone+", so this instance counts alone at ceil(limit/N) of N=3,") {
-		t.Fatalf("posture: %s", got)
-	}
-	// the count still runs, and its failure on a cut connection is reported
 	failed := "the last count of the instances failed, so the last N and the last marks of the instances counting alone are kept"
 	proxy.setCut(true)
-	l.shared.probe()
-	if got := sharedPosture(l, entries); !strings.Contains(got, failed) || l.shared.available.Load() || rates.leases.Load() != 0 {
+	l.shared.recount()
+	if got := sharedPosture(l, entries); !strings.Contains(got, "N=3 live instances; "+failed) || !l.shared.available.Load() {
 		t.Fatalf("posture with the count's connection cut: %s", got)
 	}
 	proxy.setCut(false)
 	markAsOwner(t, db, leaseB.holder, 0)
-	l.shared.probe()
-	if !l.shared.available.Load() || rates.leases.Load() == 0 || strings.Contains(sharedPosture(l, entries), failed) {
-		t.Fatalf("a probe of no mark: available %v, %d leases; %s", l.shared.available.Load(), rates.leases.Load(), sharedPosture(l, entries))
+	l.shared.recount()
+	if got := sharedPosture(l, entries); strings.Contains(got, failed) || len(l.shared.aloneNow()) != 0 {
+		t.Fatalf("after a count of no mark: %s, marks %v", got, l.shared.aloneNow())
 	}
-	if err := leaseA.renew(); err != nil {
+	if err := chargeOnce(l, "scope-a"); err != nil {
+		t.Fatalf("the scope's request: %v", err)
+	}
+}
+
+// The lock a review found in the strict rule, on the database: three
+// instances, a burst of 4 at 6000 a minute, where (N-1) times ceil(B/N), 2
+// times 2, is the whole burst. An outage cuts the connection all three
+// lease through; each goes alone at ceil(4/3) = 2 and its renewal marks its
+// row 3. Once the connection answers, a's probe counts the other two
+// marks, whose shares take the whole burst: by the strict rule it leased
+// none, and all three stayed alone until a restart. By the floor it leases
+// one share, 2000 a minute (30 ms) with a burst of 2 (60 ms of room),
+// takes 2 from the idle row and returns, and its renewal clears its mark;
+// b's probe then counts one mark and leases 4000 a minute (15 ms) with 2
+// of the burst (30 ms), and c's none, at the configured 10 ms and 40 ms.
+// Each instance's refill is ended once it has returned, so no refill of
+// one holds the row while the next probes.
+func TestThreePostgresInstancesAllAloneAtABurstOf4ReturnOneByOneBesideTheOthersMarks(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 4)}
+	proxy, via := newCutProxy(t, db.runtime)
+	clock := &fakeLimitClock{}
+	var ls [3]*requestLimiter
+	var leases [3]*pgStartLease
+	var rates [3]*leaseRecording
+	for i := range 3 {
+		kind, lease := severalKind(t, db, testSeed, pgStartLeasePeriod)
+		if err := kind.recordScopes([]string{"scope-a"}); err != nil {
+			t.Fatal(err)
+		}
+		pg := newPgSharedRates(kind)
+		pg.dsn = via
+		ls[i] = sharedLimiter(t, clock.clock(), entries)
+		ls[i].shared.probeEvery = time.Hour
+		lease.markBy(ls[i].shared)
+		leases[i], rates[i] = lease, &leaseRecording{sharedRates: pg}
+	}
+	row := pgRowScope("scope-a")
+	if err := rates[0].makeRow(row); err != nil {
 		t.Fatal(err)
 	}
-	if got := pgAloneMarks(t, db)[leaseA.holder]; got != "NULL live" {
-		t.Fatalf("back together, its row: %s", got)
+	proxy.setCut(true)
+	for i := range 3 {
+		ls[i].shareOn(rates[i], 3)
+		if err := leases[i].renew(); err != nil {
+			t.Fatal(err)
+		}
+		if got := pgAloneMarks(t, db)[leases[i].holder]; ls[i].shared.available.Load() || got != "3 live" {
+			t.Fatalf("instance %d through the outage: available %v, its row %s", i, ls[i].shared.available.Load(), got)
+		}
+		if got := chargeMany(ls[i], "scope-a", 3); got != 2 {
+			t.Fatalf("instance %d alone admitted %d at once, want ceil(4/3) = 2", i, got)
+		}
+	}
+	proxy.setCut(false)
+	shift := rateShifter(t, db, row)
+	want := [3][2]int64{{30000, 60000}, {15000, 30000}, {10000, 40000}}
+	for i := range 3 {
+		shift(time.Second)
+		ls[i].shared.probe()
+		if err := leases[i].renew(); err != nil {
+			t.Fatal(err)
+		}
+		got, mark := rates[i].leases(), pgAloneMarks(t, db)[leases[i].holder]
+		if !ls[i].shared.available.Load() || mark != "NULL live" || len(got) == 0 || [2]int64{got[0][0], got[0][1]} != want[i] {
+			t.Fatalf("instance %d's probe beside %d marks: available %v, its row %s, leases %v; want the terms %v",
+				i, 2-i, ls[i].shared.available.Load(), mark, got, want[i])
+		}
+		if i == 0 && got[0][2] != 2 {
+			t.Fatalf("the first probe took %d of the idle row, want one share, 2", got[0][2])
+		}
+		ls[i].stopShared()
+		for j := i + 1; j < 3; j++ {
+			if got := pgAloneMarks(t, db)[leases[j].holder]; ls[j].shared.available.Load() || got != "3 live" {
+				t.Fatalf("instance %d moved before its probe: available %v, its row %s", j, ls[j].shared.available.Load(), got)
+			}
+		}
+	}
+}
+
+// A floor case of the bound, measured on the database: 6000 requests a
+// minute (T = 10 ms) with a burst of 4 on three live instances, two of
+// which count alone at ceil(limit/3), 2000 a minute (T_3 = 30 ms) with a
+// burst of 2, and have marked their rows. Their shares take the whole
+// burst and two thirds of the rate, so the sharing instance leases one
+// share, the floor: 2000 a minute (30 ms) with a burst of 2 (60 ms of
+// room). The three admit at once 3 times ceil(4/3) = 6, two above the
+// burst, as three instances alone would; over a window W, driven as in the
+// test of one alone above but in steps of T_3, at most N times ceil(B/N)
+// plus the row's ceil((W + the real time)/T_3) plus each alone instance's
+// ceil(W/T_3): the ceiling ADR-0100 §9 derives, N times ceil(L/N) of the
+// burst and of the rate, logged beside the shared bound plus k, B +
+// ceil(W/T) + 2. The sharing instance leases its share of the rate, at
+// least floor(W/T_3).
+func TestThreePostgresInstancesWithTwoMarkedAloneAtABurstOf4AdmitNTimesOneShare(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kindA, _ := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	_, leaseB := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	_, leaseC := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 4)}
+	if err := kindA.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	a := sharedLimiter(t, monotonicLimitClock(), entries)
+	rates := newPgSharedRates(kindA)
+	t.Cleanup(rates.close)
+	a.shared.rates = rates
+	sh := a.shared.scopes[0]
+	if err := rates.makeRow(sh.row); err != nil {
+		t.Fatal(err)
+	}
+
+	// b and c alone, their refills refused and their clock driven, their
+	// marks written by their renewals
+	clock := &fakeLimitClock{}
+	refused := errors.New("the refill's connection was refused")
+	var alone []*requestLimiter
+	for _, lease := range []*pgStartLease{leaseB, leaseC} {
+		l := sharedLimiter(t, clock.clock(), entries)
+		lease.markBy(l.shared)
+		l.shareOn(&fakeSharedRates{live: 3, liveErr: refused, leaseErr: refused}, 3)
+		if err := lease.renew(); err != nil {
+			t.Fatal(err)
+		}
+		if got := pgAloneMarks(t, db)[lease.holder]; l.shared.available.Load() || got != "3 live" {
+			t.Fatalf("an instance alone: available %v, its row %s", l.shared.available.Load(), got)
+		}
+		alone = append(alone, l)
+	}
+	live, marks, err := kindA.sharedLiveAtStart()
+	if err != nil || live != 3 || !slices.Equal(marksN(marks), []int64{3, 3}) {
+		t.Fatalf("a's count: %d %v %v", live, marks, err)
+	}
+	a.shared.setLive(live)
+	a.shared.markedAlone(marks)
+	if interval, room := sh.terms(marks, 3); interval != 30000 || room != 60000 {
+		t.Fatalf("a's terms beside two marks: %d %d, want one share, 30000 and 60000", interval, room)
+	}
+
+	leaseA := func() (n int) {
+		t.Helper()
+		for {
+			sh.tokens.Store(0)
+			sh.pending.Store(true)
+			if got := a.shared.lease(sh); got != leaseTaken {
+				t.Fatalf("a's lease: %v", got)
+			}
+			n += int(sh.tokens.Load())
+			if sh.tokens.Load() < sh.batch {
+				return n
+			}
+		}
+	}
+	chargeAlone := func() (n int) {
+		for _, l := range alone {
+			for chargeOnce(l, "scope-a") == nil {
+				n++
+			}
+		}
+		return n
+	}
+	// the real time is read from before the first lease, so the row's
+	// refill between the leases at once and the first step is counted
+	shift := rateShifter(t, db, sh.row)
+	began := pgClockMicros(t, db)
+	if atOnce := leaseA() + chargeAlone(); atOnce != 6 {
+		t.Fatalf("at once the three admitted %d, want 3 times ceil(4/3) = 6", atOnce)
+	}
+	const step, steps = 30 * time.Millisecond, 200
+	leased, admitted := 0, 0
+	for range steps {
+		shift(step)
+		clock.advance(step)
+		leased += leaseA()
+		admitted += chargeAlone()
+	}
+	took := time.Duration(pgClockMicros(t, db)-began) * time.Microsecond
+	window := steps * step
+	ceilOf := func(d, by time.Duration) int { return int((d + by - 1) / by) }
+	ceiling := 3*2 + ceilOf(window+took, step) + 2*ceilOf(window, step)
+	sharedPlusK := 4 + ceilOf(window+took, 10*time.Millisecond) + 2
+	total := 6 + leased + admitted
+	t.Logf("a floor case: %d leased by the sharing side and %d alone over %s (%s of it real), %d in all with the 6 at once; the derived ceiling is %d, the shared bound plus k %d",
+		leased, admitted, window, took.Round(time.Millisecond), total, ceiling, sharedPlusK)
+	if total > ceiling || leased < int(window/step) {
+		t.Fatalf("a floor case admitted %d, the sharing side leasing %d: want at most %d, and the sharing side at least %d", total, leased, ceiling, int(window/step))
 	}
 }
