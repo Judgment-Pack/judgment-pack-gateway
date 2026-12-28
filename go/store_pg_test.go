@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1268,7 +1269,17 @@ func TestEveryCorpusStoreExportsFromThePostgresKindByteForByte(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("no store vectors: the test tests nothing")
 	}
-	staged, unknown := 0, 0
+	// The vectors run side by side, each in a database and a directory of its
+	// own, so the counts are read once they have all ended.
+	var staged, unknown atomic.Int64
+	t.Cleanup(func() {
+		if unknown.Load() == 0 {
+			t.Error("no store vector holds a journal this release does not read: the refusal is untested")
+		}
+		if staged.Load() == 0 {
+			t.Error("no store vector holds a staged operator entry: the refusal is untested")
+		}
+	})
 	for _, p := range paths {
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -1279,6 +1290,7 @@ func TestEveryCorpusStoreExportsFromThePostgresKindByteForByte(t *testing.T) {
 			t.Fatalf("%s: %v", p, err)
 		}
 		t.Run(vector.Name, func(t *testing.T) {
+			t.Parallel()
 			root, storeRoot, registryPath, records, err := materializeVector(vector)
 			if err != nil {
 				t.Fatal(err)
@@ -1292,7 +1304,7 @@ func TestEveryCorpusStoreExportsFromThePostgresKindByteForByte(t *testing.T) {
 			if _, there, err := readJournalPath(storeRoot, operatorJournal+".pending"); err != nil {
 				t.Fatal(err)
 			} else if there {
-				staged++
+				staged.Add(1)
 				if _, err := writeExport(exportInputs{authority: vector.Authority, keyID: keyIDFor(publicKey), kind: fsKind, storeRoot: storeRoot, decisionRecords: records}, fsOut); !errors.Is(err, errStagedJournalEntry) {
 					t.Fatalf("filesystem export of a store holding a staged entry: %v, want %v", err, errStagedJournalEntry)
 				}
@@ -1314,7 +1326,7 @@ func TestEveryCorpusStoreExportsFromThePostgresKindByteForByte(t *testing.T) {
 			if names, err := unknownJournalFiles(storeRoot); err != nil {
 				t.Fatal(err)
 			} else if len(names) > 0 {
-				unknown++
+				unknown.Add(1)
 				if _, err := writeExport(exportInputs{authority: vector.Authority, keyID: keyIDFor(publicKey), kind: fsKind, storeRoot: storeRoot, decisionRecords: records}, fsOut); !errors.Is(err, errUnknownJournal) {
 					t.Fatalf("filesystem export of a store holding an unknown journal: %v, want %v", err, errUnknownJournal)
 				}
@@ -1358,12 +1370,6 @@ func TestEveryCorpusStoreExportsFromThePostgresKindByteForByte(t *testing.T) {
 			}
 			requireSameTree(t, "postgresql across scopes", readTreeBytes(t, spreadOut), readTreeBytes(t, fsOut))
 		})
-	}
-	if unknown == 0 {
-		t.Fatal("no store vector holds a journal this release does not read: the refusal is untested")
-	}
-	if staged == 0 {
-		t.Fatal("no store vector holds a staged operator entry: the refusal is untested")
 	}
 }
 
