@@ -239,6 +239,47 @@ func TestAPostgresInstanceCountingAloneMarksItsRowAtEachMoveAndEachRenewal(t *te
 	}
 }
 
+// An alone instance whose count rises writes the raised count to its row
+// at once, by the renewal a move sends, and not at the next routine renewal
+// (a review found the row keeping the lower n until then): the routine
+// renewal is an hour away, the instance's leases are refused and its counts
+// answer, and a count of 3 after its start's count of 2 marks its row 3.
+func TestAPostgresAloneInstanceWhoseCountRisesMarksItsRowWithTheRaisedCountAtOnce(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	_, lease := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 40)}
+	l := sharedLimiter(t, (&fakeLimitClock{}).clock(), entries)
+	l.shared.probeEvery = time.Hour
+	lease.every = time.Hour
+	lease.markBy(l.shared)
+	ctx, end := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lease.keep(ctx, func(err error) { t.Errorf("the lease was lost: %v", err) })
+	}()
+	t.Cleanup(func() {
+		end()
+		<-done
+	})
+	rates := &fakeSharedRates{live: 2, leaseErr: errors.New("the lease's write was refused")}
+	l.shareOn(rates, 2)
+	marked := func(want string) {
+		t.Helper()
+		if !sharedWaitUntil(2*pgStartLeaseBound, func() bool { return pgAloneMarks(t, db)[lease.holder] == want }) {
+			t.Fatalf("the row reads %q, want %q", pgAloneMarks(t, db)[lease.holder], want)
+		}
+	}
+	marked("2 live")
+	rates.set(func(f *fakeSharedRates) { f.live = 3 })
+	l.shared.recount()
+	if l.shared.available.Load() || l.shared.aloneMark() != 3 {
+		t.Fatalf("a count of 3 while alone: available %v, mark %d", l.shared.available.Load(), l.shared.aloneMark())
+	}
+	marked("3 live")
+}
+
 // ADR-0061's example: 6000 requests a minute (T = 10 ms, b = 10) with a
 // burst of 50 on three live instances, one of which counts alone at
 // ceil(limit/3) (2000 a minute, T_3 = 30 ms, a burst of 17) and has marked
