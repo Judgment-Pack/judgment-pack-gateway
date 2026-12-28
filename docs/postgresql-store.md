@@ -2344,7 +2344,11 @@ rotated database are refused. It is refused, writing nothing (exit 1):
   *gateway instance <holder>, live when the scope identifier was removed, still runs; stop it
   first: it may hold the scope's old sessions in memory; nothing was released*. A holder that
   stopped, or whose row ran out after a crash, refuses nothing;
-- as `gateway store remove-scope` refuses an operator journal it cannot extend.
+- as `gateway store remove-scope` refuses an operator journal it cannot extend;
+- where another transaction holds the start lease's lock for 2 seconds: *the start lease's lock
+  was held by another transaction for 2s, and starts and re-reads would wait behind this release;
+  run it again; nothing was released*. It signs its entry before it takes that lock, so a signer
+  that is a key service is called with no start or re-read waiting behind it.
 
 It deletes the identifier's rows of `gateway.scope_removal_holders`, then the mark, and inserts the
 operator journal's `release-scope` entry (`by`, `scope`; SPEC.md §3f) in the same transaction,
