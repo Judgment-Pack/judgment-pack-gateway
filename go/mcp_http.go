@@ -401,6 +401,10 @@ func (s *mcpServer) httpServer() *http.Server {
 		WriteTimeout:      s.readTimeout + s.responseBudget(),
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+		// OPTIONS * goes to the handler, as on serve's listeners
+		// (listenerServer), and is not answered 200 by net/http ahead of
+		// it: its route table answers 400, and the line is written
+		DisableGeneralOptionsHandler: true,
 		// what net/http would log itself -- an accept error, a handler's
 		// panic -- carries addresses; it reaches the diagnostics stream as
 		// a category and nothing of the line

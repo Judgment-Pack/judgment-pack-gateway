@@ -374,3 +374,48 @@ func TestOptionsStarOnEitherListenerIsAnsweredByItsHandlerNotNetHTTP(t *testing.
 		t.Errorf("OPTIONS * on the main listener: %s", got)
 	}
 }
+
+// OPTIONS * on the MCP HTTP transport (mcp.listen), served as it is served
+// (httpServer), goes to the transport's handler, as on serve's two
+// listeners, and is not answered 200 by net/http ahead of it: 400, as its
+// route table answers that target, with the connection closed, with or
+// without a token; no route is reached (the answer carries no
+// MCP-Protocol-Version), and the refusal's line is request_refused.
+func TestOptionsStarOnTheMCPTransportIsAnsweredByItsHandlerNotNetHTTP(t *testing.T) {
+	f := newMCPFixture(t, true)
+	log := &syncBuffer{}
+	f.server.refusalLog = newRefusalLogger(roleFront, log)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := f.server.httpServer()
+	go func() { _ = server.Serve(l) }()
+	t.Cleanup(func() { _ = server.Close() })
+	for i, token := range []string{"", f.token} {
+		conn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := "OPTIONS * HTTP/1.1\r\nHost: engine.example\r\n"
+		if token != "" {
+			head += "Authorization: Bearer " + token + "\r\n"
+		}
+		if _, err := io.WriteString(conn, head+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		conn.Close()
+		if resp.StatusCode != http.StatusBadRequest || !resp.Close || resp.Header.Get("MCP-Protocol-Version") != "" {
+			t.Errorf("OPTIONS * on the MCP transport, token %v: %d %v %q", token != "", resp.StatusCode, resp.Header, body)
+		}
+		if lines := waitLines(t, log, i+1); lines[i] != `{"event":"refusal","role":"front","status":400,"code":"`+codeRequestRefused+`"}` {
+			t.Errorf("the line of OPTIONS * on the MCP transport, token %v: %s", token != "", lines[i])
+		}
+	}
+}

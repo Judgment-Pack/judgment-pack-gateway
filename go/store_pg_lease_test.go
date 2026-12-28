@@ -596,7 +596,9 @@ func TestThePostgresKindHoldsTheServerToItsBounds(t *testing.T) {
 // keep reports a lease another instance took, and a lease it cannot renew
 // before less than one interval of it is certainly left, while the database
 // still holds it for this instance: a renewal that fails at once and the
-// next, which waits to its bound, end with half an interval left.
+// next, which waits to its bound, end with half an interval left; and so
+// they do where the last renewal that took effect was one sent for a move,
+// off the interval's (ADR-0100 §7).
 func TestThePostgresStartLeaseKeepStopsBeforeTheLeaseIsGone(t *testing.T) {
 	t.Run("taken by another", func(t *testing.T) {
 		db := newPgTestDB(t)
@@ -672,6 +674,64 @@ func TestThePostgresStartLeaseKeepStopsBeforeTheLeaseIsGone(t *testing.T) {
 			}
 			if !at.Before(until.Add(-every/2 + 300*time.Millisecond)) {
 				t.Fatalf("the loss is reported %s before the lease's end; a renewal bounded by half an interval leaves %s", until.Sub(at), every/2)
+			}
+		case <-time.After(period + 2*time.Second):
+			t.Fatal("a lease that cannot be renewed is not reported")
+		}
+	})
+	t.Run("not renewed after a move's renewal just after one of the interval", func(t *testing.T) {
+		db := newPgTestDB(t)
+		db.migrate(t)
+		kind := db.open(t, nil)
+		lease := pgTakeForTest(t, kind, period, every)
+		// the first renewal of the interval takes effect, and a move just
+		// after it sends one more, which takes effect too; every renewal
+		// after that fails at once, as a database refusing it would, while
+		// the row is still this instance's
+		calls := 0
+		tookEffect, revoked := make(chan time.Time, 1), make(chan struct{})
+		renew := func() error {
+			calls++
+			sent := time.Now()
+			err := lease.renew()
+			switch {
+			case calls == 1 && err == nil:
+				time.AfterFunc(every/20, func() {
+					select {
+					case lease.moved <- struct{}{}:
+					default:
+					}
+				})
+			case calls == 2 && err == nil:
+				tookEffect <- sent
+				select {
+				case <-revoked:
+				case <-t.Context().Done():
+				}
+			}
+			return err
+		}
+		lost := make(chan error, 1)
+		go lease.keepBy(t.Context(), renew, func(err error) { lost <- err })
+		var moved time.Time
+		select {
+		case moved = <-tookEffect:
+		case <-time.After(3 * every):
+			t.Fatal("the renewals of the interval and of the move did not take effect")
+		}
+		db.asOwner(t, "REVOKE UPDATE ON gateway.start_lease FROM "+db.roles.runtime)
+		close(revoked)
+		select {
+		case err := <-lost:
+			at, until := time.Now(), lease.heldUntil()
+			if !errors.Is(err, errStartLeaseLost) || !strings.Contains(err.Error(), "could not be renewed") {
+				t.Fatalf("the loss: %v", err)
+			}
+			if s := until.Add(-period); s.Before(moved) || s.After(moved.Add(every/10)) {
+				t.Fatalf("the last renewal that took effect was sent %s after the move's", s.Sub(moved))
+			}
+			if at.Before(until.Add(-every)) || !at.Before(until.Add(-every+300*time.Millisecond)) {
+				t.Fatalf("the loss is reported %s before the lease's end; the second renewal that failed is sent one interval before it", until.Sub(at))
 			}
 		case <-time.After(period + 2*time.Second):
 			t.Fatal("a lease that cannot be renewed is not reported")

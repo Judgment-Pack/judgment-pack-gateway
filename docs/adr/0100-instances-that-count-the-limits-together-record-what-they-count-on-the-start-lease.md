@@ -357,12 +357,15 @@ choices the sections left open:
 2. **The move's write is a renewal sent at once.** A move, to alone or back, signals the lease's
    goroutine (`keep`) without waiting, and it sends one more renewal; the renewal statement carries
    the mark as the instance counts when it is sent, so no other statement writes it, and a move
-   after that read signals again. The renewal is judged as every renewal is (`loss`), so the stop
-   at 25 seconds after the last renewal that took effect is unchanged. Where a renewal is in flight
+   after that read signals again. The renewal is judged as every renewal is (`loss`), and it moves
+   the renewals of the interval only where it took effect: they are sent 10 and 20 seconds after
+   the last renewal that took effect, a move's or not, and one sent for a move that failed
+   postpones neither (`keep`). So the stop at 25 seconds after the last renewal that took effect is
+   unchanged. Where a renewal is in flight
    at the move, the move's renewal follows it: the mark is written within two of the lease's bounds
    (10 seconds) of the move, and D ≤ 22 seconds where the move's own write succeeds (section 9's 17
-   holds with none in flight); where it fails, the next tick writes it within 15 seconds, and
-   D ≤ 27 at most, as section 9 states.
+   holds with none in flight); where it fails, the next renewal of the interval, sent within 10
+   seconds of the move, writes it within 15 seconds, and D ≤ 27 at most, as section 9 states.
 3. **The room is held to B·T.** Section 7's terms give a room of B′·T′, which is above B·T where a
    scope's rate is rounded off more than its burst: at 4 a minute with a burst of 6 on three
    instances, one alone, B′·T′ = 4·30 s = 120 s against B·T = 90 s, and section 8's "every room at

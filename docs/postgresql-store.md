@@ -983,7 +983,7 @@ past those bounds.
 
 | When | What |
 |---|---|
-| 10 s, 20 s | the next renewals are sent; each ends within 5 s |
+| 10 s, 20 s | the next renewals are sent; each ends within 5 s. One sent between them for a move of the shared count (`limits.shared`, ADR-0100) moves them only where it took effect, and is then the renewal at 0 s |
 | 11 s before the expiry (19 s to 24 s) on | less than 11 s of the lease is left; every write fails at its last statement |
 | 20 s to 25 s | when both renewals failed, the instance stops serving, with at least 5 s of the lease left |
 | 30 s to 35 s | the lease expires, 30 s from that renewal's statement by the database's clock |
