@@ -818,6 +818,12 @@ func (r *platformReread) run(g *gatewayService, said io.Writer, stop func(error)
 	case keyChanged && platformsChanged:
 		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and the platforms both changed", digest: digest})
 		return false
+	case keyChanged && mcpSignerChanged(r.inForce.doc, doc):
+		// below httpReloadVersion a rotation beside other members is the
+		// rotation alone; a change of mcp.signer, which a re-read refuses
+		// (ADR-0075 §6), is refused beside it too, not dropped (gateway #714)
+		r.refused(g, said, &rereadRefusal{reason: reasonOneChange, detail: "the signing key and mcp.signer both changed", digest: digest})
+		return false
 	case keyChanged:
 		return r.rotate(g, cfg, doc, digest, said, stop)
 	}
@@ -1001,6 +1007,14 @@ type rereadDiff struct {
 	inFlightChanged []string
 }
 
+// mcpSignerChanged is whether doc adds, removes or changes mcp.signer from
+// in, the change a re-read refuses in both units (ADR-0075 §6).
+func mcpSignerChanged(in, doc *vObject) bool {
+	inMCP, _ := in.get("mcp")
+	nextMCP, _ := doc.get("mcp")
+	return outsideDifference("mcp", inMCP, nextMCP, nil, nil) == "mcp.signer"
+}
+
 // diffConfigurations holds the file read again, doc parsed and cfg loaded,
 // to the configuration in force (ADR-0064 §4): platform by platform by
 // name, then every member outside platforms.
@@ -1009,10 +1023,8 @@ func diffConfigurations(in configInForce, doc *vObject, cfg engineConfig) (rerea
 	// (ADR-0075 §6): adding or removing it changes how gateway mcp looks up
 	// the platforms' users (mcpAccount), so the front would otherwise say
 	// a platform's user changed (#708)
-	inMCP, _ := in.doc.get("mcp")
-	nextMCP, _ := doc.get("mcp")
-	if member := outsideDifference("mcp", inMCP, nextMCP, nil, nil); member == "mcp.signer" {
-		return rereadDiff{}, &rereadRefusal{reason: reasonOutside, detail: "member " + member + " changed; " + outsideMayChange}
+	if mcpSignerChanged(in.doc, doc) {
+		return rereadDiff{}, &rereadRefusal{reason: reasonOutside, detail: "member mcp.signer changed; " + outsideMayChange}
 	}
 	oldPlatforms, _ := in.doc.get("platforms")
 	newPlatforms, _ := doc.get("platforms")
