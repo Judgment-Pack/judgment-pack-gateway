@@ -3876,18 +3876,24 @@ configuration may carry a top-level `limits` member. Below that version it is re
     returns it. From schema version 26 (ADR-0100, part 2) an instance counting alone marks its row
     of the start lease, and the instances still sharing, at their next count, lease each scope at
     requestsPerMinute − Σ ceil(requestsPerMinute/n) and `burst` − Σ ceil(`burst`/n) over the
-    marks, each never below one instance's share, ceil(`burst`/N) and ceil(requestsPerMinute/N),
-    the room held to `burst`·T or to one share's burst: once each has counted them, within 27
+    marks, each never below a floor, one instance's share, ceil(`burst`/N) and
+    ceil(requestsPerMinute/N), held so that it and the alone shares come to at most N shares and
+    never below 1, the room held to `burst`·T or to the floor's burst, and to the interval plus
+    (`burst` − 1)·T: once each has counted them, within 27
     seconds of a move,
     a window W admits at most `burst` + ceil(W/T) + N·b + k with k of N alone. A spell alone
     shorter than that, or an instance that cannot reach the database, is not accounted and admits
-    up to k·(ceil(`burst`/N) + ceil(W/T_N)) more, T_N the interval of
-    ceil(requestsPerMinute/N), so a lasting fallback is still an alert condition. A mark lowers
+    up to ceil(`burst`/n) + ceil(W/T_n) more for each alone instance, at the n it counts by (its
+    mark), T_n the interval of ceil(requestsPerMinute/n), so a lasting fallback is still an alert
+    condition. A mark lowers
     only the scopes its instance's row lists. Where the alone instances' shares leave less than one
     share, as at a `burst` of 1 on three instances with one alone, the instances still sharing
-    lease that one share and serve the scope, and an instance whose probe finds the database
-    returns whatever the marks; the instances then admit up to N·ceil(`burst`/N) of the burst and
-    N·ceil(requestsPerMinute/N) of the rate, what N instances counting alone admit.
+    lease the floor and serve the scope, and an instance whose probe finds the database returns
+    whatever the marks; the instances then admit up to max(N·ceil(L/N), S + 1) of that burst or
+    rate L, S the alone shares: N·ceil(L/N), what N instances counting alone admit, with every mark
+    at least N; beside a stale mark (an alone instance whose own count last succeeded while fewer
+    instances were live, so its n is below N) whose shares by themselves reach N shares, those
+    shares plus one, until that instance's count succeeds or its row expires.
   - *A stop-all change.* Setting `shared`, or changing a limit value under it, needs every instance
     stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
     instance of the other `shared`, or of other values for a scope both serve, is refused,

@@ -99,12 +99,14 @@ Write N for the live instances, B for the burst, T for the interval, and b for t
   alone. Marking it on the start lease, so that the others account for it, is gateway #629.
   *(Amended by ADR-0100, part 2, in force from schema version 26: an instance counting alone marks
   its row of the start lease, and the instances still sharing lease each scope at
-  rpm − Σ⌈rpm/nᵢ⌉ and B − Σ⌈B/nᵢ⌉, each never below one instance's share, ⌈rpm/N⌉ and ⌈B/N⌉, its
-  room held to B·T or to one share's burst. Once every sharing instance has counted the marks,
+  rpm − Σ⌈rpm/nᵢ⌉ and B − Σ⌈B/nᵢ⌉, each never below a floor, one instance's share, ⌈rpm/N⌉ and
+  ⌈B/N⌉, held so that it and the alone shares come to at most N shares and never below 1, its
+  room held to B·T or to the floor's burst, and to T′ + (B − 1)·T. Once every sharing instance has counted the marks,
   within 22 seconds of a move whose own write succeeds and 27 at most, a window W admits at most
   B + ⌈W/T⌉ + N·b + k; in the example, 1081 over 10 seconds against 1080 shared. Where the shares
-  leave less than one share of the burst or the rate, the instances admit up to N·⌈limit/N⌉ of it,
-  what N instances alone admit. A spell alone shorter than that, an instance that cannot reach the
+  leave less than one share of the burst or the rate, the instances admit up to
+  max(N·⌈limit/N⌉, S + 1) of it, S the alone shares: what N instances alone admit with every mark
+  at least N, and the alone shares plus one beside a stale mark, n below N. A spell alone shorter than that, an instance that cannot reach the
   database (at most 25 seconds, the start lease's stop), and a sharing instance whose counts fail
   stay at the bound above.)*
 - **Burst.** The shared bucket's burst is the configured B, unchanged, and a batch is part of it.
