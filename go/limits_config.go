@@ -270,7 +270,8 @@ func limitsShared(state *sharedState) string {
 		"so over any span the instances admit no more than the bucket leased plus the batches they held at its start, at most N times b, " +
 		"and a scope's rate may go unadmitted by the up to (N-1) times b the other instances hold; " +
 		"each instance holds a scope's in-flight cap and each caller's limits at ceil(limit/N), so at most cap+N-1 requests of a scope are in flight in all; " +
-		"while k of the N instances count alone and the others keep leasing, a window W admits up to k times (ceil(B/N) + ceil(W/T_N)) more, T_N the interval of ceil(rate/N), for as long as that lasts, so a lasting fallback is an alert condition; " +
+		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); " +
+		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to k times (ceil(B/N) + ceil(W/T_N)) more, T_N the interval of ceil(rate/N); " +
 		"the gateway-wide cap is each instance's own"
 	switch {
 	case state == nil:

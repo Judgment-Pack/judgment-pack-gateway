@@ -201,8 +201,8 @@ func TestThePostgresInstancesUnderLimitsSharedHoldOneLimitTogether(t *testing.T)
 }
 
 // sharedOnKind is a limiter of entries shared on kind's database, through
-// dsn where it is given, its first N counted on kind's pool as the start
-// counts it.
+// dsn where it is given, its first N and the marks of the instances
+// counting alone counted on kind's pool as the start counts them.
 func sharedOnKind(t *testing.T, kind *pgKind, via *pgDSN, entries map[string]limitEntry) (*requestLimiter, string) {
 	t.Helper()
 	l := sharedLimiter(t, monotonicLimitClock(), entries)
@@ -215,10 +215,11 @@ func sharedOnKind(t *testing.T, kind *pgKind, via *pgDSN, entries map[string]lim
 	if via != nil {
 		rates.dsn = *via
 	}
-	live, err := kind.sharedLiveAtStart()
+	live, alone, err := kind.sharedLiveAtStart()
 	if err != nil {
 		t.Fatal(err)
 	}
+	l.shared.markedAlone(alone)
 	return l, l.shareOn(rates, live)
 }
 

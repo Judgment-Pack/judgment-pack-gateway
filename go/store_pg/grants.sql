@@ -58,6 +58,8 @@
 -- and holder, and the migration login, acting as the owner, removes an
 -- empty row no one names (ADR-0099).
 -- The index of the citations by scope (schema version 25) needs no grant.
+-- The start lease's column limits_alone (schema version 26) is written and
+-- read under the table's grant: an instance writes it on its own row.
 -- Nothing is TRUNCATE, REFERENCES, TRIGGER or DDL.
 
 DO $grants$

@@ -41,6 +41,18 @@ package main
 // batch; it returns the instance to the shared count only where every
 // lease succeeds, and all within twice sharedRefillBound.
 //
+// An instance counting alone is marked on its row of the start lease
+// (limits_alone, schema version 26; ADR-0100 §7): n while it counts at
+// ceil(limit/n), NULL while it counts together. Each move, to alone and
+// back, is handed to the start lease's renewal, which writes it at once,
+// and every renewal writes the mark as it stands. While alone, a count may
+// raise N and never lowers it, so the share admitted alone is never above
+// the share the mark states. Each count of the instances reads the other
+// live rows' marks, and the instance leases each scope's row at the rate
+// and burst left by the alone instances' shares (sharedScope.terms): so
+// once every instance has counted the marks, the instances together admit
+// what the shared bound admits, plus one for each alone instance.
+//
 // The gateway-wide cap (beforeScope) stays this instance's alone.
 
 import (
@@ -120,8 +132,10 @@ type sharedLease struct {
 // sharedRates is the database's side of the shared count, used by the
 // refill's goroutine alone once it runs (and by the start before then).
 type sharedRates interface {
-	// liveInstances counts the rows of the start lease that are live.
-	liveInstances() (int, error)
+	// liveInstances counts the rows of the start lease that are live, and
+	// reads the mark of each other one counting the limits alone, its n
+	// (pgLiveMarks).
+	liveInstances() (int, []int64, error)
 	// makeRow makes the row of a scope (as pgRowScope writes it) where it
 	// is not there, and keeps one that is.
 	makeRow(row string) error
@@ -149,6 +163,23 @@ type sharedCount struct {
 	// them under mu (platform_reread.go), and every walk reads them under it
 	mu     sync.Mutex
 	scopes []*sharedScope
+
+	// moving orders each move between counting together and alone with a
+	// split of the values by the live instances and a read of the mark, so
+	// that N never falls while the instance counts alone and the mark a
+	// renewal writes is the N its buckets are split by (ADR-0100 §7). It is
+	// held for no I/O and no wait: a request that moves the instance alone
+	// waits at most for a split of the scopes' values in memory.
+	moving sync.Mutex
+	// on is up once shareOn has leased the first batches: the instance is
+	// marked alone from then on, and not before, when it admits nothing
+	on atomic.Bool
+	// alone are the marks of the other live instances counting alone, each
+	// its n, as the last count that succeeded read them; nil for none
+	alone atomic.Pointer[[]int64]
+	// onMove hands a move to alone or back to the start lease's renewal
+	// (pgStartLease.markBy); it never waits. nil where nothing marks it.
+	onMove atomic.Pointer[func()]
 
 	// the run, from shareOn to stopShared
 	rates  sharedRates
@@ -278,9 +309,17 @@ func (c *sharedCount) swapScopes(added, removed []*sharedScope) {
 	c.scopes = append(c.scopes, added...)
 }
 
-// setLive splits every scope's values by live instances.
+// setLive splits every scope's values by live instances; while the
+// instance counts alone, by live only where it is above the N its values
+// are split by: N never falls while alone (ADR-0100 §7). Back to counting
+// together, the next count sets N as before.
 func (c *sharedCount) setLive(live int) {
+	c.moving.Lock()
+	defer c.moving.Unlock()
 	live = max(1, live)
+	if c.on.Load() && !c.available.Load() {
+		live = max(live, int(c.live.Load()))
+	}
 	c.live.Store(int64(live))
 	for _, sh := range c.scopesNow() {
 		split := splitValues(sh.scope, live)
@@ -385,6 +424,11 @@ func (l *requestLimiter) shareOn(rates sharedRates, live int) string {
 	c.rates = rates
 	c.setLive(live)
 	c.leaseAll(true)
+	// marked from here: a start that could not lease is alone at once
+	c.on.Store(true)
+	if !c.available.Load() {
+		c.moved()
+	}
 	ctx, end := context.WithCancel(context.Background())
 	c.end, c.done = end, make(chan struct{})
 	go c.run(ctx)
@@ -408,23 +452,31 @@ func (l *requestLimiter) shareOn(rates sharedRates, live int) string {
 func (c *sharedCount) leaseAll(rows bool) {
 	began := sharedSince()
 	rated, leased := 0, 0
+	alone := c.aloneNow()
 	for _, sh := range c.scopesNow() {
 		if sh.batch == 0 {
 			continue
 		}
-		rated++
 		if rows {
 			if err := c.rates.makeRow(sh.row); err != nil {
 				c.unreachable(err)
 				return
 			}
 		}
+		if _, _, none := sh.terms(alone); none {
+			// the alone instances' shares take the scope's whole rate or
+			// burst: there is nothing of it to lease
+			continue
+		}
+		rated++
 		sh.pending.Store(true)
 		switch c.lease(sh) {
 		case leaseFailed:
 			return
 		case leaseTaken:
 			leased++
+		case leaseNone:
+			rated--
 		}
 	}
 	if rated > 0 && leased == 0 {
@@ -439,7 +491,50 @@ func (c *sharedCount) leaseAll(rows bool) {
 		return
 	}
 	c.slow.Store(false)
-	c.available.Store(true)
+	c.moving.Lock()
+	moved := !c.available.Swap(true)
+	c.moving.Unlock()
+	if moved {
+		c.moved()
+	}
+}
+
+// moved hands a move to alone or back to the start lease's renewal, which
+// writes the mark at once; before shareOn's first leases, or where nothing
+// marks the instance, it does nothing. It never waits.
+func (c *sharedCount) moved() {
+	if !c.on.Load() {
+		return
+	}
+	if f := c.onMove.Load(); f != nil {
+		(*f)()
+	}
+}
+
+// aloneMark is this instance's mark on its row of the start lease
+// (limits_alone, ADR-0100 §7): the N its scopes' values are split by while
+// it counts alone, and 0, written NULL, while it counts together or before
+// shareOn's first leases.
+func (c *sharedCount) aloneMark() int64 {
+	c.moving.Lock()
+	defer c.moving.Unlock()
+	if !c.on.Load() || c.available.Load() {
+		return 0
+	}
+	return c.live.Load()
+}
+
+// aloneNow is the other live instances' marks as the last count read them.
+func (c *sharedCount) aloneNow() []int64 {
+	if p := c.alone.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// markedAlone takes in the marks a count read.
+func (c *sharedCount) markedAlone(alone []int64) {
+	c.alone.Store(&alone)
 }
 
 // stopShared ends the refill and closes its connection; a limiter that
@@ -491,8 +586,9 @@ func (c *sharedCount) run(ctx context.Context) {
 // lease), keeps the last N and moves nothing: whether the database answers
 // is for the refills to say.
 func (c *sharedCount) recount() {
-	if n, err := c.rates.liveInstances(); err == nil && n >= 1 {
+	if n, alone, err := c.rates.liveInstances(); err == nil && n >= 1 {
 		c.setLive(n)
+		c.markedAlone(alone)
 	}
 }
 
@@ -521,7 +617,12 @@ func (c *sharedCount) unreachable(err error) { c.fallback(err.Error(), false) }
 func (c *sharedCount) fallback(why string, slow bool) {
 	c.failed.Store(why)
 	c.slow.Store(slow)
-	c.available.CompareAndSwap(true, false)
+	c.moving.Lock()
+	moved := c.available.CompareAndSwap(true, false)
+	c.moving.Unlock()
+	if moved {
+		c.moved()
+	}
 }
 
 // refill tops the scope's batch up to b, by one lease, where it is at half
@@ -550,6 +651,9 @@ const (
 	leaseBusy
 	// leaseFailed: the database unreachable
 	leaseFailed
+	// leaseNone: the alone instances' shares take the scope's whole rate
+	// or burst, and nothing was asked of the database
+	leaseNone
 )
 
 // lease is one lease topping the scope's batch up to b. A row another
@@ -557,8 +661,17 @@ const (
 // less room than asked is tried again once it has room; any other failure
 // is the database unreachable.
 func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
+	interval, room, none := sh.terms(c.aloneNow())
+	if none {
+		// nothing of the scope's rate is this instance's until a count
+		// reads fewer marks: the scope is handed over again then
+		sh.asked.Store(0)
+		sh.wait.Store(int64(sharedInstancesInterval))
+		c.later(sh, sharedInstancesInterval)
+		return leaseNone
+	}
 	want := max(0, sh.batch-sh.tokens.Load())
-	got, err := c.rates.lease(sh.row, want, sh.interval, sh.room)
+	got, err := c.rates.lease(sh.row, want, interval, room)
 	sh.asked.Store(0)
 	switch {
 	case pgCode(err) == pgLockNotAvailable:
@@ -584,7 +697,7 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 	}
 	sh.tokens.Add(got.took)
 	// room for one more once the bucket's time is within the burst
-	ahead := got.ahead + got.took*sh.interval - (sh.room - sh.interval)
+	ahead := got.ahead + got.took*interval - (room - interval)
 	sh.wait.Store(max(0, ahead) * int64(time.Microsecond))
 	if got.took < want && sh.low() {
 		c.later(sh, max(sharedRoomRetry, time.Duration(ahead)*time.Microsecond))
@@ -592,6 +705,35 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 	}
 	c.settle(sh)
 	return leaseTaken
+}
+
+// terms are the interval and the room, in microseconds, at which this
+// instance leases the scope's row beside the other live instances marked
+// alone, each n of alone (ADR-0100 §7): the scope's rate and burst less
+// each alone instance's share, ceil(limit/n), the interval and the room
+// computed from them as from the configured ones; none where either is 0 or
+// less, and this instance then leases none of the scope's rate. The room is
+// never above the configured one, B times T: instances whose counts read
+// other marks lease one row under other intervals, each at least T, and so
+// admit together no more than the shared bound (§8). A scope of a rate so
+// low that its interval left is longer than B times T leases nothing: it
+// admits less. With no mark, the configured interval and room.
+func (sh *sharedScope) terms(alone []int64) (interval, room int64, none bool) {
+	if len(alone) == 0 {
+		return sh.interval, sh.room, false
+	}
+	rpm, burst := int64(sh.scope.requestsPerMinute), int64(sh.scope.burst)
+	rate, left := rpm, burst
+	for _, n := range alone {
+		rate -= (rpm + n - 1) / n
+		left -= (burst + n - 1) / n
+	}
+	if rate <= 0 || left <= 0 {
+		return 0, 0, true
+	}
+	g := gcraOf(limitValues{requestsPerMinute: int(rate), burst: int(left)})
+	interval = (g.interval + int64(time.Microsecond) - 1) / int64(time.Microsecond)
+	return interval, min(left*interval, sh.room), false
 }
 
 // scopeOut is whether err is the scope's removal from the store, which
@@ -692,26 +834,24 @@ type pgSharedRates struct {
 // start lease, read on the kind's pool by the start, once it holds its own
 // row. A read that fails, or counts no live row, fails the start: N is
 // never taken to be 1.
-func (k *pgKind) sharedLiveAtStart() (int, error) {
-	n := int64(0)
+func (k *pgKind) sharedLiveAtStart() (int, []int64, error) {
+	n := 0
+	var alone []int64
 	err := k.ofNoScope().transact(pgRead, func(tx pgTx) error {
-		rows, err := tx.exec(pgStartLeaseLiveCount)
+		rows, err := tx.exec(pgStartLeaseLiveMarks)
 		if err != nil {
 			return err
 		}
-		if len(rows.rows) != 1 {
-			return errors.New("the live instances did not read")
-		}
-		n, _ = pgInt8(rows.rows[0][0])
-		return nil
+		n, alone, err = pgLiveMarks(rows, k.fence)
+		return err
 	})
 	if err == nil && n < 1 {
 		err = errors.New("no row of the start lease is live, this instance's among them")
 	}
 	if err != nil {
-		return 0, fmt.Errorf("request limits: limits.shared splits the limits by the live instances, and the start could not count them: %w", err)
+		return 0, nil, fmt.Errorf("request limits: limits.shared splits the limits by the live instances, and the start could not count them: %w", err)
 	}
-	return int(n), nil
+	return n, alone, nil
 }
 
 func newPgSharedRates(kind *pgKind) *pgSharedRates {
@@ -738,20 +878,18 @@ func (p *pgSharedRates) on(row string, mode pgMode, fn func(pgTx) error) error {
 	return view.transactOn(p.conn, deadline, mode, fn)
 }
 
-func (p *pgSharedRates) liveInstances() (int, error) {
-	n := int64(0)
+func (p *pgSharedRates) liveInstances() (int, []int64, error) {
+	n := 0
+	var alone []int64
 	err := p.on(pgNoScope, pgRead, func(tx pgTx) error {
-		rows, err := tx.exec(pgStartLeaseLiveCount)
+		rows, err := tx.exec(pgStartLeaseLiveMarks)
 		if err != nil {
 			return err
 		}
-		if len(rows.rows) != 1 {
-			return errors.New("store: the live instances did not read")
-		}
-		n, _ = pgInt8(rows.rows[0][0])
-		return nil
+		n, alone, err = pgLiveMarks(rows, p.kind.fence)
+		return err
 	})
-	return int(n), err
+	return n, alone, err
 }
 
 func (p *pgSharedRates) makeRow(row string) error {

@@ -1230,10 +1230,12 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 		err = labelsAtStart(service)
 	}
 	sharedLive := 0
+	var sharedAlone []int64
 	if err == nil && service.limiter != nil && service.limiter.shared != nil {
 		// limits.shared (ADR-0061): the first N, counted beside the start
-		// lease on the kind's pool; a count that fails fails the start
-		sharedLive, err = kind.sharedLiveAtStart()
+		// lease on the kind's pool, with the marks of the instances
+		// counting alone (ADR-0100 §7); a count that fails fails the start
+		sharedLive, sharedAlone, err = kind.sharedLiveAtStart()
 	}
 	if err == nil {
 		// a lease lost while the start ran ends it here
@@ -1248,8 +1250,12 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 	}
 	started.service = service
 	if service.limiter != nil && service.limiter.shared != nil {
-		// limits.shared (ADR-0061): the first batches leased, and the
-		// refill run beside the requests, on a connection of its own
+		// limits.shared (ADR-0061): the first batches leased, beside the
+		// instances marked alone, and the refill run beside the requests,
+		// on a connection of its own; this instance's own moves to alone
+		// and back written on its row by the lease's renewal (ADR-0100 §7)
+		service.limiter.shared.markedAlone(sharedAlone)
+		lease.markBy(service.limiter.shared)
 		fmt.Fprintln(r.said, "start:", service.limiter.shareOn(newPgSharedRates(kind), sharedLive))
 	}
 	fmt.Fprintln(r.said, "start:", storageStartLine(cfg.storage))
