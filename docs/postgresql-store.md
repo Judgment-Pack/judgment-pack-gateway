@@ -828,8 +828,12 @@ counting the request limits alone ("Several instances on one database", below):
   ceil(limit/N), what N instances counting alone admit. Beside a stale mark (an alone instance
   whose own count last succeeded while fewer instances were live, so its n is below N) the alone
   shares may by themselves reach N shares, and the instances still sharing then add exactly one;
-  it lasts until that instance's count succeeds or its row expires. Treat a lasting fallback as an
-  alert condition.
+  it lasts until that instance's count succeeds or its row expires. Until then an instance still
+  sharing can lease as little as one request of a scope's burst and one a minute of its rate: with
+  three instances alone that marked 3, a fourth counts 4, and at 6000 a minute with a burst of 50
+  the three alone take 3 times 17 = 51 of the burst and 3 times 2000 = 6000 of the rate; four
+  shares, 52 and 6000, leave 1 of the burst and none of the rate, held at 1 a minute. Treat a
+  lasting fallback as an alert condition.
 - The grants are unchanged: the run-time role holds UPDATE on the table already. The column has no
   default and no index, and adds no key.
 

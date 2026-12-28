@@ -3893,7 +3893,11 @@ configuration may carry a top-level `limits` member. Below that version it is re
     rate L, S the alone shares: N·ceil(L/N), what N instances counting alone admit, with every mark
     at least N; beside a stale mark (an alone instance whose own count last succeeded while fewer
     instances were live, so its n is below N) whose shares by themselves reach N shares, those
-    shares plus one, until that instance's count succeeds or its row expires.
+    shares plus one, until that instance's count succeeds or its row expires. Until then an
+    instance still sharing can lease as little as one request of the `burst` and one a minute of
+    the rate: three instances alone that marked 3 and a fourth that counts 4, at 6000 a minute
+    with a `burst` of 50, leave the fourth 1 of the burst (4·13 − 3·17) and 1 a minute of the
+    rate (4·1500 − 3·2000 is 0, held at 1).
   - *A stop-all change.* Setting `shared`, or changing a limit value under it, needs every instance
     stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
     instance of the other `shared`, or of other values for a scope both serve, is refused,
