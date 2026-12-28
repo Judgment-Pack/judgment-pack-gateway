@@ -70,15 +70,24 @@ func microsOf(rpm int64) int64 {
 // a minute, one share, and 16 of the burst, below the share of 17, so 17 at
 // 30 ms, 510 ms; at 6001 a minute and a burst of 60, two alone of three
 // leave 1999 a minute, below the share of 2001, and 20 of the burst, one
-// share; three alone of four, or one alone of one beside a second instance,
-// leave nothing of either, and the row is leased at one share of each. At a
-// burst of 1 one alone of three leaves none of the burst: one share, 1, at
-// 15 ms, whose room holds one request although it is above B times T
-// (10 ms). The lock a review found, nine alone of ten at a burst of 51:
-// 600 a minute (100 ms) with a burst of 6, 600 ms. A scope whose rate is
-// rounded up more than its burst keeps its room at B times T: at 4 a minute
-// and a burst of 6 (15 s each, 90 s of room), one alone of three leaves 2 a
-// minute (30 s) and a burst of 4, whose 120 s are held to 90.
+// share. Three alone of four, each marked 3, or one alone of one beside a
+// second instance, leave nothing of either, and their marks are stale
+// (below N): their shares, 3 times 2000 and 3 times 17, or 6000 and 50,
+// already reach N shares of the rate (4 times 1500, or 2 times 3000) and
+// N shares of the burst less one at most (4 times 13 = 52, 2 times 25 =
+// 50), so the floor is 1 of each (amendment, point 9): 1 a minute (60 s)
+// with a burst of 1, 60 s of room. At a burst of 1 one alone of three leaves
+// none of the burst: one share, 1, at 15 ms, whose room holds one request
+// although it is above B times T (10 ms). The lock a review found, nine
+// alone of ten at a burst of 51: 600 a minute (100 ms) with a burst of 6,
+// 600 ms. A scope whose rate is rounded up more than its burst keeps its
+// room at B times T: at 4 a minute and a burst of 6 (15 s each, 90 s of
+// room), one alone of three leaves 2 a minute (30 s) and a burst of 4,
+// whose 120 s are held to 90. Beside a stale mark the room is held to the
+// interval plus (B-1) times T: at 6 a minute and a burst of 4 (T = 10 s),
+// one alone of three at n = 1 takes all 6 and all 4, so the rate's floor
+// is 1 (3 times 2 less 6, raised to 1) and the burst's 2 (3 times 2 less
+// 4): 60 s with a burst of 2, whose 120 s are held to 60 + 3 times 10 = 90.
 func TestASharingInstanceLeasesTheRestOfEachScopesRateBesideTheInstancesMarkedAlone(t *testing.T) {
 	nine := marksOf(10, 10, 10, 10, 10, 10, 10, 10, 10)
 	for _, tc := range []struct {
@@ -92,12 +101,13 @@ func TestASharingInstanceLeasesTheRestOfEachScopesRateBesideTheInstancesMarkedAl
 		{"one of three alone", 6000, 50, marksOf(3), 3, 15000, 495000},
 		{"the rate's floor alone", 6001, 60, marksOf(3, 3), 3, 29986, 599720},
 		{"the burst's floor alone", 6000, 50, marksOf(3, 3), 3, 30000, 510000},
-		{"three alone of four", 6000, 50, marksOf(3, 3, 3), 4, 40000, 520000},
-		{"one alone of one beside a second", 6000, 50, marksOf(1), 2, 20000, 500000},
+		{"three alone of four", 6000, 50, marksOf(3, 3, 3), 4, 60000000, 60000000},
+		{"one alone of one beside a second", 6000, 50, marksOf(1), 2, 60000000, 60000000},
 		{"a burst of 1, one of three alone", 6000, 1, marksOf(3), 3, 15000, 15000},
 		{"nine alone of ten at a burst of 51", 6000, 51, nine, 10, 100000, 600000},
 		{"one alone of a large N", 6000, 50, marksOf(1 << 30), 3, 10002, 490098},
 		{"the room held to B times T", 4, 6, marksOf(3), 3, 30000000, 90000000},
+		{"a stale mark's room held to T' plus (B-1) times T", 6, 4, marksOf(1), 3, 60000000, 90000000},
 	} {
 		interval, room := sharedScopeOf(t, tc.rpm, tc.burst).terms(tc.alone, tc.live)
 		if interval != tc.interval || room != tc.room {
@@ -106,30 +116,62 @@ func TestASharingInstanceLeasesTheRestOfEachScopesRateBesideTheInstancesMarkedAl
 	}
 }
 
-// Over rates, bursts, instance counts and marks, honest (n = N) and not
-// (n = 1, or above N), the terms hold what the bound rests on: the interval
-// at least T and the room less the interval at most (B-1) times T, so any
-// mix of terms on one row admits no more than the shared bound from it
-// (ADR-0100 §8); and never less than one instance's share: the rate leased
-// at least ceil(rpm/N), and room for at least ceil(B/N) requests, so a
-// scope always leases.
+// Over rates, bursts, instance counts up to 64 and marks, honest (n = N),
+// above N, and stale (below N, down to 1), mixed within one case, the
+// terms hold what the bound rests on: the interval at least T and the room
+// less the interval at most (B-1) times T, so any mix of terms on one row
+// admits no more than the shared bound from it (ADR-0100 §8); and they
+// lease the floor at least, so a scope always leases: the rate at least
+// floorOf of it, and room for one request and for the floor's burst unless
+// the hold of T' plus (B-1) times T is less. With every mark at least N the
+// floor is one instance's share, ceil(limit/N), and the room holds a whole
+// share's burst, as before the floor was capped.
 func TestTheTermsBesideAnyMarksLeaseOneShareAndHoldTheSharedBoundsPremises(t *testing.T) {
-	for _, rpm := range []int{1, 2, 3, 4, 7, 59, 60, 61, 600, 6000, 6001, 600000} {
+	floorOf := func(limit, live int64, ns []int64) int64 {
+		share, taken := (limit+live-1)/live, int64(0)
+		for _, n := range ns {
+			taken += (limit + n - 1) / n
+		}
+		return min(share, max(1, live*share-taken))
+	}
+	for _, rpm := range []int{1, 2, 3, 4, 6, 7, 59, 60, 61, 600, 6000, 6001, 600000} {
 		for _, burst := range []int{1, 2, 3, 4, 5, 6, 17, 50, 51, 64, 1000} {
 			sh := sharedScopeOf(t, rpm, burst)
-			for live := int64(1); live <= 12; live++ {
-				for _, n := range []int64{1, live, live + 3} {
-					for k := int64(0); k < live; k++ {
-						var alone []aloneMark
-						for range k {
-							alone = append(alone, aloneMark{n: n})
+			for _, live := range []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 33, 64} {
+				kinds := []int64{1, 2, max(1, live-1), live, live + 3}
+				for _, k := range []int64{0, 1, 2, 3, live / 2, live - 1} {
+					if k < 0 || k >= live {
+						continue
+					}
+					// each kind alone, then the kinds mixed from each offset
+					var cases [][]int64
+					for _, n := range kinds {
+						cases = append(cases, slices.Repeat([]int64{n}, int(k)))
+					}
+					for off := range kinds {
+						var ns []int64
+						for j := range k {
+							ns = append(ns, kinds[(off+int(j))%len(kinds)])
 						}
-						interval, room := sh.terms(alone, live)
+						cases = append(cases, ns)
+					}
+					for _, ns := range cases {
+						interval, room := sh.terms(marksOf(ns...), live)
+						honest := true
+						for _, n := range ns {
+							honest = honest && n >= live
+						}
+						fr, fb := floorOf(int64(rpm), live, ns), floorOf(int64(burst), live, ns)
+						if len(ns) == 0 {
+							fr, fb = int64(rpm), int64(burst)
+						}
+						hold := interval + int64(burst-1)*sh.interval
 						shareRate, shareBurst := (int64(rpm)+live-1)/live, (int64(burst)+live-1)/live
-						if interval < sh.interval || room-interval > int64(burst-1)*sh.interval ||
-							interval > microsOf(shareRate) || room < shareBurst*interval {
-							t.Fatalf("%d a minute, a burst of %d, N=%d, %d marks of %d: interval %d (T %d, one share's %d), room %d (B·T %d)",
-								rpm, burst, live, k, n, interval, sh.interval, microsOf(shareRate), room, sh.room)
+						if interval < sh.interval || room-interval > int64(burst-1)*sh.interval || room < interval ||
+							interval > microsOf(fr) || room < min(fb*interval, hold) ||
+							honest && (interval > microsOf(shareRate) || room < shareBurst*interval) {
+							t.Fatalf("%d a minute, a burst of %d, N=%d, marks %v: interval %d (T %d, the floor's %d), room %d (B·T %d, the floor's burst %d)",
+								rpm, burst, live, ns, interval, sh.interval, microsOf(fr), room, sh.room, fb)
 						}
 					}
 				}
@@ -140,11 +182,12 @@ func TestTheTermsBesideAnyMarksLeaseOneShareAndHoldTheSharedBoundsPremises(t *te
 
 // The marks a count reads are the lease's terms from then on: beside one
 // instance marked alone of three the refill asks 15 ms and 495 ms; a count
-// that fails keeps them; beside a mark of one, whose share is the whole
-// rate and burst, the instance still leases one share of three, 2000 a
-// minute (30 ms) with a burst of 17 (510 ms), keeps counting together and
-// admits the scope's requests; and a count reading no mark gives the
-// configured terms back.
+// that fails keeps them; beside a mark of one, a stale mark whose share is
+// the whole rate and burst, the instance leases the floor of 1 of each
+// (60 s, 60 s of room), so the row and the alone share come to no more
+// than the alone share plus one, keeps counting together and admits the
+// scope's requests; and a count reading no mark gives the configured terms
+// back.
 func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	clock := &fakeLimitClock{}
 	entries := map[string]limitEntry{"scope-a": rateOf(6000, 50)}
@@ -176,7 +219,7 @@ func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	}
 	rates.set(func(f *fakeSharedRates) { f.liveErr = nil; f.alone = marksOf(1) })
 	l.shared.recount()
-	if got := leaseNow(); got != leaseTaken || *rates.asked.Load() != [2]int64{30000, 510000} {
+	if got := leaseNow(); got != leaseTaken || *rates.asked.Load() != [2]int64{60000000, 60000000} {
 		t.Fatalf("beside one marked alone of one: %v, the lease asked %v", got, *rates.asked.Load())
 	}
 	if err := chargeOnce(l, "scope-a"); err != nil {
@@ -194,9 +237,9 @@ func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	// the posture states the mixed state's bound, accounted and not
 	posture := sharedPosture(l, entries)
 	for _, want := range []string{
-		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, never less than one instance's share, ceil(limit/N), so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); ",
-		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to k times (ceil(B/N) + ceil(W/T_N)) more, T_N the interval of ceil(rate/N), for as long as that lasts, so a lasting fallback is an alert condition; ",
-		"where the alone shares leave less than one share of a scope's burst or rate, the instances still sharing lease that one share, and the instances together admit up to N times ceil(limit/N) of that burst or rate, what N instances counting alone admit; ",
+		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, never less than the floor below, so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); ",
+		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to its own share more, ceil(B/n) + ceil(W/T_n) for each such instance, n the count it counts alone by (its mark) and T_n the interval of ceil(rate/n), for as long as that lasts, so a lasting fallback is an alert condition; ",
+		"where the alone shares leave less than one share of a scope's burst or rate, ceil(limit/N), the instances still sharing lease that share, held so that it and the alone shares, S, come to at most N shares, and never less than 1, so the instances together admit up to max(N times ceil(limit/N), S+1) of that burst or rate: within N shares, what N instances counting alone admit, except where the alone shares by themselves already reach N shares, which takes a stale mark (an alone instance whose own count last succeeded when fewer instances were live, so its n is below N and its share above one of N), and the instances still sharing then add 1; a stale mark lasts until that instance's count succeeds or its row expires; ",
 	} {
 		if !strings.Contains(posture, want) {
 			t.Fatalf("the posture does not say %q:\n%s", want, posture)
@@ -579,6 +622,68 @@ func TestTenInstancesAllAloneAtABurstOf51ReturnOneByOneBesideTheOthersMarks(t *t
 			if ls[j].shared.available.Load() || db.mark(j) != n {
 				t.Fatalf("instance %d moved before its probe: available %v, its row %d", j, ls[j].shared.available.Load(), db.mark(j))
 			}
+		}
+	}
+}
+
+// A stale mark (a review found the floor of one whole share adding past N
+// shares beside it): instance a is the only one, the database does not
+// answer, and it goes alone at n = 1, admitting the whole burst of 50 at
+// 6000 a minute from its own bucket. Its count never succeeds again, so its
+// row stays marked 1 while others start. With one share as the floor, a
+// second instance counting N = 2 leased ceil(50/2) = 25 beside it, 75 in
+// all against N times ceil(50/2) = 50. The floor is now held so that the
+// row adds no more than N shares less the alone shares, and never below 1
+// (ADR-0100, amendment, point 9): the alone share, 50, already reaches N
+// shares, so the row is leased at 1 of the rate and 1 of the burst (60 s,
+// 60 s of room), and the instances admit 51 at once, the alone share plus
+// one, max(N times ceil(B/N), 50 + 1). Beside two instances sharing (N = 3,
+// N times ceil(50/3) = 51) the one row is leased once, and the total is 51
+// again. Each instance still sharing counts together and is served.
+func TestAStaleMarkOfOneAddsOneToTheAloneShareAndNoMore(t *testing.T) {
+	for _, sharing := range []int{1, 2} {
+		live := int64(1 + sharing)
+		entries := map[string]limitEntry{"scope-a": rateOf(6000, 50)}
+		db := &fakeSharedDB{tat: map[string]int64{pgRowScope("scope-a"): 0}, down: true}
+		clock := &fakeLimitClock{}
+		a := sharedLimiter(t, clock.clock(), entries)
+		a.shared.probeEvery = time.Hour
+		a.shareOn(db.join(a), 1)
+		if a.shared.available.Load() || db.mark(0) != 1 {
+			t.Fatalf("N=%d: a through the outage: available %v, its row marked %d", live, a.shared.available.Load(), db.mark(0))
+		}
+		total := chargeMany(a, "scope-a", 51)
+		if total != 50 {
+			t.Fatalf("N=%d: a alone at n = 1 admitted %d at once, want 50", live, total)
+		}
+		db.set(func(db *fakeSharedDB) { db.down = false })
+		var others []*requestLimiter
+		var rates []*leaseRecording
+		for range sharing {
+			l := sharedLimiter(t, clock.clock(), entries)
+			l.shared.probeEvery = time.Hour
+			others = append(others, l)
+			rates = append(rates, &leaseRecording{sharedRates: db.join(l)})
+		}
+		for i, l := range others {
+			n, marks, err := rates[i].liveInstances()
+			if err != nil || int64(n) != live || !slices.Equal(marksN(marks), []int64{1}) {
+				t.Fatalf("N=%d: instance %d's count: %d %v %v", live, i, n, marksN(marks), err)
+			}
+			l.shared.markedAlone(marks)
+			if line := l.shareOn(rates[i], n); !strings.Contains(line, "counted together") || !l.shared.available.Load() {
+				t.Fatalf("N=%d: instance %d's start: %s", live, i, line)
+			}
+			if got := rates[i].leases(); len(got) == 0 || got[0][0] != 60000000 || got[0][1] != 60000000 {
+				t.Fatalf("N=%d: instance %d leased %v, want the floor of 1: 60 s, 60 s of room", live, i, got)
+			}
+		}
+		for _, l := range others {
+			total += chargeMany(l, "scope-a", 50)
+		}
+		share := (int64(50) + live - 1) / live
+		if bound := max(live*share, 50+1); total != 51 || int64(total) > bound {
+			t.Fatalf("N=%d: %d admitted at once beside a stale mark of 1, want 51 (the bound %d)", live, total, bound)
 		}
 	}
 }

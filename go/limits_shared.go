@@ -49,12 +49,16 @@ package main
 // raise N and never lowers it, so the share admitted alone is never above
 // the share the mark states. Each count of the instances reads the other
 // live rows' marks, and the instance leases each scope's row at the rate
-// and burst left by the alone instances' shares, never less than one
-// instance's share, ceil(limit/N) (sharedScope.terms): so once every
-// instance has counted the marks, the instances together admit what the
-// shared bound admits, plus one for each alone instance, and, where the
-// shares leave less than one share of a scope's burst or rate, at most
-// what N instances alone admit of it, N times ceil(limit/N).
+// and burst left by the alone instances' shares, never less than a floor:
+// one instance's share, ceil(limit/N), held so that it and the alone
+// shares come to at most N shares, and never below 1 (sharedScope.terms,
+// floorShare): so once every instance has counted the marks, the instances
+// together admit what the shared bound admits, plus one for each alone
+// instance, and, where the shares leave less than one share of a scope's
+// burst or rate, at most what N instances alone admit of it, N times
+// ceil(limit/N), or, beside a stale mark (an alone instance whose own count
+// last succeeded when fewer instances were live) whose shares alone reach
+// N shares, those shares plus one.
 //
 // The gateway-wide cap (beforeScope) stays this instance's alone.
 
@@ -460,7 +464,7 @@ func (l *requestLimiter) shareOn(rates sharedRates, live int) string {
 // start does.
 //
 // Every limited scope is leased beside the marks of the instances counting
-// alone, at no less than one instance's share of its rate and burst
+// alone, at no less than the floor of its rate and burst, 1 or more
 // (sharedScope.terms): so each asks the database, and a probe that finds it
 // answering returns the instance to the shared count whatever the marks it
 // counted, which clears its own mark.
@@ -716,46 +720,63 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 // terms are the interval and the room, in microseconds, at which this
 // instance leases the scope's row beside the other live instances marked
 // alone, each n of alone, live being the N its own values are split by
-// (ADR-0100 §7 and the amendment's point 9). Of the scope's rate and of its
-// burst, each apart: what the share, ceil(limit/n), of each alone instance
-// whose row lists the scope leaves (aloneMark.lowers; one that does not
-// serve it takes none of it), and never less than one instance's share,
-// ceil(limit/live), the share this instance itself counts by alone
-// (splitValues). So no mark leaves a scope unleased: the instances still
-// sharing serve it at least as one instance alone would, and an alone
-// instance whose probe finds the database leases and returns, whatever the
-// marks. The interval and the room are computed from them as from the
-// configured ones; the room is held to the configured one, B times T, or
-// to one share's burst at the interval leased where that is more, so it
-// always holds one request. Either way the interval is at least T and the
-// room less the interval at most (B-1) times T (an interval of at least
-// ceil(rate/live) is at most live times T, and (ceil(B/live)-1) times live
-// is at most B-1): instances whose counts read other marks or another N
-// lease one row under other terms and admit from it together no more than
-// the shared bound (§8). With no mark that lowers the scope, the
-// configured interval and room.
+// (ADR-0100 §7 and §8, and the amendment's points 3 and 9). Of the scope's
+// rate and of its burst, each apart: what the share, ceil(limit/n), of each
+// alone instance whose row lists the scope leaves (aloneMark.lowers; one
+// that does not serve it takes none of it), and never less than the floor
+// (floorShare): one instance's share, ceil(limit/live), held so that the
+// row and the alone shares come to no more than live shares, and never
+// below 1. So no mark leaves a scope unleased, and an alone instance whose
+// probe finds the database leases and returns, whatever the marks. The
+// interval and the room are computed from them as from the configured
+// ones; the room is held to the configured one, B times T, or to the
+// floor's burst at the interval leased where that is more, so it holds one
+// request, and in any case to the interval plus (B-1) times T. So the
+// interval is at least T and the room less the interval at most (B-1)
+// times T: instances whose counts read other marks or another N lease one
+// row under other terms and admit from it together no more than the shared
+// bound (§8). Where every mark is at least live, the floor is one share
+// and the last hold never binds (an interval of at least ceil(rate/live)
+// is at most live times T, and (ceil(B/live)-1) times live is at most
+// B-1); beside a mark below live, a stale one, the floor may be smaller,
+// the interval longer, and the room may hold fewer than the floor's burst,
+// down to one request. With no mark that lowers the scope, the configured
+// interval and room.
 func (sh *sharedScope) terms(alone []aloneMark, live int64) (interval, room int64) {
 	rpm, burst := int64(sh.scope.requestsPerMinute), int64(sh.scope.burst)
-	rate, left := rpm, burst
+	var takenRate, takenBurst int64
 	for _, m := range alone {
 		if !m.lowers(sh.kd) {
 			continue
 		}
-		rate -= (rpm + m.n - 1) / m.n
-		left -= (burst + m.n - 1) / m.n
+		takenRate += (rpm + m.n - 1) / m.n
+		takenBurst += (burst + m.n - 1) / m.n
 	}
-	if rate == rpm && left == burst {
+	if takenRate == 0 && takenBurst == 0 {
 		return sh.interval, sh.room
 	}
-	// the floor: one instance's share of each, as this instance splits
-	// the values alone; a limited scope has a rate and a burst of 1 or
-	// more, so each share is 1 or more
-	share := splitValues(sh.scope, int(max(1, live)))
-	rate = max(rate, int64(share.requestsPerMinute))
-	left = max(left, int64(share.burst))
+	live = max(1, live)
+	floorRate, floorBurst := floorShare(rpm, live, takenRate), floorShare(burst, live, takenBurst)
+	rate, left := max(rpm-takenRate, floorRate), max(burst-takenBurst, floorBurst)
 	g := gcraOf(limitValues{requestsPerMinute: int(rate), burst: int(left)})
 	interval = (g.interval + int64(time.Microsecond) - 1) / int64(time.Microsecond)
-	return interval, max(min(left*interval, sh.room), int64(share.burst)*interval)
+	room = max(min(left*interval, sh.room), floorBurst*interval)
+	return interval, min(room, interval+(burst-1)*sh.interval)
+}
+
+// floorShare is the least a sharing instance leases of a limit (a scope's
+// rate or its burst, 1 or more) beside the alone instances' shares, taken
+// in all (ADR-0100, amendment, point 9): one instance's share,
+// ceil(limit/live), as this instance splits the values alone (splitValues),
+// but no more than leaves the row and the alone shares at live shares in
+// all, and never less than 1. Where every alone instance marked at least
+// live, at most live-1 of them, taken is at most (live-1) times the share
+// and the floor is the share; beside a stale mark (an alone instance whose
+// own count last succeeded when fewer instances were live) it is less, and
+// the instances admit at most max(live times the share, taken+1).
+func floorShare(limit, live, taken int64) int64 {
+	share := (limit + live - 1) / live
+	return min(share, max(1, live*share-taken))
 }
 
 // scopeOut is whether err is the scope's removal from the store, which
