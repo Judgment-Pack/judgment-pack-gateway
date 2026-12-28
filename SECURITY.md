@@ -1092,6 +1092,22 @@ it, which lets the instances together admit more than one configuration's limit.
 it has over the engine version; it cannot make an instance count by values other than its own
 configuration's. Hold the run-time login's password by the gateway's instances alone.
 
+**The start lease's mark of an instance counting the limits alone is a record the instances keep,
+not a guard against the run-time login.** From schema version 26 (ADR-0100, part 2) an instance
+under `limits.shared` that counts the request limits alone writes its N on its own row of
+`gateway.start_lease` (`limits_alone`), and the instances still sharing lease each scope's rate
+less the alone instances' shares. The run-time login holds UPDATE on that table, so any holder of
+it, or the owner role, can write a false mark on any live row. A mark only lowers what the sharing
+instances lease: a mark of 1 makes every sharing instance of the database lease none of every
+shared scope's rate, refusing those scopes' requests `scope-rate`, which the same login can already
+do by moving a scope's row of `gateway.limit_rates` ahead. It never raises what they lease, and it
+does not reach the in-flight or per-caller limits, the gateway-wide cap, an instance's own bucket
+while it counts alone, or an instance outside `limits.shared`. Clearing the mark of an instance
+that does count alone leaves that instance unaccounted until its next renewal writes the mark
+again (within 10 seconds) and the others count it; however often it is cleared, the instances
+admit no more than the mixed-state bound that held before the mark (ADR-0061 §3). Hold the
+run-time login's password by the gateway's instances alone.
+
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in
 ADR-0084's order (decision 4): the old holder's row settled; its own registry walk found again,

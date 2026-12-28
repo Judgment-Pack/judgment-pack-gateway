@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; part 2 in force by its amendment of 2026-12-28
 date: 2026-12-27
 deciders: maintainer
 ---
@@ -16,11 +16,14 @@ deciders: maintainer
 >   `limits.shared`, beside a live row that counts a scope this instance serves by other values,
 >   and beside a live row that records nothing. A re-read under `limits.shared` that adds a scope
 >   writes its row first, and is refused where a live instance counts that scope by other values.
-> - **Part 2 (gateway #629), proposed here and not in force: it is to be built in a change of its own.** An instance that
->   counts alone marks its row, and the instances still sharing lease each scope's rate less the
->   alone instances' shares. The mark covers an instance that can still write its row; one that
->   cannot is held by the start lease's own rule, which stops it serving within 25 seconds. The
->   bound and what the mark does not cover are in section 9.
+> - **Part 2 (gateway #629), in force from schema version 26 (migration
+>   `0026_lease_limits_alone.sql`; amendment of 2026-12-28).** An instance that counts alone marks
+>   its row, and the instances still sharing lease each scope's rate less the alone instances'
+>   shares. The mark covers an instance that can still write its row; one that cannot is held by
+>   the start lease's own rule, which stops it serving within 25 seconds. The bound and what the
+>   mark does not cover are in section 9; the amendment corrects the schema version, the time a
+>   move takes to be accounted where a renewal is in flight, and the room a sharing instance
+>   leases with.
 > - **No engine version.** The rule holds from schema version 24 at every engine version.
 > - **Amends** ADR-0061 (Consequences, "a stop-all change"; section 3, "Some instances alone"),
 >   ADR-0064 §5 (an add's setup under `limits.shared`) and §11 (what a start compares), and
@@ -223,7 +226,8 @@ of the lease left at least), its row is not live, and it is in neither N nor k.
 
 ### 7. The mark
 
-- **The column** (schema version 25, a migration of its own): `limits_alone integer`, NULL-able,
+- **The column** (schema version 26, a migration of its own; the amendment of 2026-12-28 corrects
+  the version): `limits_alone integer`, NULL-able,
   1 or more: NULL while the instance counts together or is not under `limits.shared`; n while it
   counts alone at ⌈limit/n⌉.
 - **Written** by the instance on its own row: at each move, to alone and back, by a statement on the
@@ -240,7 +244,8 @@ of the lease left at least), its row is not live, and it is in neither N nor k.
 - **The effect**: each instance still sharing leases each scope from the one row with
   rpm′ = rpm − Σᵢ ⌈rpm/nᵢ⌉ and B′ = B − Σᵢ ⌈B/nᵢ⌉ over the alone rows i, its interval and room
   computed from them as today; where either is 0 or less, it leases none of that scope's rate.
-  In flight and per caller are unchanged.
+  In flight and per caller are unchanged. *(Amended 2026-12-28: the move's write is a renewal sent
+  at once, and the room is held to B·T; see the amendment.)*
 
 ### 8. A wrong mark admits less
 
@@ -264,7 +269,8 @@ sharing has read their marks, the instances admit at most
 bound, and each ceiling adds at most one). Before then, each move to alone is not accounted for a
 time D: the mark's write (within 5 seconds, or by the next renewal, within 15), then one count
 interval (10 seconds) and the count's bound (2 seconds): D ≤ 17 seconds where the move's own write
-succeeds, and 27 at most. An instance in U is unaccounted for its whole spell, at most 25 seconds.
+succeeds, and 27 at most. *(Amended 2026-12-28: 17 holds with no renewal in flight at the move;
+with one in flight, D ≤ 22 where the move's own write succeeds, and 27 at most still.)* An instance in U is unaccounted for its whole spell, at most 25 seconds.
 So over any window the excess above the shared bound is at most
 
   Σᵢ (⌈B/nᵢ⌉ + ⌈Uᵢ/T_{nᵢ}⌉) + k,
@@ -294,6 +300,61 @@ ADR-0061 that each instance's clock runs at the database clock's rate.
   spell shorter than that, or an instance that cannot reach the database, is not accounted and
   admits up to k·(ceil(B/N) + ceil(W/T_N)) more.
 
+## Amendment of 2026-12-28: part 2 in force (gateway #629)
+
+Part 2 is built as sections 6 to 10 state, from schema version 26, with these corrections and the
+choices the sections left open:
+
+1. **Schema version 26**, migration `0026_lease_limits_alone.sql`, not 25: version 25 is the
+   citations' index by scope (`0025_entry_citations_scope_index.sql`). The column is section 7's,
+   `limits_alone integer CHECK (limits_alone >= 1)`, with no default and no index; it adds no
+   foreign key and no grant, since an instance writes it on its own row under the table's grant.
+2. **The move's write is a renewal sent at once.** A move, to alone or back, signals the lease's
+   goroutine (`keep`) without waiting, and it sends one more renewal; the renewal statement carries
+   the mark as the instance counts when it is sent, so no other statement writes it, and a move
+   after that read signals again. The renewal is judged as every renewal is (`loss`), so the stop
+   at 25 seconds after the last renewal that took effect is unchanged. Where a renewal is in flight
+   at the move, the move's renewal follows it: the mark is written within two of the lease's bounds
+   (10 seconds) of the move, and D ≤ 22 seconds where the move's own write succeeds (section 9's 17
+   holds with none in flight); where it fails, the next tick writes it within 15 seconds, and
+   D ≤ 27 at most, as section 9 states.
+3. **The room is held to B·T.** Section 7's terms give a room of B′·T′, which is above B·T where a
+   scope's rate is rounded off more than its burst: at 4 a minute with a burst of 6 on three
+   instances, one alone, B′·T′ = 4·30 s = 120 s against B·T = 90 s, and section 8's "every room at
+   most B·T" fails for instances that read different marks. A sharing instance leases at T′ with a
+   room of min(B′·T′, B·T). This only lowers what a row leases; at a low rate it may lease fewer
+   than B′.
+4. **The first count reads the marks.** The start reads the live rows' marks with its first N, on
+   the kind's pool, and a first count that fails fails the start, as it did.
+5. **A row with no mark counts together; a mark that cannot be read fails the count.** NULL is
+   together (section 7). A mark that is not a whole number of 1 or more, which the column's check
+   refuses, fails the count whole: a recount keeps the last N and the last marks, and a start
+   fails. A row of an earlier release carries no mark, and none is live beside this one: the
+   migration is a stop-all step (a gateway whose migrations end at 25 refuses schema version 26,
+   and this one refuses 25), a row left from before reads NULL, and a take writes NULL.
+6. **A scope that leases none** (rpm′ or B′ 0 or less) asks the database nothing, is not a failed
+   lease, and leaves the instance counting together: its requests are refused `scope-rate` with a
+   Retry-After of the next count, 10 seconds.
+7. **N while alone never falls** is ordered against the moves by a lock held in memory alone, so a
+   count that reads a lower N as the instance moves to alone cannot lower the N its mark states.
+
+**Locks.** The renewal is the statement it was with one more column set: it updates the
+instance's own row (a FOR NO KEY UPDATE row lock, which the start's fence, FOR KEY SHARE, does not
+wait on), takes no advisory lock, and runs on the lease's own connection within its 5-second bound;
+a move adds one such renewal. The count's read of the marks is the live count's read with one more
+column, a plain read that locks no row, on the refill's connection within its 2-second bound, or on
+the kind's pool at the start. A take writes NULL in its own statement, under the lease's lock as
+before. On the request path, a move takes the in-memory lock of point 7 (no statement and no I/O
+under it) and signals without waiting. No new statement takes the lease's or the log's lock, so
+their order and `remove-scope`'s 2-second wait on the lease's lock are unchanged.
+
+**Measured.** ADR-0061's example (6000 a minute, B 50, b 10, N 3, one instance alone at n = 3),
+the time driven through the shared row and the alone instance's clock rather than waited for, the
+real time the run took read from the database's clock and added to the window: over the 10
+seconds before the sharing instance counted the mark, 1492 to 1511 admitted across runs, above the
+shared bound and within ADR-0061 §3's; over the 10 seconds after, 1045 to 1048, within the shared
+bound plus one (1119 to 1124 with the run's real time).
+
 ## Threats
 
 The run-time login writes the record and (part 2) the mark of its own row, and holds UPDATE on
@@ -306,7 +367,13 @@ every row of the table (SECURITY.md, ADR-0091).
 - **A lying mark (part 2).** A mark lowers what the others lease, never raises it: a mark of n = 1
   on every row makes the sharing instances lease nothing, which the same login can already do by
   moving a scope's `tat` of `gateway.limit_rates` ahead. It cannot raise the admitted rate above
-  the shared bound, since no mark adds to what the row leases.
+  the shared bound, since no mark adds to what the row leases. It reaches every shared scope of
+  every sharing instance of the database, and nothing else: not the in-flight or per-caller
+  limits, not an instance's own bucket while it counts alone, not an instance outside
+  `limits.shared`. A mark cleared on a row whose instance counts alone leaves that instance
+  unaccounted until its next renewal writes it again (within 10 seconds) and a count reads it,
+  however often the login clears it never above the mixed-state bound of ADR-0061 §3 that held
+  before part 2.
 - **What a refusal says.** It names the instance, the member or the scope, on the operator's
   stderr. It never names a value or a digest, and no caller reads it.
 
@@ -341,7 +408,9 @@ every row of the table (SECURITY.md, ADR-0091).
 
 The comparison dropped; one member left out of the values digest; the NULL rule inverted; the
 re-read's write dropped; the re-read's comparison dropped; and, for part 2, the mark ignored by the
-others; the mark never cleared.
+others; the mark never cleared; the mark never written by a renewal; a move not written at once; a
+take over keeping its last holder's mark; a row with no mark read as alone at 1; an unreadable mark
+read; N lowered while alone; and the room not held to B·T.
 
 ## What is not established
 
@@ -352,3 +421,7 @@ others; the mark never cleared.
   A row rewritten by hand while instances serve is not noticed until a start or an add reads it.
 - Part 2's bound rests on the lease's timing: the renewal's 5-second bound and 10-second interval,
   the count's 10 seconds, and the stop at 25 seconds after the last renewal.
+- Part 2 does not account an instance that cannot reach the database (U, at most 25 seconds per
+  outage), a spell alone shorter than D, or a new mark a sharing instance whose counts fail has not
+  read; each stays within ADR-0061 §3's bound. Part 2's tests drive the rows' time and an
+  instance's clock; that the two run at one rate is ADR-0061's assumption, not tested here.

@@ -3873,10 +3873,14 @@ configuration may carry a top-level `limits` member. Below that version it is re
     its batch spent: each instance counts the rate alone at ceil(limit/N), from its own bucket
     carried over from its last spell alone, `/posture` says the shared count is unavailable and why, and a probe every
     second that leases every limited scope's batch, one scope after another, all within 4 seconds,
-    returns it. The instances still sharing do not know of one counting alone: while k of N count
-    alone, a window W admits up to `burst` + ceil(W/T) + N·b + k·(ceil(`burst`/N) + ceil(W/T_N)),
-    T_N the interval of ceil(requestsPerMinute/N), for as long as it lasts, so a lasting fallback
-    is an alert condition.
+    returns it. From schema version 26 (ADR-0100, part 2) an instance counting alone marks its row
+    of the start lease, and the instances still sharing, at their next count, lease each scope at
+    requestsPerMinute − Σ ceil(requestsPerMinute/n) and `burst` − Σ ceil(`burst`/n) over the
+    marks, the room held to `burst`·T: once each has counted them, within 27 seconds of a move,
+    a window W admits at most `burst` + ceil(W/T) + N·b + k with k of N alone. A spell alone
+    shorter than that, or an instance that cannot reach the database, is not accounted and admits
+    up to k·(ceil(`burst`/N) + ceil(W/T_N)) more, T_N the interval of
+    ceil(requestsPerMinute/N), so a lasting fallback is still an alert condition.
   - *A stop-all change.* Setting `shared`, or changing a limit value under it, needs every instance
     stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
     instance of the other `shared`, or of other values for a scope both serve, is refused,
