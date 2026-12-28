@@ -473,6 +473,17 @@ jobs:
             echo "the run as an administrator that is no superuser skipped ${skipped} tests, ${explained} of them for want of a superuser; want 8 and 8"
             exit 1
           fi
+      # The twenty slowest tests of the leg, from the -v log above, so that growth is seen
+      # (.github/go_test_slowest.py; .github/test_go_test_slowest.py holds it).
+      - name: The slowest tests in the job summary
+        if: always()
+        working-directory: .
+        run: |
+          for log in postgresql.log postgresql-creator.log; do
+            if [ -f "${RUNNER_TEMP}/${log}" ]; then
+              python3 .github/go_test_slowest.py "${RUNNER_TEMP}/${log}" --top 20 >> "${GITHUB_STEP_SUMMARY}"
+            fi
+          done
       - name: The storage kinds through the binary
         if: matrix.role == 'superuser'
         env:
