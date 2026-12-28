@@ -366,3 +366,27 @@ func TestAnInstanceLeasingNothingBesideTheMarksIsNoReturnToTheSharedCount(t *tes
 		t.Fatalf("together after a count that failed: %s", got)
 	}
 }
+
+// The start warns, naming no scope and no value, where a limited scope's
+// burst or rate a minute is below the live instances: as many of the
+// others alone as that burst or rate leave the sharing instances none of
+// it (the bound stays strict). A scope with no rate is not counted, and
+// with every scope's burst and rate at least N there is no line.
+func TestTheStartWarnsOfAScopeWhoseBurstOrRateIsBelowTheInstances(t *testing.T) {
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 2), "scope-b": rateOf(2, 50), "scope-c": rateOf(6000, 50), "scope-d": {scope: limitValues{inFlight: 1}}}
+	l := sharedLimiter(t, monotonicLimitClock(), entries)
+	l.shared.setLive(3)
+	line := l.sharedThinLine()
+	if !strings.HasPrefix(line, "request limits: 2 of the 3 limited scopes have a burst or a rate a minute below the 3 live instances (limits.shared): ") ||
+		!strings.Contains(line, "give each scope under limits.shared a burst and a rate of at least the instance count, and treat a lasting fallback as an alert condition") ||
+		strings.Contains(line, "scope-a") || strings.Contains(line, "scope-b") || strings.Contains(line, "scope-c") {
+		t.Fatalf("the start's line: %s", line)
+	}
+	l.shared.setLive(2)
+	if line := l.sharedThinLine(); line != "" {
+		t.Fatalf("every burst and rate at least N: %s", line)
+	}
+	if line := (*requestLimiter)(nil).sharedThinLine(); line != "" {
+		t.Fatalf("no limiter: %s", line)
+	}
+}

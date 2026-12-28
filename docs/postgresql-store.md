@@ -813,9 +813,22 @@ counting the request limits alone ("Several instances on one database", below):
   and back, and by every renewal after, so a mark whose write failed is written by the next. A take
   writes it NULL, so a row taken over never carries its last holder's mark.
 - The instances still sharing read the other live rows' marks with N, at the start and at each
-  count after, and lease each scope's rate less the alone instances' shares. A row with no mark
-  counts together; a mark that does not read fails the count, which keeps the last N and marks,
-  or fails the start.
+  count after, and lease each scope's rate less the alone instances' shares. A mark lowers only the
+  scopes its row's `shared_limits` lists; a marked row whose record lists none the gateway can
+  match (NULL, `off`, an unread form, or a form listing nothing) lowers every scope, which admits
+  less. A row with no mark counts together; a mark that does not read fails the count, which keeps
+  the last N and marks, or fails the start, and a count that fails later is said on `/posture`.
+- An instance whose every limited scope leases none beside the marks asks no lease and stays as it
+  was: a start counts alone, marked, and a probe leaves it alone; the start line and `/posture` say
+  how many limited scopes lease none.
+- The shares have no floor. Where the alone instances' shares take a scope's whole burst or rate,
+  every instance still sharing leases none of it and refuses its requests `scope-rate`, with a
+  Retry-After of 10 seconds, for as long as they stay alone and until the next count after; the
+  alone instances still serve it at ceil(B/n). At a burst of 1 on three instances, one alone at
+  n = 3 leaves B' = 1 - 1 = 0, and both sharing instances refuse that scope for the whole spell.
+  Give every scope under `limits.shared` a burst and a rate of at least the instance count (the
+  start says how many scopes fall below the live instances, naming none), and treat a lasting
+  fallback as an alert condition.
 - The grants are unchanged: the run-time role holds UPDATE on the table already. The column has no
   default and no index, and adds no key.
 

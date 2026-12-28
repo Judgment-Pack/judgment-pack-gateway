@@ -1096,7 +1096,9 @@ configuration's. Hold the run-time login's password by the gateway's instances a
 not a guard against the run-time login.** From schema version 26 (ADR-0100, part 2) an instance
 under `limits.shared` that counts the request limits alone writes its N on its own row of
 `gateway.start_lease` (`limits_alone`), and the instances still sharing lease each scope's rate
-less the alone instances' shares. The run-time login holds UPDATE on that table, so any holder of
+less the alone instances' shares, each mark lowering only the scopes its row lists
+(`shared_limits`; a marked row whose record lists none the gateway can match lowers every scope).
+The run-time login holds UPDATE on that table, so any holder of
 it, or the owner role, can write a false mark on any live row. A mark only lowers what the sharing
 instances lease: a mark of 1 makes every sharing instance of the database lease none of every
 shared scope's rate, refusing those scopes' requests `scope-rate`, which the same login can already
@@ -1107,6 +1109,17 @@ that does count alone leaves that instance unaccounted until its next renewal wr
 again (within 10 seconds) and the others count it; however often it is cleared, the instances
 admit no more than the mixed-state bound that held before the mark (ADR-0061 §3). Hold the
 run-time login's password by the gateway's instances alone.
+
+**A small burst under `limits.shared` is refused on every sharing instance while an instance counts
+alone.** The alone instances' shares are taken with no floor (ADR-0100, amendment, point 9), since
+the alone instance still serves the scope at ceil(B/n): where they take a scope's whole burst or
+rate, every instance still sharing leases none of it and refuses its requests `scope-rate`, with a
+Retry-After of 10 seconds, for as long as those instances stay alone and until the next count
+after. At a burst of 1 on three instances, one alone at n = 3 leaves B' = 1 - 1 = 0: both sharing
+instances refuse that scope for the whole spell. An honest fallback, or a false mark as above, does
+this; it admits less, never more. Give every scope under `limits.shared` a burst and a rate of at
+least the instance count (the start says how many scopes fall below it, naming none), and treat a
+lasting fallback as an alert condition.
 
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in

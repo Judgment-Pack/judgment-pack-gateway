@@ -334,15 +334,42 @@ choices the sections left open:
    and this one refuses 25), a row left from before reads NULL, and a take writes NULL.
 6. **A scope that leases none** (rpm′ or B′ 0 or less) asks the database nothing, is not a failed
    lease, and leaves the instance counting together: its requests are refused `scope-rate` with a
-   Retry-After of the next count, 10 seconds.
+   Retry-After of the next count, 10 seconds. *(Corrected after a review found it:)* where every
+   limited scope leases none, nothing was leased, and that is no return to the shared count: a
+   start stays counting alone, marked, and a probe leaves the instance alone, so neither reads as
+   counting together without having asked the database. Its counts still run (each probe's and
+   every 10 seconds), and a count that fails, which keeps the last N and marks, is said on
+   `/posture`. The start line and `/posture` say how many limited scopes lease none beside the
+   marks, naming none.
 7. **N while alone never falls** is ordered against the moves by a lock held in memory alone, so a
    count that reads a lower N as the instance moves to alone cannot lower the N its mark states.
+8. **A mark lowers the scopes its row lists.** Section 3 lets instances serve different scope sets,
+   and each row lists the scopes it serves by key digest (section 1): every scope it can count
+   alone, since a re-read writes an added scope before serving it and a removed one stays listed.
+   So the count reads a marked row's record with its mark (the one statement, which returns the
+   record of marked rows alone), and a mark takes its share only of the scopes its row lists. A
+   marked row whose record lists none this gateway can match (NULL, `off`, an unread form, or form
+   `1` listing nothing) lowers every scope: the start refuses beside a live row of the first three
+   (section 2), and an instance counting a scope alone lists it, so only a row written outside the
+   gateway carries one, and lowering every scope admits less.
+9. **No floor.** rpm′ and B′ are taken strictly: where Σᵢ ⌈B/nᵢ⌉ ≥ B or Σᵢ ⌈rpm/nᵢ⌉ ≥ rpm over
+   the marks that lower a scope, every instance still sharing leases none of it, and refuses its
+   requests `scope-rate` with a Retry-After of 10 seconds, for as long as those instances stay
+   alone and until the next count after. The alone instances still serve it, each at ⌈B/nᵢ⌉ and
+   ⌈rpm/nᵢ⌉, so a floor would admit above the bound. One alone instance does it to a scope of a
+   burst or rate of 1: at a burst of 1 on three instances, one alone at n = 3, B′ = 1 − 1 = 0, and
+   the two sharing instances refuse that scope for the whole spell while the alone one admits it
+   at 2000 a minute with a burst of 1. k alone do it to a scope of a burst or rate of k or less
+   (and to some above, such as a burst of 4 with two of three alone). The start says, naming no
+   scope, how many limited scopes have a burst or a rate below the live instances; the remedy is a
+   burst and a rate of at least the instance count for every scope under `limits.shared`, and a
+   lasting fallback is an alert condition.
 
 **Locks.** The renewal is the statement it was with one more column set: it updates the
 instance's own row (a FOR NO KEY UPDATE row lock, which the start's fence, FOR KEY SHARE, does not
 wait on), takes no advisory lock, and runs on the lease's own connection within its 5-second bound;
-a move adds one such renewal. The count's read of the marks is the live count's read with one more
-column, a plain read that locks no row, on the refill's connection within its 2-second bound, or on
+a move adds one such renewal. The count's read of the marks is the live count's read with two more
+columns, the mark and a marked row's record (point 8), a plain read that locks no row, on the refill's connection within its 2-second bound, or on
 the kind's pool at the start. A take writes NULL in its own statement, under the lease's lock as
 before. On the request path, a move takes the in-memory lock of point 7 (no statement and no I/O
 under it) and signals without waiting. No new statement takes the lease's or the log's lock, so
@@ -352,7 +379,7 @@ their order and `remove-scope`'s 2-second wait on the lease's lock are unchanged
 the time driven through the shared row and the alone instance's clock rather than waited for, the
 real time the run took read from the database's clock and added to the window: over the 10
 seconds before the sharing instance counted the mark, 1492 to 1511 admitted across runs, above the
-shared bound and within ADR-0061 §3's; over the 10 seconds after, 1045 to 1048, within the shared
+shared bound and within ADR-0061 §3's; over the 10 seconds after, 1044 to 1048, within the shared
 bound plus one (1119 to 1124 with the run's real time).
 
 ## Threats
@@ -389,6 +416,12 @@ every row of the table (SECURITY.md, ADR-0091).
 - Bad: one more column of the lease, read by every start; a row of a configuration serving many
   scopes holds 66 bytes a scope.
 - Bad: the migration is one-way.
+- Bad (part 2): the alone shares have no floor, so a scope whose burst or rate is at most the sum
+  of the alone instances' shares is refused `scope-rate` on every sharing instance for as long as
+  they stay alone (amendment, point 9); and an instance whose every limited scope leases none
+  beside the others' marks stays alone, so two instances alone, each beside the other's mark,
+  stay alone until one's mark clears. The bound holds in both; the remedy is the same burst and
+  rate of at least the instance count.
 
 ## Test obligations
 
@@ -425,3 +458,8 @@ read; N lowered while alone; and the room not held to B·T.
   outage), a spell alone shorter than D, or a new mark a sharing instance whose counts fail has not
   read; each stays within ADR-0061 §3's bound. Part 2's tests drive the rows' time and an
   instance's clock; that the two run at one rate is ADR-0061's assumption, not tested here.
+- That a scope with a small burst or rate stays served under `limits.shared` while instances count
+  alone: with no floor (amendment, point 9), at a burst of 1 on three instances one alone instance
+  leaves the two sharing ones none of that scope, refused `scope-rate` (Retry-After 10 seconds) on
+  both for the whole spell; the operator's remedy is a burst and a rate of at least the instance
+  count, and a lasting fallback is an alert condition.

@@ -3880,7 +3880,14 @@ configuration may carry a top-level `limits` member. Below that version it is re
     a window W admits at most `burst` + ceil(W/T) + N·b + k with k of N alone. A spell alone
     shorter than that, or an instance that cannot reach the database, is not accounted and admits
     up to k·(ceil(`burst`/N) + ceil(W/T_N)) more, T_N the interval of
-    ceil(requestsPerMinute/N), so a lasting fallback is still an alert condition.
+    ceil(requestsPerMinute/N), so a lasting fallback is still an alert condition. A mark lowers
+    only the scopes its instance's row lists. The shares have no floor: where they take a scope's
+    whole `burst` or requestsPerMinute, every instance still sharing leases none of it and refuses
+    its requests `scope-rate`, Retry-After 10 seconds, for as long as the alone instances stay
+    alone, while they still serve it at ceil(`burst`/n). At a `burst` of 1 on three instances, one
+    alone at n = 3 leaves the two sharing instances none of that scope for the whole spell. Give
+    every scope under `shared` a `burst` and a requestsPerMinute of at least the instance count; the
+    start says, naming no scope, how many fall below the live instances.
   - *A stop-all change.* Setting `shared`, or changing a limit value under it, needs every instance
     stopped first. From schema version 24 the start holds it (ADR-0100): a start beside a live
     instance of the other `shared`, or of other values for a scope both serve, is refused,

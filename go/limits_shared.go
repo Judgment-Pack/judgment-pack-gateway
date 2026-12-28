@@ -482,6 +482,35 @@ func (c *sharedCount) leasingNone() (none, limited int) {
 	return none, limited
 }
 
+// sharedThinLine is the start's line where a limited scope has a burst or a
+// rate a minute below the live instances, and "" where none has: with as
+// many of the other instances counting alone as that burst or rate, their
+// shares take all of it (sharedScope.terms), and each instance still
+// sharing leases none of the scope and refuses it scope-rate for as long
+// as they stay alone; at a burst or rate of 1, one instance alone does it.
+// It names no scope and no value.
+func (l *requestLimiter) sharedThinLine() string {
+	if l == nil || l.shared == nil {
+		return ""
+	}
+	c := l.shared
+	live := c.live.Load()
+	thin, limited := 0, 0
+	for _, sh := range c.scopesNow() {
+		if sh.batch == 0 {
+			continue
+		}
+		limited++
+		if int64(sh.scope.burst) < live || int64(sh.scope.requestsPerMinute) < live {
+			thin++
+		}
+	}
+	if thin == 0 {
+		return ""
+	}
+	return fmt.Sprintf("request limits: %d of the %d limited scopes have a burst or a rate a minute below the %d live instances (limits.shared): while as many of the other instances as that burst or rate count alone, their shares take all of it, and each instance still sharing leases none of the scope and refuses it scope-rate, Retry-After 10, for as long as they stay alone (at a burst or rate of 1, one instance alone is enough); give each scope under limits.shared a burst and a rate of at least the instance count, and treat a lasting fallback as an alert condition", thin, limited, live)
+}
+
 // leaseAll leases each limited scope's batch up to b, the first failure
 // ending it, and makes the shared count available where every lease
 // succeeds, all within twice the refill's bound. The leases run one scope
@@ -780,7 +809,10 @@ func (c *sharedCount) lease(sh *sharedScope) leaseOutcome {
 // scope (aloneMark.lowers; one that does not serve it takes none of it),
 // the interval and the room computed from them as from the configured
 // ones; none where either is 0 or less, and this instance then leases none
-// of the scope's rate. The room is
+// of the scope's rate. That is strict, with no floor: the alone instance
+// still admits ceil(limit/n) of the scope, so at a burst of 1 one alone
+// instance leaves the others none, and they refuse the scope scope-rate
+// for as long as it stays alone (sharedThinLine). The room is
 // never above the configured one, B times T: instances whose counts read
 // other marks lease one row under other intervals, each at least T, and so
 // admit together no more than the shared bound (§8). A scope of a rate so

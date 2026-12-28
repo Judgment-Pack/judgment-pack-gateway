@@ -1257,6 +1257,9 @@ func startOnKind(cfg engineConfig, seed []byte, sources map[string]sourceSpec, i
 		service.limiter.shared.markedAlone(sharedAlone)
 		lease.markBy(service.limiter.shared)
 		fmt.Fprintln(r.said, "start:", service.limiter.shareOn(newPgSharedRates(kind), sharedLive))
+		if line := service.limiter.sharedThinLine(); line != "" {
+			fmt.Fprintln(r.said, "start:", line)
+		}
 	}
 	fmt.Fprintln(r.said, "start:", storageStartLine(cfg.storage))
 	fmt.Fprintf(r.said, "start: gateway instance %s holds the start lease, which runs %s from each renewal by the database's clock and is renewed every %s\n", holder, r.period, r.every)
