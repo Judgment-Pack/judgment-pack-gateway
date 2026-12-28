@@ -4928,9 +4928,11 @@ It is outside the request limits, as `/publickey` is, so a full cap never turns 
 `error` sentences are fixed and say nothing of a session. The route is served on `listen`, and,
 where `mcp.signer.listen` is bound ([The MCP front in a unit of its own](#the-mcp-front-in-a-unit-of-its-own-adr-0075-engine-version-57)),
 on that listener too, for GET and HEAD, ahead of the front's token check and with no token: the
-answer is the one `listen` gives for the same state of the instance, and nothing of the front's
-check is disclosed by it. Any other method or path there is held to the front's token first, as
-before, and below version 65 `/ready` is a request like any other on that listener.
+answer is the one `listen` gives for the same state of the instance, with `Connection: close`, the
+connection then closed as after a refused front token, so that no party holds connections open
+there with no token; nothing of the front's check is disclosed by it. Any other method or path
+there is held to the front's token first, as before, and below version 65 `/ready` is a request
+like any other on that listener.
 
 Refused by name, `engine configuration: …`: `storage.drainSeconds` in a file of version 64 or
 earlier (`is a version-65 member`), without `instances` `"several"`, outside 0 to 600, or not an

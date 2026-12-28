@@ -76,8 +76,10 @@ import (
 //   - the database expires the lease pgStartLeasePeriod after the renewal's
 //     statement, which ran within pgStartLeaseBound of s: at s+30 s to
 //     s+35 s;
-//   - renewals are sent every pgStartLeaseRenewal, each bounded by
-//     pgStartLeaseBound, so the second in a row to fail ends by s+25 s;
+//   - renewals are sent every pgStartLeaseRenewal from s, at s+10 s and
+//     s+20 s, each bounded by pgStartLeaseBound, so the second in a row to
+//     fail ends by s+25 s; one sent for a move between them (ADR-0100 §7)
+//     moves them only where it took effect, and becomes s (keep);
 //   - an instance whose renewal failed stops serving once less than one
 //     renewal interval of the lease is certainly left, at s+20 s to s+25 s
 //     (keep), with 5 s of the lease left at least;
@@ -803,26 +805,73 @@ func (l *pgStartLease) heldUntil() time.Time {
 // within its bound, half an interval, so the instance stops serving with
 // half an interval of the lease left at least.
 //
+// The interval runs from s, when the last renewal that took effect (the
+// take, at first) was sent, the time heldUntil counts the period from: a
+// renewal is sent at s plus one interval, and one interval after each so
+// sent that failed, and never later than one interval before heldUntil. So
+// one is sent once less than one interval of the lease is certainly left,
+// at s+20 s, or one sent before then is in flight; either ends within its
+// bound, and fails then as a loss: the stop comes by s+25 s.
+//
+// Nor is one sent sooner than its bound after s, so that they come one per
+// bound at most, whatever the period, the interval and the time a renewal
+// takes: where the period is not longer than an interval and a bound, a
+// renewal can take effect once one interval before heldUntil has passed,
+// and the next would then be sent at once, and so on without a pause.
+// Where the period is three intervals and the bound half one, as every
+// start's are, this moves none: s+10 s and s+20 s both come after s+5 s.
+// One that failed is followed by the next of the interval, one interval
+// after it, or by the one at the limit above, whose failure is a loss.
+//
 // A move of the shared count to alone or back (moved, ADR-0100 §7) is
 // written at once by one more renewal, which carries the mark, after the
 // renewal in flight where one is: within two of the lease's bounds of the
-// move. A renewal sent for a move is judged as every renewal is (loss), so
-// the stop still comes once a renewal fails with less than one interval of
-// the lease certainly left: one that started before that point ends within
-// its bound, and the next fails it.
+// move. A renewal sent for a move is judged as every renewal is (loss),
+// and moves the interval only where it took effect, becoming s: one that
+// failed postpones no renewal of the interval, and so neither the stop nor
+// the renewal that writes the mark after its failed write, which is sent
+// within one interval of the move.
 func (l *pgStartLease) keep(ctx context.Context, lost func(error)) {
-	ticker := time.NewTicker(l.every)
-	defer ticker.Stop()
+	l.keepBy(ctx, l.renew, lost)
+}
+
+// keepBy is keep over renew, which the tests answer.
+func (l *pgStartLease) keepBy(ctx context.Context, renew func() error, lost func(error)) {
+	// due is when the next renewal of the interval is sent
+	due := l.heldUntil().Add(l.every - l.period)
+	timer := time.NewTimer(l.every)
+	defer timer.Stop()
 	for {
+		held := l.heldUntil()
+		if last := held.Add(-l.every); last.Before(due) {
+			due = last
+		}
+		if first := held.Add(l.bound - l.period); due.Before(first) {
+			due = first
+		}
+		timer.Reset(time.Until(due))
+		ofTheInterval := false
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			ofTheInterval = true
 		case <-l.moved:
 		}
-		if loss := l.loss(l.renew()); loss != nil {
+		sent := time.Now()
+		err := renew()
+		if loss := l.loss(err); loss != nil {
 			lost(loss)
 			return
+		}
+		switch {
+		case err == nil:
+			// it took effect, and s is its send
+			due = l.heldUntil().Add(l.every - l.period)
+		case ofTheInterval:
+			for !due.After(sent) {
+				due = due.Add(l.every)
+			}
 		}
 	}
 }
