@@ -93,7 +93,9 @@ var readyStates = []struct {
 
 // GET and HEAD /ready on mcp.signer.listen, with no token at all, answer the
 // state of the instance exactly as the main listener answers it: status,
-// Retry-After, headers and body.
+// Retry-After, headers and body; and the front listener then closes the
+// connection, as after a refused front token, so that no party with no token
+// holds connections open there to the idle bound (a review found it).
 func TestTheFrontListenerAnswersReadyWithNoTokenAsTheMainListenerDoes(t *testing.T) {
 	for _, state := range readyStates {
 		f := newReadyFront(t, true)
@@ -102,6 +104,12 @@ func TestTheFrontListenerAnswersReadyWithNoTokenAsTheMainListenerDoes(t *testing
 			for _, target := range []string{"/ready", "/ready?x=1"} {
 				onFront := ask(t, f.front, method, target, nil)
 				onMain := ask(t, f.main, method, target, nil)
+				// the front listener closes the connection after it, as after
+				// a 401, and the main listener does not; the answer is the same
+				if !onFront.closed || onMain.closed {
+					t.Errorf("%s: %s %s: the connection closed after the answer: on the front listener %v, on the main %v", state.name, method, target, onFront.closed, onMain.closed)
+				}
+				onFront.closed = onMain.closed
 				if !sameAnswer(onFront, onMain) {
 					t.Errorf("%s: %s %s: the front listener answers\n  %s\nthe main listener\n  %s", state.name, method, target, onFront, onMain)
 				}

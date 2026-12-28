@@ -778,7 +778,8 @@ there (any other route is `404`); a request that has them then holds a slot of t
 with no route passed by its path, and each route is held to its caller's token as on the main
 listener. The one request answered there before that check is, from engine version 65,
 `GET /ready` (and `HEAD`), with no token and the answer the main listener gives for the same state
-of the instance (ADR-0084, amending ADR-0075 §2): any other method or path, `/ready` with another
+of the instance (ADR-0084, amending ADR-0075 §2), the connection then closed as after a `401`, so
+that no party holds connections open there with no token: any other method or path, `/ready` with another
 method included, is held to the front's token first, as before. The front's identity is never a caller, on either listener. The gateway
 serves no TLS: `url` is `https` to a terminator in the signer's unit, or the file acknowledges
 plain HTTP between hosts with `acceptOtherHostsOverPlainHTTP: true`, and `/posture` reports

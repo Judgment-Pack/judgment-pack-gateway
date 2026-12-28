@@ -279,7 +279,9 @@ default caller entry, which reaches every source of no scope identifier (`reachO
 is answered after step 1 and ahead of the rest, with no front token, no slot of the listener's
 pool and no cap: the answer is the main listener's for the same state of the instance
 (`readyHandler`, `go/serve.go`, applied by `frontHandler`, `go/front_listener.go`), and it reads no
-body and names no session, scope, caller or key. It is the one request answered before step 3,
+body and names no session, scope, caller or key; the connection is then closed, as after a refused
+front token, so that a party with no token holds no connection open there to the idle bound
+(gateway #714). It is the one request answered before step 3,
 and an instance that waits for the start lease answers it `not_serving`, as it answers every route. Every other request, any other
 method of `/ready` and any other spelling of the path included, is held to steps 1 to 5 as above,
 the front's token before the method or the path; the listener still serves `POST /acquire` and

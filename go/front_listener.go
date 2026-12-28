@@ -614,7 +614,25 @@ func frontHopRefusalRoute(r *http.Request) (string, bool) {
 // the front's token first, as ever; below that version readyHandler passes
 // every request on.
 func (g *gatewayService) frontHandler(routes http.Handler) http.Handler {
-	return g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false))))))
+	return g.closeAfterReady(g.readyHandler(acquisitionLogHandler(g.acquisitionLog, refusalLogHandler(g.refusalLog, frontHopRefusalRoute, g.reread.heldHandler(g.frontAdmit(g.capHandler(routes, false)))))))
+}
+
+// closeAfterReady closes the connection after an answer of GET or HEAD
+// /ready on mcp.signer.listen, as after a refused front token: the probe
+// takes no token and no slot of the listener's pool, so without it a party
+// with no token could hold connections open there to the idle bound, at the
+// cost of one probe each (a review found it). A router's probe opens a
+// connection for each probe; the answer is the main listener's otherwise.
+func (g *gatewayService) closeAfterReady(next http.Handler) http.Handler {
+	if !g.ready {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == readyRoute && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // frontListenerSlots is how many requests mcp.signer.listen holds in its
