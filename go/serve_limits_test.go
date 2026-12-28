@@ -35,8 +35,9 @@ func limitsService(t *testing.T) *gatewayService {
 }
 
 // A loopback listener is served as it was before the limits for one other
-// hosts can reach: the two read timeouts and nothing else, the mux itself
-// as the handler, and no write deadline set on any answer.
+// hosts can reach: the two read timeouts, the general OPTIONS answer of
+// net/http turned off (gateway #714) and nothing else, the mux itself as
+// the handler, and no write deadline set on any answer.
 func TestALoopbackListenerIsServedAsBefore(t *testing.T) {
 	for _, addr := range []*net.TCPAddr{
 		{IP: net.ParseIP("127.0.0.1"), Port: 8787}, {IP: net.IPv6loopback, Port: 8787}, {IP: net.ParseIP("127.0.0.2"), Port: 9000},
@@ -47,7 +48,8 @@ func TestALoopbackListenerIsServedAsBefore(t *testing.T) {
 			if _, isMux := server.Handler.(*http.ServeMux); !isMux {
 				t.Fatalf("a loopback listener's handler is %T, not the mux", server.Handler)
 			}
-			want := &http.Server{Handler: server.Handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
+			want := &http.Server{Handler: server.Handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+				DisableGeneralOptionsHandler: true}
 			if !reflect.DeepEqual(server, want) {
 				t.Fatalf("a loopback listener's server: %+v", server)
 			}
