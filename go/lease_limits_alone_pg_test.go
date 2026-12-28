@@ -522,3 +522,69 @@ func TestAPostgresMarkLowersOnlyTheScopesTheMarkedRowLists(t *testing.T) {
 		t.Fatalf("posture: %s", posture)
 	}
 }
+
+// The reproduction of a start that leases nothing: one scope at 6000 a
+// minute with a burst of 1, beside one other live row marked alone of three.
+// The start asks no lease, and stays counting alone, marked on its row with
+// its N, and its start line and /posture say each limited scope leases none
+// beside the marks, naming none. Its probes still count the instances on
+// the refill's connection: with that connection cut, the count fails and
+// /posture reports it; once it answers and the mark is gone, a probe leases
+// and returns the instance, and the mark is cleared.
+func TestAPostgresStartLeasingNothingBesideTheMarksCountsAloneAndKeepsCounting(t *testing.T) {
+	db := newPgTestDB(t)
+	db.migrate(t)
+	kindA, leaseA := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	_, leaseB := severalKind(t, db, testSeed, pgStartLeasePeriod)
+	severalKind(t, db, testSeed, pgStartLeasePeriod)
+	markAsOwner(t, db, leaseB.holder, 3)
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 1)}
+	if err := kindA.recordScopes([]string{"scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	proxy, via := newCutProxy(t, db.runtime)
+	l := sharedLimiter(t, monotonicLimitClock(), entries)
+	l.shared.probeEvery = time.Hour
+	pg := newPgSharedRates(kindA)
+	pg.dsn = via
+	rates := &leaseCounting{sharedRates: pg}
+	live, marks, err := kindA.sharedLiveAtStart()
+	if err != nil || live != 3 || !slices.Equal(marksN(marks), []int64{3}) {
+		t.Fatalf("the start's count: %d %+v %v", live, marks, err)
+	}
+	l.shared.markedAlone(marks)
+	leaseA.markBy(l.shared)
+	line := l.shareOn(rates, live)
+	allNone := "each of the 1 limited scopes leases none of its rate beside the marks of the instances counting alone, and no lease was asked"
+	if !strings.Contains(line, "the shared count is unavailable ("+allNone+")") || strings.Contains(line, "counted together by the 3") {
+		t.Fatalf("start line: %s", line)
+	}
+	if err := leaseA.renew(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pgAloneMarks(t, db)[leaseA.holder]; l.shared.available.Load() || got != "3 live" || rates.leases.Load() != 0 {
+		t.Fatalf("a start leasing nothing: available %v, its row %s, %d leases asked", l.shared.available.Load(), got, rates.leases.Load())
+	}
+	if got := sharedPosture(l, entries); !strings.Contains(got, "the shared count is unavailable: "+allNone+", so this instance counts alone at ceil(limit/N) of N=3,") {
+		t.Fatalf("posture: %s", got)
+	}
+	// the count still runs, and its failure on a cut connection is reported
+	failed := "the last count of the instances failed, so the last N and the last marks of the instances counting alone are kept"
+	proxy.setCut(true)
+	l.shared.probe()
+	if got := sharedPosture(l, entries); !strings.Contains(got, failed) || l.shared.available.Load() || rates.leases.Load() != 0 {
+		t.Fatalf("posture with the count's connection cut: %s", got)
+	}
+	proxy.setCut(false)
+	markAsOwner(t, db, leaseB.holder, 0)
+	l.shared.probe()
+	if !l.shared.available.Load() || rates.leases.Load() == 0 || strings.Contains(sharedPosture(l, entries), failed) {
+		t.Fatalf("a probe of no mark: available %v, %d leases; %s", l.shared.available.Load(), rates.leases.Load(), sharedPosture(l, entries))
+	}
+	if err := leaseA.renew(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pgAloneMarks(t, db)[leaseA.holder]; got != "NULL live" {
+		t.Fatalf("back together, its row: %s", got)
+	}
+}

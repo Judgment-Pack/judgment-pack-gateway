@@ -139,7 +139,7 @@ func TestTheMarksACountReadsAreTheTermsTheRowIsLeasedAt(t *testing.T) {
 	posture := sharedPosture(l, entries)
 	for _, want := range []string{
 		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); ",
-		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to k times (ceil(B/N) + ceil(W/T_N)) more",
+		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to k times (ceil(B/N) + ceil(W/T_N)) more, T_N the interval of ceil(rate/N), for as long as that lasts, so a lasting fallback is an alert condition; ",
 	} {
 		if !strings.Contains(posture, want) {
 			t.Fatalf("the posture does not say %q:\n%s", want, posture)
@@ -281,5 +281,88 @@ func TestAMarkLowersOnlyTheScopesItsRowLists(t *testing.T) {
 		if interval, room, none := sh.terms(marksOf(3)); interval != 15000 || room != 495000 || none {
 			t.Errorf("%s beside a mark of an unknown record: %d %d %v", sh.row, interval, room, none)
 		}
+	}
+}
+
+// leaseCounting is a sharedRates that counts the leases asked of it.
+type leaseCounting struct {
+	sharedRates
+	leases atomic.Int64
+}
+
+func (f *leaseCounting) lease(row string, want, interval, room int64) (sharedLease, error) {
+	f.leases.Add(1)
+	return f.sharedRates.lease(row, want, interval, room)
+}
+
+// An instance whose every limited scope leases none beside the marks asks
+// no lease, and leasing nothing is no return to the shared count: a start
+// beside one instance marked alone of three, its one scope at 6000 a minute
+// with a burst of 1, stays as it was, counting alone and marked, and says
+// why with how many scopes lease none, naming none; its probes still count
+// the instances, a count that fails is reported, and once a count reads no
+// mark a probe leases and returns it. An instance counting together whose
+// every scope comes to lease none stays counting together, and its posture
+// says how many scopes lease none and that the count failed where it did.
+func TestAnInstanceLeasingNothingBesideTheMarksIsNoReturnToTheSharedCount(t *testing.T) {
+	clock := &fakeLimitClock{}
+	entries := map[string]limitEntry{"scope-a": rateOf(6000, 1)}
+	l := sharedLimiter(t, clock.clock(), entries)
+	l.shared.probeEvery = time.Hour
+	var moves atomic.Int64
+	moved := func() { moves.Add(1) }
+	l.shared.onMove.Store(&moved)
+	fake := &fakeSharedRates{live: 3, alone: marksOf(3)}
+	rates := &leaseCounting{sharedRates: fake}
+	l.shared.markedAlone(marksOf(3))
+	line := l.shareOn(rates, 3)
+	allNone := "each of the 1 limited scopes leases none of its rate beside the marks of the instances counting alone, and no lease was asked"
+	if !strings.Contains(line, "the shared count is unavailable ("+allNone+")") || strings.Contains(line, "counted together") {
+		t.Fatalf("start line: %s", line)
+	}
+	if l.shared.available.Load() || l.shared.aloneMark() != 3 || moves.Load() != 1 || rates.leases.Load() != 0 {
+		t.Fatalf("a start leasing nothing: available %v, own mark %d, %d moves, %d leases", l.shared.available.Load(), l.shared.aloneMark(), moves.Load(), rates.leases.Load())
+	}
+	if got := sharedPosture(l, entries); !strings.Contains(got, "the shared count is unavailable: "+allNone+", so this instance counts alone at ceil(limit/N) of N=3,") {
+		t.Fatalf("posture: %s", got)
+	}
+	// alone at ceil(1/3) = 1 at once
+	if got := chargeMany(l, "scope-a", 3); got != 1 {
+		t.Fatalf("alone, %d admitted at once, want 1", got)
+	}
+	// a probe counts the instances and asks no lease, and stays alone
+	counts := fake.counts.Load()
+	l.shared.probe()
+	if fake.counts.Load() != counts+1 || rates.leases.Load() != 0 || l.shared.available.Load() {
+		t.Fatalf("a probe beside the mark: %d counts, %d leases, available %v", fake.counts.Load()-counts, rates.leases.Load(), l.shared.available.Load())
+	}
+	// a count that fails is reported
+	failed := "the last count of the instances failed, so the last N and the last marks of the instances counting alone are kept"
+	fake.set(func(f *fakeSharedRates) { f.liveErr = errors.New("the count's connection was refused") })
+	l.shared.probe()
+	if got := sharedPosture(l, entries); !strings.Contains(got, failed) || l.shared.available.Load() || fake.counts.Load() != counts+2 {
+		t.Fatalf("posture after a count that failed: %s", got)
+	}
+	// a count of no mark: the probe leases, and returns it
+	fake.set(func(f *fakeSharedRates) { f.liveErr = nil; f.alone = nil })
+	l.shared.probe()
+	if !l.shared.available.Load() || rates.leases.Load() == 0 || l.shared.aloneMark() != 0 || moves.Load() != 2 {
+		t.Fatalf("a probe of no mark: available %v, %d leases, own mark %d, %d moves", l.shared.available.Load(), rates.leases.Load(), l.shared.aloneMark(), moves.Load())
+	}
+	if got := sharedPosture(l, entries); strings.Contains(got, failed) || strings.Contains(got, "lease none") || !strings.Contains(got, "N=3 live instances") {
+		t.Fatalf("posture back together: %s", got)
+	}
+
+	// together, then a count reads the mark: it stays together, refusing
+	// the scope, and says so; a count that fails then is reported
+	fake.set(func(f *fakeSharedRates) { f.alone = marksOf(3) })
+	l.shared.recount()
+	if got := sharedPosture(l, entries); !l.shared.available.Load() || !strings.Contains(got, "N=3 live instances; 1 of the 1 limited scopes lease none of their rate beside the marks of the instances counting alone, and refuse scope-rate until a count reads fewer marks") {
+		t.Fatalf("together beside the mark: available %v; %s", l.shared.available.Load(), got)
+	}
+	fake.set(func(f *fakeSharedRates) { f.liveErr = errors.New("the count's connection was refused") })
+	l.shared.recount()
+	if got := sharedPosture(l, entries); !l.shared.available.Load() || !strings.Contains(got, "refuse scope-rate until a count reads fewer marks; "+failed) {
+		t.Fatalf("together after a count that failed: %s", got)
 	}
 }
