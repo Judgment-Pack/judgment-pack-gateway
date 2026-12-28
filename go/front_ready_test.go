@@ -312,3 +312,57 @@ func TestTheFrontReachLineNamesTheOpenProbe(t *testing.T) {
 		t.Fatalf("from %s the line does not name the probe: %+v", drainVersion, after)
 	}
 }
+
+// OPTIONS * on either listener, served as serve serves it (listenerServer),
+// goes to the listener's handler and is answered as its route table answers
+// it, and not 200 by net/http's general handler ahead of the admission (a
+// review found it answered so): on mcp.signer.listen 401 with no front
+// token, as any request, and with the front's token as the route table
+// answers a path it does not serve (404); on the main listener 400, as its
+// route table answers that target.
+func TestOptionsStarOnEitherListenerIsAnsweredByItsHandlerNotNetHTTP(t *testing.T) {
+	f := newReadyFront(t, true)
+	serve := func(handler http.Handler) string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := listenerServer(l.Addr(), handler)
+		go func() { _ = server.Serve(l) }()
+		t.Cleanup(func() { _ = server.Close() })
+		return l.Addr().String()
+	}
+	optionsStar := func(addr, token string) reply {
+		t.Helper()
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		head := "OPTIONS * HTTP/1.1\r\nHost: engine.example\r\n"
+		if token != "" {
+			head += frontAuthorizationHeader + ": Bearer " + token + "\r\n"
+		}
+		if _, err := io.WriteString(conn, head+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return reply{status: resp.StatusCode, header: resp.Header, closed: resp.Close, body: string(body)}
+	}
+	front := serve(f.g.frontHandler(f.g.routes()))
+	main := serve(f.g.handler())
+	if got := optionsStar(front, ""); got.status != http.StatusUnauthorized || !got.closed || !strings.Contains(got.body, `"code":"`+codeFrontIdentityMissing+`"`) {
+		t.Errorf("OPTIONS * on mcp.signer.listen with no token: %s", got)
+	}
+	if got := optionsStar(front, f.frontToken); got.status != http.StatusNotFound || !strings.Contains(got.body, `"code":"`+codeFrontRouteNotServed+`"`) {
+		t.Errorf("OPTIONS * on mcp.signer.listen with the front's token: %s", got)
+	}
+	if got := optionsStar(main, ""); got.status != http.StatusBadRequest || !got.closed {
+		t.Errorf("OPTIONS * on the main listener: %s", got)
+	}
+}

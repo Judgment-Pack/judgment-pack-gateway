@@ -4912,6 +4912,10 @@ func listenerServer(addr net.Addr, handler http.Handler) *http.Server {
 		Handler:           handler,
 		ReadHeaderTimeout: listenerReadHeaderTimeout,
 		ReadTimeout:       listenerReadTimeout,
+		// OPTIONS * goes to the handler, its admission and its route
+		// table, as every other request does, and is not answered 200 by
+		// net/http ahead of them (gateway #714)
+		DisableGeneralOptionsHandler: true,
 	}
 	if boundToLoopback(addr) {
 		return server
