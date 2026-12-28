@@ -97,6 +97,18 @@ Write N for the live instances, B for the burst, T for the interval, and b for t
   shared and 1431 with one alone, where the pre-release review's probe measured 1397. A lasting
   fallback is therefore an alert condition: `/posture` on each instance says whether it counts
   alone. Marking it on the start lease, so that the others account for it, is gateway #629.
+  *(Amended by ADR-0100, part 2, in force from schema version 26: an instance counting alone marks
+  its row of the start lease, and the instances still sharing lease each scope at
+  rpm − Σ⌈rpm/nᵢ⌉ and B − Σ⌈B/nᵢ⌉, each never below a floor, one instance's share, ⌈rpm/N⌉ and
+  ⌈B/N⌉, held so that it and the alone shares come to at most N shares and never below 1, its
+  room held to B·T or to the floor's burst, and to T′ + (B − 1)·T. Once every sharing instance has counted the marks,
+  within 22 seconds of a move whose own write succeeds and 27 at most, a window W admits at most
+  B + ⌈W/T⌉ + N·b + k; in the example, 1081 over 10 seconds against 1080 shared. Where the shares
+  leave less than one share of the burst or the rate, the instances admit up to
+  max(N·⌈limit/N⌉, S + 1) of it, S the alone shares: what N instances alone admit with every mark
+  at least N, and the alone shares plus one beside a stale mark, n below N. A spell alone shorter than that, an instance that cannot reach the
+  database (at most 25 seconds, the start lease's stop), and a sharing instance whose counts fail
+  stay at the bound above.)*
 - **Burst.** The shared bucket's burst is the configured B, unchanged, and a batch is part of it.
   At one instant the instances together admit at most B + N·b: the bucket's room plus the batches
   they hold.
@@ -205,9 +217,10 @@ Write N for the live instances, B for the burst, T for the interval, and b for t
 
 - The bounds assume that each instance's monotonic clock runs at the database clock's rate.
   Neither drift nor a database clock that steps is modelled.
-- A fallback does not divide what is left of the shared bucket, and the instances still sharing do
-  not account for one counting alone: the mixed-state bound of section 3 is stated, not lowered
-  (gateway #629; ADR-0100, sections 6 to 10, proposes a mark on the start lease that lowers it).
+- A fallback does not divide what is left of the shared bucket. From schema version 26 the
+  instances still sharing account for one counting alone that can write its row (ADR-0100, part 2);
+  one that cannot reach the database, and a spell alone shorter than the time the others take to
+  count its mark, are not accounted, and section 3's mixed-state bound stands for them.
 
 ## Tests
 

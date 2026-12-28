@@ -66,6 +66,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,8 +128,12 @@ const pgStartLeaseLock = 0x6761746577617973 // "gateways" in ASCII, a constant o
 // (pgStartLeaseSharedLimits).
 // The take of a row, over an expired one or new, writes the stopping mark
 // (stopping_since and stopping_seconds, schema version 15; ADR-0084,
-// decision 3) NULL: a mark is its holder's alone, and a row taken over
-// never carries its last holder's.
+// decision 3) NULL, and the mark of counting the request limits alone
+// (limits_alone, schema version 26; ADR-0100 §7) NULL: a mark is its
+// holder's alone, and a row taken over never carries its last holder's.
+// The renewal's $3 is that mark as the instance counts at its sending: 0,
+// written NULL, while it counts together or is not under limits.shared, and
+// n while it counts each scope's rate alone at ceil(limit/n).
 const (
 	// pgStartLeaseRows reads every row and holds nothing: its holder, its
 	// mode, key id and authority, the whole seconds it has left, whether it
@@ -155,14 +160,16 @@ const (
 	pgStartLeaseTakeOver = `WITH old AS MATERIALIZED (SELECT holder FROM gateway.start_lease
 			WHERE expires <= pg_catalog.clock_timestamp() ORDER BY holder LIMIT 1 FOR UPDATE SKIP LOCKED)
 		UPDATE gateway.start_lease l SET holder = $1, several = $3, key_id = $4, authority = $5, labels = $6, key_history = $7,
-			engine_version = $8, shared_limits = $9, renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL
+			engine_version = $8, shared_limits = $9, renewed = n.now, expires = n.now + $2::interval, stopping_since = NULL, stopping_seconds = NULL,
+			limits_alone = NULL
 		FROM old, (SELECT pg_catalog.clock_timestamp() AS now) n
 		WHERE l.holder = old.holder
 		RETURNING l.holder, (EXTRACT(EPOCH FROM l.renewed) * 1000000)::int8`
 	// pgStartLeaseTakeNew takes a new row, where no expired one is free,
-	// naming each of its columns: the stopping mark is written NULL.
-	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, engine_version, shared_limits, renewed, expires, stopping_since, stopping_seconds)
-		SELECT $1, $3, $4, $5, $6, $7, $8, $9, n.now, n.now + $2::interval, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
+	// naming each of its columns: the stopping mark and the mark of
+	// counting alone are written NULL.
+	pgStartLeaseTakeNew = `INSERT INTO gateway.start_lease (holder, several, key_id, authority, labels, key_history, engine_version, shared_limits, renewed, expires, stopping_since, stopping_seconds, limits_alone)
+		SELECT $1, $3, $4, $5, $6, $7, $8, $9, n.now, n.now + $2::interval, NULL, NULL, NULL FROM (SELECT pg_catalog.clock_timestamp() AS now) n
 		RETURNING holder, (EXTRACT(EPOCH FROM renewed) * 1000000)::int8`
 	// pgStartLeaseRenew renews the holder's row while it is live. As the
 	// fence, it holds the row first and reads the clock after: a renewal
@@ -174,11 +181,13 @@ const (
 	// it wrote it, each as whole microseconds since the epoch: a renewed
 	// read earlier than the one the instance's take or its last
 	// acknowledged renewal wrote is a commit the database acknowledged and
-	// lost (ADR-0084, decision 4, step 2).
+	// lost (ADR-0084, decision 4, step 2). It writes the mark of counting
+	// the request limits alone as it stands ($3, 0 for NULL; ADR-0100 §7),
+	// so a mark whose own renewal failed is written by the next.
 	pgStartLeaseRenew = `WITH held AS MATERIALIZED (SELECT holder, expires, renewed FROM gateway.start_lease
 			WHERE holder = $1 FOR NO KEY UPDATE),
 		n AS MATERIALIZED (SELECT holder, expires, renewed, pg_catalog.clock_timestamp() AS now FROM held)
-		UPDATE gateway.start_lease l SET renewed = n.now, expires = n.now + $2::interval
+		UPDATE gateway.start_lease l SET renewed = n.now, expires = n.now + $2::interval, limits_alone = NULLIF($3::int8, 0)::integer
 		FROM n
 		WHERE l.holder = n.holder AND n.expires > n.now
 		RETURNING l.holder, (EXTRACT(EPOCH FROM n.renewed) * 1000000)::int8, (EXTRACT(EPOCH FROM n.now) * 1000000)::int8`
@@ -219,6 +228,16 @@ const (
 	// before it applies a version).
 	pgStartLeaseLiveCount = `SELECT pg_catalog.count(*)::int8 FROM gateway.start_lease
 		WHERE expires > pg_catalog.clock_timestamp()`
+	// pgStartLeaseLiveMarks reads each live row's holder and its mark of
+	// counting the request limits alone (limits_alone, schema version 26;
+	// ADR-0100 §7), NULL where its instance counts together, and, of a
+	// marked row alone, its record of how it counts them (shared_limits,
+	// schema version 24), whose scopes the mark lowers: the count of the
+	// instances under limits.shared, at the start (on the kind's pool) and
+	// every sharedInstancesInterval (on the refill's connection). It holds
+	// no row.
+	pgStartLeaseLiveMarks = `SELECT holder, limits_alone::int8, CASE WHEN limits_alone IS NOT NULL THEN shared_limits END
+		FROM gateway.start_lease WHERE expires > pg_catalog.clock_timestamp() ORDER BY holder`
 	// pgSeriesHolder reads, in a transaction of the series' scope ($1), the
 	// series $2: the instance that holds it -- its last take-up's, or the
 	// series' own holder (NULL for none) -- and that turn; whether it holds a
@@ -377,6 +396,14 @@ type pgStartLease struct {
 	// that the take or the last acknowledged renewal wrote (ADR-0084,
 	// decision 4, step 2); 0 before the take.
 	acked int64
+
+	// marker is the shared count of the request limits whose state each
+	// renewal writes on the row (limits_alone, ADR-0100 §7); nil where the
+	// instance does not count them together, and NULL is written. moved is
+	// a move of that count to alone or back, handed over without a wait,
+	// which keep writes at once by a renewal (markBy).
+	marker atomic.Pointer[sharedCount]
+	moved  chan struct{}
 }
 
 // fenceMargin is what of the lease a write leaves at its fence: the idle
@@ -433,7 +460,7 @@ func (k *pgKind) takeStartLease(holder string, period, every time.Duration) (*pg
 	if _, ok := readSharedLimits(as.sharedLimits); !ok {
 		return nil, errors.New("store: an instance takes the start lease recording how it counts the request limits, and this one records none (ADR-0100)")
 	}
-	l := &pgStartLease{kind: k, holder: holder, period: period, every: every, bound: every / 2}
+	l := &pgStartLease{kind: k, holder: holder, period: period, every: every, bound: every / 2, moved: make(chan struct{}, 1)}
 	sent := time.Now()
 	var refusal error
 	taken := false
@@ -698,8 +725,14 @@ func (l *pgStartLease) renew() error {
 	sent := time.Now()
 	held := false
 	var before, after int64
+	// the mark as the instance counts now: a move after this read is
+	// handed to keep, which renews again
+	mark := int64(0)
+	if c := l.marker.Load(); c != nil {
+		mark = c.aloneMark()
+	}
 	err := l.onItsConnection(l.bound, func(tx pgTx) error {
-		rows, err := tx.exec(pgStartLeaseRenew, l.holder, pgInterval(l.period))
+		rows, err := tx.exec(pgStartLeaseRenew, l.holder, pgInterval(l.period), mark)
 		if err != nil {
 			return err
 		}
@@ -769,6 +802,14 @@ func (l *pgStartLease) heldUntil() time.Time {
 // than one interval of the lease is certainly left: each renewal ends
 // within its bound, half an interval, so the instance stops serving with
 // half an interval of the lease left at least.
+//
+// A move of the shared count to alone or back (moved, ADR-0100 §7) is
+// written at once by one more renewal, which carries the mark, after the
+// renewal in flight where one is: within two of the lease's bounds of the
+// move. A renewal sent for a move is judged as every renewal is (loss), so
+// the stop still comes once a renewal fails with less than one interval of
+// the lease certainly left: one that started before that point ends within
+// its bound, and the next fails it.
 func (l *pgStartLease) keep(ctx context.Context, lost func(error)) {
 	ticker := time.NewTicker(l.every)
 	defer ticker.Stop()
@@ -777,6 +818,7 @@ func (l *pgStartLease) keep(ctx context.Context, lost func(error)) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-l.moved:
 		}
 		if loss := l.loss(l.renew()); loss != nil {
 			lost(loss)
@@ -825,6 +867,82 @@ func (l *pgStartLease) release() error {
 		_, err := tx.exec(pgStartLeaseRelease, l.holder)
 		return err
 	})
+}
+
+// markBy has each renewal write how c counts the request limits
+// (limits_alone, ADR-0100 §7), and a move of c to alone or back handed to
+// keep, which writes it at once by a renewal. The hand-over never waits:
+// moved holds one move, and a move made while one is held is written by the
+// renewal that one sends, which reads the state as it then stands.
+func (l *pgStartLease) markBy(c *sharedCount) {
+	l.marker.Store(c)
+	moved := func() {
+		select {
+		case l.moved <- struct{}{}:
+		default:
+		}
+	}
+	c.onMove.Store(&moved)
+}
+
+// aloneMark is the mark of another live instance counting the request
+// limits alone (ADR-0100 §7): its n, and the key digests of the scopes its
+// row's record lists (shared_limits, ADR-0100 §1): every scope it serves,
+// so every scope it can count alone, since a re-read writes an added scope
+// on the row before it serves it, and a removed one stays listed. scopes
+// is nil where the record does not read as form 1 listing a scope -- none,
+// off, a form this gateway does not read, or form 1 listing nothing -- and
+// the mark then lowers every scope. A start under limits.shared is refused
+// beside a live row of none, off or an unread form (sharedLimitsRefusal),
+// and an instance that counts a scope alone lists it, so only a row
+// written outside the gateway carries such a mark; one whose scopes are
+// not known admits less, never more.
+type aloneMark struct {
+	n      int64
+	scopes map[string]string
+}
+
+// lowers is whether the mark takes its share of the scope whose key digest
+// is kd.
+func (m aloneMark) lowers(kd string) bool {
+	if m.scopes == nil {
+		return true
+	}
+	_, listed := m.scopes[kd]
+	return listed
+}
+
+// pgLiveMarks reads the rows pgStartLeaseLiveMarks answers: the live
+// instances, own among them, and the mark of each other one counting the
+// request limits alone, its n and the scopes its record lists (ADR-0100
+// §7). A row with no mark (NULL) counts together, or is not under
+// limits.shared. A mark that does not read as a whole number of 1 or more
+// fails the read: the count that made it keeps the last N and the last
+// marks, and the start's count fails the start, as every count that fails
+// does. A marked row's record that does not read as form 1 lowers every
+// scope (aloneMark).
+func pgLiveMarks(rows pgRows, own string) (int, []aloneMark, error) {
+	var alone []aloneMark
+	for _, r := range rows.rows {
+		if len(r) != 3 || r[0] == nil {
+			return 0, nil, errors.New("store: the live instances did not read")
+		}
+		if string(r[0]) == own || r[1] == nil {
+			continue
+		}
+		n, ok := pgInt8(r[1])
+		if !ok || n < 1 {
+			return 0, nil, fmt.Errorf("store: the mark of gateway instance %s counting the request limits alone did not read", r[0])
+		}
+		mark := aloneMark{n: n}
+		if r[2] != nil {
+			if record, ok := readSharedLimits(string(r[2])); ok && !record.off && len(record.scopes) > 0 {
+				mark.scopes = record.scopes
+			}
+		}
+		alone = append(alone, mark)
+	}
+	return len(rows.rows), alone, nil
 }
 
 // recordSharedLimits writes record, with the scope key each of its key

@@ -1092,6 +1092,42 @@ it, which lets the instances together admit more than one configuration's limit.
 it has over the engine version; it cannot make an instance count by values other than its own
 configuration's. Hold the run-time login's password by the gateway's instances alone.
 
+**The start lease's mark of an instance counting the limits alone is a record the instances keep,
+not a guard against the run-time login.** From schema version 26 (ADR-0100, part 2) an instance
+under `limits.shared` that counts the request limits alone writes its N on its own row of
+`gateway.start_lease` (`limits_alone`), and the instances still sharing lease each scope's rate
+less the alone instances' shares, never less than a floor (one instance's share, ceil(limit/N),
+held lower beside a stale mark, as below), each mark
+lowering only the scopes its row lists (`shared_limits`; a marked row whose record lists none the
+gateway can match lowers every scope). The run-time login holds UPDATE on that table, so any holder
+of it, or the owner role, can write a false mark on any live row. A mark only lowers what the
+sharing instances lease: a mark of 1 on every row reads as a stale mark whose shares take every
+scope whole, and leaves the sharing instances of the database the floor's least, one request of
+each shared scope's burst and one a minute of its rate, together; the same login can already lower
+it to none by moving a scope's row of `gateway.limit_rates` ahead. It never raises what they lease, and it
+does not reach the in-flight or per-caller limits, the gateway-wide cap, an instance's own bucket
+while it counts alone, or an instance outside `limits.shared`. Clearing the mark of an instance
+that does count alone leaves that instance unaccounted until its next renewal writes the mark
+again (within 10 seconds) and the others count it; however often it is cleared, the instances
+admit no more than the mixed-state bound that held before the mark (ADR-0061 §3). Hold the
+run-time login's password by the gateway's instances alone.
+
+**Where the alone shares leave less than one share of a scope, the instances admit up to N shares
+of it, or the alone shares plus one beside a stale mark.** The instances still sharing lease a
+floor of each scope's burst and rate (ADR-0100, amendment, point 9): one instance's share,
+ceil(limit/N), held so that the floor and the alone instances' shares, S, come to at most N shares,
+and never less than 1. So every scope stays served and an instance alone returns once its probe
+finds the database, whatever the marks. Where the alone shares leave less than one share, as at a
+burst of 1 on three instances with one alone, the instances admit up to max(N times ceil(limit/N),
+S + 1) of that burst or rate. With every mark at least N that is N times ceil(limit/N), at most
+N - 1 above the limit, what N instances counting alone admit; with every instance honest and N - 1
+alone, it happens exactly where N does not divide the burst or the rate. A mark is stale where an
+alone instance's own count last succeeded while fewer instances were live: its n is below N and its
+share above one of N, so the alone shares may by themselves reach N shares, and the instances still
+sharing then add exactly one, leasing as little as one request of the burst and one a minute of the
+rate. A stale mark lasts until that instance's count succeeds (its next renewal writes the higher n)
+or its row expires. Treat a lasting fallback as an alert condition.
+
 **A take-up continues a session from its latest signed record alone; the database's own tables
 only refuse one.** Another instance with `storage.handOver` takes a handed-over session up in
 ADR-0084's order (decision 4): the old holder's row settled; its own registry walk found again,

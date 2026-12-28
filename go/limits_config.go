@@ -270,17 +270,23 @@ func limitsShared(state *sharedState) string {
 		"so over any span the instances admit no more than the bucket leased plus the batches they held at its start, at most N times b, " +
 		"and a scope's rate may go unadmitted by the up to (N-1) times b the other instances hold; " +
 		"each instance holds a scope's in-flight cap and each caller's limits at ceil(limit/N), so at most cap+N-1 requests of a scope are in flight in all; " +
-		"while k of the N instances count alone and the others keep leasing, a window W admits up to k times (ceil(B/N) + ceil(W/T_N)) more, T_N the interval of ceil(rate/N), for as long as that lasts, so a lasting fallback is an alert condition; " +
+		"while k of the N instances count alone, each marks its row of the start lease and the others lease the rest of each scope's rate and burst, never less than the floor below, so a window W admits the shared bound plus at most k once each instance has counted the marks (within 27s of a move); " +
+		"a spell alone shorter than that, or an instance that cannot reach the database, is not accounted and admits up to its own share more, ceil(B/n) + ceil(W/T_n) for each such instance, n the count it counts alone by (its mark) and T_n the interval of ceil(rate/n), for as long as that lasts, so a lasting fallback is an alert condition; " +
+		"where the alone shares leave less than one share of a scope's burst or rate, ceil(limit/N), the instances still sharing lease that share, held so that it and the alone shares, S, come to at most N shares, and never less than 1, so the instances together admit up to max(N times ceil(limit/N), S+1) of that burst or rate: within N shares, what N instances counting alone admit, except where the alone shares by themselves already reach N shares, which takes a stale mark (an alone instance whose own count last succeeded when fewer instances were live, so its n is below N and its share above one of N), and the instances still sharing then add 1; a stale mark lasts until that instance's count succeeds or its row expires; " +
 		"the gateway-wide cap is each instance's own"
+	facts := ""
+	if state != nil && state.countFailed {
+		facts += "; the last count of the instances failed, so the last N and the last marks of the instances counting alone are kept"
+	}
 	switch {
 	case state == nil:
 		return bounds
 	case !state.available && state.slow:
-		return fmt.Sprintf("the shared count is unavailable: a scope's refill waited longer than %s with its batch spent, so this instance counts alone at ceil(limit/N) of N=%d, and returns to the shared count once a probe, tried every %s, leases every limited scope's batch, one scope after another, all within %s; %s", 2*sharedRefillBound, state.live, sharedProbeInterval, 2*sharedRefillBound, bounds)
+		return fmt.Sprintf("the shared count is unavailable: a scope's refill waited longer than %s with its batch spent, so this instance counts alone at ceil(limit/N) of N=%d, and returns to the shared count once a probe, tried every %s, leases every limited scope's batch, one scope after another, all within %s%s; %s", 2*sharedRefillBound, state.live, sharedProbeInterval, 2*sharedRefillBound, facts, bounds)
 	case !state.available:
-		return fmt.Sprintf("the shared count is unavailable: the database failed or did not answer a refill within %s, so this instance counts alone at ceil(limit/N) of N=%d, and returns to the shared count once a probe, tried every %s, leases every scope's batch; %s", sharedRefillBound, state.live, sharedProbeInterval, bounds)
+		return fmt.Sprintf("the shared count is unavailable: the database failed or did not answer a refill within %s, so this instance counts alone at ceil(limit/N) of N=%d, and returns to the shared count once a probe, tried every %s, leases every scope's batch%s; %s", sharedRefillBound, state.live, sharedProbeInterval, facts, bounds)
 	}
-	return fmt.Sprintf("%s; N=%d live instances", bounds, state.live)
+	return fmt.Sprintf("%s; N=%d live instances%s", bounds, state.live, facts)
 }
 
 // limitsCounting is how the report's limits are counted: limitsPerInstance

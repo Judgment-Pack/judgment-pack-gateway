@@ -11,9 +11,11 @@ import (
 
 // fakeSharedRates answers every lease in full, at once until block is set,
 // and from then on only once block is closed; after delay where one is
-// set; and with leaseErr, or liveErr for a count, where one is set.
+// set; and with leaseErr, or liveErr for a count, where one is set. A count
+// answers alone as the other instances' marks.
 type fakeSharedRates struct {
 	live              int
+	alone             []aloneMark
 	leases            atomic.Int64
 	counts            atomic.Int64
 	mu                sync.Mutex
@@ -28,11 +30,11 @@ func (f *fakeSharedRates) set(fn func(*fakeSharedRates)) {
 	fn(f)
 }
 
-func (f *fakeSharedRates) liveInstances() (int, error) {
+func (f *fakeSharedRates) liveInstances() (int, []aloneMark, error) {
 	f.counts.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.live, f.liveErr
+	return f.live, f.alone, f.liveErr
 }
 func (f *fakeSharedRates) makeRow(string) error { return nil }
 func (f *fakeSharedRates) close()               {}

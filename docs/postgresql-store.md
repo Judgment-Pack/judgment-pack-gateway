@@ -294,7 +294,7 @@ scope it removes, as the owner, in its own transaction. A scope that holds no ro
 removed too where the journal holds entries, under an operator entry naming no removal record
 (`removalBytes` 0) and the journal by `refusalJournalBytes` and `refusalJournalDigest`. A key beside
 no entry stays, and a scope holding neither is left as it was (ADR-0059, as built 2026-11-24). The refusal journals need no migration past
-0010. Schema version 25 (below) is the last of this release.
+0010. Schema version 26 (below) is the last of this release.
 
 An entry's lengths are of the bytes an export writes. `gateway export` writes the rows, in ordinal
 order, each line and its `0x0A`, as `store/journals/operator.jsonl`, the path of the filesystem
@@ -801,6 +801,46 @@ whose migrations end at version 24 refuses a database at schema version 25, by i
 `gateway store migrate` alike, and going back means restoring a backup. Stop every instance and
 back the database up, then run `gateway store migrate` once before the instances of this release
 start (`"schemaVersion":25`).
+
+Schema version 26 (migration 0026, #629,
+[ADR-0100](adr/0100-instances-that-count-the-limits-together-record-what-they-count-on-the-start-lease.md),
+part 2, amendment of 2026-12-28) adds `gateway.start_lease.limits_alone`, the mark of an instance
+counting the request limits alone ("Several instances on one database", below):
+
+- NULL while the instance counts together or is not under `limits.shared`; n, 1 or more, while it
+  counts alone at ceil(limit/n). The check holds the column to that form.
+- The instance writes it on its own row by its renewal: by one sent at once at each move, to alone
+  and back, and by every renewal after, so a mark whose write failed is written by the next. A take
+  writes it NULL, so a row taken over never carries its last holder's mark.
+- The instances still sharing read the other live rows' marks with N, at the start and at each
+  count after, and lease each scope's rate less the alone instances' shares, never less than a
+  floor: one instance's share, ceil(limit/N), held lower beside a stale mark (below). A mark lowers only the scopes its row's `shared_limits` lists;
+  a marked row whose record lists none the gateway can match (NULL, `off`, an unread form, or a
+  form listing nothing) lowers every scope, which admits less. A row with no mark counts
+  together; a mark that does not read fails the count, which keeps the last N and marks, or fails
+  the start, and a count that fails later is said on `/posture`.
+- Where the alone instances' shares leave less than one share of a scope's burst or rate, as at
+  a burst of 1 on three instances with one alone, the instances still sharing lease the floor and
+  serve the scope, and an instance whose probe finds the database returns, whatever the marks, and
+  clears its own. The floor is one share, ceil(limit/N), held so that it and the alone shares, S,
+  come to at most N shares, and never less than 1; the instances then admit up to max(N times
+  ceil(limit/N), S + 1) of that burst or rate. With every mark at least N that is N times
+  ceil(limit/N), what N instances counting alone admit. Beside a stale mark (an alone instance
+  whose own count last succeeded while fewer instances were live, so its n is below N) the alone
+  shares may by themselves reach N shares, and the instances still sharing then add exactly one;
+  it lasts until that instance's count succeeds or its row expires. Treat a lasting fallback as an
+  alert condition.
+- The grants are unchanged: the run-time role holds UPDATE on the table already. The column has no
+  default and no index, and adds no key.
+
+The statement is a change of the catalog and rewrites no row; a row there before reads NULL, and
+the migration runs with every instance stopped, so no such row is live. No engine configuration
+version goes with it. Migration 0026 is one-way: a gateway whose migrations end at version 25
+refuses a database at schema version 26, by its start and by its `gateway store migrate` alike,
+and this release refuses a database at 25, so instances of the two releases never serve one
+database together; going back means restoring a backup. Stop every instance and back the database
+up, then run `gateway store migrate` once before the instances of this release start
+(`"schemaVersion":26`).
 
 #### Abandoning an action key
 
@@ -1407,10 +1447,24 @@ records itself as the session's holder when it admits the call, before the sourc
   its last spell alone, until a probe, tried every second, leases every limited scope's batch, one
   scope after another, all within 4 seconds, and `/posture` says the shared count is unavailable
   and why. With many limited scopes that sum can keep an instance alone (at 25 ms a lease, about
-  160 scopes). The instances still sharing do not know of one counting alone, so while k of N
-  count alone a window W admits up to B + ceil(W/T) + N·b + k·(ceil(B/N) + ceil(W/T_N)), T_N the
-  interval of ceil(rpm/N): about k/N of the rate more, for as long as it lasts. Treat a lasting
-  fallback, on any instance's `/posture`, as an alert condition. The gateway-wide cap
+  160 scopes). From schema version 26 an instance counting alone marks its row of
+  `gateway.start_lease` with its N, and the instances still sharing, at their next count, lease
+  each scope at rpm − Σ ceil(rpm/n) and B − Σ ceil(B/n) over the marks, each never below a floor,
+  one instance's share, ceil(rpm/N) and ceil(B/N), held so that it and the alone shares come to at
+  most N shares and never below 1, the room held to B·T or to the floor's burst, and to the
+  interval plus (B − 1)·T. Once
+  every sharing instance has counted the marks, within 22 seconds of a move whose own write succeeds
+  and 27 at most, a window W admits at most B + ceil(W/T) + N·b + k with k of N alone: at 6000 a
+  minute, a burst of 50 and one of three alone, 1081 in 10 seconds against 1080 shared. Where the
+  shares leave less than one share of the burst or the rate, up to max(N·ceil(limit/N), S + 1) of
+  it, S the alone shares: N·ceil(limit/N) with every mark at least N, and the alone shares plus one
+  beside a stale mark (n below N) whose shares by themselves reach N shares, until that instance's
+  count succeeds or its row expires. Not
+  accounted: a spell alone shorter than that, an instance that cannot reach the database (it stops
+  serving 25 seconds after its last renewal that took effect), and a sharing instance whose counts
+  fail; for them a window admits up to ceil(B/n) + ceil(W/T_n) more for each alone instance, at the
+  n it counts by (its mark), T_n the interval of ceil(rpm/n), as before. A lasting fallback is still worth an alert, on any instance's
+  `/posture`. The gateway-wide cap
   (`beforeScope`) stays each instance's own. A refill is a write fenced on the instance's start
   lease. Enabling `limits.shared`, or changing a limit value, is a stop-all change, and from schema
   version 24 the start holds it (ADR-0100): each row of the start lease records whether its instance
