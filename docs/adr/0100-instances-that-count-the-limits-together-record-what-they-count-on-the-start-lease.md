@@ -378,9 +378,9 @@ their order and `remove-scope`'s 2-second wait on the lease's lock are unchanged
 **Measured.** ADR-0061's example (6000 a minute, B 50, b 10, N 3, one instance alone at n = 3),
 the time driven through the shared row and the alone instance's clock rather than waited for, the
 real time the run took read from the database's clock and added to the window: over the 10
-seconds before the sharing instance counted the mark, 1492 to 1511 admitted across runs, above the
-shared bound and within ADR-0061 §3's; over the 10 seconds after, 1044 to 1048, within the shared
-bound plus one (1119 to 1124 with the run's real time).
+seconds before the sharing instance counted the mark, 1484 to 1553 admitted across runs, above the
+shared bound and within ADR-0061 §3's (1500 to 1569 with the run's real time); over the 10 seconds
+after, 1040 to 1051, within the shared bound plus one (1112 to 1129 with the run's real time).
 
 ## Threats
 
